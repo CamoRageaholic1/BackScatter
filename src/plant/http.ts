@@ -15,6 +15,7 @@ export interface HttpOptions {
   fetchImpl?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
   random?: () => number;
+  beforeAttempt?: () => Promise<void>;  // e.g. a client-side rate limiter; runs before every attempt, retries included
 }
 
 export class HttpError extends Error {
@@ -41,6 +42,15 @@ export function redact(s: string, secrets: string[]): string {
 }
 
 const RETRY_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
+
+/** Retry-After as delay-seconds or an HTTP-date (RFC 9110), in ms; 0 when absent or unreadable. */
+export function retryAfterToMs(v: string | null, now: number = Date.now()): number {
+  const t = (v ?? '').trim();
+  if (!t) return 0;
+  if (/^\d+(\.\d+)?$/.test(t)) return Number(t) * 1000;
+  const d = Date.parse(t);
+  return Number.isFinite(d) ? Math.max(0, d - now) : 0;
+}
 
 async function readLimited(res: Response, maxBytes: number): Promise<string> {
   const len = Number(res.headers.get('content-length'));
@@ -72,6 +82,7 @@ export async function requestJson(url: URL, init: { method: string; headers: Rec
   let last: HttpError | null = null;
   const attempts = Math.max(0, Math.floor(o.retries)) + 1;
   for (let a = 1; a <= attempts; a++) {
+    if (o.beforeAttempt) await o.beforeAttempt();
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), o.timeoutMs);
     let retryAfterMs = 0;
@@ -81,8 +92,7 @@ export async function requestJson(url: URL, init: { method: string; headers: Rec
         throw new HttpError(`${where}: HTTP ${res.status} redirect not followed (the adapter only talks to the configured base URL)`, res.status, a, false);
       }
       if (!res.ok) {
-        const ra = res.headers.get('retry-after');
-        if (ra && Number.isFinite(Number(ra))) retryAfterMs = Number(ra) * 1000;
+        retryAfterMs = retryAfterToMs(res.headers.get('retry-after'));
         let snippet = '';
         try {
           snippet = (await readLimited(res, 4096)).slice(0, 200).replace(/\s+/g, ' ');
@@ -107,6 +117,11 @@ export async function requestJson(url: URL, init: { method: string; headers: Rec
       clearTimeout(timer);
     }
     if (!last.retryable || a >= attempts) break;
+    if (retryAfterMs > o.retryMaxMs) {
+      // the server asked for a longer wait than this client will sleep: stop instead of retrying early
+      last = new HttpError(`${last.message}; the server asks to wait ${Math.ceil(retryAfterMs / 1000)} s (Retry-After), longer than this client waits, so it stopped`, last.status, a, false);
+      break;
+    }
     const backoff = Math.min(o.retryMaxMs, o.retryBaseMs * 2 ** (a - 1)) * (0.5 + rnd());
     const wait = Math.min(o.retryMaxMs, Math.max(backoff, retryAfterMs));
     o.log?.('warn', `${last.message}; retry ${a} of ${attempts - 1} in ${Math.round(wait)} ms`);

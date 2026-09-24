@@ -3,7 +3,7 @@
  * Auth (API key) on everything except GET /healthz and the page shell. Consistent JSON errors,
  * request ids, security headers, per-key rate limit, and no secrets or file contents in logs.
  */
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import multipart from '@fastify/multipart';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
@@ -12,7 +12,7 @@ import { ZodError, type z } from 'zod';
 import { ask } from '../agent/index.js';
 import { templateAnswer } from '../agent/deterministic.js';
 import type { Config, Scope } from '../config.js';
-import { redactedConfig, verifyApiKey } from '../config.js';
+import { hashKey, redactedConfig, verifyApiKey } from '../config.js';
 import { createMcpServer } from '../mcp/server.js';
 import { TraceStore } from '../store.js';
 import { reportArgs } from '../tools/compact.js';
@@ -68,6 +68,25 @@ export function scopeFor(method: string, path: string): Scope {
 }
 
 const PUBLIC = new Set(['GET /healthz', 'HEAD /healthz', 'GET /', 'HEAD /', 'GET /favicon.svg', 'HEAD /favicon.svg']);
+
+/** VETRO webhook deliveries: POST /v1/vetro/webhook/<VETRO_WEBHOOK_SECRET>. VETRO sends no API key and no signature. */
+const WEBHOOK_PREFIX = '/v1/vetro/webhook';
+const WEBHOOK_RE = /^\/v1\/vetro\/webhook\/([A-Za-z0-9_-]{1,256})$/;
+const WEBHOOK_MAX_EVENTS = 10_000;
+
+/** The request path as it may be logged or echoed: never the webhook secret, never the query string. */
+export function safePath(url: string | undefined): string {
+  const p = (url ?? '').split('?')[0];
+  return p.startsWith(WEBHOOK_PREFIX + '/') ? WEBHOOK_PREFIX + '/[redacted]' : p;
+}
+
+/** Constant-time check of the path secret against VETRO_WEBHOOK_SECRET (sha256 digests). */
+export function webhookSecretOk(config: Config, url: string | undefined): boolean {
+  const want = config.vetroWebhook.secretHash;
+  const m = WEBHOOK_RE.exec((url ?? '').split('?')[0]);
+  if (!want || !m) return false;
+  return timingSafeEqual(hashKey(m[1]), want);
+}
 const REQ_ID_RE = /^[A-Za-z0-9._:-]{8,64}$/;
 
 function errBody(code: string, message: string, requestId: string, issues?: Array<{ path: string; message: string }>) {
@@ -105,7 +124,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       ...(opts.logStream ? { stream: opts.logStream } : {}),
       serializers: {
         req(req: { method: string; url: string; id: string }) {
-          return { method: req.method, url: (req.url ?? '').split('?')[0], id: req.id };
+          return { method: req.method, url: safePath(req.url), id: req.id };
         },
         res(res: { statusCode: number }) {
           return { statusCode: res.statusCode };
@@ -157,6 +176,25 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       return;
     }
     const ip = req.ip || 'unknown';
+    // VETRO webhook: the path secret instead of an API key. A wrong or missing secret looks like any unknown path.
+    if ((req.url ?? '').split('?')[0].startsWith(WEBHOOK_PREFIX)) {
+      req.keyId = 'vetro-webhook';
+      req.scopes = [];
+      if (req.method !== 'POST' || !webhookSecretOk(config, req.url)) {
+        const t = authFails.take('ip:' + ip);
+        if (!t.ok) {
+          reply.header('retry-after', String(t.retryAfterS));
+          return reply.code(429).send(errBody('rate_limited', 'Too many failed attempts. Try again later.', req.id));
+        }
+        return reply.code(404).send(errBody('not_found', `No route ${req.method} ${safePath(req.url)}.`, req.id));
+      }
+      const rl = limiter.take('vetro-webhook', 1);
+      if (!rl.ok) {
+        reply.header('retry-after', String(rl.retryAfterS));
+        return reply.code(429).send(errBody('rate_limited', `Rate limit exceeded. Retry after ${rl.retryAfterS} s.`, req.id));
+      }
+      return;
+    }
     const auth = verifyApiKey(config, presentedKey(req.headers));
     if (!auth.ok) {
       const t = authFails.take('ip:' + ip);
@@ -213,7 +251,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   });
 
   app.setNotFoundHandler((req, reply) => {
-    reply.code(404).send(errBody('not_found', `No route ${req.method} ${cleanText((req.url ?? '').split('?')[0], 100)}.`, req.id));
+    reply.code(404).send(errBody('not_found', `No route ${req.method} ${cleanText(safePath(req.url), 100)}.`, req.id));
   });
 
   // ── public ──
@@ -476,6 +514,37 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     }
   };
   app.post('/mcp', { bodyLimit: mcpBodyLimit }, mcpHandler);
+
+  // ── VETRO webhook receiver ──
+  // VETRO POSTs an array of minimal events ({meta:{eventType}, data:{vetro_id}}) and retries non-2xx with
+  // backoff, so this answers at once. It fetches nothing: it drops the cached feature pages, and the next
+  // route build reads the current features from VETRO (within the client-side rate budget).
+  app.post('/v1/vetro/webhook/:secret', async (req, reply) => {
+    const body = req.body as unknown;
+    const events = Array.isArray(body) ? body : body && typeof body === 'object' ? [body] : null;
+    if (!events) return reply.code(400).send(errBody('invalid_request', 'Expected a JSON array of VETRO webhook events.', req.id));
+    if (events.length > WEBHOOK_MAX_EVENTS) return reply.code(413).send(errBody('payload_too_large', `More than ${WEBHOOK_MAX_EVENTS} events in one delivery.`, req.id));
+    const counts: Record<string, number> = {};
+    let plantChanged = false;
+    for (const ev of events) {
+      const raw = (ev as { meta?: { eventType?: unknown } } | null)?.meta?.eventType;
+      const type = typeof raw === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(raw) ? raw : 'unknown';
+      if (Object.keys(counts).length < 20 || type in counts) counts[type] = (counts[type] ?? 0) + 1;
+      // feature and change set events change the plant; so might anything this receiver does not recognize
+      if (type === 'unknown' || /^(feature|changeSet)\./.test(type)) plantChanged = true;
+    }
+    let invalidated = 0;
+    if (plantChanged) {
+      for (const p of deps.providers()) {
+        if (typeof p.invalidate === 'function') {
+          p.invalidate();
+          invalidated++;
+        }
+      }
+    }
+    audit.write({ key_id: 'vetro-webhook', request_id: req.id, action: 'vetro_webhook', events: counts, invalidated, ok: true });
+    return { ok: true, received: events.length, events: counts, invalidated };
+  });
   const mcpNotAllowed = async (_req: FastifyRequest, reply: FastifyReply) =>
     reply.code(405).header('allow', 'POST').send({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed: this MCP endpoint is stateless, use POST.' }, id: null });
   app.get('/mcp', mcpNotAllowed);

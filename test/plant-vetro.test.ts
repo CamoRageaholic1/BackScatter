@@ -150,7 +150,7 @@ after(() => new Promise<void>((r) => server.close(() => r())));
 test('vetro: ready=false with an honest status until base URL, token and a valid mapping are all present', async () => {
   const none = new VetroProvider({ env: {} });
   assert.equal(none.ready, false);
-  for (const want of ['VETRO_BASE_URL', 'VETRO_TOKEN', 'VETRO_MAPPING', 'docs/vetro-adapter.md', 'no VETRO endpoints']) assert.ok(none.status.includes(want), `${want} in: ${none.status}`);
+  for (const want of ['VETRO_BASE_URL', 'VETRO_TOKEN', 'VETRO_MAPPING', 'docs/vetro-adapter.md', 'VETRO v3 Integrations API', 'no endpoints of its own']) assert.ok(none.status.includes(want), `${want} in: ${none.status}`);
   await assert.rejects(none.listRoutes(), /VETRO unavailable/);
   await assert.rejects(none.getRoute('vetro:x'), /VETRO unavailable/);
 

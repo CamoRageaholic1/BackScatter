@@ -310,6 +310,19 @@ function runLocate(ctx: ServiceCtx, input: LocateInput): LocateResult {
   }
 }
 
+/**
+ * One line when the as-built came with import warnings (a live VETRO build or a GIS import): how many,
+ * and the one most likely to move the answer, so a tech knows the distance rests on assumptions.
+ */
+export function asBuiltNote(route: PlantRoute): string | null {
+  const w = (route.meta?.importWarnings as unknown[] | undefined)?.filter((x): x is string => typeof x === 'string') ?? [];
+  if (!w.length) return null;
+  const rank = (x: string) => (/built-in/.test(x) ? 0 : /ambiguous|not found|assumed|no duct|no start/i.test(x) ? 1 : /not in VETRO/.test(x) ? 2 : 3);
+  const top = [...w].sort((a, b) => rank(a) - rank(b))[0];
+  const src = route.provider === 'vetro' ? 'built from VETRO' : 'imported';
+  return `The as-built was ${src} with ${w.length} warning${w.length > 1 ? 's' : ''} (values not in the source, defaults or assumptions), for example: ${cleanText(top, 240)} All of them: GET /v1/routes/${cleanText(route.id, 120)} (meta.importWarnings).`;
+}
+
 export async function locateEvent(ctx: ServiceCtx, a: LocateEventArgs): Promise<LocateOutcome> {
   const stored = getStored(ctx, a.traceId);
   const t = stored.trace;
@@ -368,6 +381,8 @@ export async function locateEvent(ctx: ServiceCtx, a: LocateEventArgs): Promise<
       /* keep the plain result */
     }
   }
+  const ab = asBuiltNote(route);
+  if (ab) notes.push(ab);
   return { stored, route, event, displayM, input, directionWhy: dir.why, result, notes };
 }
 
@@ -470,7 +485,8 @@ export async function locateFault(ctx: ServiceCtx, a: { traceId: string; routeId
   const fault = pick.fault;
   out.event = fault.event;
   out.directionWhy = dir.why;
-  out.notes = [...(best!.h.note ? [best!.h.note] : []), ...pick.notes];
+  const ab = asBuiltNote(out.route);
+  out.notes = [...(best!.h.note ? [best!.h.note] : []), ...pick.notes, ...(ab ? [ab] : [])];
   const tt = best!.h.trace;
 
   const alternatives: LocateFaultOutcome['alternatives'] = [];

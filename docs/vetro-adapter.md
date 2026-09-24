@@ -1,13 +1,233 @@
-# VETRO adapter
+# VETRO adapters
 
-Status: **gated**. `src/plant/providers/vetro.ts` ships with **no VETRO endpoints, field names, auth
-scheme or splice semantics**. It is a declarative HTTP adapter: everything tenant-specific lives in a
-JSON mapping file that we write from the tenant's API docs once you supply them. Until the base URL,
-the token and a mapping that validates are all present, the provider reports `ready=false` and its
-`status` says exactly what is missing. Nothing on this page describes VETRO's API; the `<from tenant
-docs>` values are the holes the docs fill.
+Three ways in, all read-only against VETRO, all producing the same validated PlantRoute:
 
-## Configuration
+1. **VETRO v3, live** (`src/plant/providers/vetro-v3.ts`). Built from the tenant's Developer Portal
+   (FiberMap Integrations API v3), summarized in [`vetro-api-notes.md`](vetro-api-notes.md). Set a token
+   and it is ready. This is the one to use.
+2. **Declarative mapping adapter** (`src/plant/providers/vetro.ts`), for a different tenant, region or
+   API: it ships with no endpoints or field names and is driven by a mapping file. It is used only when
+   `VETRO_MAPPING` is set. See "Declarative mapping adapter" below.
+3. **GeoJSON exports** through the file provider, no token. See the last section.
+
+The registry picks (1) when `VETRO_TOKEN` or `VETRO_TOKEN_FILE` is set and `VETRO_MAPPING` is not.
+
+## VETRO v3 (live)
+
+### Set it up
+
+1. In VETRO, create a token for this service and label it for this one workflow (the Guides ask for one
+   token per workflow). A **Personal token** acts as you, with your permissions, and gets 10 reads per
+   10 s. A **Pre-Built Integration token** gets 200 per 10 s. Either works; set `VETRO_TOKEN_CLASS` to
+   match so the client paces itself under the limit.
+2. Put the token in a file readable only by the service (`VETRO_TOKEN_FILE=/run/secrets/vetro`), or in
+   `VETRO_TOKEN`. It is sent only in the `token` header, never in a URL, never logged, and redacted from
+   every error (plain and URL-encoded), including server bodies that echo it.
+3. Check it and look at what your tenant really has:
+
+   ```sh
+   npx tsx src/cli.ts vetro status            # GET /v3/settings: token OK, preferred unit, budget
+   npx tsx src/cli.ts vetro layers            # layers, feature types, attributes, and which attribute is used for what
+   npx tsx src/cli.ts vetro cables F12        # cables matching F12, with their end points and length
+   npx tsx src/cli.ts vetro route F12         # the route: structure table, attributes used, every default and warning
+   npx tsx src/cli.ts vetro route F12 --rev   # the same cable built from its B end
+   npx tsx src/cli.ts vetro paths F12         # fiberpaths through the cable, as VETRO returns them
+   ```
+
+4. Read the "Values not from VETRO" and "Warnings" lists that `vetro route` prints. Confirm or correct
+   the attribute picks with `VETRO_ATTRS`, and supply what VETRO does not store (helix factor, group
+   index, IFC, risers, closure coil) with `VETRO_DEFAULTS` and `VETRO_ROUTE_OVERRIDES`, until the only
+   warnings left are ones you accept. Every locate on that route carries one line saying how many
+   warnings its as-built has, so a tech sees when a distance rests on defaults.
+
+| env | what |
+|---|---|
+| `VETRO_TOKEN` / `VETRO_TOKEN_FILE` | The API token (the file is preferred: a mounted secret). |
+| `VETRO_TOKEN_CLASS` | `personal` (default, 10 per 10 s) or `integration` (200 per 10 s). |
+| `VETRO_BASE_URL` | Default `https://api.vetro.io` (the documented US server). Other regions: set their API host. Must be https (http only for localhost, or with `VETRO_ALLOW_HTTP=true` for a lab proxy). |
+| `VETRO_SNAP_FT` | A structure within this distance of the cable line is on the cable (default 25). |
+| `VETRO_ATTRS` | JSON: which attribute holds what, when the auto-pick is ambiguous or wrong. |
+| `VETRO_DEFAULTS` | JSON: values VETRO does not store, for every cable. |
+| `VETRO_ROUTE_OVERRIDES` | Path to a JSON file of per-cable (and per-structure) values, keyed by the cable's `ID` property or its vetro_id. |
+| `VETRO_PLAN_IDS` | Extra plan ids to look in for structures, besides the cable's own plan (comma separated). |
+| `VETRO_PAGE_LIMIT`, `VETRO_MAX_PAGES`, `VETRO_TIMEOUT_MS`, `VETRO_MAX_RESPONSE_MB` | Paging (default 5000 per page, 100 pages), request timeout (60 s), response size limit (64 MB). |
+| `VETRO_WEBHOOK_SECRET` | Turns on the webhook receiver (below). At least 32 URL-safe characters. |
+
+### What it calls
+
+Only these, all reads. Anything else is refused in code before a request is built
+(`V3_ALLOWED`, `assertAllowed`), and the tests check that nothing else ever reaches the server:
+
+| call | used for |
+|---|---|
+| `GET /v3/settings` | the token check (`bsx vetro status`) |
+| `GET /v3/layers` | finding the cable, pole, network point, junction, chief office, slack loop, splice closure and duct layers by `feature_type`, and their attribute names |
+| `GET /v3/plans` | listing plans |
+| `GET /v3/features/query` | all plant data: `plan_ids`, `layer_ids`, `included_vetro_ids` (form style, comma separated), `offset` / `limit` paging, always `unit=imperial`, `include_point_assignments`, `include_line_nesting` |
+| `POST /v3/network/circuit_details`, `POST /v3/network/circuit_data`, `POST /v3/network/terminals` | the fiberpath helper (`bsx vetro paths`) |
+
+Never called: any write endpoint (features, plans, change sets, files), exports (1 per hour on a personal
+token), `network/provisioning` (it needs write access), and `POST /v3/webhooks` (registering a webhook
+is a write; you create it in the portal).
+
+### How a route is built
+
+For `vetro:<cable vetro_id>`:
+
+1. **The cable.** `features/query?included_vetro_ids=<id>&include_point_assignments=true&include_line_nesting=true`.
+   Its LineString (or MultiLineString) is oriented from `start_point_vetro_id`: A is the cable's start
+   point, whichever way the line was digitized. No point assignment: the line's own direction, warned.
+2. **Structures.** Every pole, network point, junction and chief office in the cable's plan (and
+   `VETRO_PLAN_IDS`) is projected onto the line; those within `VETRO_SNAP_FT` are on the cable, in
+   order of distance along it. The cable's end points are kept up to 4 x the snap (at least 100 ft).
+   Spans are the geodesic distance along the line between consecutive structures. The count of
+   structures left off (further than the snap) is listed.
+3. **Kinds.** Pole layer: `pole`. Chief office: `hut`. Network point: from the `pointType` attribute
+   (handhole, manhole, vault, cabinet or FDH, pedestal, building), else from its `ID`, else `other`
+   (warned).
+4. **Aerial or UG.** A span is underground where a duct the cable is nested in
+   (`parent_line_vetro_ids`) covers it; else the cable's `placement` attribute decides; else aerial,
+   warned. Per structure `spanType` overrides win.
+5. **Slack loops.** A loop whose `parent_vetro_id` is a structure on the cable goes there. A loop whose
+   parent is this cable, or that has no parent, goes to the nearest structure within the snap. A loop
+   whose parent is some other feature (another cable at a shared pole) is left off and counted in a
+   warning. Length from the `slackLength` attribute (feet: `unit=imperial`). A structure read by two
+   cables of a path is counted once.
+6. **Splice closures.** `equipment_splice_closure` features (no geometry) whose `parent_vetro_id` is a
+   structure on the cable. Stored coil from the `closureCoil` attribute, else the structure override,
+   else `VETRO_DEFAULTS.spliceCoilFtTotal` (a total at the closure, split evenly each side). These read
+   endpoints do not say whether this fiber is spliced at a closure or passes through it; each closure
+   on the cable is treated as a splice point with its coil, and a warning says so. A jump in the jacket
+   marks across a closure larger than the stored sheath marks a new reel (warned).
+7. **Risers.** At a pole where the span type changes (aerial to UG): the per-pole override, else
+   `VETRO_DEFAULTS.riserFt`, else 0 (warned).
+8. **Jacket marks.** From the `markIn` / `markOut` attributes on structures; swapped for `:rev`.
+9. **Cable spec.** Fiber count from `fiberCount`. Fiber type parsed from `cableType` when it names an
+   ITU type (`G.652.D`, `G.657.A1`, `G.655`), else the override or default. Helix factor, helix
+   tolerance, sag, group index, IFC and entrance coil at each end: the per-cable override, else
+   `VETRO_DEFAULTS`, else a built-in value; every default use is a warning with advice.
+10. The result is validated like every other route. `route.meta.vetro` lists the cable(s), the
+    attribute picks and how each was made, and every assumption with its source; `meta.importWarnings`
+    has the warnings. `GET /v1/routes/<id>` returns both.
+
+Route ids: `vetro:<vetro_id>` (A = the cable's start point), `vetro:<vetro_id>:rev` (from the B end),
+and `vetro:path:<id1>,<id2>,...` for a strand that runs through several cables: they are joined where
+one ends and the next starts (either orientation), with one cable section each (its own spec, helix and
+group index), and a warning when VETRO has no closure at the join. `findRoutes` matches the `.sor`
+cable ID, fiber and A / B location text against each cable's `ID`, label and end-point names, and
+suggests `:rev` when the file's locations are reversed.
+
+### Attribute picks
+
+Attribute names are defined by each organization. `bsx vetro layers` shows the picks. The rule for each
+is stated, and a pick is made only when exactly one attribute matches; otherwise it is reported as
+ambiguous or not found and `VETRO_ATTRS` decides:
+
+| key | on | picked when exactly one attribute is |
+|---|---|---|
+| `slackLength` | slack loops | numeric, named like slack / length / coil / loop |
+| `markIn`, `markOut` | poles, points, junctions, chief offices | numeric, named like footage / mark / seq with in / start (out / end) |
+| `fiberCount` | cables | numeric, named like fiber count / strands |
+| `cableType` | cables | text, named like cable type / spec / model |
+| `placement` | cables | text, named like placement / installation type |
+| `pointType` | network points | text, named like type / kind / category |
+| `closureCoil` | splice closures | numeric, named like coil / slack / storage |
+| `label` | cables and structures | named exactly `name` or `label` |
+
+```sh
+VETRO_ATTRS='{"slackLength":"Slack Length","markIn":"Footage In","markOut":"Footage Out","pointType":"Structure Type"}'
+```
+
+### Values VETRO does not store
+
+```sh
+VETRO_DEFAULTS='{"helixFactorPct":1.5,"helixTolPct":0.3,"sagPct":0.2,"fiberType":"G652D",
+  "groupIndex":{"1310":1.4676,"1550":1.4682,"1625":1.4686},"ifcFt":120,"entranceCoilFt":50,
+  "riserFt":30,"spliceCoilFtTotal":120,"slackFt":0,"markTolPct":1}'
+```
+
+`VETRO_ROUTE_OVERRIDES` (a file) takes the same keys per cable, plus `bIfcFt`, `bEntranceCoilFt` and
+per-structure facts (keyed by the structure's `ID`): `riserFt`, `slackFt`, `spliceCoilFtTotal`, `kind`,
+`spanType`, `mark`, `markOut`, `patch`, and at a splice closure `reelAfter`, `fiberTypeAfter` and
+`groupIndexAfter` (a fiber-type change, in the A to B sense; not applied to a `:rev` route):
+
+```json
+{
+  "F12": {
+    "helixFactorPct": 1.4,
+    "structures": {
+      "P-26": { "riserFt": 35 },
+      "P-34": { "spliceCoilFtTotal": 120, "reelAfter": "R-2" },
+      "FDH-KB": { "patch": true }
+    }
+  }
+}
+```
+
+Overrides are recorded as assumptions but not warned: they are your as-built facts.
+
+### Rate limits, retries and caching
+
+- Client-side budget per token class (a sliding window: 10 or 200 requests in any 10 s), before every
+  attempt, retries included. The budget is per process: several processes on one token share VETRO's
+  limit, so give each its own token.
+- 429 and 5xx retry up to 3 times with backoff and jitter, honouring `Retry-After` (seconds or an
+  HTTP date). A `Retry-After` longer than 60 s stops with a clear error instead of retrying early.
+- Redirects are not followed; responses are size-limited while streaming.
+- Layers and plans are cached for an hour, feature pages for 10 minutes. The webhook drops the
+  feature cache as soon as VETRO says something changed.
+
+### Webhook (optional)
+
+VETRO recommends webhooks over polling. To keep routes current without waiting for the cache:
+
+1. Set `VETRO_WEBHOOK_SECRET` (for example `openssl rand -hex 24`) and serve the API over HTTPS.
+2. In the VETRO portal's Webhooks tab, create a webhook to
+   `https://<your host>/v1/vetro/webhook/<VETRO_WEBHOOK_SECRET>` for `feature.created`,
+   `feature.updated`, `feature.deleted`, `changeSet.created` and `changeSet.updated`, filtered to the
+   plans you locate on.
+
+The receiver takes no API key (VETRO cannot send one) and the Guides describe no signature, so the path
+secret is the credential: compared in constant time, never logged (logs show
+`/v1/vetro/webhook/[redacted]`), never echoed. A wrong secret gets the same 404 as any unknown path, and
+repeated guesses are throttled. A delivery is an array of events; the receiver answers at once, fetches
+nothing, drops the cached feature pages when a feature or change set event arrives, and writes an audit
+record with the event counts. The next route build reads the current features from VETRO.
+
+### Known gaps
+
+- Whether a fiber is spliced or expresses through a closure is not read (see step 6). A closure with no
+  splice on your strand still counts as a splice point with its coil.
+- `parent_vetro_id` is documented for equipment; the slack loop rule in step 5 is conservative.
+- Structures come from the cable's whole plan (the `filter` query syntax is not in the notes), so a
+  large plan costs more pages on the first build.
+- The fiberpath helper prints what VETRO returns; it does not infer splice connectivity or build a
+  strand route by itself. List the cables in order as `vetro:path:...`.
+- No live run against the tenant from the build sandbox (no network path). Run the checklist below.
+
+### Checklist against the real tenant (read-only, before relying on it)
+
+1. `bsx vetro status` with a wrong token: HTTP 401, no token in the output.
+2. `bsx vetro layers`: every layer the adapter needs is found by `feature_type`; fix any ambiguous or
+   missing pick with `VETRO_ATTRS`.
+3. `bsx vetro route <cable>` on three known cables (one aerial, one with UG, one with a mid-span
+   closure): structure order and count match the map and the as-built print; total length within 1% of
+   VETRO's; three spot-checked spans within 2 ft; slack loops on the right poles with the right length;
+   closures on the right structures; a pole's lat/lon matches the map.
+4. Upload a real `.sor` of one of those cables (outside this repo): a splice case visible on the trace
+   lands at its closure, and the answer names the right cable.
+5. Burst `bsx vetro cables` with a personal token: no 429, or a 429 that is waited out.
+
+## Declarative mapping adapter
+
+Status: **gated**, and not needed for the VETRO v3 tenant above. `src/plant/providers/vetro.ts` ships
+with **no endpoints, field names, auth scheme or splice semantics**. It is a declarative HTTP adapter:
+everything tenant-specific lives in a JSON mapping file written from that tenant's API docs. Until the
+base URL, the token and a mapping that validates are all present, it reports `ready=false` and its
+`status` says exactly what is missing. The `<from tenant docs>` values below are the holes the docs
+fill; the sections from here on describe this adapter only.
+
+### Configuration
 
 | env | what |
 |---|---|
@@ -18,7 +238,7 @@ docs>` values are the holes the docs fill.
 
 Route ids from this provider are `vetro:<id from the tenant>`.
 
-## What to pull from the tenant API docs
+### What to pull from the tenant API docs
 
 Please send (or point me at) the sections that answer each of these. Where VETRO does not store a value,
 say so; the mapping then takes it from `defaults` (the cable data sheet) instead.
@@ -66,7 +286,7 @@ say so; the mapping then takes it from `defaults` (the cable data sheet) instead
     maximum response size, error body format, timeouts.
 15. **A sandbox or test project** we can run the contract tests below against.
 
-## How the adapter builds a route
+### How the adapter builds a route
 
 `getRoute(id)` runs the `getRoute` operation:
 
@@ -89,7 +309,7 @@ say so; the mapping then takes it from `defaults` (the cable data sheet) instead
 Without a `findRoutes` operation, `findRoutes` uses `listRoutes` and ranks locally on cable id and A / B
 names (the same explainable score as the other providers).
 
-## Mapping file schema
+### Mapping file schema
 
 Top level:
 
@@ -136,7 +356,7 @@ mi, scale?, type?: number | string | boolean }`. Selectors: `a.b.c`, `a[0]`, `a[
 `a["odd key"]`, `$` for the root. `units` converts a length to feet; `map` translates codes
 (case-insensitive).
 
-### Skeleton
+#### Skeleton
 
 Every value is `<from tenant docs>` (the adapter refuses a mapping that still has one). Keys that do not
 apply are deleted, not left blank.
@@ -329,7 +549,7 @@ apply are deleted, not left blank.
 }
 ```
 
-## Splice coil footage
+### Splice coil footage
 
 A closure's stored coil is recorded two ways in the wild, and the difference is the coil length itself
 (on a 100 ft total, 50 ft of sheath placed wrong). PlantRoute says which:
@@ -344,7 +564,7 @@ Give one per splice (two is a validation error). The worked math in every locate
 field was used at each closure it walks past, e.g. `SC-FD: coilFtTotal 100 ft at the closure, split
 evenly: 50 ft each side`.
 
-## Multi-cable strand paths (for when the tenant docs arrive)
+### Multi-cable strand paths
 
 A strand rarely stays in one cable: a feeder fiber is spliced at a closure into a distribution cable
 with a different count, fiber type, helix factor and group index. PlantRoute already models this: a
@@ -392,7 +612,7 @@ Planned mapping keys (to be confirmed against the docs, not implemented until th
 exitStructureId, entryClosureId, exitClosureId, reversed, spliceKind }, section: <the getRoute
 cable / structures / slack / splices operations, templated with {{vars.cableId}}> }`.
 
-## Safety built in
+### Safety built in
 
 - Route ids and every value placed in a request path are restricted to letters, digits and
   `_ . : -` (no slash, percent, space, or a `.` / `..` segment), then strictly percent-encoded; a
@@ -406,7 +626,7 @@ cable / structures / slack / splices operations, templated with {{vars.cableId}}
   stream, a page limit, a minimum spacing between requests.
 - Every mapped result is validated before use; a failing route is an error with the reasons listed.
 
-## Contract-test checklist (against a sandbox tenant, before `ready` is trusted)
+### Contract-test checklist (against a sandbox tenant, before `ready` is trusted)
 
 1. Bad token: every operation fails with HTTP 401/403, the token appears nowhere in the error or logs.
 2. `listRoutes` returns the expected number of cables across pages; ids are stable between calls.
@@ -428,6 +648,6 @@ cable / structures / slack / splices operations, templated with {{vars.cableId}}
 The adapter's own tests (`test/plant-vetro.test.ts`) run the same checks against a local fake server
 with a mapping marked `fake: true`; those endpoints and fields are invented and are not VETRO's.
 
-## Until the API docs arrive: exports
+## GeoJSON exports (no token)
 
-A GeoJSON export from the VETRO UI can feed the same PlantRoute today through the file provider. Run `npx tsx src/cli.ts geojson inspect <export.geojson>` to list the fields the tenant really uses, write a mapping (schema: `GeoJsonMappingSchema` in `src/plant/providers/file.ts`; example: `examples/geojson/fictional-mapping.json`), then `npx tsx src/cli.ts geojson import <export.geojson> --mapping <map.json> --out <ROUTES_DIR>`, or place `<name>.geojson` and `<name>.mapping.json` together in `ROUTES_DIR`. The field names in the mapping come from the inspected export, never from assumptions.
+A GeoJSON export from the VETRO UI feeds the same PlantRoute through the file provider, with no token. Run `npx tsx src/cli.ts geojson inspect <export.geojson>` to list the fields the tenant really uses, write a mapping (schema: `GeoJsonMappingSchema` in `src/plant/providers/file.ts`; example: `examples/geojson/fictional-mapping.json`), then `npx tsx src/cli.ts geojson import <export.geojson> --mapping <map.json> --out <ROUTES_DIR>`, or place `<name>.geojson` and `<name>.mapping.json` together in `ROUTES_DIR`. The field names in the mapping come from the inspected export, never from assumptions.

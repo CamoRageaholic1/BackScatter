@@ -70,7 +70,7 @@ export interface ServiceCtx {
 }
 
 export interface AuditEvent {
-  action: 'upload' | 'locate' | 'locate_fault' | 'ask' | 'delete' | 'mcp_tool';
+  action: 'upload' | 'locate' | 'locate_fault' | 'ask' | 'delete' | 'mcp_tool' | 'vetro_webhook';
   key_id?: string;
   request_id?: string;
   trace_id?: string;
@@ -81,6 +81,9 @@ export interface AuditEvent {
   fallback?: boolean;
   tool?: string;
   ok?: boolean;
+  /** vetro_webhook: events received by type, and how many providers dropped cached data */
+  events?: Record<string, number>;
+  invalidated?: number;
 }
 
 export type Surface = 'mcp' | 'agent';

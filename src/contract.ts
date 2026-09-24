@@ -207,6 +207,8 @@ export interface PlantProvider {
   listRoutes(query?: string): Promise<RouteSummary[]>;
   getRoute(id: string): Promise<PlantRoute>;
   findRoutes(hint: RouteHint): Promise<RouteSummary[]>;
+  /** Drop cached plant data (e.g. after a VETRO webhook says features changed). Optional. */
+  invalidate?(): void;
 }
 
 // ───────────────────────────── Locate ─────────────────────────────
