@@ -78,8 +78,9 @@ npx tsx src/cli.ts geojson inspect drive:<id>    # a VETRO GeoJSON export on Dri
 npx tsx src/cli.ts geojson import drive:<id> --mapping drive:<id> --out ./routes
 ```
 
-On the page, the Google Drive panel appears when Drive is configured: browse the folders, search by
-name, or paste a link, then pick a `.sor` file. REST: `GET /v1/drive`, `GET /v1/drive/files`,
+On the page, the Google Drive section sits in the File card under the drop zone. Until Drive is set up it
+says what is missing (the API key, or these settings); once it is, browse the folders, search by name, or
+paste a link, then pick a `.sor` file. REST: `GET /v1/drive`, `GET /v1/drive/files`,
 `POST /v1/drive/import` (see [api.md](api.md)). MCP: `drive_list` and `drive_import`.
 
 The small-model agent (`/v1/ask`) cannot reach Drive by itself: a person picks the file, and the agent

@@ -80,8 +80,10 @@
         <strong>Drop a .sor file</strong>
         <span class="muted" id="drop-sub">or press to choose one. The trace stays in memory on the server and expires.</span>
       </label>
-      <div class="drive" id="drive" hidden>
+      <div class="drive" id="drive">
         <div class="drive-head"><strong>Google Drive</strong><span class="muted" id="drive-hint"></span></div>
+        <div class="drive-note" id="drive-note" role="status"><p>Enter the API key at the top right to load files from Google Drive.</p></div>
+        <div id="drive-ui" hidden>
         <form class="search" id="drive-link" autocomplete="off">
           <label for="dlink" class="sr-only">Google Drive link or file id of a .sor file</label>
           <input id="dlink" type="text" placeholder="Paste a Drive link to a .sor file" maxlength="2048" spellcheck="false">
@@ -94,6 +96,7 @@
         </form>
         <nav class="crumbs" id="drive-crumbs" aria-label="Drive folder"></nav>
         <ul class="routes drive-list" id="drive-list" aria-live="polite"></ul>
+        </div>
       </div>
       <div class="body" id="file-meta" hidden></div>
     </section>

@@ -244,6 +244,11 @@ details summary { cursor: pointer; color: var(--ink-2); font: 600 12px/1.6 var(-
 .drive-head strong { font: 700 13px/1 var(--f-display); letter-spacing: .08em; text-transform: uppercase; }
 .drive-head .muted { font: 11px/1.3 var(--f-mono); margin-left: auto; text-align: right; }
 .drive .search { margin-top: 8px; }
+.drive-note { margin-top: 8px; color: var(--muted); font-size: 13px; }
+.drive-note p { margin: 0 0 6px; }
+.drive-note code { font: 12px/1.5 var(--f-mono); color: var(--ink-2); background: var(--ground-2); border: 1px solid var(--rule-2); border-radius: var(--r-1); padding: 1px 4px; overflow-wrap: anywhere; }
+.drive-note ol { margin: 4px 0 0; padding-left: 18px; }
+.drive-note li + li { margin-top: 3px; }
 .crumbs { display: flex; flex-wrap: wrap; gap: 4px; margin: 10px 0 6px; font: 11px/1.4 var(--f-mono); color: var(--muted); }
 .crumbs button { background: none; border: 0; padding: 0; color: var(--asbuilt); cursor: pointer; font: inherit; }
 .crumbs button:hover { text-decoration: underline; }

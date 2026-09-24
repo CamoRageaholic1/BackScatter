@@ -55,7 +55,8 @@ docker compose run --rm --service-ports drive-login
 
 It prints a Google link; open it on this machine. Google sends the browser back to `http://127.0.0.1:8765`,
 which is published to the login container only for this run, and the refresh token is written to
-`secrets/gdrive-token.json`. Then `docker compose up -d` and the Drive panel shows on the page.
+`secrets/gdrive-token.json`. Then `docker compose up -d`: the Google Drive section in the File card, which
+until then says what is missing, turns into the folder browser.
 Everything else: [google-drive.md](google-drive.md).
 
 ## Behind a TLS-inspecting proxy
