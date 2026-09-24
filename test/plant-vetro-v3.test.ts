@@ -59,10 +59,16 @@ FEATURES.push(feat({ type: 'LineString', coordinates: Q }, { ID: 'F13', Name: 'K
 let fake: FakeVetro;
 before(async () => {
   fake = await startFakeVetro(FEATURES);
+  // the documented shapes (API reference): circuit_details per requested feature, circuit_data per fiberpath
   fake.circuits = {
-    details: (ids) => ({ fiberpaths: ids.includes(F12) ? [{ id: 501, label: 'FP-HRG-KB-001' }] : [] }),
-    data: () => ({ data: [{ fiberpath_id: 501, start: { type: 'cable', vetro_id: F12, fiber_number: 1 }, end: { type: 'equipment', port_number: 3, side: 'A' } }] }),
+    details: (ids) => ids.map((v) => ({ vetro_id: v, fiberpaths: v === F12 ? [{ fiberpath_id: 501, type: 'Fiberpath', ID: 'FP-HRG-KB-001', attributes: {} }] : [] })),
+    data: (ids) => ids.filter((x) => x === 501).map(() => ({
+      fiberpath_id: 501, type: 'Fiberpath', attributes: {},
+      start_data: { type: 'equipment', vetro_id: '0000fake-0000-4000-8000-00000000f001', ID: 'FDP-2', port_number: 1, side: 'a', mappable_point_vetro_id: byStruct.get('HRG-HUT'), mappable_point_ID: 'HRG-HUT' },
+      end_data: { type: 'equipment', vetro_id: '0000fake-0000-4000-8000-00000000f002', ID: 'SPL-KB-1', port_number: 3, side: 'a', mappable_point_vetro_id: byStruct.get('FDH-KB'), mappable_point_ID: 'FDH-KB' },
+    })),
   };
+  fake.materials = [{ id: 13, label: 'Fictional 48F G.657.A1 loose tube', description: null, unit_cost: 0.4, unit_cost_metric: 'foot', layer_id: L.cable, manufacturer_id: null, manufacturer: 'Fictional Cable Co', vendor_id: null, vendor: null, part_number: 'FC-48-A1', default_collection_ids: [], collection_ids: [], attribute_value: null, created_time: null, updated_time: null }];
 });
 after(() => fake.close());
 
@@ -107,6 +113,12 @@ test('v3: the allowlist blocks every endpoint that is not a documented read, bef
     await assert.rejects(c.request(m as any, path), VetroNotAllowedError, `${m} ${path}`);
     assert.throws(() => assertAllowed(m, path), VetroNotAllowedError);
   }
+  for (const bad of ['/v3/features/templates/material/abc', '/v3/features/templates/material/1/../x', '/v3/features/templates/material/', '/v3/features/templates/labor/1', '/v3/features/templates/material/1,,2']) {
+    assert.throws(() => assertAllowed('GET', bad), VetroNotAllowedError, bad);
+  }
+  assertAllowed('GET', '/v3/features/templates/material/13');
+  assertAllowed('GET', '/v3/features/templates/material/1,2,3');
+  assert.throws(() => assertAllowed('POST', '/v3/features/templates/material/13'), VetroNotAllowedError);
   assert.equal(fake.seen.length, 0, 'nothing reached the server');
   await assert.rejects(c.request('GET', '/v3/settings', { token: 'x' }), /never sent in a URL/);
   assert.equal(fake.seen.length, 0);
@@ -206,11 +218,12 @@ test('v3: pagination with offset / limit, arrays form style, unit=imperial, the 
   const p = provider({ VETRO_PAGE_LIMIT: '10' });
   const r = await p.getRoute(`vetro:${F12}`);
   assert.equal(r.structures.length, EX.structures.length);
-  const poleQ = fake.seen.filter((x) => x.path === '/v3/features/query' && /layer_ids=102,104,107/.test(x.query));
+  const poleQ = fake.seen.filter((x) => x.path === '/v3/features/query' && /layer_ids=102%2C104%2C107/.test(x.query));
   assert.ok(poleQ.length >= 6, `paged: ${poleQ.length} requests`);
   assert.ok(poleQ.some((x) => /offset=50&limit=10/.test(x.query)));
   assert.ok(fake.seen.filter((x) => x.path === '/v3/features/query').every((x) => /unit=imperial/.test(x.query)));
-  assert.ok(fake.seen.some((x) => /included_vetro_ids=[^&]+,[^&]+/.test(x.query)), 'comma separated, not repeated or %2C');
+  assert.ok(fake.seen.some((x) => /included_vetro_ids=[^&]+%2C[^&]+/.test(x.query)), 'comma separated and encoded as in the API reference example (plan_ids=1%2C2)');
+  assert.ok(fake.seen.every((x) => !/[?&](plan_ids|layer_ids|included_vetro_ids)=[^&]*,/.test('?' + x.query)), 'no raw commas');
   assert.ok(fake.seen.every((x) => !/token/i.test(x.query)), 'never a token in the query string');
 });
 
@@ -288,7 +301,9 @@ test('v3: list, find and the fiberpath helper', async () => {
   const fp = await p.fiberpathsThrough(F12);
   assert.equal(fp.fiberpaths.length, 1);
   assert.equal(fp.fiberpaths[0].id, 501);
-  assert.deepEqual((fp.fiberpaths[0].ends as any).end, { type: 'equipment', port_number: 3, side: 'A' });
+  assert.equal(fp.fiberpaths[0].label, 'FP-HRG-KB-001');
+  assert.deepEqual(fp.fiberpaths[0].end, { type: 'equipment', vetroId: '0000fake-0000-4000-8000-00000000f002', id: 'SPL-KB-1', port: 3, side: 'a', pointVetroId: byStruct.get('FDH-KB'), point: 'FDH-KB' });
+  assert.equal(fp.fiberpaths[0].start?.point, 'HRG-HUT');
   assert.match(fp.note, /does not infer splice connectivity/);
 });
 
@@ -353,4 +368,54 @@ test('v3: organization-entered IDs and labels are cleaned once at the source (bi
   assert.equal(plain('x'.repeat(100), 64)?.length, 64);
   assert.equal(plain('​​', 64), undefined);
   assert.equal(plain(null, 64), undefined);
+});
+
+test('v3: attribute kinds come from the documented metadata (html_input_type, html_element, minimum, permitted_values)', async () => {
+  const { attrType } = await import('../src/plant/providers/vetro-v3.js');
+  assert.equal(attrType({ html_element: 'input', html_input_type: 'number' }), 'number');
+  assert.equal(attrType({ html_element: 'input', html_input_type: 'text', minimum: 0 }), 'number');
+  assert.equal(attrType({ html_element: 'textarea', html_input_type: null }), 'string');
+  assert.equal(attrType({ html_element: 'select', permitted_values: ['Low', 'High'] }), 'string');
+  assert.equal(attrType({ html_element: 'input', html_input_type: 'radio' }), 'string');
+  assert.equal(attrType({ id: null }), 'unknown');
+  assert.equal(attrType({ type: 'number' }), 'unknown', 'an undocumented field is not read');
+  // a text attribute named like a slack length is not picked as the slack length
+  const p = provider();
+  const picks = await p.attributePicks();
+  assert.equal(picks.find((x) => x.key === 'pointType')?.name, 'Point Type', 'a select is a text attribute');
+});
+
+test('v3: the cable material template (x-vetro.material_template_id) names the fiber type when the attributes do not', async () => {
+  const vid2 = vids('0000mat0');
+  const M = routeToVetro(EX, { planId: 9, vid: vid2, cableId: 'F99', cableProps: { 'Cable Type': 'loose tube' }, materialTemplateId: 13 });
+  const N = routeToVetro(EX, { planId: 10, vid: vid2, cableId: 'F98', materialTemplateId: 77 });
+  fake.features.push(...M.features, ...N.features);
+  try {
+    const r = await provider().getRoute(`vetro:${M.cable}`);
+    assert.equal(r.cable.fiberType, 'G657A1');
+    assert.match(r.cable.spec ?? '', /Fictional Cable Co FC-48-A1 Fictional 48F G\.657\.A1 loose tube/);
+    assert.ok(((r.meta as any).vetro.assumptions as any[]).some((a) => /fiber type of F99/.test(a.what) && /material template 13/.test(a.source)));
+    // a template VETRO answers 404 for (hidden or gone) is simply not used
+    const r2 = await provider().getRoute(`vetro:${N.cable}`);
+    assert.equal(r2.cable.fiberType, 'G652D');
+    assert.ok(fake.seen.some((x) => x.path === '/v3/features/templates/material/77'));
+  } finally {
+    fake.features.splice(fake.features.length - M.features.length - N.features.length);
+  }
+});
+
+test('v3: a role with no layer is reported; VETRO_LAYERS assigns layers by id', async () => {
+  const none = provider({ VETRO_LAYERS: JSON.stringify({ closure: [999] }) });
+  const miss = await none.missingRoles();
+  assert.ok(miss.some((m) => /No VETRO layer among VETRO_LAYERS\.closure ids: no splice closures are read/.test(m)), miss.join('\n'));
+  const r = await none.getRoute(`vetro:${F12}`);
+  assert.ok(!r.structures.some((s) => s.splice), 'no closures without a closure layer');
+  assert.ok((r.meta?.importWarnings as string[]).some((w) => /no splice closures are read from VETRO/.test(w)));
+  const ok = provider({ VETRO_LAYERS: JSON.stringify({ closure: [L.closure] }) });
+  assert.deepEqual(await ok.missingRoles(), []);
+  assert.equal(provider({ VETRO_LAYERS: '{"closures":[1]}' }).ready, false, 'unknown role names are refused');
+  assert.equal(provider({ VETRO_LAYERS: '{"closure":["x"]}' }).ready, false);
+  const out: string[] = [];
+  await runVetroCli(['layers'], { provider: none, out: (x) => out.push(x) });
+  assert.match(out.join('\n'), /closure\s+\(none\)/);
 });

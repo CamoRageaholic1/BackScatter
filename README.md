@@ -154,7 +154,7 @@ Reports land in `eval/out/` (JSON and a markdown table). Each case is scored wit
 
 Upload a `.sor`, and the service matches it to a VETRO cable by the file's cable ID and A / B locations, builds the route live from VETRO (poles, network points, slack loops, splice closures, ducts), and puts the break on a pole and span. Three ways in, same route model:
 
-1. **Live, VETRO Integrations API v3.** Read-only: only the documented read endpoints (`settings`, `layers`, `plans`, `features/query`, and the `network` circuit reads), refused in code for anything else. Built from the tenant Developer Portal ([`docs/vetro-api-notes.md`](docs/vetro-api-notes.md)).
+1. **Live, VETRO Integrations API v3.** Read-only: only the documented read endpoints (`settings`, `layers`, `plans`, `features/query`, material templates, and the `network` circuit reads), refused in code for anything else. Built from the tenant Developer Portal ([`docs/vetro-api-notes.md`](docs/vetro-api-notes.md)).
 
    ```sh
    export VETRO_TOKEN_FILE=~/.vetro-token VETRO_TOKEN_CLASS=personal   # a token labelled for this service

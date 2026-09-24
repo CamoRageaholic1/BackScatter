@@ -42,7 +42,7 @@ export function getProviders(env: NodeJS.ProcessEnv = process.env): PlantProvide
   // a changed token rebuilds the VETRO provider; only a short one-way hash of it is kept in the key
   const tok = env.VETRO_TOKEN ? createHash('sha256').update(env.VETRO_TOKEN).digest('hex').slice(0, 12) : '';
   const key = [env.PLANT_PROVIDERS, env.ROUTES_DIR, env.VETRO_BASE_URL, env.VETRO_MAPPING, tok, env.VETRO_TOKEN_FILE, env.VETRO_TOKEN_CLASS, env.VETRO_ATTRS,
-    env.VETRO_DEFAULTS, env.VETRO_ROUTE_OVERRIDES, env.VETRO_SNAP_FT, env.VETRO_PLAN_IDS, env.VETRO_PAGE_LIMIT].join('|');
+    env.VETRO_DEFAULTS, env.VETRO_ROUTE_OVERRIDES, env.VETRO_SNAP_FT, env.VETRO_PLAN_IDS, env.VETRO_PAGE_LIMIT, env.VETRO_LAYERS, env.VETRO_MAX_PAGES, env.VETRO_TIMEOUT_MS, env.VETRO_MAX_RESPONSE_MB].join('|');
   if (!cached || cached.key !== key) cached = { key, list: providerNames(env).map((n) => build(n, env)) };
   return cached.list;
 }
