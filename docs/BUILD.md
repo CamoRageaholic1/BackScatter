@@ -26,3 +26,16 @@ Conventions:
 - The Backscatter engine is `import { BSEngine, BSRoute, BS_SCENARIOS } from '../engine.js'` (CommonJS globals, typed any).
 - Completion flags: SOR agent `touch .done-sor`, locate agent `touch .done-locate`, service agent `touch .done-service` when finished and green.
 - No em dashes (U+2014) in any user-facing text. No real customer data anywhere in the repo.
+
+## Local patches to vendor/*.cjs
+
+`npm run vendor` overwrites `vendor/` from `../backscatter/src`. Until a patch below is made upstream in `../backscatter/src/engine.js`, re-apply it after every refresh (search for `backscatter-api local patch`).
+
+**engine.cjs: per-result fibre slope gate (multimode, 850 nm).** The analysis treats any window steeper than `MAX_ATT_DBKM` (3.0 dB/km) as not fibre backscatter. Cabled multimode fiber is up to 3.5 dB/km at 850 nm, so on OM1 / OM2 traces the fits, the splices and the section attenuation were lost. Four hunks, no change when the new field is absent:
+
+1. `maxAttOf(res)`, next to `misfitOf` / `satLevelOf`: `res.maxAttDbKm` when it is a positive number, else `MAX_ATT_DBKM`.
+2. `analyzeCore`: `const MAX_ATT_DBKM = maxAttOf(res);` right after `const MISFIT_DB = misfitOf(res);` (shadows the constant for every gate inside the analysis, the way `MISFIT_DB` already is).
+3. `measureCtx`: `maxAtt: maxAttOf(res)` in the context object.
+4. `windowClean`: `c.maxAtt` in place of `MAX_ATT_DBKM`.
+
+`src/trace/analyze.ts` sets `maxAttDbKm` to 5.0 dB/km on 850 nm traces only (`MM850_MAX_ATT_DBKM`); singlemode and 1300 nm results do not carry it, so the singlemode analysis is unchanged. An unpatched engine ignores the field (850 nm multimode traces then lose events again; `test/multimode.test.ts` catches it). The multimode fiber data itself is not in the engine: simulations pass it per fiber element (`engineFiberParams` in `src/plant/fiber.ts`), see `docs/multimode.md`.

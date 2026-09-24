@@ -6,7 +6,9 @@
  * The chain (every step is recorded in `corrections`):
  *   display distance
  *   - launch cable end (the FDP connector's position on the trace)
- *   x IOR set on the unit / true group index of the cable at this wavelength   (optical path / n)
+ *   x IOR set on the unit / true group index of the cable at this wavelength   (optical path / n;
+ *     a multimode cable at 850 / 1300 nm uses its multimode group index; a wavelength of the other
+ *     fiber class is warned first, see wavelengthFiberMismatch in src/plant/fiber.ts)
  *   (+ fiber-type sections: a different fiber after a splice has its own index; integrated exactly)
  *   = fiber meters from the shooting end's FDP
  *   - inside plant (IFC, fiber; the entrance coil is sheath and comes off after the helix)
@@ -22,7 +24,7 @@ import {
   buildCableModel, cableAtFiber, cableSectionAt, DEFAULT_HELIX_TOL_PCT, DEFAULT_MARK_TOL_PCT, DEFAULT_SAG_TOL_PCT, fiberAtCable, fiberFromOpl,
   giAtFiber, groundAtCable, reelAt, sheathBreakdown, walk, type CableModel, type ModelStructure, type WalkHit,
 } from '../plant/model.js';
-import { FT_M, fmt, round } from '../plant/fiber.js';
+import { fiberClassOf, FT_M, fmt, MISMATCH_PREFIX, round } from '../plant/fiber.js';
 import { calibrateHelixDetailed, type CalibrationDetail } from './calibrate.js';
 
 type Where = LocateResult['where'];
@@ -112,9 +114,13 @@ export function locate(input: LocateInput): LocateResult {
   const opl = d * ior;
   const fUniform = opl / nC;
   const ratio = ior / nC;
+  // multimode cable: the display (file IOR) is corrected with the cable's multimode group index; say so
+  const mmCable = fiberClassOf(route.cable.fiberType, route.cable.spec) === 'multimode';
+  const cableWords = mmCable ? `the ${route.cable.fiberType} multimode group index` : 'the cable';
+  const mismatchNote = m.warnings.some((w) => w.startsWith(MISMATCH_PREFIX)) ? `; ${lam} nm does not match the fiber type, see the warnings` : '';
   step('IOR correction', r2(fUniform), 'm fiber', Math.abs(ior - nC) < 1e-7
-    ? `unit IOR ${ior} matches the cable (${fmt(nC, 4)} at ${lam} nm, ${m.nCableSource}): no change`
-    : `unit IOR ${ior}, cable ${fmt(nC, 4)} at ${lam} nm (${m.nCableSource}): x ${ior}/${fmt(nC, 4)} = x ${ratio.toFixed(6)}`);
+    ? `unit IOR ${ior} matches ${cableWords} (${fmt(nC, 4)} at ${lam} nm, ${m.nCableSource}): no change${mismatchNote}`
+    : `unit IOR ${ior}, ${mmCable ? cableWords : 'cable'} ${fmt(nC, 4)} at ${lam} nm (${m.nCableSource}): x ${ior}/${fmt(nC, 4)} = x ${ratio.toFixed(6)}${mismatchNote}`);
   const fRef = fiberFromOpl(m, opl, dir);
   if (Math.abs(fRef - fUniform) >= 0.005) {
     const other = m.sections.filter((s) => Math.abs(s.n - nC) > 1e-7).map((s) => `${s.label} n ${fmt(s.n, 4)}`).join('; ');
@@ -444,8 +450,10 @@ function walkWords(b: ReturnType<typeof sheathBreakdown>, m: CableModel, c1: num
   return parts.join(' + ');
 }
 
+/** Unique warnings; a wavelength / fiber type mismatch goes first (it can make every other number wrong). */
 function dedupe(a: string[]): string[] {
-  return [...new Set(a)];
+  const u = [...new Set(a)];
+  return u.filter((w) => w.startsWith(MISMATCH_PREFIX)).concat(u.filter((w) => !w.startsWith(MISMATCH_PREFIX)));
 }
 
 function summaryLine(r: LocateResult, route: PlantRoute, m: CableModel): string {

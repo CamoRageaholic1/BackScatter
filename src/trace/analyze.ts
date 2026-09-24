@@ -10,6 +10,7 @@
  */
 import type { AnalyzedTrace, FaultPick, SorFile, SorKeyEvent, SorWriteInput, TraceEvent, TraceEventType } from '../contract.js';
 import { BSEngine } from '../engine.js';
+import { atLambdaInClass, BSC_PLAUSIBLE_DB, MM_CABLED_MAX_ATT_DBKM, MM_OTDR_BSC_DB, MULTIMODE_FIBER, wavelengthClass } from '../plant/fiber.js';
 import { timeToM } from '../sor/parse.js';
 import { writeSor } from '../sor/write.js';
 import { estimateBackscatterStart, estimateDetectionNoise, estimateEndTail, estimateFloor, estimateSaturation, floorClip, median, paddingAtEnd, type DetectionNoise, type TailEstimate } from './levels.js';
@@ -29,6 +30,31 @@ const f1 = (v: number) => (Math.round(v * 10) / 10).toFixed(1);
 const f2 = (v: number) => v.toFixed(2);
 const fm = (v: number) => (Math.abs(v) >= 100 ? Math.round(v).toLocaleString('en-US') : f1(v)) + ' m';
 
+/**
+ * Multimode wavelengths (850 / 1300 nm; see wavelengthClass in src/plant/fiber.ts). The engine's own
+ * tables are singlemode (1310 to 1650 nm): read at 850 nm they extrapolate (IOR 1.4665, backscatter
+ * coefficient -75.0 dB), so the defaults below come from the multimode tables instead.
+ */
+const isMultimode = (lambdaNm: number) => wavelengthClass(lambdaNm) === 'multimode';
+/** OTDR default backscatter coefficient at a wavelength: multimode vendor default, else the engine's singlemode table. */
+function defaultBscDb(lambdaNm: number): number {
+  return isMultimode(lambdaNm) ? (atLambdaInClass(MM_OTDR_BSC_DB, lambdaNm)?.value ?? MM_OTDR_BSC_DB[850]) : BSEngine.atLambda(BSEngine.DEFAULT_BSC, lambdaNm);
+}
+/** Default IOR at a wavelength: 50/125 multimode typical (Corning), else the engine's singlemode table. */
+function defaultIor(lambdaNm: number): number {
+  return isMultimode(lambdaNm) ? (atLambdaInClass(MULTIMODE_FIBER.MM.n, lambdaNm)?.value ?? MULTIMODE_FIBER.MM.n[850]) : BSEngine.atLambda(BSEngine.DEFAULT_IOR, lambdaNm);
+}
+/**
+ * Steepest slope the engine still reads as fibre backscatter, for the 850 nm window: cabled multimode
+ * fiber is up to 3.5 dB/km there (MM_CABLED_MAX_ATT_DBKM), over the engine's 3.0 dB/km default, which
+ * would drop the fits (and the events) on OM1 / OM2. A named default: the cabled maximum + 1.5 dB/km.
+ * Receiver tails fall hundreds of dB/km, so they are still told apart. Needs the engine patch in
+ * docs/BUILD.md (res.maxAttDbKm); an unpatched engine ignores it.
+ */
+export const MM850_MAX_ATT_DBKM = MM_CABLED_MAX_ATT_DBKM[850] + 1.5;
+/** SR-4731 GenParams fiber type code for ITU-T G.651 multimode fiber (652 = G.652 singlemode). */
+const FIBER_TYPE_G651 = 651;
+
 function engineRx(pulseNs: number, ior: number): any {
   if (typeof BSEngine.rxModel === 'function') return BSEngine.rxModel(pulseNs, ior);
   // (older vendored engine) same model as createAcquisition
@@ -41,6 +67,8 @@ export interface SorEngineResult {
   trace: Float32Array; dx: number; n: number; rangeM: number;
   settings: { lambda: number; pulseNs: number; avgSec: number; ior: number; bsc: number; rangeM: number; frontRefl: number; frontLoss: number; seed: number; points: number };
   bsLevelDb: number; noiseRmsDb: number; floorDb: number; misfitDb?: number; satLevelDb: number; pulseWidthM: number; liveDetected: false; warnings: string[];
+  /** steepest slope (dB/km) the engine reads as fibre backscatter; set for 850 nm multimode (engine default 3.0) */
+  maxAttDbKm?: number;
   rx: any;
   /** display metres (key-event frame) of sample 0 */
   x0M: number;
@@ -132,12 +160,15 @@ export function sorToResult(sor: SorFile): SorEngineResult {
   if (tail) applyTail(rx, tail, satLevelDb, tail.peakDb >= satLevelDb - 0.5);
   let bsc = sor.fixed.backscatterCoefDb;
   let bscAssumed = false;
-  if (!(bsc <= -70 && bsc >= -90)) { bsc = BSEngine.atLambda(BSEngine.DEFAULT_BSC, lambda); bscAssumed = true; }
+  // plausible band by fiber class: multimode defaults are -67 to -76 dB, under the singlemode band's -70 top
+  const band = BSC_PLAUSIBLE_DB[isMultimode(lambda) ? 'multimode' : 'singlemode'];
+  if (!(bsc <= band.max && bsc >= band.min)) { bsc = defaultBscDb(lambda); bscAssumed = true; }
   const avg = sor.fixed.averagingTimeS;
   return {
     trace, dx, n, rangeM: n * dx,
     settings: { lambda, pulseNs, avgSec: avg && avg > 0.25 ? avg : 30, ior, bsc, rangeM: n * dx, frontRefl: -50, frontLoss: 0, seed: 0, points: n },
     bsLevelDb, noiseRmsDb, floorDb: floor.floorDb, misfitDb: det ? det.misfitDb : undefined, satLevelDb, pulseWidthM: W, liveDetected: false, warnings: [],
+    ...(isMultimode(lambda) && lambda < 1000 ? { maxAttDbKm: MM850_MAX_ATT_DBKM } : {}),
     rx, x0M, iStart: i0,
     levels: { clipped: clip.clipped, tailIsNoise: floor.tailIsNoise, floorClipDb: floorClip(trace), bscAssumed, padSamples: pad, detection: det, tail, satFrom, decim },
   };
@@ -457,9 +488,19 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
     else warn('The file checksum does not match (normal for files from EXFO units and some PC software; also what a damaged copy looks like). The trace read normally; if it came through a converter or email, re-export it from the OTDR.');
   } else if (sor.checksum.ok === null) warn('The file has no checksum block, so its integrity cannot be confirmed.');
   const gi = sor.fixed.groupIndex;
-  if (!(gi >= 1.44 && gi <= 1.5)) warn(`The IOR set on the unit is ${gi.toFixed(4)}, outside the usual 1.44 to 1.50 for singlemode fiber. Every distance scales with it: check it against the cable spec.`);
+  const mm = isMultimode(res.settings.lambda);
+  const n50 = MULTIMODE_FIBER.MM50.n, n625 = MULTIMODE_FIBER.MM625.n;
+  if (!(gi >= 1.44 && gi <= 1.5)) {
+    warn(mm ? `The IOR set on the unit is ${gi.toFixed(4)}, outside the usual 1.44 to 1.50; multimode fiber is about ${n50[850]} (50 um) to ${n625[850]} (62.5 um) at 850 nm and ${n50[1300]} to ${n625[1300]} at 1300 nm (Corning data sheets). Every distance scales with it: check it against the cable spec.`
+      : `The IOR set on the unit is ${gi.toFixed(4)}, outside the usual 1.44 to 1.50 for singlemode fiber. Every distance scales with it: check it against the cable spec.`);
+  } else if (mm && res.settings.lambda < 1000 && gi < 1.47) {
+    // 850 nm with a singlemode IOR (1.4676 to 1.4682) or a unit's all-wavelength default (Yokogawa AQ7280: 1.46000)
+    const lo = n50[850] / gi - 1, hi = n625[850] / gi - 1;
+    warn(`The IOR set on the unit is ${gi.toFixed(4)} at ${res.settings.lambda} nm, a singlemode value or the unit's default: multimode fiber is about ${n50[850]} (50 um) to ${n625[850]} (62.5 um) at 850 nm (Corning data sheets), so display distances read about ${f1(100 * lo)}% to ${f1(100 * hi)}% long. Locating on a multimode route corrects this with the cable's group index; set the cable's IOR on the unit for the next shot.`);
+  }
   if (res.levels.bscAssumed) {
-    warn(`The backscatter coefficient set on the unit (${f1(sor.fixed.backscatterCoefDb)} dB) is outside the usual -70 to -90 dB (about ${f1(res.settings.bsc)} dB for this fiber at ${res.settings.lambda} nm), so every reflectance in the OTDR's table reads about ${f1(Math.abs(bscShift))} dB ${bscShift < 0 ? 'high' : 'low'}. Reflectances shown are corrected to ${f1(res.settings.bsc)} dB.`);
+    const band = BSC_PLAUSIBLE_DB[mm ? 'multimode' : 'singlemode'];
+    warn(`The backscatter coefficient set on the unit (${f1(sor.fixed.backscatterCoefDb)} dB) is outside the usual ${band.max} to ${band.min} dB${mm ? ' for multimode fiber' : ''} (about ${f1(res.settings.bsc)} dB for this fiber at ${res.settings.lambda} nm), so every reflectance in the OTDR's table reads about ${f1(Math.abs(bscShift))} dB ${bscShift < 0 ? 'high' : 'low'}. Reflectances shown are corrected to ${f1(res.settings.bsc)} dB.`);
   }
   if (sEv.some((e) => e.flags.includes('reflectance-not-physical'))) warn('A reflectance in the OTDR\'s table is above -8 dB, which no fiber event can produce; it is not shown.');
   if (res.levels.decim > 1) warn(`The trace has ${sor.data.n.toLocaleString('en-US')} points; it was averaged ${res.levels.decim} to 1 (to ${f2(res.dx)} m per point) for the independent analysis. The OTDR's own events are unchanged.`);
@@ -591,8 +632,13 @@ export function pickFaultEvent(t: AnalyzedTrace, opts: PickOptions = {}): FaultP
     })),
   });
   const LW = (e: TraceEvent) => lossWhy(e, thr);
-  const longer = t.meta.wavelengthNm > 0 && t.meta.wavelengthNm < 1400
-    ? ' Bends and crushes show far more at 1550 / 1625 nm than at 1310 nm: shoot the longer wavelength before calling this fiber clean.' : '';
+  // Bends lose more at the longer wavelength of the pair: singlemode 1550 / 1625 over 1310 nm; multimode
+  // 1300 over 850 nm (Corning ClearCurve OM2/OM3/OM4, PI1468: 2 turns at 7.5 mm radius, <= 0.2 dB at
+  // 850 nm and <= 0.5 dB at 1300 nm). A 1300 nm multimode trace is already the longer one.
+  const lam = t.meta.wavelengthNm;
+  const longer = isMultimode(lam)
+    ? (lam < 1000 ? ' On multimode fiber bends and crushes show more at 1300 nm than at 850 nm: shoot 1300 nm before calling this fiber clean.' : '')
+    : lam > 0 && lam < 1400 ? ' Bends and crushes show far more at 1550 / 1625 nm than at 1310 nm: shoot the longer wavelength before calling this fiber clean.' : '';
 
   const prefer = opts.prefer ?? 'auto';
   // A person marked the fault: that is the answer; what the analysis would have picked becomes the first alternative.
@@ -653,12 +699,13 @@ export function traceToSor(result: unknown, events?: TraceEvent[], general?: Par
   if (!res || !(res.trace instanceof Float32Array || Array.isArray(res.trace)) || !(res.dx > 0)) throw new TypeError('traceToSor: expected a Backscatter engine Result (trace, dx, settings)');
   const st = res.settings ?? {};
   const lambda = st.lambda ?? 1550;
-  const ior = st.ior ?? BSEngine.atLambda(BSEngine.DEFAULT_IOR, lambda);
+  const ior = st.ior ?? defaultIor(lambda);
   const pulseNs = st.pulseNs ?? 100;
   let an: any = null;
   let evs = events;
   if (!evs) {
-    an = BSEngine.analyze(res);
+    // (850 nm multimode: the steeper fibre slope gate, as in analyzeTrace)
+    an = BSEngine.analyze(isMultimode(lambda) && lambda < 1000 && res.maxAttDbKm === undefined ? { ...res, maxAttDbKm: MM850_MAX_ATT_DBKM } : res);
     evs = engineEvents(an, 0);
   }
   const x0 = Number.isFinite(res.x0M) && events ? res.x0M : 0;
@@ -677,12 +724,13 @@ export function traceToSor(result: unknown, events?: TraceEvent[], general?: Par
   try { const v = BSEngine.measure.orl(res); if (Number.isFinite(v)) orl = v; } catch { /* no ORL */ }
   const totalLoss = an && Number.isFinite(an.totalLoss) ? an.totalLoss : (end ? sorted.filter((e) => e.xM < end.xM && e.lossDb !== null && e.type !== 'front').reduce((a, e) => a + (e.lossDb ?? 0), 0) : 0);
   return writeSor({
-    general: Object.assign({ cableId: '', fiberId: '', buildCondition: 'CC', comment: 'Backscatter simulated trace' }, general ?? {}),
+    // (a multimode wavelength writes fiber type 651, ITU-T G.651; the writer's default is 652)
+    general: Object.assign({ cableId: '', fiberId: '', buildCondition: 'CC', comment: 'Backscatter simulated trace' }, isMultimode(lambda) ? { fiberType: FIBER_TYPE_G651 } : {}, general ?? {}),
     supplier: { name: 'Backscatter', mainframeId: 'Backscatter OTDR simulator', softwareRev: 'engine ' + (BSEngine.VERSION ?? ''), other: 'simulated trace' },
     wavelengthNm: lambda,
     pulseNs,
     groupIndex: Math.round(ior * 1e5) / 1e5,
-    backscatterCoefDb: st.bsc ?? BSEngine.atLambda(BSEngine.DEFAULT_BSC, lambda),
+    backscatterCoefDb: st.bsc ?? defaultBscDb(lambda),
     averagingTimeS: st.avgSec ?? 30,
     timestamp: Number.isFinite(res.timestamp) ? res.timestamp : undefined,
     spacingM: res.dx,

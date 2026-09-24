@@ -9,7 +9,7 @@
 import { z } from 'zod';
 import type { PlantRoute } from '../contract.js';
 import { buildCableModel, DEFAULT_MARK_TOL_PCT } from './model.js';
-import { fmt } from './fiber.js';
+import { fiberClassOf, fmt, MISMATCH_PREFIX, nominalLambda, wavelengthClass, wavelengthPair } from './fiber.js';
 
 const finite = z.number().refine(Number.isFinite, 'must be a finite number');
 const nonNeg = finite.refine((v) => v >= 0, 'must be 0 or more');
@@ -216,10 +216,37 @@ export function checkRoute(x: unknown): RouteCheck {
     if (!st.splice?.reelAfter) warnings.push(`${st.id}: the strand enters ${ca.name} at splice ${st.splice?.id} without a reelAfter; jacket marks on it need the reel (and markStart / markDir) to be read.`);
   });
 
+  // fiber classes: every cable the strand runs in, and its group index table, should be one class
+  // (multimode OM1..OM5 / 50/125 / 62.5/125, or singlemode); a strand does not go from one to the other
+  const fibers: Array<{ at: string; type: string; spec?: string; gi?: Partial<Record<number, number>> }> = [{ at: 'cable', type: r.cable.fiberType, spec: r.cable.spec, gi: r.cable.groupIndex }];
+  S.forEach((st) => {
+    const sp = st.splice;
+    if (sp?.cableAfter) fibers.push({ at: `${st.id} cableAfter`, type: sp.cableAfter.fiberType, spec: sp.cableAfter.spec, gi: sp.cableAfter.groupIndex });
+    else if (sp?.fiberTypeAfter) fibers.push({ at: `${st.id} fiberTypeAfter`, type: sp.fiberTypeAfter, gi: sp.groupIndexAfter });
+  });
+  const classes = fibers.map((f) => ({ ...f, cls: fiberClassOf(f.type, f.spec) }));
+  const mm = classes.filter((f) => f.cls === 'multimode');
+  const sm = classes.filter((f) => f.cls === 'singlemode');
+  if (mm.length && sm.length) {
+    warnings.push(`The strand runs in multimode (${mm.map((f) => `${f.at} ${f.type}`).join(', ')}) and singlemode fiber (${sm.map((f) => `${f.at} ${f.type}`).join(', ')}); a strand is one or the other. Check the fiber types on the as-built.`);
+  }
+  for (const f of classes) {
+    // (a provider can default the type, e.g. to G652D, while the spec text it kept says OM4)
+    const byType = fiberClassOf(f.type);
+    const bySpec = f.spec ? fiberClassOf(null, f.spec) : null;
+    if (byType && bySpec && byType !== bySpec) warnings.push(`${f.at}: fiberType ${f.type} is ${byType} fiber, but its spec text reads as ${bySpec}; the group index and the wavelength checks follow fiberType. Check which is right.`);
+    const keys = Object.keys(f.gi ?? {}).map(Number).filter(Number.isFinite);
+    if (!f.cls || !keys.length) continue;
+    if (!keys.some((k) => wavelengthClass(k) === f.cls)) {
+      warnings.push(`${f.at}: the group index table gives ${keys.join(' / ')} nm only, but ${f.type} is ${f.cls} fiber, shot at ${wavelengthPair(f.cls)} nm; add the data sheet values at those wavelengths.`);
+    }
+  }
+
   // marks against the modeled footage
   if (!errors.length) {
     try {
-      const m = buildCableModel(r, { lambdaNm: 1550 });
+      // (at a wavelength of the cable's own class: 1300 nm multimode, 1550 nm singlemode; marks do not depend on it)
+      const m = buildCableModel(r, { lambdaNm: nominalLambda(fiberClassOf(r.cable.fiberType, r.cable.spec)) });
       const tol = (r.cable.markTolPct ?? DEFAULT_MARK_TOL_PCT) / 100;
       for (const reel of m.reels) {
         for (let k = 0; k + 1 < reel.refs.length; k++) {
@@ -239,7 +266,7 @@ export function checkRoute(x: unknown): RouteCheck {
         }
         if (reel.dirSource === 'unknown' && reel.refs.length) warnings.push(`Reel ${reel.reel}: mark direction unknown (one mark and no markDir); expected marks on it will not be given.`);
       }
-      for (const w of m.warnings) if (!/group index/i.test(w)) warnings.push(w);
+      for (const w of m.warnings) if (!/group index/i.test(w) && !w.startsWith(MISMATCH_PREFIX)) warnings.push(w);
     } catch (e) {
       errors.push(`model: ${(e as Error).message}`);
     }

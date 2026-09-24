@@ -967,6 +967,12 @@
     const v = res && res.satLevelDb;
     return typeof v === 'number' && isFinite(v) ? v : SAT_DB;
   }
+  // [backscatter-api local patch, docs/BUILD.md] steepest slope still read as fibre backscatter: imported
+  // traces can carry their own (multimode fibre at 850 nm is up to 3.5 dB/km cabled); default MAX_ATT_DBKM
+  function maxAttOf(res) {
+    const v = res && res.maxAttDbKm;
+    return typeof v === 'number' && isFinite(v) && v > 0 ? v : MAX_ATT_DBKM;
+  }
   function analyze(res, opts) {
     const wS0 = res.pulseWidthM / res.dx;
     const D = wS0 > 12 ? Math.floor(wS0 / 8) : 1;
@@ -990,6 +996,7 @@
     // level-independent spread allowed on top of the noise model: imported traces can carry their
     // own (fading, ripple, quantization of a real unit); simulated results use the default
     const MISFIT_DB = misfitOf(res);
+    const MAX_ATT_DBKM = maxAttOf(res); // [backscatter-api local patch]
     // clip level of this record: simulated results carry SAT_DB; imported traces (e.g. .sor files)
     // carry their own, since their dB scale has an arbitrary zero
     const SATD = satLevelOf(res), LSAT = Math.pow(10, SATD / 5);
@@ -2353,7 +2360,7 @@
     const rx = res.rx || { tauLpM: 0.3 * W, sigmaGM: 0, tauRecM: W, peakFactor: 1 };
     const noiseDb = res.noiseRmsDb;
     c = { y: res.trace, n: res.n, dx: dx, W: W, rx: rx, wS: W / dx, tauS: rx.tauLpM / dx, sgS: rx.sigmaGM / dx,
-      pf: Prefix(res.trace), noiseDb: noiseDb, floorDb: floorLevelOf(res), misfit: misfitOf(res),
+      pf: Prefix(res.trace), noiseDb: noiseDb, floorDb: floorLevelOf(res), misfit: misfitOf(res), maxAtt: maxAttOf(res),
       sig: function (level) { return Math.max(dbSpread(Math.exp(0.4605170186 * (level - noiseDb))), 0.0008); } };
     c.m = Math.max(24, Math.ceil(4 * c.wS));
     c.minWin = Math.max(10, Math.ceil(1.5 * c.wS));
@@ -2378,7 +2385,7 @@
     const chiOk = f.v <= CHI_MAX * (sdb * sdb + c.misfit * c.misfit);
     const attKm = -f.slope / dx * 1000;
     const attSe = f.sxx > 0 ? sdb / Math.sqrt(f.sxx) / dx * 1000 : 0;
-    const slopeOk = attKm < MAX_ATT_DBKM + 3 * attSe && attKm > -1 - 3 * attSe;
+    const slopeOk = attKm < c.maxAtt + 3 * attSe && attKm > -1 - 3 * attSe;
     return (chiOk && slopeOk && Math.abs(r1 - r4) <= Math.max(3 * se, 0.004) &&
       Math.abs(first) < Math.max(3 * sdb, 0.008) && Math.abs(lastR) < Math.max(3 * sdb, 0.008)) ? 1 : 0;
   }
