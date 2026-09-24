@@ -427,3 +427,7 @@ cable / structures / slack / splices operations, templated with {{vars.cableId}}
 
 The adapter's own tests (`test/plant-vetro.test.ts`) run the same checks against a local fake server
 with a mapping marked `fake: true`; those endpoints and fields are invented and are not VETRO's.
+
+## Until the API docs arrive: exports
+
+A GeoJSON export from the VETRO UI can feed the same PlantRoute today through the file provider. Run `npx tsx src/cli.ts geojson inspect <export.geojson>` to list the fields the tenant really uses, write a mapping (schema: `GeoJsonMappingSchema` in `src/plant/providers/file.ts`; example: `examples/geojson/fictional-mapping.json`), then `npx tsx src/cli.ts geojson import <export.geojson> --mapping <map.json> --out <ROUTES_DIR>`, or place `<name>.geojson` and `<name>.mapping.json` together in `ROUTES_DIR`. The field names in the mapping come from the inspected export, never from assumptions.

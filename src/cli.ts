@@ -8,6 +8,7 @@
  *   bsx serve
  *   bsx mcp
  *   bsx eval make|run|baseline|mock [models...] [--api chat|responses] [--limit n] [--filter text]
+ *   bsx geojson inspect <file.geojson> | import <file.geojson> --mapping <map.json> [--out dir]
  */
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -38,6 +39,9 @@ const USAGE = `bsx: OTDR .sor in, pole and span out.
   bsx eval mock [--api chat|responses]             scripted fake model through the real tool loop
   bsx eval run [model ...] [--api chat|responses] [--limit n] [--filter text]
                                                    real models on Bedrock Mantle (EVAL_MODELS or openai.gpt-oss-20b)
+  bsx geojson inspect <file.geojson>               list the fields a GIS export (e.g. VETRO) actually has
+  bsx geojson import <file.geojson> --mapping <map.json> [--out <ROUTES_DIR>] [--json]
+                                                   turn an export into a validated route file
 `;
 
 interface Args {
@@ -218,6 +222,32 @@ async function cmdEval(a: Args) {
   die('Usage: bsx eval make|baseline|mock|run\n\n' + USAGE);
 }
 
+async function cmdGeojson(a: Args): Promise<void> {
+  const { inspectGeoJSON, formatInspect, importToFile } = await import('./geojson-cli.js');
+  const sub = a.pos[1];
+  const file = a.pos[2];
+  if (!file || (sub !== 'inspect' && sub !== 'import')) die('Usage: bsx geojson inspect <file.geojson> | bsx geojson import <file.geojson> --mapping <map.json> [--out dir]');
+  if (sub === 'inspect') {
+    const r = inspectGeoJSON(JSON.parse(readFileSync(file, 'utf8')), basename(file));
+    out(a.flags.json ? JSON.stringify(r, null, 2) : formatInspect(r));
+    return;
+  }
+  const mapping = typeof a.flags.mapping === 'string' ? a.flags.mapping : '';
+  if (!mapping) die('bsx geojson import needs --mapping <map.json>');
+  try {
+    const res = importToFile(file, mapping, typeof a.flags.out === 'string' ? a.flags.out : undefined);
+    const r = res.route;
+    if (a.flags.json) { out(JSON.stringify({ id: r.id, structures: r.structures.length, outFile: res.outFile, warnings: res.warnings }, null, 2)); return; }
+    const len = r.structures.reduce((t, s) => t + s.spanFt, 0);
+    out(`Imported ${r.id}: ${r.structures.length} structures, ${Math.round(len).toLocaleString('en-US')} ft ground, ${r.aEnd.name} to ${r.bEnd.name}.`);
+    if (res.outFile) out(`Wrote ${res.outFile}`);
+    else out('Dry run: add --out <ROUTES_DIR> to write the route file.');
+    for (const w of res.warnings) out('  warning: ' + w);
+  } catch (err) {
+    die((err as Error).message);
+  }
+}
+
 export async function main(argv = process.argv.slice(2)): Promise<void> {
   loadDotEnv();
   const a = parseArgs(argv);
@@ -242,6 +272,8 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       }
       case 'eval':
         return await cmdEval(a);
+      case 'geojson':
+        return await cmdGeojson(a);
       case undefined:
       case 'help':
         out(USAGE);

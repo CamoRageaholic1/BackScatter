@@ -152,7 +152,19 @@ Reports land in `eval/out/` (JSON and a markdown table). Each case is scored wit
 
 ## VETRO
 
-Status: **gated until the tenant API docs are supplied.** The VETRO provider is a declarative, mapping-driven adapter with no endpoints, field names or auth scheme of its own; it reports `ready=false` and says what is missing (`GET /v1/status`). See `docs/vetro-adapter.md`.
+Two ways in, same route model:
+
+1. **Live API (gated until the tenant API docs are supplied).** The VETRO provider is a declarative, mapping-driven adapter with no endpoints, field names or auth scheme of its own; it reports `ready=false` and says what is missing (`GET /v1/status`). See `docs/vetro-adapter.md`.
+2. **Exports (works today, no token).** Export a project from the VETRO UI as GeoJSON, then:
+
+   ```sh
+   npx tsx src/cli.ts geojson inspect export.geojson        # the fields your tenant actually uses
+   # write a mapping against those names (start from examples/geojson/fictional-mapping.json)
+   npx tsx src/cli.ts geojson import export.geojson --mapping export.mapping.json --out ./routes
+   ROUTES_DIR=./routes npm run dev
+   ```
+
+   Or drop `export.geojson` and `export.mapping.json` side by side in `ROUTES_DIR`; the file provider imports them on load. Coordinates must be WGS84 lon/lat. Keep real exports out of this repo.
 
 ## Docker
 
