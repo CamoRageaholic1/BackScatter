@@ -23,8 +23,13 @@ import { DEFAULT_PROFILE_ID, listProfiles, ProfileError, resolveProfile, type Co
 import { defineSpan, SpanError, type Span } from '../span/span.js';
 import type { ManualEventRecord, StoredTrace } from '../store.js';
 import { cleanList, cleanText } from './sanitize.js';
-import { findRoutes, getRaw, getRoute, getStored, hintFromTrace, locateEvent, locateFault, ServiceError, viewOf } from './service.js';
+import { findRoutes, getRaw, getRoute, getStored, hintFromTrace, inferDirection, locateEvent, locateFault, ServiceError, viewOf } from './service.js';
 import type { ServiceCtx } from './types.js';
+
+/** Locates made on the way (compare, cable, reports) are audited like /v1/locate: who placed what, where. */
+function auditLocate(ctx: ServiceCtx, traceId: string, routeId: string, where: { spanFrom: string; spanTo: string | null; offsetFt: number; structure?: string }): void {
+  ctx.audit?.({ action: 'locate', trace_id: traceId, route_id: routeId, span: { from: where.spanFrom, to: where.spanTo, offset_ft: Math.round(where.offsetFt), ...(where.structure ? { structure: where.structure } : {}) }, source: 'deterministic' });
+}
 
 const round = (v: number | null | undefined, d = 2): number | null => (v === null || v === undefined || !Number.isFinite(v) ? null : Math.round(v * 10 ** d) / 10 ** d);
 
@@ -54,6 +59,20 @@ export interface MeasureArgs {
   left?: [number, number];
   right?: [number, number];
   allow_events?: boolean;
+}
+
+/** Several cursor measurements in one call (at most 8), in order; a failing one is an error entry, not a failed call. */
+export function measureMany(ctx: ServiceCtx, traceId: string, list: MeasureArgs[]): { trace_id: string; results: Array<Record<string, unknown>> } {
+  if (!list.length || list.length > 8) throw new ServiceError(400, 'invalid_request', 'tools: 1 to 8 measurements per call.');
+  const results = list.map((m) => {
+    try {
+      return measure(ctx, traceId, m);
+    } catch (e) {
+      if (e instanceof ServiceError && e.status === 404) throw e;
+      return { tool: m.tool, error: { code: e instanceof ServiceError ? e.code : 'measure_failed', message: cleanText((e as Error).message, 200) } };
+    }
+  });
+  return { trace_id: getStored(ctx, traceId).id, results };
 }
 
 /** One cursor measurement on a trace. Read-only: nothing is stored. */
@@ -238,13 +257,33 @@ export async function compareTraces(ctx: ServiceCtx, kind: CompareKind, aId: str
   const B = getStored(ctx, bId);
   const out: Record<string, unknown> = { kind, a: A.id, b: B.id };
   if (kind === 'bidirectional') {
-    const r = bidirectional(A.trace, B.trace, { sor: { ab: A.sor, ba: B.sor } });
+    // Which shot is from the route's A end: from the as-built when a route is known, else as given.
+    let [ab, ba] = [A, B];
+    const routeId = o.route_id ?? (await routeFor(ctx, A.trace));
+    if (routeId) {
+      try {
+        const route = await getRoute(ctx, routeId);
+        const da = inferDirection(A.trace, route).direction;
+        const db = inferDirection(B.trace, route).direction;
+        if (da === 'B' && db === 'A') {
+          [ab, ba] = [B, A];
+          out.swapped = true;
+          out.swap_note = `The first trace was shot from the B end of ${cleanText(route.name, 80)} (its A/B locations match the route reversed), so the two were swapped: ${B.id} is the A to B shot.`;
+        }
+      } catch {
+        /* keep the given order */
+      }
+    }
+    out.a = ab.id;
+    out.b = ba.id;
+    const r = bidirectional(ab.trace, ba.trace, { sor: { ab: ab.sor, ba: ba.sor } });
     out.result = r;
     if (o.locate) {
       const loc: Record<string, unknown> = {};
-      for (const [k, s] of [['from_a', A], ['from_b', B]] as const) {
+      for (const [k, s] of [['from_a', ab], ['from_b', ba]] as const) {
         try {
           const f = await locateFault(ctx, { traceId: s.id, routeId: o.route_id });
+          auditLocate(ctx, s.id, f.route.id, f.result.where);
           loc[k] = { route_id: f.route.id, direction: f.input.direction, ground_ft: round(f.result.groundFt, 0), summary: cleanText(f.result.summary, 240), event_id: f.fault.event.id };
         } catch (e) {
           loc[k] = { error: cleanText((e as Error).message, 200) };
@@ -274,6 +313,7 @@ export async function compareTraces(ctx: ServiceCtx, kind: CompareKind, aId: str
       else {
         try {
           const l = await locateEvent(ctx, { traceId: B.id, routeId, displayM: top.xM });
+          auditLocate(ctx, B.id, routeId, l.result.where);
           out.locate = { route_id: routeId, display_m: round(top.xM, 1), ground_ft: round(l.result.groundFt, 0), summary: cleanText(l.result.summary, 240), where: l.result.where };
         } catch (e) {
           out.locate = { error: cleanText((e as Error).message, 200) };
@@ -291,6 +331,8 @@ export interface CableArgs {
   expected_length_m?: number;
   profile?: string | Record<string, unknown>;
   route_id?: string;
+  /** place the clusters on the route (the caller must hold the locate scope) */
+  locate?: boolean;
 }
 
 /** Many fibers of one cable: a row per fiber (graded against the profile), clusters where several fibers break or lose light at the same place, and outliers. */
@@ -298,6 +340,12 @@ export async function cable(ctx: ServiceCtx, a: CableArgs): Promise<{ summary: R
   const ids = [...new Set(a.trace_ids)];
   if (ids.length < 2) throw new ServiceError(400, 'invalid_request', 'Give at least two trace ids of the same cable.');
   if (ids.length > 432) throw new ServiceError(400, 'invalid_request', 'At most 432 traces at once.');
+  try {
+    resolveProfile(a.profile ?? DEFAULT_PROFILE_ID);
+  } catch (e) {
+    if (e instanceof ProfileError) throw new ServiceError(400, 'invalid_profile', cleanText(e.message, 400));
+    throw e;
+  }
   const stored = ids.map((id) => getStored(ctx, id));
   const summary = cableSummary(stored.map((s) => s.trace), a.expected_length_m !== undefined ? { expectedLengthM: a.expected_length_m } : {});
   const grades: Record<string, { pass: boolean; summary: string; reasons: string[] } | { error: string }> = {};
@@ -309,8 +357,15 @@ export async function cable(ctx: ServiceCtx, a: CableArgs): Promise<{ summary: R
       grades[s.id] = { error: cleanText((e as Error).message, 200) };
     }
   }
+  // A fiber that ends short of the rest has no continuity, whatever its events grade as.
+  for (const r of summary.rows) {
+    if (r.status !== 'short') continue;
+    const g = grades[r.traceId];
+    const why = `Ends at ${round(r.endM, 0)} m, short of the other fibers${summary.expected.lengthM ? ` (about ${round(summary.expected.lengthM, 0)} m)` : ''}: no continuity to the far end.`;
+    grades[r.traceId] = { pass: false, summary: 'FAIL: the fiber ends short (break).', reasons: [why, ...(g && 'reasons' in g ? g.reasons : [])].slice(0, 5) };
+  }
   let locate: unknown[] | undefined;
-  if (summary.clusters.length) {
+  if (a.locate && summary.clusters.length) {
     const routeId = await routeFor(ctx, stored[0].trace, a.route_id);
     if (routeId) {
       locate = [];
@@ -318,6 +373,7 @@ export async function cable(ctx: ServiceCtx, a: CableArgs): Promise<{ summary: R
         const f = c.fibers[0];
         try {
           const l = await locateEvent(ctx, { traceId: f.traceId, routeId, displayM: f.displayM });
+          auditLocate(ctx, f.traceId, routeId, l.result.where);
           locate.push({ fiber_m: round(c.fiberM, 1), kind: c.kind, fibers: c.fiberCount, route_id: routeId, ground_ft: round(l.result.groundFt, 0), summary: cleanText(l.result.summary, 240), where: l.result.where });
         } catch (e) {
           locate.push({ fiber_m: round(c.fiberM, 1), error: cleanText((e as Error).message, 200) });
@@ -376,7 +432,13 @@ export async function fiberFile(ctx: ServiceCtx, traceId: string, format: FiberF
   const nameParts = [m.cableId, m.fiberId, `${m.wavelengthNm}nm`];
   if (format === 'sor') {
     const events = t.events.filter((e) => e.type !== 'front' && e.role !== 'ghost').map((e) => ({ ...e, role: e.role ?? null }));
-    return { bytes: sorWithEvents(s.sor, events), contentType: CONTENT_TYPES.sor, fileName: safeDownloadName([...nameParts, 'labeled'], 'sor', 'trace') };
+    let bytes: Uint8Array;
+    try {
+      bytes = sorWithEvents(s.sor, events);
+    } catch (e) {
+      throw new ServiceError(422, 'export_failed', `This trace cannot be written back as a .sor file: ${cleanText((e as Error).message, 200)}`);
+    }
+    return { bytes, contentType: CONTENT_TYPES.sor, fileName: safeDownloadName([...nameParts, 'labeled'], 'sor', 'trace') };
   }
   let g: GradeOutcome | null = null;
   try {
@@ -396,6 +458,7 @@ export async function fiberFile(ctx: ServiceCtx, traceId: string, format: FiberF
   if (a.fault) {
     try {
       const f = await locateFault(ctx, { traceId, routeId: a.route_id });
+      auditLocate(ctx, traceId, f.route.id, f.result.where);
       input.fault = { summary: cleanText(f.result.summary, 300), eventId: f.fault.event.id, xM: f.fault.event.xM, where: `${f.route.name}` };
     } catch (e) {
       input.notes = [...(input.notes ?? []), `Fault not located: ${cleanText((e as Error).message, 200)}`];
@@ -411,6 +474,7 @@ function labelLine(t: AnalyzedTrace): string {
 
 /** A cable report (PDF) or its summary table (CSV). */
 export async function cableFile(ctx: ServiceCtx, a: CableArgs & { format: 'pdf' | 'csv'; job?: ReportJob; bom?: boolean }): Promise<FileOut> {
+  // The cable files list the clusters as OTDR distances; they do not locate on the route.
   const c = await cable(ctx, a);
   const byId = new Map(c.stored.map((s) => [s.id, s]));
   const input: CableReportInput = {

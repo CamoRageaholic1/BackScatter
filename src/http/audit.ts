@@ -1,5 +1,7 @@
 /**
- * Append-only audit log: one JSON line per upload, locate, ask, delete and MCP locate tool call.
+ * Append-only audit log: one JSON line per upload, locate (including locates made for a comparison, a
+ * cable batch or a report), ask, delete, MCP locate / compare / cable tool call, label change,
+ * hand-added event, and export.
  * Records who (key id, never the key; the signed-in account's email behind a sign-in gate), what (trace sha256, route, located span, deterministic or model)
  * and when. Never file text, notes, comments or file names. With AUDIT_LOG the lines are appended to
  * that file (opened O_APPEND, 0600); without it they go to the service log as `audit` records.

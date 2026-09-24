@@ -93,7 +93,7 @@ export const LabelBody = z
 
 export const EventAddBody = z.object({ x_m: Dist.describe('Display distance of the cursor (m)') }).strict();
 
-export const MeasureBody = z
+const MeasureOne = z
   .object({
     tool: z.enum(['level', 'two_point', 'section', 'splice', 'reflectance', 'orl', 'event']),
     x_m: Dist.optional(),
@@ -104,6 +104,8 @@ export const MeasureBody = z
     allow_events: z.boolean().optional(),
   })
   .strict();
+/** One measurement, or { tools: [...] } for up to 8 in one call (a cursor readout). */
+export const MeasureBody = z.union([MeasureOne, z.object({ tools: z.array(MeasureOne).min(1).max(8) }).strict()]);
 
 export const GradeBody = z
   .object({
@@ -146,6 +148,7 @@ export const CableBody = z
     expected_length_m: z.number().min(1).max(400000).optional(),
     profile: ProfileIn.optional(),
     route_id: z.string().min(1).max(200).optional(),
+    locate: z.boolean().optional().describe('Place the clusters on the route (needs the locate scope)'),
   })
   .strict();
 

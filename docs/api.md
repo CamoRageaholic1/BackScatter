@@ -258,7 +258,9 @@ curl -s -X DELETE -H "Authorization: Bearer $KEY" http://127.0.0.1:8080/v1/trace
 
 ### POST /v1/traces/:id/measure
 
-Scope `read`. One cursor measurement on the trace samples. Nothing is stored. Methods and their sources: [measurements.md](measurements.md).
+Scope `read`. Cursor measurements on the trace samples. Nothing is stored. Methods and their sources: [measurements.md](measurements.md).
+
+Send one measurement (`{ "tool": "section", "a_m": 1200, "b_m": 5000 }`), or up to 8 in one call (`{ "tools": [ {...}, {...} ] }`, a whole cursor readout for one rate-limit token). The batch answers `{ trace_id, results: [...] }` in the same order; a measurement that cannot be made is `{ tool, error: { code, message } }` in its place, not a failed call.
 
 | `tool` | Needs | Returns (besides `steps`, `warnings`) |
 |---|---|---|
@@ -349,7 +351,7 @@ Scope `read`, 2 rate-limit tokens. Two traces of the same fiber ([multi-trace.md
 | `wavelengths` | either wavelength | the other | the bend check (`bendCheck`); the response also names `short` and `long` |
 | `baseline` | the baseline (acceptance or last good shot) | today's shot | what changed, ranked; `topChange` is the likely fault (`compareBaseline`) |
 
-`200`: `{ kind, a, b, result, locate? }`. With `locate: true`:
+`200`: `{ kind, a, b, result, locate? }`. `locate: true` needs the `locate` scope (`403 forbidden` without it), and each placement is audited as `locate`. For `bidirectional`, when a route is known (`route_id`, or the one the first file matches) and it shows the first trace was shot from the route's B end and the second from the A end, the two are swapped: the response then has `swapped: true` and `swap_note`, and `a` / `b` are the A to B and B to A shots. With `locate: true`:
 
 - `bidirectional`: `locate_fault` on each shot, `locate: { from_a: { route_id, direction, ground_ft, summary, event_id }, from_b: { ... }, agreement_ft, note }`. Close agreement confirms the distance; a large gap points at the as-built (slack, helix) or at two faults.
 - `baseline`: today's shot placed at the top change, `locate: { route_id, display_m, ground_ft, summary, where }`. The route is `route_id`, else the one today's file matches.
@@ -386,7 +388,7 @@ Scope `read`, 4 rate-limit tokens. Many fibers of one cable: a row per fiber gra
 }
 ```
 
-`locate` is present when there are clusters and a route: `route_id`, else the one the first trace's file matches. The first 5 clusters are placed, each through its first fiber. A fiber that cannot be graded carries `{ error }` in `grades`; this includes a bad profile, which is reported per fiber here rather than as a 400.
+`locate` is present when the body has `locate: true` (locate scope, else `403 forbidden`), there are clusters, and a route is known: `route_id`, else the one the first trace's file matches. The first 5 clusters are placed, each through its first fiber, and each placement is audited as `locate`. A bad profile is `400 invalid_profile`. A fiber that ends short of the others is graded FAIL (no continuity to the far end), whatever its events grade as. A fiber that cannot be graded carries `{ error }` in `grades`.
 
 ```sh
 curl -s -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
