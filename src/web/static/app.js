@@ -101,6 +101,7 @@
       driveInit(s);
     }).catch(function (err) {
       chips.appendChild(h('span', { class: 'chip bad', text: err.status === 401 ? 'API key needed' : 'offline' }));
+      driveInit(null);
       needKey(err);
     });
   }
@@ -153,10 +154,39 @@
   // ───────────────────────── Google Drive ─────────────────────────
   // Read-only, and only the folders the server is configured for. Names are shown with textContent.
   var drive = { crumbs: [] };
+  // Always visible: without a key or without Drive set up, the section says what is missing.
+  function driveNote(nodes) {
+    var n = clear($('drive-note'));
+    n.hidden = false;
+    $('drive-ui').hidden = true;
+    $('drive-hint').textContent = '';
+    nodes.forEach(function (x) { n.appendChild(x); });
+  }
   function driveInit(s) {
     var d = s && s.drive;
-    $('drive').hidden = !(d && d.ready);
-    if (!d || !d.ready) return;
+    if (!s) {
+      driveNote([h('p', { text: 'Enter the API key at the top right to load files from Google Drive.' })]);
+      return;
+    }
+    if (!d || !d.ready) {
+      var code = function (t) { return h('code', { text: t }); };
+      if (d && d.mode && d.mode !== 'off') {
+        // Credentials are set but something else is missing (usually the folders): the server says what.
+        driveNote([h('p', { text: d.status || 'Google Drive is not ready.' }), h('p', null, 'Details: ', code('docs/google-drive.md'), '.')]);
+        return;
+      }
+      driveNote([
+        h('p', { text: 'Not set up yet. To load .sor files straight from Drive:' }),
+        h('ol', null,
+          h('li', null, 'Save a Desktop OAuth client JSON as ', code('secrets/gdrive-client.json'), ' (or a service account key as ', code('secrets/gdrive-sa.json'), ').'),
+          h('li', null, 'In ', code('.env'), ' set ', code('GDRIVE_OAUTH_CLIENT_FILE'), ', ', code('GDRIVE_TOKEN_FILE'), ' and ', code('GDRIVE_FOLDER_IDS'), ' (the traces folder link).'),
+          h('li', null, 'Sign in once: ', code('docker compose run --rm --service-ports drive-login'), ', then ', code('docker compose up -d'), '.')),
+        h('p', null, 'Details: ', code('docs/google-drive.md'), '. Read-only, and only the folders you list.')
+      ]);
+      return;
+    }
+    $('drive-note').hidden = true;
+    $('drive-ui').hidden = false;
     $('drive-hint').textContent = 'read-only, allowed folders only';
     drive.crumbs = [];
     driveOpen(null, 'Folders');
