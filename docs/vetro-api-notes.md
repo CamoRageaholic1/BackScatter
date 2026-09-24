@@ -1,46 +1,53 @@
 # VETRO FiberMap Integrations API: notes for the adapter
 
-Read from the tenant's Developer Portal (Guides and API Reference, Integrations API v3, served by Scalar at `app.vetro.io/fibermap/docs`) on 2026-09-24, from the repo owner's session and the Guides text he exported. This is a summary of what the adapter uses, not a copy of the spec. Re-check the portal when VETRO changes the API.
+Read from the tenant's Developer Portal (Guides and API Reference, Integrations API v3.1.0, OAS 3.0.1, served by Scalar at `app.vetro.io/fibermap/docs`) on 2026-09-24: the API spec and the Guides text first, then the full API Reference text the repo owner exported from the site, which this version was checked against. This is a summary of what the adapter uses, not a copy of the spec. Re-check the portal when VETRO changes the API.
 
 ## Access
 
 - Server (US): `https://api.vetro.io`. Other regions have their own portals (`fibermap.uk.vetro.io/docs`, `fibermap.za.vetro.io/docs`); their API hosts are not in this spec, so `VETRO_BASE_URL` must be set explicitly for them.
 - Auth: header `token: <token>` (scheme `ApiKeyAuth`). A `token` query parameter exists but is scoped to the OGC endpoints only; the adapter never puts the token in a URL.
 - Tokens: Personal tokens act as the user who created them (their permissions, attributed to them, stop working if the account is deactivated). Pre-Built Integration Tokens need an automation package; the customer curates their plans and layers. VETRO asks for one clearly labelled token per workflow.
+- Each operation names the permission it needs (for example "Query Features", "Retrieve Layers And Metadata", "Retrieve Circuit Details"); a token without it gets 403.
 - Terms of use that bind this code: no sharing tokens, call only APIs listed in the Developer Portal, respect usage limits, no reverse engineering. The adapter therefore calls only the documented read endpoints below and never a write endpoint.
 
-## Rate limits (`GET /v3/rate_limit_doc`)
+## Rate limits (per operation, from the API Reference)
 
-| class | personal token | integration token |
+| operations | personal token | integration token |
 |---|---|---|
-| read_medium (layers, plans, settings, features/query, lifecycle, export status) | 10 / 10 s | 200 / 10 s |
-| medium (network/circuit_details, circuit_data, terminals) | 10 / 10 s | 200 / 10 s |
-| read_low (export/plan, export/layer) | 1 / 1 hour | 1 / 10 s |
+| layers, plans, plan details / phases / tags, settings, lifecycle, features/query, material and labor templates, network/circuit_details, circuit_data, terminals, provisioning, users | 10 / 10 s | 200 / 10 s |
+| export/layer, export/plan | 1 / 1 hour | 1 / 10 s |
+| address_genius/search/published | 200 / 1 s | 200 / 1 s |
 
-A 429 carries `Retry-After`. The adapter budgets requests client side per token class and honours `Retry-After`.
+A 429 carries `Retry-After`. The adapter keeps one client-side budget per token class for all its calls (at most 10 or 200 in any 10 s, which is within every per-operation limit it uses) and honours `Retry-After`.
+
+## Errors
+
+401, 403, 404 and 429 bodies are `{ "error": "<text>" }`; 400 (and 415 on the network endpoints, for a wrong content type) are `{ "errors": { ... }, "message": "<text>" }`. The adapter reports the status and a short, token-redacted snippet of the body.
 
 ## Endpoints the adapter uses (all read)
 
 | call | use |
 |---|---|
-| `GET /v3/settings` | `preferred_unit`, `preferred_currency`; also the token check |
-| `GET /v3/layers` | `{layers:[{id, label, feature_type, geom_type, available_attributes{name:{...}}}], categories}`: find the cable, pole, slack loop, network point, closure and duct layers and their attribute names |
-| `GET /v3/plans` | `{projects:[{id,label}], plans:[{id,label,project_id,phase_id,tags}]}` |
-| `GET /v3/features/query` | the data. Query params (form style, comma separated arrays): `plan_ids`, `layer_ids`, `included_vetro_ids`, `filter` (query filter), `offset`, `limit` (1 to 50,000, default 100), `order`, `unit` (`metric`/`imperial`), `include_point_assignments`, `include_line_nesting`, `include_association_presence`. Returns a JSON **array** of GeoJSON-like features: `{type, geometry (Point / LineString / Polygon / MultiPolygon / null, lon-lat), properties (org-defined attributes, e.g. `ID`), x-vetro {layer_id, vetro_id (uuid), plan_id, feature_type, parent_vetro_id, child_vetro_ids, start_point_vetro_id, end_point_vetro_id, parent_line_vetro_ids, child_line_vetro_ids, status_id, ...}}` |
-| `POST /v3/network/circuit_details` | body `{vetro_ids:[...]}`: fiberpaths (circuits) through the given features |
-| `POST /v3/network/circuit_data` | body `{fiberpath_ids:[...]}`: each fiberpath's start/end terminals (`cable` with `fiber_number`, or `equipment` with `port_number`, `side`) |
-| `POST /v3/network/terminals` | body `{vetro_ids:[...]}`: terminal equipment and ports along traced fiberpaths |
+| `GET /v3/settings` | `{ preferred_currency, preferred_unit }`; also the token check |
+| `GET /v3/layers` | `{ layers: [{ id, category_id, label, mappable, feature_type, geom_type, available_attributes: { <name>: { id, default_value, display_order, html_element, html_input_type, is_required, maximum, minimum, source_layer_id, permitted_values, ... } }, description, style }], categories }`. There is no data type field on an attribute: the adapter reads numeric vs text from `html_input_type` (`number`), `html_element` (`textarea`, `select`), `minimum` / `maximum` and `permitted_values`. |
+| `GET /v3/plans` | `{ projects: [{ id, label }], plans: [{ id, label, project_id, phase_id, tags }] }` |
+| `GET /v3/features/query` | the data. Query params: `offset` (default 0), `limit` (1 to 50,000, default 100), `order`, `plan_ids`, `layer_ids`, `filter`, `included_vetro_ids`, `include_association_presence`, `include_line_nesting`, `include_point_assignments`, `unit` (`metric` / `imperial`). Arrays are comma separated; the reference example percent-encodes the commas (`plan_ids=1%2C2`) and so does the adapter. Returns a JSON **array** of features `{ type, geometry (or null), properties (org-defined attributes, e.g. `ID`), x-vetro: { layer_id, vetro_id, plan_id, feature_type, parent_vetro_id, child_vetro_ids, start_point_vetro_id, end_point_vetro_id, parent_line_vetro_ids, child_line_vetro_ids, status_id, created_time, last_edited_time, has_associated_data_records, has_associated_features, material_template_id, labor_template_id } }`. |
+| `GET /v3/features/templates/material/{ids}` | one or several (comma separated) material template ids; array of `{ id, label, description, manufacturer, part_number, layer_id, ... }` in id order; 404 if any id does not exist or is a hidden Planning Tool template. The adapter reads the cable's template (`x-vetro.material_template_id`) for its spec text and, when the attributes do not name it, the fiber type (G.652 / G.655 / G.657 in the text). |
+| `POST /v3/network/circuit_details` | body `{ vetro_ids: [...] }`. Returns an **array, one entry per requested feature**: `[{ vetro_id, fiberpaths: [{ fiberpath_id, type, ID, attributes }] }]` |
+| `POST /v3/network/circuit_data` | body `{ fiberpath_ids: [...] }` (1 to 1000 integers). Returns `[{ fiberpath_id, type, attributes, start_data, end_data }]`; an endpoint is one of several shapes, e.g. equipment `{ type: "equipment", vetro_id, ID, port_number, side, mappable_point_vetro_id, mappable_point_ID }` |
+| `POST /v3/network/terminals` | body `{ vetro_ids: [...] }`. Returns a map from each source vetro_id to `[{ parent: { vetro_id, ID }, equipment: { vetro_id, ID, port_number, side } }]`. On the allowlist; not used by the route build. |
 
-Not used: every write endpoint (plans, projects, features, changeset, files, templates build), exports (read_low: 1 per hour on a personal token), and `GET /v3/network/provisioning/{vetro_id}`, which requires write API access.
+Not used: every write endpoint (plans, projects, features, features/delete, files, templates build, changeset), exports (1 per hour on a personal token), Address Genius, users, lifecycle, plan details, and `GET /v3/network/provisioning/{vetro_id}` (a service location's drop and upstream connections; permission "Get Provisioning Data"; the locator does not need it). An earlier version of these notes said provisioning needs write access; the API Reference does not say that, so the claim is withdrawn.
 
 ## Data model facts the adapter relies on
 
-- Feature types include `fiber_cable`, `duct`, `pole`, `slack_loop`, `network_point`, `junction`, `chief_office`, `service_location`, `equipment_splice_closure` (and other equipment), `bridge_cable`, `path`.
-- Equipment (splice closures, splitters) has `parent_vetro_id` set to the point it lives in and **null geometry**; its location is its parent's.
-- `include_point_assignments=true` fills a line's `start_point_vetro_id` / `end_point_vetro_id`.
-- `include_line_nesting=true` fills `parent_line_vetro_ids` (for a cable: the ducts it is in) and `child_line_vetro_ids`.
+- Feature types the adapter looks for: `fiber_cable`, `duct`, `pole`, `slack_loop`, `network_point`, `junction`, `chief_office`, `equipment_splice_closure`, `service_location`, `bridge_cable` (from the spec's feature type list; the API Reference text shows only `network_point` in its examples). `bsx vetro layers` shows which layers each role found, and `VETRO_LAYERS` assigns layers by id when a tenant differs.
+- Equipment (splice closures, splitters) has `parent_vetro_id` set to the point it lives in and **null geometry**; its location is its parent's. A point's `child_vetro_ids` lists what it holds.
+- `include_point_assignments=true` fills a network line's `start_point_vetro_id` / `end_point_vetro_id`.
+- `include_line_nesting=true` fills `parent_line_vetro_ids` and `child_line_vetro_ids` "for duct/cable nesting relationships": for a cable, the ducts it is in.
 - `unit=imperial` returns length attributes in feet.
 - Attribute names are org-defined; read them from `/v3/layers` `available_attributes` and configure the few the locator needs (slack length, jacket marks, fiber count) instead of guessing.
+- `filter` takes a query string over "material", "layer", "plan" and feature attributes (reference example: `layer="Backbone" AND ID="BB-12345" AND plan="fiber-land" AND material~="Flex-Span"`). Not used yet: structures are read by plan and layer, since the filter is not spatial.
 
 ## Webhooks (from the Guides)
 
@@ -52,5 +59,4 @@ Not used: every write endpoint (plans, projects, features, changeset, files, tem
 ## Other notes from the Guides
 
 - Write-back exists (change sets, `apply=true` needs the APPLY CHANGESET permission) but is out of scope: this service is read-only against VETRO.
-- The lifecycle sample reads `features_statuses` while the API Reference schema says `feature_statuses`. Not used here; noted in case a future write-back needs it.
-- Error bodies: numeric HTTP status plus JSON with a message and, where relevant, details. Check the status before the body.
+- The lifecycle sample reads `features_statuses` while the API Reference returns `feature_statuses`. Not used here; noted in case a future write-back needs it.

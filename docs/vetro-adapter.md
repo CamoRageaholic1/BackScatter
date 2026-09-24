@@ -50,6 +50,7 @@ The registry picks (1) when `VETRO_TOKEN` or `VETRO_TOKEN_FILE` is set and `VETR
 | `VETRO_DEFAULTS` | JSON: values VETRO does not store, for every cable. |
 | `VETRO_ROUTE_OVERRIDES` | Path to a JSON file of per-cable (and per-structure) values, keyed by the cable's `ID` property or its vetro_id. |
 | `VETRO_PLAN_IDS` | Extra plan ids to look in for structures, besides the cable's own plan (comma separated). |
+| `VETRO_LAYERS` | JSON: which layers play a role, by layer id, when `feature_type` does not find them (e.g. `{"closure":[105],"slack":[103]}`). Roles: `cable`, `duct`, `pole`, `slack`, `point`, `junction`, `co`, `closure`. |
 | `VETRO_PAGE_LIMIT`, `VETRO_MAX_PAGES`, `VETRO_TIMEOUT_MS`, `VETRO_MAX_RESPONSE_MB` | Paging (default 5000 per page, 100 pages), request timeout (60 s), response size limit (64 MB). |
 | `VETRO_WEBHOOK_SECRET` | Turns on the webhook receiver (below). At least 32 URL-safe characters. |
 
@@ -63,8 +64,9 @@ Only these, all reads. Anything else is refused in code before a request is buil
 | `GET /v3/settings` | the token check (`bsx vetro status`) |
 | `GET /v3/layers` | finding the cable, pole, network point, junction, chief office, slack loop, splice closure and duct layers by `feature_type`, and their attribute names |
 | `GET /v3/plans` | listing plans |
-| `GET /v3/features/query` | all plant data: `plan_ids`, `layer_ids`, `included_vetro_ids` (form style, comma separated), `offset` / `limit` paging, always `unit=imperial`, `include_point_assignments`, `include_line_nesting` |
-| `POST /v3/network/circuit_details`, `POST /v3/network/circuit_data`, `POST /v3/network/terminals` | the fiberpath helper (`bsx vetro paths`) |
+| `GET /v3/features/query` | all plant data: `plan_ids`, `layer_ids`, `included_vetro_ids` (comma separated, encoded `%2C` as in the reference example), `offset` / `limit` paging, always `unit=imperial`, `include_point_assignments`, `include_line_nesting` |
+| `GET /v3/features/templates/material/{ids}` | the cable's material template (`x-vetro.material_template_id`): manufacturer, part number and label for the cable spec. Only digit ids reach the path. |
+| `POST /v3/network/circuit_details`, `POST /v3/network/circuit_data`, `POST /v3/network/terminals` | the fiberpath helper (`bsx vetro paths`); `circuit_data` in batches of at most 1000 ids |
 
 Never called: any write endpoint (features, plans, change sets, files), exports (1 per hour on a personal
 token), `network/provisioning` (it needs write access), and `POST /v3/webhooks` (registering a webhook
@@ -102,8 +104,10 @@ For `vetro:<cable vetro_id>`:
 7. **Risers.** At a pole where the span type changes (aerial to UG): the per-pole override, else
    `VETRO_DEFAULTS.riserFt`, else 0 (warned).
 8. **Jacket marks.** From the `markIn` / `markOut` attributes on structures; swapped for `:rev`.
-9. **Cable spec.** Fiber count from `fiberCount`. Fiber type parsed from `cableType` when it names an
-   ITU type (`G.652.D`, `G.657.A1`, `G.655`), else the override or default. Helix factor, helix
+9. **Cable spec.** Fiber count from `fiberCount`. The spec text is the `cableType` attribute plus the
+   cable's material template (manufacturer, part number, label). Fiber type is parsed from the attribute
+   when it names an ITU type (`G.652.D`, `G.657.A1`, `G.655`), else from the material template, else the
+   override or default. A template VETRO answers 404 for (hidden or removed) is skipped. Helix factor, helix
    tolerance, sag, group index, IFC and entrance coil at each end: the per-cable override, else
    `VETRO_DEFAULTS`, else a built-in value; every default use is a warning with advice.
 10. The result is validated like every other route. `route.meta.vetro` lists the cable(s), the
@@ -121,7 +125,10 @@ suggests `:rev` when the file's locations are reversed.
 
 Attribute names are defined by each organization. `bsx vetro layers` shows the picks. The rule for each
 is stated, and a pick is made only when exactly one attribute matches; otherwise it is reported as
-ambiguous or not found and `VETRO_ATTRS` decides:
+ambiguous or not found and `VETRO_ATTRS` decides. VETRO's attribute metadata has no data type, so
+"numeric" means an HTML `number` input or a minimum / maximum, and "text" means a text-like input, a
+textarea, a select or a list of permitted values; an attribute with none of those is judged by its name
+alone:
 
 | key | on | picked when exactly one attribute is |
 |---|---|---|
@@ -201,15 +208,20 @@ record with the event counts. The next route build reads the current features fr
 - `parent_vetro_id` is documented for equipment; the slack loop rule in step 5 is conservative.
 - Structures come from the cable's whole plan (the `filter` query syntax is not in the notes), so a
   large plan costs more pages on the first build.
-- The fiberpath helper prints what VETRO returns; it does not infer splice connectivity or build a
-  strand route by itself. List the cables in order as `vetro:path:...`.
+- The fiberpath helper prints what VETRO returns (each fiberpath's ID and its two ends: equipment, port
+  and side, or cable and fiber, with the point they sit in); it does not infer splice connectivity or
+  build a strand route by itself. List the cables in order as `vetro:path:...`.
+- The layer roles rely on the `feature_type` names in the spec's list (`fiber_cable`, `pole`,
+  `slack_loop`, `network_point`, `equipment_splice_closure`, `duct`, `chief_office`, `junction`). The
+  exported API Reference text shows only `network_point` in its examples, so check `bsx vetro layers`
+  first: a role with no layer is reported there and in every route's warnings, and `VETRO_LAYERS` fixes it.
 - No live run against the tenant from the build sandbox (no network path). Run the checklist below.
 
 ### Checklist against the real tenant (read-only, before relying on it)
 
 1. `bsx vetro status` with a wrong token: HTTP 401, no token in the output.
-2. `bsx vetro layers`: every layer the adapter needs is found by `feature_type`; fix any ambiguous or
-   missing pick with `VETRO_ATTRS`.
+2. `bsx vetro layers`: every role the adapter needs has a layer (else set `VETRO_LAYERS`), and every
+   attribute pick is right (else set `VETRO_ATTRS`).
 3. `bsx vetro route <cable>` on three known cables (one aerial, one with UG, one with a mid-span
    closure): structure order and count match the map and the as-built print; total length within 1% of
    VETRO's; three spot-checked spans within 2 ft; slack loops on the right poles with the right length;

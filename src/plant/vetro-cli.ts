@@ -14,7 +14,7 @@
 import type { PlantRoute } from '../contract.js';
 import { buildCableModel } from './model.js';
 import { fmt } from './fiber.js';
-import { classifyLayers, RATE, VetroV3Provider, type V3ProviderOptions } from './providers/vetro-v3.js';
+import { classifyLayers, RATE, ROLES, VetroV3Provider, type V3ProviderOptions } from './providers/vetro-v3.js';
 
 export const VETRO_USAGE = `bsx vetro status                              check the token (GET /v3/settings)
 bsx vetro layers                              layers, feature types, attributes and the attribute picks
@@ -99,10 +99,15 @@ export async function runVetroCli(args: string[], io: VetroCliIo): Promise<numbe
       const layers = await p.client!.layers();
       const picks = await p.attributePicks();
       if (json) {
-        out(JSON.stringify({ layers, roles: Object.fromEntries(Object.entries(classifyLayers(layers)).map(([k, v]) => [k, v.map((l) => l.id)])), attributes: picks }, null, 2));
+        out(JSON.stringify({ layers, roles: Object.fromEntries(Object.entries(classifyLayers(layers, p.cfg?.layers ?? {})).map(([k, v]) => [k, v.map((l) => l.id)])), missing: await p.missingRoles(), attributes: picks }, null, 2));
         return 0;
       }
       out(table([['id', 'label', 'feature_type', 'geom_type', 'attributes'], ...layers.map((l) => [String(l.id), l.label, l.featureType, l.geomType ?? 'null', Object.keys(l.attributes).join(', ')])]));
+      out('');
+      const roles = await p.roles();
+      out('Layers used for (by feature_type, or VETRO_LAYERS):');
+      for (const r of ROLES) if (r !== 'bridge' && r !== 'service') out(`  ${r.padEnd(8)} ${roles[r].length ? roles[r].map((l) => `${l.id} ${l.label}`).join(', ') : '(none)'}`);
+      for (const m of await p.missingRoles()) out(`  - ${m}`);
       out('');
       out('Attribute picks (override any with VETRO_ATTRS, e.g. {"slackLength":"Slack Length"}):');
       for (const a of picks) out(`  ${a.key}: ${a.name ? `"${a.name}"` : '(none)'}  ${a.how}${a.candidates.length > 1 || (!a.name && a.candidates.length) ? `  [${a.candidates.join(', ')}]` : ''}`);
@@ -129,7 +134,13 @@ export async function runVetroCli(args: string[], io: VetroCliIo): Promise<numbe
       }
       if (sub === 'paths') {
         const r = await p.fiberpathsThrough(c.vetroId);
-        out(json ? JSON.stringify(r, null, 2) : [`Fiberpaths through ${c.id} (${c.vetroId}): ${r.fiberpaths.length}`, ...r.fiberpaths.map((f) => `  ${f.id}${f.label ? ` ${f.label}` : ''}: ${JSON.stringify(f.ends)}`), r.note].join('\n'));
+        const endText = (e: (typeof r.fiberpaths)[number]['start']) =>
+          !e ? '?' : `${e.type}${e.id ? ` ${e.id}` : ''}${e.port !== undefined ? ` port ${e.port}${e.side ? e.side : ''}` : ''}${e.fiber !== undefined ? ` fiber ${e.fiber}` : ''}${e.point ? ` at ${e.point}` : ''}`;
+        out(json ? JSON.stringify(r, null, 2) : [
+          `Fiberpaths through ${c.id} (${c.vetroId}): ${r.fiberpaths.length}`,
+          ...r.fiberpaths.map((f) => `  ${f.id}${f.label ? ` ${f.label}` : ''}${f.type ? ` (${f.type})` : ''}: ${endText(f.start)} to ${endText(f.end)}`),
+          r.note,
+        ].join('\n'));
         return 0;
       }
       const route = await p.getRoute(`vetro:${c.vetroId}${flags.has('--rev') ? ':rev' : ''}`);

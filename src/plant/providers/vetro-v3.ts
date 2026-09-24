@@ -13,6 +13,7 @@
  *   VETRO_DEFAULTS                   JSON values VETRO does not store (helix, IFC, entrance coil, risers, group index...)
  *   VETRO_ROUTE_OVERRIDES            path to a JSON file of per-cable values, keyed by cable ID or vetro_id
  *   VETRO_PLAN_IDS                   extra plan ids to search for structures (comma separated), besides the cable's plan
+ *   VETRO_LAYERS                     JSON {role: [layer ids]} when a role is not found by feature_type (bsx vetro layers)
  *   VETRO_PAGE_LIMIT / VETRO_MAX_PAGES / VETRO_TIMEOUT_MS / VETRO_MAX_RESPONSE_MB
  *
  * Route ids: vetro:<cable vetro_id> (A = the cable's start point), vetro:<vetro_id>:rev (B to A), and
@@ -37,10 +38,14 @@ export const V3_ALLOWED: ReadonlyArray<readonly ['GET' | 'POST', string]> = [
   ['GET', '/v3/layers'],
   ['GET', '/v3/plans'],
   ['GET', '/v3/features/query'],
+  ['GET', '/v3/features/templates/material/{ids}'],
   ['POST', '/v3/network/circuit_details'],
   ['POST', '/v3/network/circuit_data'],
   ['POST', '/v3/network/terminals'],
 ];
+
+/** The only path parameter used: template ids, one or several separated by commas (API reference). */
+const PATH_PARAMS: Record<string, RegExp> = { '{ids}': /^\d{1,10}(,\d{1,10}){0,49}$/ };
 
 export class VetroNotAllowedError extends Error {
   constructor(method: string, path: string) {
@@ -49,9 +54,15 @@ export class VetroNotAllowedError extends Error {
   }
 }
 
+function pathMatches(template: string, path: string): boolean {
+  const t = template.split('/');
+  const p = path.split('/');
+  return t.length === p.length && t.every((seg, i) => (PATH_PARAMS[seg] ? PATH_PARAMS[seg].test(p[i]) : seg === p[i]));
+}
+
 export function assertAllowed(method: string, path: string): void {
   const m = String(method).toUpperCase();
-  if (!V3_ALLOWED.some(([am, ap]) => am === m && ap === path)) throw new VetroNotAllowedError(m, path);
+  if (!V3_ALLOWED.some(([am, ap]) => am === m && pathMatches(ap, String(path)))) throw new VetroNotAllowedError(m, path);
 }
 
 // ───────────────────────────── rate limiting ─────────────────────────────
@@ -141,6 +152,7 @@ export interface V3Config {
   defaults: V3Defaults;
   overrides: Record<string, V3Override>;
   extraPlanIds: number[];
+  layers: Partial<Record<Role, number[]>>;
 }
 
 function jsonEnv(env: NodeJS.ProcessEnv, key: string, problems: string[]): any {
@@ -211,6 +223,14 @@ export function v3ConfigFromEnv(env: NodeJS.ProcessEnv): { config: V3Config | nu
       overrides = {};
     }
   }
+  const layersRaw = jsonEnv(env, 'VETRO_LAYERS', problems) ?? {};
+  const layers: Partial<Record<Role, number[]>> = {};
+  for (const [k, v] of Object.entries(layersRaw)) {
+    const ids = Array.isArray(v) ? v : [v];
+    if (!(ROLES as string[]).includes(k)) problems.push(`VETRO_LAYERS key "${k}" is not one of ${ROLES.join(', ')}`);
+    else if (!ids.length || !ids.every((x) => Number.isInteger(x) && (x as number) >= 0)) problems.push(`VETRO_LAYERS.${k} must be a layer id or a list of layer ids`);
+    else layers[k as Role] = ids as number[];
+  }
   const extraPlanIds = (env.VETRO_PLAN_IDS ?? '').split(',').map((x) => x.trim()).filter(Boolean).map(Number).filter((n) => Number.isInteger(n) && n > 0);
   const config: V3Config | null = token && baseUrl && !problems.length ? {
     baseUrl, token, tokenClass: cls as TokenClass,
@@ -219,7 +239,7 @@ export function v3ConfigFromEnv(env: NodeJS.ProcessEnv): { config: V3Config | nu
     maxPages: Math.round(numEnv(env, 'VETRO_MAX_PAGES', 100, 1, 10000, problems)),
     timeoutMs: Math.round(numEnv(env, 'VETRO_TIMEOUT_MS', 60000, 500, 600000, problems)),
     maxBytes: Math.round(numEnv(env, 'VETRO_MAX_RESPONSE_MB', 64, 1, 512, problems) * 1024 * 1024),
-    attrs, defaults, overrides, extraPlanIds,
+    attrs, defaults, overrides, extraPlanIds, layers,
   } : null;
   return { config: problems.length ? null : config, problems: problems.map((p) => redact(p, [token])), missing };
 }
@@ -259,13 +279,12 @@ export class VetroV3Client {
     };
   }
 
-  /** Form-style query (arrays comma separated, the commas left literal). */
+  /** Form-style query: arrays comma separated and percent-encoded (`plan_ids=1%2C2`), as in the API reference examples. */
   static query(q: Record<string, QueryValue>): string {
     const parts: string[] = [];
     for (const [k, v] of Object.entries(q)) {
       if (v === undefined || (Array.isArray(v) && !v.length)) continue;
-      const val = Array.isArray(v) ? v.map((x) => encodeURIComponent(String(x))).join(',') : encodeURIComponent(String(v));
-      parts.push(`${encodeURIComponent(k)}=${val}`);
+      parts.push(`${encodeURIComponent(k)}=${encodeURIComponent(Array.isArray(v) ? v.map(String).join(',') : String(v))}`);
     }
     return parts.join('&');
   }
@@ -364,8 +383,32 @@ export class VetroV3Client {
     return this.request('POST', '/v3/network/circuit_details', undefined, { vetro_ids: vetroIds });
   }
 
-  circuitData(fiberpathIds: Array<string | number>): Promise<unknown> {
-    return this.request('POST', '/v3/network/circuit_data', undefined, { fiberpath_ids: fiberpathIds });
+  /** Stored fiberpaths by id, 1 to 1000 ids per request (API reference); larger lists are batched. */
+  async circuitData(fiberpathIds: number[]): Promise<unknown[]> {
+    const out: unknown[] = [];
+    for (let i = 0; i < fiberpathIds.length; i += 1000) {
+      const b = await this.request('POST', '/v3/network/circuit_data', undefined, { fiberpath_ids: fiberpathIds.slice(i, i + 1000) });
+      if (Array.isArray(b)) out.push(...b);
+    }
+    return out;
+  }
+
+  /**
+   * A material template by id (`x-vetro.material_template_id` on a feature), cached an hour. VETRO answers 404
+   * for a hidden Planning Tool template: that is `null` here, not an error.
+   */
+  material(id: number): Promise<V3Material | null> {
+    return this.cached(`material:${id}`, 3_600_000, async () => {
+      try {
+        const b: any = await this.request('GET', `/v3/features/templates/material/${id}`);
+        const t = Array.isArray(b) ? b.find((x: any) => Number(x?.id) === id) : null;
+        if (!t) return null;
+        return { id, label: str(t.label) ?? '', manufacturer: str(t.manufacturer), partNumber: str(t.part_number), description: str(t.description) };
+      } catch (e) {
+        if (/HTTP 404/.test((e as Error).message)) return null;
+        throw e;
+      }
+    });
   }
 
   terminals(vetroIds: string[]): Promise<unknown> {
@@ -387,7 +430,11 @@ export interface V3Feature {
   start: string | null;
   end: string | null;
   parentLines: string[];
+  materialTemplateId: number | null;
 }
+export interface V3CircuitEnd { type: string; vetroId?: string; id?: string; port?: number; side?: string; fiber?: number; pointVetroId?: string; point?: string }
+export interface V3Fiberpath { id: number; label?: string; type?: string; start: V3CircuitEnd | null; end: V3CircuitEnd | null }
+export interface V3Material { id: number; label: string; manufacturer?: string; partNumber?: string; description?: string }
 
 function toFeature(f: any): V3Feature {
   const x = f?.['x-vetro'] ?? {};
@@ -402,6 +449,7 @@ function toFeature(f: any): V3Feature {
     start: x.start_point_vetro_id ? String(x.start_point_vetro_id) : null,
     end: x.end_point_vetro_id ? String(x.end_point_vetro_id) : null,
     parentLines: Array.isArray(x.parent_line_vetro_ids) ? x.parent_line_vetro_ids.map(String) : [],
+    materialTemplateId: Number.isInteger(x.material_template_id) ? x.material_template_id : null,
   };
 }
 
@@ -411,24 +459,48 @@ const ROLE_OF: Record<string, Role> = {
   chief_office: 'co', equipment_splice_closure: 'closure', bridge_cable: 'bridge', service_location: 'service',
 };
 
-export function classifyLayers(layers: V3Layer[]): Record<Role, V3Layer[]> {
-  const out = { cable: [], duct: [], pole: [], slack: [], point: [], junction: [], co: [], closure: [], bridge: [], service: [] } as Record<Role, V3Layer[]>;
+export const ROLES: Role[] = ['cable', 'duct', 'pole', 'slack', 'point', 'junction', 'co', 'closure', 'bridge', 'service'];
+export const FEATURE_TYPE_OF: Record<Role, string> = Object.fromEntries(Object.entries(ROLE_OF).map(([ft, r]) => [r, ft])) as Record<Role, string>;
+
+/** Layers by role: from `feature_type`, or for a role named in VETRO_LAYERS, exactly the layer ids given there. */
+export function classifyLayers(layers: V3Layer[], override: Partial<Record<Role, number[]>> = {}): Record<Role, V3Layer[]> {
+  const out = Object.fromEntries(ROLES.map((r) => [r, [] as V3Layer[]])) as Record<Role, V3Layer[]>;
   for (const l of layers) {
     const r = ROLE_OF[l.featureType];
-    if (r) out[r].push(l);
+    if (r && !override[r]) out[r].push(l);
   }
+  for (const [r, ids] of Object.entries(override) as Array<[Role, number[]]>) out[r] = layers.filter((l) => ids.includes(l.id));
   return out;
 }
+
+/** What the locator loses when VETRO has no layer for a role (none for the roles it can do without). */
+const ROLE_LOSS: Partial<Record<Role, string>> = {
+  slack: 'no slack loops are read from VETRO',
+  closure: 'no splice closures are read from VETRO',
+  duct: 'underground spans come only from the placement attribute',
+  pole: 'no poles are read from VETRO',
+  point: 'no handholes, cabinets or other network points are read from VETRO',
+};
 
 // ───────────────────────────── attribute auto-detect ─────────────────────────────
 
 export interface AttrPick { key: keyof AttrMap; name: string | null; how: string; candidates: string[] }
 
-function attrType(meta: any): 'number' | 'string' | 'unknown' {
+/**
+ * An attribute's kind from its `available_attributes` metadata. The API reference documents `html_element`,
+ * `html_input_type`, `minimum`, `maximum` and `permitted_values` (no data type field), so: an HTML number or
+ * range input, or a minimum / maximum, is numeric; a textarea, a select, a list of permitted values, or a
+ * text-like input is text; anything else is unknown and the name rule alone decides.
+ */
+export function attrType(meta: any): 'number' | 'string' | 'unknown' {
   if (!meta || typeof meta !== 'object') return 'unknown';
-  const t = meta.type ?? meta.data_type ?? meta.datatype ?? meta.attribute_type ?? meta.field_type ?? meta.value_type;
-  if (typeof t !== 'string') return 'unknown';
-  return /num|int|float|double|decimal|real/i.test(t) ? 'number' : 'string';
+  const input = typeof meta.html_input_type === 'string' ? meta.html_input_type.toLowerCase() : '';
+  const el = typeof meta.html_element === 'string' ? meta.html_element.toLowerCase() : '';
+  if (input === 'number' || input === 'range') return 'number';
+  if (typeof meta.minimum === 'number' || typeof meta.maximum === 'number') return 'number';
+  if (el === 'textarea' || el === 'select' || (Array.isArray(meta.permitted_values) && meta.permitted_values.length)) return 'string';
+  if (['text', 'radio', 'checkbox', 'date', 'datetime-local', 'email', 'url', 'tel', 'search'].includes(input)) return 'string';
+  return 'unknown';
 }
 
 const RULES: Array<{ key: keyof AttrMap; roles: Role[]; re: RegExp; numeric: boolean; words: string }> = [
@@ -565,7 +637,18 @@ export class VetroV3Provider implements PlantProvider {
   }
 
   async roles(): Promise<Record<Role, V3Layer[]>> {
-    return classifyLayers(await this.c().layers());
+    return classifyLayers(await this.c().layers(), this.cfg?.layers ?? {});
+  }
+
+  /** One line per role the locator uses that has no layer in this tenant (empty when all are found). */
+  async missingRoles(): Promise<string[]> {
+    const roles = await this.roles();
+    const out: string[] = [];
+    for (const [r, loss] of Object.entries(ROLE_LOSS) as Array<[Role, string]>) {
+      if (roles[r].length) continue;
+      out.push(`No VETRO layer ${this.cfg?.layers[r] ? `among VETRO_LAYERS.${r} ids` : `with feature_type ${FEATURE_TYPE_OF[r]}`}: ${loss}. If your tenant keeps them on another layer, set VETRO_LAYERS, e.g. {"${r}":[<layer id>]} (bsx vetro layers lists the ids).`);
+    }
+    return out;
   }
 
   async attributePicks(): Promise<AttrPick[]> {
@@ -575,7 +658,7 @@ export class VetroV3Provider implements PlantProvider {
   private async ctx(): Promise<BuildCtx> {
     const picks = await this.attributePicks();
     const attrs = Object.fromEntries(ATTR_KEYS.map((k) => [k, picks.find((p) => p.key === k)?.name ?? null])) as Record<keyof AttrMap, string | null>;
-    const warnings: string[] = [];
+    const warnings: string[] = [...(await this.missingRoles())];
     for (const p of picks) if (!p.name && p.key !== 'label' && p.key !== 'closureCoil' && p.key !== 'pointType' && p.key !== 'placement') warnings.push(`VETRO attribute ${p.key}: ${p.how}${p.candidates.length ? ` (${p.candidates.join(', ')})` : ''}.`);
     for (const p of picks) if (p.name && p.how.startsWith('auto')) warnings.push(`VETRO attribute ${p.key} = "${p.name}" (${p.how}); set VETRO_ATTRS.${p.key} to confirm.`);
     return { attrs, picks, warnings, assumptions: [] };
@@ -838,13 +921,26 @@ export class VetroV3Provider implements PlantProvider {
     if (dropped) ctx.assumptions.push({ what: `structures in the plan more than ${snap} ft from ${cableId}`, value: String(dropped), source: 'not on this cable (VETRO_SNAP_FT)' });
     // the cable spec
     const helix = this.pick(ctx, 'helixFactorPct', keys, `helix factor of ${cableId}`, 'calibrate against a known splice') as number;
-    const type0 = ctx.attrs.cableType ? str(cable.properties[ctx.attrs.cableType]) : undefined;
-    const itu = type0 ? /G\.?\s?65[257](\.?[A-D]\d?)?/i.exec(type0) : null;
+    const type0 = ctx.attrs.cableType ? plabel(cable.properties[ctx.attrs.cableType]) : undefined;
+    // the cable's material template (x-vetro.material_template_id): manufacturer, part number and label
+    let mat: V3Material | null = null;
+    if (cable.materialTemplateId !== null) {
+      try {
+        mat = await c.material(cable.materialTemplateId);
+      } catch (e) {
+        ctx.warnings.push(`Material template ${cable.materialTemplateId} of ${cableId} could not be read (${(e as Error).message.slice(0, 120)}); the cable spec comes from attributes and defaults.`);
+      }
+    }
+    const matText = mat ? plain([mat.manufacturer, mat.partNumber, mat.label, mat.description].filter(Boolean).join(' '), 200) : undefined;
+    const ituRe = /G\.?\s?65[257](\.?[A-D]\d?)?/i;
+    const fromAttr = type0 ? ituRe.exec(type0) : null;
+    const fromMat = !fromAttr && matText ? ituRe.exec(matText) : null;
+    const itu = fromAttr ?? fromMat;
     const ovType = keys.map((k) => this.cfg?.overrides[k]?.fiberType).find(Boolean);
     let fiberType: string;
     if (!ovType && itu) {
       fiberType = itu[0].toUpperCase().replace(/[^A-Z0-9]/g, '');
-      ctx.assumptions.push({ what: `fiber type of ${cableId}`, value: fiberType, source: `VETRO attribute "${ctx.attrs.cableType}" ("${type0}")` });
+      ctx.assumptions.push({ what: `fiber type of ${cableId}`, value: fiberType, source: fromAttr ? `VETRO attribute "${ctx.attrs.cableType}" ("${type0}")` : `VETRO material template ${mat!.id} ("${matText}")` });
     } else fiberType = (this.pick(ctx, 'fiberType', keys, `fiber type of ${cableId}`, 'the group index follows it') as string) ?? 'G652D';
     const spec: CableSpec = { name: cableId, fiberType, helixFactorPct: helix };
     const count = ctx.attrs.fiberCount ? num(cable.properties[ctx.attrs.fiberCount]) : undefined;
@@ -855,8 +951,8 @@ export class VetroV3Provider implements PlantProvider {
     if (tolH !== undefined) spec.helixTolPct = tolH;
     const gi = this.pick(ctx, 'groupIndex', keys, `group index of ${cableId}`, 'from the cable data sheet');
     if (gi) spec.groupIndex = gi;
-    const type = ctx.attrs.cableType ? str(cable.properties[ctx.attrs.cableType]) : undefined;
-    if (type) spec.spec = type;
+    const specText = [type0, matText].filter(Boolean).join('; ');
+    if (specText) spec.spec = specText;
     const markTolPct = this.cfg?.overrides[cableId]?.markTolPct ?? this.cfg?.overrides[cableVetroId]?.markTolPct ?? this.cfg?.defaults.markTolPct;
     return {
       cableVetroId, cableId, label: ctx.attrs.label ? plabel(cable.properties[ctx.attrs.label]) : undefined, planId: cable.planId, startPoint, endPoint, spec, structures: S,
@@ -1052,21 +1148,41 @@ export class VetroV3Provider implements PlantProvider {
   }
 
   /**
-   * Fiberpaths (circuits) through a cable, with their end terminals, exactly as VETRO returns them, for a
-   * person or the AI to choose from. Splice connectivity is not inferred beyond what VETRO returns.
+   * Fiberpaths (circuits) through a cable, for a person or the AI to choose from, in the documented shapes:
+   * `circuit_details` answers `[{ vetro_id, fiberpaths: [{ fiberpath_id, type, ID, attributes }] }]` (one entry per
+   * requested feature) and `circuit_data` answers `[{ fiberpath_id, type, attributes, start_data, end_data }]`.
+   * Splice connectivity is not inferred beyond what VETRO returns.
    */
-  async fiberpathsThrough(cableVetroId: string): Promise<{ fiberpaths: Array<{ id: string | number; label?: string; ends: unknown }>; raw: { details: unknown; data: unknown }; note: string }> {
+  async fiberpathsThrough(cableVetroId: string): Promise<{ fiberpaths: V3Fiberpath[]; raw: { details: unknown; data: unknown }; note: string }> {
     const c = this.c();
     if (!/^[A-Za-z0-9_-]{1,80}$/.test(cableVetroId)) throw new Error('not a VETRO vetro_id');
     const details: any = await c.circuitDetails([cableVetroId]);
-    const list: any[] = Array.isArray(details) ? details : Array.isArray(details?.fiberpaths) ? details.fiberpaths : Array.isArray(details?.circuits) ? details.circuits : Array.isArray(details?.data) ? details.data : [];
-    const ids = list.map((x) => x?.fiberpath_id ?? x?.id).filter((x) => x !== undefined && x !== null);
-    const data: any = ids.length ? await c.circuitData(ids) : null;
-    const dl: any[] = Array.isArray(data) ? data : Array.isArray(data?.data) ? data.data : Array.isArray(data?.fiberpaths) ? data.fiberpaths : [];
+    const perFeature: any[] = Array.isArray(details) ? details : [];
+    const paths = new Map<number, any>();
+    for (const f of perFeature) for (const fp of Array.isArray(f?.fiberpaths) ? f.fiberpaths : []) if (Number.isInteger(fp?.fiberpath_id) && !paths.has(fp.fiberpath_id)) paths.set(fp.fiberpath_id, fp);
+    const ids = [...paths.keys()];
+    const data = ids.length ? await c.circuitData(ids) : [];
+    const byId = new Map<number, any>(data.filter((d: any) => Number.isInteger(d?.fiberpath_id)).map((d: any) => [d.fiberpath_id, d]));
+    const end = (e: any): V3CircuitEnd | null => {
+      if (!e || typeof e !== 'object') return null;
+      const o: V3CircuitEnd = { type: plain(e.type, 20) ?? '?' };
+      if (typeof e.vetro_id === 'string') o.vetroId = e.vetro_id;
+      const id = pid(e.ID);
+      if (id) o.id = id;
+      if (typeof e.port_number === 'number') o.port = e.port_number;
+      const side = plain(e.side, 8);
+      if (side) o.side = side;
+      if (typeof e.fiber_number === 'number') o.fiber = e.fiber_number;
+      if (typeof e.mappable_point_vetro_id === 'string') o.pointVetroId = e.mappable_point_vetro_id;
+      const pt = pid(e.mappable_point_ID);
+      if (pt) o.point = pt;
+      return o;
+    };
     return {
-      fiberpaths: list.map((x) => {
-        const id = x?.fiberpath_id ?? x?.id;
-        return { id, label: plabel(x?.label ?? x?.name), ends: dl.find((d) => (d?.fiberpath_id ?? d?.id) === id) ?? null };
+      fiberpaths: ids.map((id) => {
+        const fp = paths.get(id);
+        const d = byId.get(id);
+        return { id, label: pid(fp?.ID), type: plain(fp?.type ?? d?.type, 40), start: end(d?.start_data), end: end(d?.end_data) };
       }),
       raw: { details, data },
       note: 'As returned by VETRO circuit_details and circuit_data; this adapter does not infer splice connectivity. To build the strand route, list its cables in order as vetro:path:<id1>,<id2>,...',

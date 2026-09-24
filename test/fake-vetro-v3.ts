@@ -11,17 +11,27 @@ import { EARTH_R_FT } from '../src/plant/geo.js';
 export const FAKE_TOKEN = 'fake-v3-TOKEN-4b9e1d77c2';
 export const L = { cable: 101, pole: 102, slack: 103, np: 104, closure: 105, duct: 106, co: 107 };
 
+/** `available_attributes` metadata in the documented shape (no data type field; html_element / html_input_type). */
+function meta(kind: 'number' | 'text' | 'select', i: number, permitted: string[] | null = null) {
+  return {
+    id: i, default_value: null, display_order: i, is_required: false, maximum: null, minimum: kind === 'number' ? 0 : null, source_layer_id: null,
+    html_element: kind === 'select' ? 'select' : 'input', html_input_type: kind === 'number' ? 'number' : kind === 'text' ? 'text' : null, permitted_values: permitted,
+  };
+}
+
 export function fakeLayers(o: { extraSlackAttr?: boolean } = {}) {
-  const t = (type: string) => ({ type });
+  let n = 0;
+  const t = (type: string) => (type === 'number' ? meta('number', ++n) : type === 'select' ? meta('select', ++n, ['Handhole', 'Manhole', 'Vault', 'Cabinet', 'Pedestal']) : meta('text', ++n));
+  const common = { category_id: null, mappable: true, created_time: null, last_modified_time: null, description: null };
   return [
     { id: L.cable, label: 'Fiber Cable', feature_type: 'fiber_cable', geom_type: 'LineString', available_attributes: { ID: t('string'), Name: t('string'), 'Fiber Count': t('number'), 'Cable Type': t('string') } },
     { id: L.pole, label: 'Poles', feature_type: 'pole', geom_type: 'Point', available_attributes: { ID: t('string'), 'Footage In': t('number'), 'Footage Out': t('number'), Owner: t('string') } },
     { id: L.slack, label: 'Slack Loops', feature_type: 'slack_loop', geom_type: 'Point', available_attributes: { ID: t('string'), 'Slack Length': t('number'), ...(o.extraSlackAttr ? { 'Loop Length': t('number') } : {}) } },
-    { id: L.np, label: 'Network Points', feature_type: 'network_point', geom_type: 'Point', available_attributes: { ID: t('string'), Name: t('string'), 'Point Type': t('string'), 'Footage In': t('number'), 'Footage Out': t('number') } },
+    { id: L.np, label: 'Network Points', feature_type: 'network_point', geom_type: 'Point', available_attributes: { ID: t('string'), Name: t('string'), 'Point Type': t('select'), 'Footage In': t('number'), 'Footage Out': t('number') } },
     { id: L.closure, label: 'Splice Closures', feature_type: 'equipment_splice_closure', geom_type: null, available_attributes: { ID: t('string') } },
     { id: L.duct, label: 'Conduit', feature_type: 'duct', geom_type: 'LineString', available_attributes: { ID: t('string') } },
     { id: L.co, label: 'Central Offices', feature_type: 'chief_office', geom_type: 'Point', available_attributes: { ID: t('string'), Name: t('string'), 'Footage In': t('number'), 'Footage Out': t('number') } },
-  ];
+  ].map((l) => ({ ...common, ...l }));
 }
 
 export const feat = (geometry: any, properties: any, x: any) => ({ type: 'Feature', geometry, properties, 'x-vetro': x });
@@ -54,7 +64,7 @@ export interface RouteAsVetro { features: any[]; cable: string; byStruct: Map<st
  */
 export function routeToVetro(route: PlantRoute, o: {
   planId: number; vid: () => string; cableId: string; cableProps?: Record<string, unknown>;
-  coords?: Array<[number, number]>; digitizedBtoA?: boolean; loopByParent?: string[];
+  coords?: Array<[number, number]>; digitizedBtoA?: boolean; loopByParent?: string[]; materialTemplateId?: number;
 }): RouteAsVetro {
   const S = route.structures;
   const xy = o.coords ?? S.map((s) => [s.lon as number, s.lat as number] as [number, number]);
@@ -93,6 +103,7 @@ export function routeToVetro(route: PlantRoute, o: {
   features.push(feat({ type: 'LineString', coordinates: line }, { ID: o.cableId, Name: route.name, ...(o.cableProps ?? {}) }, {
     vetro_id: cable, layer_id: L.cable, plan_id: o.planId, feature_type: 'fiber_cable',
     start_point_vetro_id: byStruct.get(S[0].id), end_point_vetro_id: byStruct.get(S[S.length - 1].id), parent_line_vetro_ids: ducts,
+    ...(o.materialTemplateId !== undefined ? { material_template_id: o.materialTemplateId } : {}),
   }));
   return { features, cable, byStruct };
 }
@@ -105,6 +116,7 @@ export interface FakeVetro {
   opts: { extraSlackAttr: boolean; fail429: number; echo500: boolean };
   features: any[];
   circuits: { details: (vetroIds: string[]) => unknown; data: (fiberpathIds: unknown[]) => unknown };
+  materials: Array<Record<string, unknown>>;
   close(): Promise<void>;
 }
 
@@ -113,7 +125,8 @@ export async function startFakeVetro(features: any[], token = FAKE_TOKEN): Promi
   const fake: FakeVetro = {
     base: '', seen, features,
     opts: { extraSlackAttr: false, fail429: 0, echo500: false },
-    circuits: { details: () => ({ fiberpaths: [] }), data: () => ({ data: [] }) },
+    circuits: { details: (ids) => ids.map((v) => ({ vetro_id: v, fiberpaths: [] })), data: () => [] },
+    materials: [],
     close: async () => undefined,
   };
   const send = (res: ServerResponse, code: number, body: unknown, headers: Record<string, string> = {}) => {
@@ -129,7 +142,7 @@ export async function startFakeVetro(features: any[], token = FAKE_TOKEN): Promi
     let body = '';
     for await (const c of req) body += c;
     seen.push({ method: req.method ?? '', path: u.pathname, query: (req.url ?? '').split('?')[1] ?? '', body });
-    if (req.headers.token !== token) return send(res, 401, { message: 'invalid token' });
+    if (req.headers.token !== token) return send(res, 401, { error: 'invalid token' });
     if (fake.opts.echo500 && u.pathname === '/v3/settings') return send(res, 500, { message: `internal error for token ${req.headers.token}` });
     if (fake.opts.fail429 > 0 && u.pathname === '/v3/settings') {
       fake.opts.fail429--;
@@ -163,9 +176,16 @@ export async function startFakeVetro(features: any[], token = FAKE_TOKEN): Promi
       const limit = Math.min(50000, Number(q.get('limit') ?? 100));
       return send(res, 200, out.slice(offset, offset + limit));
     }
+    const mat = /^GET \/v3\/features\/templates\/material\/([0-9,]+)$/.exec(route);
+    if (mat) {
+      const ids = mat[1].split(',').map(Number);
+      const found = ids.map((id) => fake.materials.find((m) => m.id === id));
+      if (found.some((m) => !m)) return send(res, 404, { error: 'material template not found' });
+      return send(res, 200, found);
+    }
     if (route === 'POST /v3/network/circuit_details') return send(res, 200, fake.circuits.details(JSON.parse(body || '{}').vetro_ids ?? []));
     if (route === 'POST /v3/network/circuit_data') return send(res, 200, fake.circuits.data(JSON.parse(body || '{}').fiberpath_ids ?? []));
-    if (route === 'POST /v3/network/terminals') return send(res, 200, {});
+    if (route === 'POST /v3/network/terminals') return send(res, 200, Object.fromEntries((JSON.parse(body || '{}').vetro_ids ?? []).map((v: string) => [v, []])));
     return send(res, 404, { message: 'the fake knows only the documented read endpoints' });
   }
   const server: Server = createServer((q, r) => void handler(q, r));
