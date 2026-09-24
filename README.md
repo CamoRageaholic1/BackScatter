@@ -12,6 +12,16 @@ It has three front doors onto the same deterministic core:
 
 All plant data in this repo is fictional (the eight Backscatter training routes on a made-up Maine network, Northline Fiber). VETRO is read live through its Integrations API v3 (read endpoints only) once you give it a token; the tests run against a fake VETRO server with fictional features.
 
+## What it does
+
+- **Locates the fault** on the as-built route: pole, span, offset, uncertainty and jacket mark, with the math ([docs/api.md](docs/api.md)).
+- **Labels**: a person says what an event is (launch cable end, connector, splice, splitter, bend, fault, far end, ghost), and the analysis uses it: loss limits, launch offset, far end, fault pick, calibration, pass / fail. The measured values never change; clearing a label restores the engine's reading. A person can also add an event the table missed, measured at a cursor. Only a person does this, never the AI ([docs/labels.md](docs/labels.md)).
+- **Cursor measurements**: level, two-point loss, LSA dB/km, 5-point splice loss, reflectance, ORL, each with its worked steps ([docs/measurements.md](docs/measurements.md)).
+- **Span and pass / fail** against cited limit profiles (TIA-568.3-E, ISO/IEC 14763-3, or the job's own), and **shot-quality checks** that say how to shoot again ([docs/pass-fail.md](docs/pass-fail.md)).
+- **Several traces**: bidirectional average, two-wavelength bend check, baseline comparison, whole-cable batch with the clusters placed on the route ([docs/multi-trace.md](docs/multi-trace.md)).
+- **Multimode** 850 / 1300 nm as well as single-mode ([docs/multimode.md](docs/multimode.md)).
+- **Reports and exports**: fiber and cable PDFs, CSVs, and the `.sor` with the corrected event table ([docs/reports.md](docs/reports.md)).
+
 ## 60-second quickstart
 
 Needs Node 22.
@@ -48,7 +58,7 @@ Auth: `Authorization: Bearer <key>` or `X-API-Key: <key>` on everything except `
 | Method | Path | What it does |
 |---|---|---|
 | GET | `/healthz` | liveness (no auth) |
-| GET | `/` | the web page (no auth for the shell; its API calls need a key) |
+| GET | `/` | the web page (no auth for the shell; its API calls authenticate like any other request) |
 | GET | `/v1/status` | version, plant providers (ready / status), AI provider and model, limits |
 | POST | `/v1/traces` | upload a `.sor` (multipart field `file`, or `application/octet-stream`); returns the analyzed trace and the fault pick |
 | GET | `/v1/traces/:id` | the analyzed trace |
@@ -60,6 +70,15 @@ Auth: `Authorization: Bearer <key>` or `X-API-Key: <key>` on everything except `
 | POST | `/v1/locate` | place one event (`event_id` or `display_m`) on a route |
 | POST | `/v1/locate-fault` | one shot: pick the fault, match the route, calibrate, locate |
 | POST | `/v1/ask` | multipart (`file`, `note`, `route_id`) or JSON (`trace_id`, `note`, `route_id`): the agent when AI is on, otherwise the deterministic answer |
+| POST, DELETE | `/v1/traces/:id/labels` | say what an event is (`{event_id, role}`, `role: null` clears it); `DELETE` clears every label. Scope `locate`, audited |
+| POST | `/v1/traces/:id/events` | add an event at a cursor (`{x_m}`), measured from the samples; `DELETE /v1/traces/:id/events/:eventId` removes one. Scope `locate`, audited |
+| POST | `/v1/traces/:id/measure` | cursor tools: level, two-point loss, LSA dB/km, 5-point splice loss, reflectance, ORL |
+| POST | `/v1/traces/:id/grade` | span and pass / fail against a limit profile, with shot-quality findings |
+| GET | `/v1/traces/:id/quality`, `/v1/profiles` | shot-quality findings; the limit profiles and their sources |
+| POST | `/v1/compare` | two traces of one fiber: `bidirectional`, `wavelengths` (bend check) or `baseline`, optionally located |
+| POST | `/v1/cable` | many fibers of one cable: rows with pass / fail, clusters placed on the route, outliers |
+| GET | `/v1/traces/:id/report.pdf`, `events.csv`, `labeled.sor` | fiber report, event table, the `.sor` with the corrected event table (audited) |
+| POST | `/v1/cable/report.pdf`, `/v1/cable/report.csv` | cable report and table (audited) |
 | GET | `/openapi.json` | OpenAPI 3.1, generated from the zod schemas |
 | POST | `/mcp` | MCP Streamable HTTP (stateless, same API keys) |
 
@@ -81,6 +100,13 @@ One set of tool definitions (`src/tools/defs.ts`), shared by MCP and the agent. 
 | `find_route {cable_id?, fiber_id?, location_a?, location_b?, text?}` | ranked route candidates |
 | `get_route {route_id}` | compact as-built: cable spec, helix factor, key structures |
 | `report_location {...}` | agent only: the required final answer, checked against the tool results |
+| `grade_trace {trace_id, profile?, launch_end?, receive_start?, connector_kind?, route_id?}` | MCP only: span and pass / fail, with shot-quality findings |
+| `trace_quality {trace_id, route_id?, expected_length_m?}` | MCP only: can this shot be trusted, and what to change |
+| `measure_trace {trace_id, tool, x_m?, a_m?, b_m?}` | MCP only: one cursor measurement with its steps; stores nothing |
+| `compare_traces {kind, a, b, locate?, route_id?}` | MCP only: bidirectional, two wavelengths or baseline |
+| `cable_summary {trace_ids, expected_length_m?, profile?, route_id?}` | MCP only: the whole-cable batch |
+
+The workbench tools read and grade what is stored. No tool sets labels or adds events: those are a person's decisions, made through REST ([docs/labels.md](docs/labels.md)).
 
 ## MCP setup
 
@@ -194,22 +220,26 @@ The image runs as `node` (non-root), works with a read-only root filesystem, and
 
 ## Configuration
 
-Everything is an environment variable, validated at startup (the service refuses to start on a bad value and says which). See [.env.example](.env.example). Highlights: `AUTH_MODE` is `apikey`, `proxy` (behind a sign-in gate, [docs/auth.md](docs/auth.md)), `local` (Docker on this computer) or `disabled` (refused in production and off loopback); `API_KEYS` are compared as sha256 digests in constant time and can carry scopes (`key:read+locate`; scopes `read`, `locate`, `ask`); `CORS_ORIGINS` takes exact origins only; traces live in memory for `TRACE_TTL_MIN` unless `PERSIST_DIR` is set; `AUDIT_LOG` writes an append-only JSON-lines record of who located what (no file text).
+Everything is an environment variable, validated at startup (the service refuses to start on a bad value and says which). See [.env.example](.env.example). Highlights: `AUTH_MODE` is `apikey`, `proxy` (behind a sign-in gate, [docs/auth.md](docs/auth.md)), `local` (Docker on this computer) or `disabled` (refused in production and off loopback); `API_KEYS` are compared as sha256 digests in constant time and can carry scopes (`key:read+locate`; scopes `read`, `locate`, `ask`); `CORS_ORIGINS` takes exact origins only; traces live in memory for `TRACE_TTL_MIN` unless `PERSIST_DIR` is set; `AUDIT_LOG` writes an append-only JSON-lines record of who uploaded, located, labeled and exported what (no file text).
 
 ## Layout
 
 ```
 src/config.ts        env validation, key checks
 src/store.ts         TTL/LRU trace store (per API key)
-src/tools/           tool definitions, service layer, sanitizing, compact views, real wiring (deps.ts)
+src/tools/           tool definitions, service layer, the workbench (workbench.ts), sanitizing, compact views, real wiring (deps.ts)
 src/http/            Fastify app (app.ts), entry (main.ts), OpenAPI, security helpers
 src/mcp/             MCP server (stdio main.ts; HTTP mounted at /mcp)
 src/agent/           Bedrock Mantle client, tool loop (chat + responses), prompt, deterministic answer, mock server
 src/eval/            case builder and runner
 src/web/             the page (static/ is inlined at startup)
 src/cli.ts           bsx
-src/sor, src/trace   .sor parsing and trace analysis (SOR module)
-src/plant, src/locate  plant providers, route model, locate and calibration (locate module)
+src/sor, src/trace   .sor parsing and trace analysis, event labels (trace/labels.ts) (SOR module)
+src/plant, src/locate  plant providers, route model, fiber tables, locate and calibration (locate module)
+src/measure          cursor measurements
+src/span, src/quality  span, pass / fail against limit profiles, shot quality
+src/multi            bidirectional, bend check, baseline, cable batch
+src/report           PDFs, CSVs, the .sor export
 ```
 
 Security model and data retention: [SECURITY.md](SECURITY.md). Maintainer notes: [CLAUDE.md](CLAUDE.md).
