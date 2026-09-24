@@ -13,7 +13,7 @@
  */
 import type { PlantRoute } from '../contract.js';
 import { buildCableModel } from './model.js';
-import { fmt } from './fiber.js';
+import { fiberClassOf, fmt, nominalLambda } from './fiber.js';
 import { classifyLayers, RATE, ROLES, VetroV3Provider, type V3ProviderOptions } from './providers/vetro-v3.js';
 
 export const VETRO_USAGE = `bsx vetro status                              check the token (GET /v3/settings)
@@ -35,7 +35,8 @@ function table(rows: string[][]): string {
 }
 
 export function formatRoute(r: PlantRoute): string {
-  const m = buildCableModel(r, { lambdaNm: 1550 });
+  const lam = nominalLambda(fiberClassOf(r.cable.fiberType, r.cable.spec));   // 1300 nm for a multimode cable
+  const m = buildCableModel(r, { lambdaNm: lam });
   const rows: string[][] = [['#', 'structure', 'kind', 'span ft', 'type', 'ground ft', 'riser', 'slack', 'splice', 'marks in/out', 'cable', 'lat, lon']];
   m.structures.forEach((o) => {
     const s = o.s;
@@ -49,7 +50,7 @@ export function formatRoute(r: PlantRoute): string {
   const v: any = (r.meta as any)?.vetro ?? {};
   const lines = [
     `${r.id}: ${r.name}`,
-    `${r.structures.length} structures, ${fmt(m.totalGroundFt)} ft ground, ${fmt(m.endCableFt)} ft sheath, ${fmt(m.totalFiberM, 1)} m fiber FDP to FDP at 1550 nm`,
+    `${r.structures.length} structures, ${fmt(m.totalGroundFt)} ft ground, ${fmt(m.endCableFt)} ft sheath, ${fmt(m.totalFiberM, 1)} m fiber FDP to FDP at ${lam} nm`,
     `cables: ${m.cables.map((c) => `${c.name} (${c.fiberType}${c.count ? `, ${c.count}ct` : ''}, helix ${c.helixPct}%, sag ${c.sagPct}%, n ${c.n} ${c.nSource})`).join('; ')}`,
     `inside plant: IFC ${fmt(m.ifcFt)} ft, entrance coil ${fmt(m.entranceCoilFt)} ft${m.bIfcFt || m.bEntranceCoilFt ? `; B end IFC ${fmt(m.bIfcFt)} ft, coil ${fmt(m.bEntranceCoilFt)} ft` : ''}`,
     '',
