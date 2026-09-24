@@ -98,8 +98,11 @@ export function formatInspect(r: InspectReport): string {
 export interface ImportOutcome { route: ReturnType<typeof importGeoJSON>; warnings: string[]; outFile: string | null }
 
 export function importToFile(geojsonPath: string, mappingPath: string, out?: string): ImportOutcome {
-  const fc = readJson(geojsonPath, basename(geojsonPath));
-  const mapping = readJson(mappingPath, basename(mappingPath));
+  return importJsonToFile(readJson(geojsonPath, basename(geojsonPath)), readJson(mappingPath, basename(mappingPath)), out);
+}
+
+/** The same, from JSON already in memory (e.g. read from Google Drive). */
+export function importJsonToFile(fc: unknown, mapping: unknown, out?: string): ImportOutcome {
   const route = importGeoJSON(fc, mapping);
   const check = checkRoute(route);
   if (!check.ok) throw new Error('The imported route does not validate:\n  - ' + check.errors.join('\n  - '));

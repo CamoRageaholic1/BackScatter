@@ -80,6 +80,21 @@
         <strong>Drop a .sor file</strong>
         <span class="muted" id="drop-sub">or press to choose one. The trace stays in memory on the server and expires.</span>
       </label>
+      <div class="drive" id="drive" hidden>
+        <div class="drive-head"><strong>Google Drive</strong><span class="muted" id="drive-hint"></span></div>
+        <form class="search" id="drive-link" autocomplete="off">
+          <label for="dlink" class="sr-only">Google Drive link or file id of a .sor file</label>
+          <input id="dlink" type="text" placeholder="Paste a Drive link to a .sor file" maxlength="2048" spellcheck="false">
+          <button class="btn" type="submit">Load</button>
+        </form>
+        <form class="search" id="drive-search" autocomplete="off">
+          <label for="dq" class="sr-only">Search the Drive folders by file name</label>
+          <input id="dq" type="search" placeholder="Search by name: cable ID, job" maxlength="80">
+          <button class="btn" type="submit">Search</button>
+        </form>
+        <nav class="crumbs" id="drive-crumbs" aria-label="Drive folder"></nav>
+        <ul class="routes drive-list" id="drive-list" aria-live="polite"></ul>
+      </div>
       <div class="body" id="file-meta" hidden></div>
     </section>
 

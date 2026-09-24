@@ -81,6 +81,8 @@ export interface AuditEvent {
   fallback?: boolean;
   tool?: string;
   ok?: boolean;
+  /** upload from Google Drive: the Drive file id (never its content) */
+  drive_file_id?: string;
   /** vetro_webhook: events received by type, and how many providers dropped cached data */
   events?: Record<string, number>;
   invalidated?: number;

@@ -63,6 +63,16 @@ The GenParams comment, operator, cable ID, locations, supplier strings and event
 - Plant text from VETRO (cable and structure names and labels, attribute names quoted in warnings) is organization-entered, so it gets the same cleaning as file text (control, bidi and zero-width characters removed, length capped) before it reaches a tool output, and it is never put in a system prompt. Like anything else the model reads, it cannot become a location without passing the `report_location` checks.
 - The webhook receiver (`POST /v1/vetro/webhook/<secret>`, off unless `VETRO_WEBHOOK_SECRET` is set): the secret must be 32+ URL-safe characters, is kept only as a sha256 digest and compared in constant time, is replaced by `[redacted]` in every logged URL and error message, and is never shown in `/v1/status` or `/openapi.json`. A wrong secret, a wrong method or a bare prefix gets the same 404 as any unknown path, and guesses are throttled with the failed-auth limiter. A delivery can only drop cached feature pages; it fetches nothing and changes nothing. Serve it over HTTPS only.
 
+### Google Drive
+
+- Read-only: the only scope requested is `drive.readonly`, and the client only issues GET requests to the Drive API (tests assert it). Nothing is written, shared or moved.
+- Folder allowlist: `GDRIVE_FOLDER_IDS` / `GDRIVE_DRIVE_IDS` are required before Drive turns on. Every file is checked by walking its parents (at most 32 levels) until a configured folder or shared drive is found; otherwise it is refused (403 `drive_outside_folders`) before any download. Name search results outside the roots are dropped, and a shortcut is judged by its target, so a shortcut in an allowed folder cannot expose a file outside it.
+- Only `.sor` files (CLI GeoJSON import: `.geojson` / `.json`), no Google-native documents, within `MAX_UPLOAD_MB`, checked from the metadata before downloading and again on the stream. Files are analyzed in memory like uploads; the file name is cleaned like any file text, and on MCP names appear only inside `untrusted_file_text`.
+- Links: only the id is taken from a `https://drive.google.com` or `https://docs.google.com` link. No caller-supplied URL is ever fetched. The API, token and consent hosts are Google's; overriding them needs `GDRIVE_ALLOW_TEST_ENDPOINTS=true`, which is refused in production, and a loopback or https URL.
+- Credentials: the service account key and the refresh token stay in their files (read when needed, never logged, redacted from every error along with access tokens and the OAuth client secret). `bsx drive login` uses the loopback flow with PKCE (S256) and a state check, and writes the token file with mode 0600.
+- The small-model agent has no Drive tools; a person chooses the file. Drive imports are audited with the Drive file id.
+- Organizational control: the credential appears in the Workspace Admin console's API controls, where an admin can allow or block it. Get it approved there; it reads company files outside the managed browser.
+
 ### Model endpoint (SSRF and data egress)
 
 - `BEDROCK_MANTLE_BASE_URL` must match `https://bedrock-mantle.<region>.api.aws/v1`. Anything else is refused at startup unless `AGENT_ALLOW_NON_AWS=true`, which is itself refused in production. The client re-checks the URL before every construction.

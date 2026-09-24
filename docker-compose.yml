@@ -1,8 +1,25 @@
 # Local or single-host deployment. Put a TLS reverse proxy in front for anything beyond localhost.
-#   cp .env.example .env   (set API_KEYS; set AI_PROVIDER / BEDROCK_* only if you use the agent)
-#   docker compose up --build
+#   cp .env.example .env        set API_KEYS (and the optional VETRO / Drive / AI settings)
+#   mkdir -p secrets config routes   secrets: token and key files (never committed); config: overrides
+#   docker compose up -d --build
+#   open http://127.0.0.1:8080  (paste a key from API_KEYS)
+# The CLI in the same image:
+#   docker compose run --rm backscatter-api bsx vetro status
+# Google Drive login (writes secrets/gdrive-token.json):
+#   docker compose run --rm --service-ports drive-login
+# More: docs/docker.md
+x-hardening: &hardening
+  read_only: true
+  tmpfs:
+    - /tmp:size=64m,mode=1777
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  pids_limit: 256
+
 services:
   backscatter-api:
+    <<: *hardening
     build: .
     image: backscatter-api:local
     env_file: .env
@@ -12,13 +29,14 @@ services:
       PORT: "8080"
     ports:
       - "127.0.0.1:8080:8080"
-    read_only: true
-    tmpfs:
-      - /tmp:size=64m,mode=1777
-    cap_drop: [ALL]
-    security_opt:
-      - no-new-privileges:true
-    pids_limit: 256
+    volumes:
+      # token and key files, read-only: VETRO_TOKEN_FILE=/run/secrets/vetro-token,
+      # GDRIVE_SERVICE_ACCOUNT_FILE=/run/secrets/gdrive-sa.json, GDRIVE_OAUTH_CLIENT_FILE / GDRIVE_TOKEN_FILE=/run/secrets/...
+      - ./secrets:/run/secrets:ro
+      # VETRO_ROUTE_OVERRIDES=/config/vetro-overrides.json and other config files
+      - ./config:/config:ro
+      # your own as-built routes (*.route.json, or GeoJSON + mapping pairs): ROUTES_DIR=/routes
+      - ./routes:/routes:ro
     mem_limit: 1g
     restart: unless-stopped
     healthcheck:
@@ -26,11 +44,24 @@ services:
       interval: 30s
       timeout: 3s
       retries: 3
-    # Optional: keep uploaded traces on disk (0600 files, deleted at TRACE_TTL_MIN).
-    # volumes:
-    #   - traces:/data/traces
-    # and set PERSIST_DIR=/data/traces in .env
-    # Optional: your own as-built routes (*.route.json) for the file provider.
-    #   - ./routes:/routes:ro      and ROUTES_DIR=/routes
+    # Optional: keep uploaded traces on disk (0600 files, deleted at TRACE_TTL_MIN): add
+    #   - traces:/data/traces     to volumes, and PERSIST_DIR=/data/traces in .env
+
+  # One-off: sign in to Google Drive (read-only). The browser comes back to http://127.0.0.1:8765 on this
+  # machine, published to the container; the refresh token is written to ./secrets (the only writable mount).
+  drive-login:
+    <<: *hardening
+    image: backscatter-api:local
+    profiles: [tools]
+    env_file: .env
+    environment:
+      GDRIVE_LOGIN_HOST: 0.0.0.0
+      GDRIVE_LOGIN_PORT: "8765"
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - ./secrets:/run/secrets
+    command: ["bsx", "drive", "login"]
+
 # volumes:
 #   traces: {}

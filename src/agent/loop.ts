@@ -257,7 +257,7 @@ export async function runAgent(ctx: ServiceCtx, input: { traceId: string; note: 
   const deadline = AbortSignal.timeout(deadlineMs);
   const signal = opts.signal ? AbortSignal.any([opts.signal, deadline]) : deadline;
   const client = opts.client ?? createModelClient(ctx.config);
-  const tools: ToolSpec[] = toolsFor('agent').map((t) => ({ name: t.name, description: t.description, parameters: jsonSchemaFor(t, 'agent', ctx.config) }));
+  const tools: ToolSpec[] = toolsFor('agent', ctx.config).map((t) => ({ name: t.name, description: t.description, parameters: jsonSchemaFor(t, 'agent', ctx.config) }));
   const dopts: DriverOpts = { client, model, tools, user: buildUserMessage(input), effort: cfg.reasoningEffort, budget: cfg.maxOutputTokens };
   const driver: Driver = api === 'responses' ? new ResponsesDriver(dopts) : new ChatDriver(dopts);
 

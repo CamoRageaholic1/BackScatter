@@ -9,8 +9,10 @@
  *   bsx mcp
  *   bsx eval make|run|baseline|mock [models...] [--api chat|responses] [--limit n] [--filter text]
  *   bsx geojson inspect <file.geojson> | import <file.geojson> --mapping <map.json> [--out dir]
+ *   bsx drive login|status|ls
+ * Any <file> can also be a Google Drive link or drive:<id> (inside GDRIVE_FOLDER_IDS / GDRIVE_DRIVE_IDS).
  */
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { readFileSync, statSync } from 'node:fs';
 import { basename } from 'node:path';
@@ -23,6 +25,7 @@ import { cleanText, round } from './tools/sanitize.js';
 import { allEvents, analyzeBytes, listRoutes, locateEvent, locateFault, makeAnalyzer, ServiceError } from './tools/service.js';
 import type { ServiceCtx } from './tools/types.js';
 import { templateAnswer } from './agent/deterministic.js';
+import { driveRead, importDriveTrace, parseDriveRef } from './drive/index.js';
 
 const USAGE = `bsx: OTDR .sor in, pole and span out.
 
@@ -44,6 +47,9 @@ const USAGE = `bsx: OTDR .sor in, pole and span out.
                                                    turn an export into a validated route file
   bsx vetro status|layers|cables [q]|route <cable> [--rev] [--json]|paths <cable>
                                                    VETRO v3 (read-only): check the token, build a route from the live plant
+  bsx drive login|status|ls [folder] [--q text]    Google Drive (read-only): sign in, check, list .sor files
+
+  Any <file> above can be a Google Drive link or drive:<id> instead of a path (bsx drive ls lists them).
 `;
 
 interface Args {
@@ -89,8 +95,14 @@ function localCtx(): { ctx: ServiceCtx; config: Config } {
   return { ctx: { config, store, deps, owner: 'local' }, config };
 }
 
+/** A local path, or when no such file exists, a Google Drive link / drive:<id>. */
+function driveRefOf(file: string): string | null {
+  return !existsSync(file) && parseDriveRef(file) ? file : null;
+}
+
 async function readSor(ctx: ServiceCtx, file: string | undefined, launchM?: number) {
   if (!file) die('Give a .sor file.\n\n' + USAGE);
+  if (driveRefOf(file)) return importDriveTrace(ctx, file, { launchM });
   let st;
   try {
     st = statSync(file);
@@ -224,20 +236,38 @@ async function cmdEval(a: Args) {
   die('Usage: bsx eval make|baseline|mock|run\n\n' + USAGE);
 }
 
+/** JSON from a local file or from Google Drive (a .geojson / .json file inside the configured folders). */
+async function readJsonInput(config: Config, file: string): Promise<{ json: unknown; name: string }> {
+  if (driveRefOf(file)) {
+    const { bytes, file: f } = await driveRead(config, file, { extensions: /\.(geo)?json$/i, what: 'a GeoJSON or JSON file', maxBytes: 200 * 1024 * 1024 });
+    try {
+      return { json: JSON.parse(new TextDecoder().decode(bytes)), name: f.name };
+    } catch (err) {
+      die(`${f.name} is not valid JSON: ${(err as Error).message}`);
+    }
+  }
+  return { json: JSON.parse(readFileSync(file, 'utf8')), name: basename(file) };
+}
+
 async function cmdGeojson(a: Args): Promise<void> {
-  const { inspectGeoJSON, formatInspect, importToFile } = await import('./geojson-cli.js');
+  const { inspectGeoJSON, formatInspect, importToFile, importJsonToFile } = await import('./geojson-cli.js');
   const sub = a.pos[1];
   const file = a.pos[2];
   if (!file || (sub !== 'inspect' && sub !== 'import')) die('Usage: bsx geojson inspect <file.geojson> | bsx geojson import <file.geojson> --mapping <map.json> [--out dir]');
+  const { config } = localCtx();
   if (sub === 'inspect') {
-    const r = inspectGeoJSON(JSON.parse(readFileSync(file, 'utf8')), basename(file));
+    const src = await readJsonInput(config, file);
+    const r = inspectGeoJSON(src.json, src.name);
     out(a.flags.json ? JSON.stringify(r, null, 2) : formatInspect(r));
     return;
   }
   const mapping = typeof a.flags.mapping === 'string' ? a.flags.mapping : '';
   if (!mapping) die('bsx geojson import needs --mapping <map.json>');
   try {
-    const res = importToFile(file, mapping, typeof a.flags.out === 'string' ? a.flags.out : undefined);
+    const outArg = typeof a.flags.out === 'string' ? a.flags.out : undefined;
+    const res = driveRefOf(file) || driveRefOf(mapping)
+      ? importJsonToFile((await readJsonInput(config, file)).json, (await readJsonInput(config, mapping)).json, outArg)
+      : importToFile(file, mapping, outArg);
     const r = res.route;
     if (a.flags.json) { out(JSON.stringify({ id: r.id, structures: r.structures.length, outFile: res.outFile, warnings: res.warnings }, null, 2)); return; }
     const len = r.structures.reduce((t, s) => t + s.spanFt, 0);
@@ -276,6 +306,13 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         return await cmdEval(a);
       case 'geojson':
         return await cmdGeojson(a);
+      case 'drive': {
+        const { runDriveCli } = await import('./drive/cli.js');
+        const { ctx, config } = localCtx();
+        const code = await runDriveCli(a.pos[1], a, { ctx, config, out });
+        if (code) process.exitCode = code;
+        return;
+      }
       case 'vetro': {
         const { runVetroCli } = await import('./plant/vetro-cli.js');
         const code = await runVetroCli(argv.slice(argv.indexOf('vetro') + 1), { out });
@@ -293,6 +330,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   } catch (err) {
     if (err instanceof ServiceError) die(`${err.code}: ${err.message}`);
     if (err instanceof ConfigError) die(err.message, 2);
+    if (err instanceof Error && err.name === 'DriveAuthError') die(err.message);
     throw err;
   }
 }

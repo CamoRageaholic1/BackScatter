@@ -97,6 +97,8 @@
       });
       $('ai-hint').textContent = s.ai.provider === 'off' ? 'deterministic' : String(s.ai.model || '');
       $('file-hint').textContent = 'max ' + s.limits.max_upload_mb + ' MB';
+      if (s.drive && s.drive.mode !== 'off') chips.appendChild(h('span', { class: 'chip ' + (s.drive.ready ? 'ok' : ''), text: s.drive.ready ? 'drive' : 'drive off', title: s.drive.status }));
+      driveInit(s);
     }).catch(function (err) {
       chips.appendChild(h('span', { class: 'chip bad', text: err.status === 401 ? 'API key needed' : 'offline' }));
       needKey(err);
@@ -122,28 +124,107 @@
     var fd = new FormData();
     fd.append('file', file, file.name);
     setDropBusy(true, 'Reading ' + file.name);
-    api('/v1/traces', { form: fd }).then(function (r) {
-      setDropBusy(false);
-      drop.classList.add('compact');
-      drop.querySelector('strong').textContent = 'Load another .sor';
-      $('drop-sub').textContent = '';
-      state.traceId = r.id;
-      document.body.classList.add('has-trace');
-      state.trace = r.trace;
-      state.fault = r.fault;
-      state.routeId = null;
-      state.selEvent = null;
-      state.candidates = [];
-      $('ask').disabled = false;
-      renderFile();
-      renderEvents();
-      clear($('ai-out'));
-      return Promise.all([loadSamples(), locateFault()]);
-    }).catch(function (err) {
+    api('/v1/traces', { form: fd }).then(traceLoaded).catch(function (err) {
       setDropBusy(false);
       if (!needKey(err)) showFileError(err.message);
     });
   }
+  // A trace from an upload or from Google Drive: the same view from here on.
+  function traceLoaded(r) {
+    setDropBusy(false);
+    drop.classList.add('compact');
+    drop.querySelector('strong').textContent = 'Load another .sor';
+    $('drop-sub').textContent = '';
+    state.source = r.drive ? 'Google Drive' + (r.drive.modified_time ? ', modified ' + String(r.drive.modified_time).slice(0, 16).replace('T', ' ') : '') : null;
+    state.traceId = r.id;
+    document.body.classList.add('has-trace');
+    state.trace = r.trace;
+    state.fault = r.fault;
+    state.routeId = null;
+    state.selEvent = null;
+    state.candidates = [];
+    $('ask').disabled = false;
+    renderFile();
+    renderEvents();
+    clear($('ai-out'));
+    return Promise.all([loadSamples(), locateFault()]);
+  }
+
+  // ───────────────────────── Google Drive ─────────────────────────
+  // Read-only, and only the folders the server is configured for. Names are shown with textContent.
+  var drive = { crumbs: [] };
+  function driveInit(s) {
+    var d = s && s.drive;
+    $('drive').hidden = !(d && d.ready);
+    if (!d || !d.ready) return;
+    $('drive-hint').textContent = 'read-only, allowed folders only';
+    drive.crumbs = [];
+    driveOpen(null, 'Folders');
+  }
+  function driveOpen(folder, name) {
+    if (folder === null) drive.crumbs = [];
+    else {
+      var at = drive.crumbs.findIndex(function (c) { return c.id === folder; });
+      if (at >= 0) drive.crumbs = drive.crumbs.slice(0, at + 1);
+      else drive.crumbs.push({ id: folder, name: name });
+    }
+    renderCrumbs();
+    driveLoad('/v1/drive/files' + (folder ? '?folder=' + encodeURIComponent(folder) : ''));
+  }
+  function renderCrumbs(extra) {
+    var nav = clear($('drive-crumbs'));
+    nav.appendChild(h('button', { type: 'button', text: 'Folders', onclick: function () { driveOpen(null); } }));
+    drive.crumbs.forEach(function (c) {
+      nav.appendChild(document.createTextNode(' / '));
+      nav.appendChild(h('button', { type: 'button', text: c.name, onclick: function () { driveOpen(c.id, c.name); } }));
+    });
+    if (extra) { nav.appendChild(document.createTextNode(' / ')); nav.appendChild(h('span', { text: extra })); }
+  }
+  function driveLoad(path) {
+    var ul = clear($('drive-list'));
+    ul.appendChild(h('li', { class: 'muted', text: 'Loading' }));
+    return api(path).then(function (r) {
+      clear(ul);
+      (r.items || []).forEach(function (x) {
+        var folder = x.kind === 'folder';
+        var sub = folder ? '' : [x.size !== null && x.size !== undefined ? fmt(x.size / 1024) + ' KB' : '', x.modified_time ? String(x.modified_time).slice(0, 16).replace('T', ' ') : ''].filter(Boolean).join(' | ');
+        var b = h('button', { type: 'button', class: 'route' + (folder ? '' : ' sor') },
+          h('span', { class: 'kind', text: folder ? 'folder' : '.sor' }),
+          h('div', null, h('div', { class: 'rn', text: x.name }), sub ? h('div', { class: 'rs', text: sub }) : null));
+        b.addEventListener('click', function () { if (folder) driveOpen(x.id, x.name); else driveImport(x.id, x.name); });
+        ul.appendChild(h('li', null, b));
+      });
+      if (!(r.items || []).length) ul.appendChild(h('li', { class: 'muted', text: 'No folders or .sor files here.' }));
+      if (r.other_files) ul.appendChild(h('li', { class: 'muted', text: r.other_files + ' other file' + (r.other_files === 1 ? '' : 's') + ' not shown.' }));
+      if (r.next_page) {
+        var more = h('button', { type: 'button', class: 'btn', text: 'More' });
+        more.addEventListener('click', function () { driveLoad('/v1/drive/files?folder=' + encodeURIComponent(r.folder.id) + '&page=' + encodeURIComponent(r.next_page)); });
+        ul.appendChild(h('li', null, more));
+      }
+    }).catch(function (err) {
+      clear(ul);
+      if (!needKey(err)) ul.appendChild(h('li', null, h('div', { class: 'errbox', role: 'alert', text: err.message })));
+    });
+  }
+  function driveImport(file, name) {
+    setDropBusy(true, 'Reading ' + (name || 'the file') + ' from Google Drive');
+    return api('/v1/drive/import', { json: { file: file } }).then(traceLoaded).catch(function (err) {
+      setDropBusy(false);
+      if (!needKey(err)) showFileError(err.message);
+    });
+  }
+  $('drive-link').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var v = $('dlink').value.trim();
+    if (v) driveImport(v, 'the linked file');
+  });
+  $('drive-search').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var q = $('dq').value.trim();
+    if (!q) { driveOpen(null); return; }
+    renderCrumbs('search "' + q + '"');
+    driveLoad('/v1/drive/files?q=' + encodeURIComponent(q));
+  });
   function showFileError(msg) {
     var m = clear($('file-meta'));
     m.hidden = false;
@@ -176,6 +257,7 @@
     var dl = h('dl', { class: 'meta' });
     function row(k, v, cls) { dl.appendChild(h('dt', { text: k })); dl.appendChild(h('dd', { class: cls || null, text: v === '' || v === null || v === undefined ? '-' : String(v) })); }
     row('File', t.fileName);
+    if (state.source) row('Source', state.source);
     row('Settings', m.wavelengthNm + ' nm, ' + fmt(m.pulseNs) + ' ns, IOR ' + m.ior + ', range ' + kmOrM(m.rangeM));
     row('Cable', m.cableId, 'untrusted');
     row('Fiber', m.fiberId, 'untrusted');

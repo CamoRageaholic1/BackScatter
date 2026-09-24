@@ -177,6 +177,10 @@ Upload a `.sor`, and the service matches it to a VETRO cable by the file's cable
 
    Or drop `export.geojson` and `export.mapping.json` side by side in `ROUTES_DIR`; the file provider imports them on load. Coordinates must be WGS84 lon/lat. Keep real exports out of this repo.
 
+## Google Drive
+
+Load `.sor` files straight from Google Drive: a Drive panel on the page (browse, search by name, or paste a link), `POST /v1/drive/import`, the MCP tools `drive_list` / `drive_import`, and `drive:<id>` or a Drive link anywhere the CLI takes a file (including `bsx geojson` for VETRO exports on Drive). Read-only (`drive.readonly`), limited to the folders in `GDRIVE_FOLDER_IDS` / `GDRIVE_DRIVE_IDS` (checked on every file, whatever the credential could see), `.sor` only, in memory. Use a service account shared on the traces folder for the server, or `bsx drive login` for your own read-only login on your machine. Get your Workspace admin to approve the client first. Setup: [`docs/google-drive.md`](docs/google-drive.md).
+
 ## Docker
 
 ```sh
@@ -186,7 +190,7 @@ docker run --rm -p 127.0.0.1:8080:8080 --read-only --tmpfs /tmp -e API_KEYS=$(op
 docker compose up --build
 ```
 
-The image runs as `node` (non-root), works with a read-only root filesystem, and writes nothing unless `PERSIST_DIR` points at a volume. Put TLS in front of it.
+The image runs as `node` (non-root), works with a read-only root filesystem, and writes nothing unless `PERSIST_DIR` points at a volume. Put TLS in front of it. Local setup with secrets, the CLI in the container (`docker compose run --rm backscatter-api bsx ...`), VETRO and the Drive login: [`docs/docker.md`](docs/docker.md).
 
 ## Configuration
 
