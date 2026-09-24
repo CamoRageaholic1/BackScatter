@@ -204,3 +204,52 @@ describe('workbench: several traces, quality and exports', () => {
     }
   });
 });
+
+describe('workbench: review fixes', () => {
+  it('clearing labels keeps the hand-added events; a batch measurement answers every tool in order', async () => {
+    const a = await app();
+    try {
+      const up = await upload(a, simShot(apcLink, { lambda: 1550, seed: 5 }).bytes);
+      await post(a, `/v1/traces/${up.id}/events`, { x_m: 5000 });
+      await post(a, `/v1/traces/${up.id}/labels`, { event_id: 'man-1', role: 'splice' });
+      const cleared = (await a.inject({ method: 'DELETE', url: `/v1/traces/${up.id}/labels`, headers: auth })).json();
+      assert.ok(cleared.trace.events.some((e: any) => e.id === 'man-1' && !e.role), 'the hand-added event stays, unlabeled');
+      const b = await post(a, `/v1/traces/${up.id}/measure`, { tools: [{ tool: 'section', a_m: 1200, b_m: 2800 }, { tool: 'splice', x_m: 3000 }, { tool: 'section', a_m: 1200 }] });
+      assert.equal(b.statusCode, 200, b.body);
+      const r = b.json().results;
+      assert.equal(r.length, 3);
+      assert.ok(Math.abs(r[0].attenuationDbPerKm - 0.19) < 0.02);
+      assert.ok(Math.abs(r[1].lossDb - 0.45) < 0.06);
+      assert.equal(r[2].error.code, 'invalid_request', 'a bad one is an error entry, not a failed call');
+    } finally {
+      await a.close();
+    }
+  });
+
+  it('placing on the route needs the locate scope; a bad cable profile is a 400; a fiber that ends short fails', async () => {
+    const config = loadConfig({ AUTH_MODE: 'apikey', API_KEYS: `${KEY},${RO}:read`, LOG_LEVEL: 'silent', RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000' });
+    const a = await buildApp({ config, deps: defaultDeps(config), logger: false });
+    try {
+      const x = await upload(a, simShot(apcLink, { lambda: 1550, seed: 3 }).bytes);
+      const y = await upload(a, simShot(apcLink, { lambda: 1550, seed: 4 }).bytes);
+      const ro = { authorization: `Bearer ${RO}` };
+      const c = await post(a, '/v1/compare', { kind: 'baseline', a: x.id, b: y.id, locate: true }, ro);
+      assert.equal(c.statusCode, 403);
+      assert.match(c.json().error.message, /locate/);
+      assert.equal((await a.inject({ method: 'GET', url: `/v1/traces/${x.id}/report.pdf?fault=1`, headers: ro })).statusCode, 403);
+      assert.equal((await post(a, '/v1/cable', { trace_ids: [x.id, y.id], locate: true }, ro)).statusCode, 403);
+      assert.equal((await post(a, '/v1/cable', { trace_ids: [x.id, y.id], profile: 'no-such-profile' })).json().error.code, 'invalid_profile');
+
+      const broken = { elements: [...apcLink.elements.slice(0, 3), { t: 'fiber', len: 1000 }, { t: 'break', refl: null }] };
+      const ids = [x.id, y.id, (await upload(a, simShot(apcLink, { lambda: 1550, seed: 6 }).bytes)).id, (await upload(a, simShot(broken, { lambda: 1550, seed: 7 }).bytes)).id];
+      const k = (await post(a, '/v1/cable', { trace_ids: ids })).json();
+      const shortRow = k.summary.rows.find((r: any) => r.status === 'short');
+      assert.ok(shortRow, 'the broken fiber is short of the others');
+      assert.equal(k.grades[shortRow.traceId].pass, false);
+      assert.match(k.grades[shortRow.traceId].reasons[0], /short/);
+      assert.equal(k.locate, undefined, 'no placement unless asked');
+    } finally {
+      await a.close();
+    }
+  });
+});

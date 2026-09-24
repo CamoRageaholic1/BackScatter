@@ -1241,25 +1241,35 @@
     Object.keys(state.meas).forEach(function (k) { if (!keep[k]) delete state.meas[k]; });
     if (Object.keys(measCache).length > 400) measCache = {};
     var seq = ++measSeq;
+    // One request for everything not cached: the readout is up to five tools.
+    var todo = [];
     jobs.forEach(function (j) {
       var key = id + ' ' + JSON.stringify(j[1]);
       if (measCache[key]) { state.meas[j[0]] = measCache[key]; return; }
       state.meas[j[0]] = { pending: true };
-      api('/v1/traces/' + id + '/measure', { json: j[1] }).then(function (r) {
-        measCache[key] = r;
+      todo.push({ name: j[0], key: key, body: j[1] });
+    });
+    if (todo.length) {
+      api('/v1/traces/' + id + '/measure', { json: { tools: todo.map(function (x) { return x.body; }) } }).then(function (r) {
+        (r.results || []).forEach(function (res, i) {
+          var t = todo[i];
+          if (!t) return;
+          if (res && res.error) { if (seq === measSeq) state.meas[t.name] = { error: res.error.message || 'Could not measure.' }; return; }
+          measCache[t.key] = res;
+          if (seq === measSeq && id === state.traceId) state.meas[t.name] = res;
+        });
         if (seq !== measSeq || id !== state.traceId) return;
-        state.meas[j[0]] = r;
         renderMeasure();
       }).catch(function (err) {
         if (seq !== measSeq || id !== state.traceId) return;
         if (needKey(err)) return;
-        if (err.status === 429) {
-          state.meas[j[0]] = { error: 'Too many requests: measuring again in ' + (err.retryAfter || 5) + ' s.' };
-          scheduleMeasure((err.retryAfter || 5) * 1000);
-        } else state.meas[j[0]] = { error: err.message };
+        todo.forEach(function (t) {
+          state.meas[t.name] = err.status === 429 ? { error: 'Too many requests: measuring again in ' + (err.retryAfter || 5) + ' s.' } : { error: err.message };
+        });
+        if (err.status === 429) scheduleMeasure((err.retryAfter || 5) * 1000);
         renderMeasure();
       });
-    });
+    }
     renderMeasure();
   }
   function renderMeasure() {
@@ -1508,6 +1518,7 @@
     if (res.end && res.end.note) out.appendChild(h('p', { class: 'muted', text: res.end.note }));
   }
   function renderBidir(out, r, res) {
+    if (r.swap_note) out.appendChild(h('p', { class: 'muted', text: r.swap_note }));
     out.appendChild(h('h3', { class: 'sub-h', text: 'Both ends: ' + (res.valid ? 'average of the two directions (true loss)' : res.averaging === 'multimode-reference-only' ? 'multimode: averages are for reference only' : 'different wavelengths: not averaged') }));
     var L = res.length || {};
     if (L.fromAM !== null && L.fromAM !== undefined) out.appendChild(h('p', { class: 'muted', text: 'Fiber length ' + mText(L.fromAM) + ' from this end, ' + mText(L.fromBM) + ' from the other' + (L.agree === true ? ': they agree' : L.agree === false ? ': they do not agree' : '') + ' (' + fmt(L.differenceM, 1) + ' m apart, tolerance ' + fmt(L.toleranceM, 1) + ' m).' }));
@@ -1561,8 +1572,13 @@
   }
 
   // ───────────────────────── whole cable ─────────────────────────
+  function canLocate() {
+    var a = state.status && state.status.auth;
+    return !!(a && a.scopes && a.scopes.indexOf('locate') >= 0);
+  }
   function runCable(ids, bad) {
     var body = { trace_ids: ids };
+    if (canLocate()) body.locate = true;
     var p = $('gr-profile').value;
     if (p) body.profile = p;
     state.cable = { body: body, res: null, err: null, bad: bad || [], busy: true };

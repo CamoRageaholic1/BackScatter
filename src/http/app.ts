@@ -34,7 +34,7 @@ import {
   clearLabels,
   setEventLabel,
 } from '../tools/service.js';
-import { addManualEvent, cable, cableFile, compareTraces, fiberFile, gradeTrace, listProfiles, measure, removeManualEvent, traceQuality, type FileOut } from '../tools/workbench.js';
+import { addManualEvent, cable, cableFile, compareTraces, fiberFile, gradeTrace, listProfiles, measure, measureMany, removeManualEvent, traceQuality, type FileOut } from '../tools/workbench.js';
 import { DEFAULT_PROFILE_ID } from '../span/profiles.js';
 import type { AuditEvent, Deps, ServiceCtx } from '../tools/types.js';
 import { openAudit } from './audit.js';
@@ -474,7 +474,8 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   });
   app.post('/v1/traces/:id/measure', async (req) => {
     const { id } = parse(TraceIdParam, req.params);
-    return measure(ctxFor(req), id, parse(MeasureBody, req.body));
+    const b = parse(MeasureBody, req.body);
+    return 'tools' in b ? measureMany(ctxFor(req), id, b.tools) : measure(ctxFor(req), id, b);
   });
   app.post('/v1/traces/:id/grade', async (req) => {
     const { id } = parse(TraceIdParam, req.params);
@@ -488,12 +489,18 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     return { trace_id: r.stored.id, worst: r.worst, findings: r.findings };
   });
   app.get('/v1/profiles', async () => ({ default: DEFAULT_PROFILE_ID, profiles: listProfiles() }));
+  // Placing a result on the route is a locate: it needs the locate scope, like /v1/locate.
+  const needLocate = (req: FastifyRequest, asked: boolean | undefined) => {
+    if (asked && !req.scopes.includes('locate')) throw new ServiceError(403, 'forbidden', 'Placing the result on the route needs the "locate" scope.');
+  };
   app.post('/v1/compare', async (req) => {
     const b = parse(CompareBody, req.body);
+    needLocate(req, b.locate);
     return compareTraces(ctxFor(req), b.kind, b.a, b.b, { locate: b.locate, route_id: b.route_id });
   });
   app.post('/v1/cable', async (req) => {
     const b = parse(CableBody, req.body);
+    needLocate(req, b.locate);
     const c = await cable(ctxFor(req), b);
     return { summary: c.summary, grades: c.grades, ...(c.locate ? { locate: c.locate } : {}) };
   });
@@ -510,7 +517,9 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   for (const [suffix, format] of [['report.pdf', 'pdf'], ['events.csv', 'csv'], ['labeled.sor', 'sor']] as const) {
     app.get(`/v1/traces/:id/${suffix}`, async (req, reply) => {
       const { id } = parse(TraceIdParam, req.params);
-      const f = await fiberFile(ctxFor(req), id, format, reportArgsOf(req));
+      const ra = reportArgsOf(req);
+      needLocate(req, ra.fault);
+      const f = await fiberFile(ctxFor(req), id, format, ra);
       auditFor(req)({ action: 'export', trace_id: id, format });
       return sendFile(reply, f);
     });
@@ -564,6 +573,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       direction_why: o.directionWhy,
       result: o.result,
       notes: o.notes,
+      ...(o.labeled ? { marked_by_hand: o.labeled } : {}),
       report_location_args: reportArgs(o.route, o.result),
     };
   });
@@ -585,6 +595,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       result: o.result,
       alternatives: o.alternatives,
       warnings: o.warnings,
+      ...(o.labeled ? { marked_by_hand: o.labeled } : {}),
       report_location_args: reportArgs(o.route, o.result),
     };
   });

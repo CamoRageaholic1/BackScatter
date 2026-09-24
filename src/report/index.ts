@@ -50,7 +50,7 @@
  * positions. RangeError for a group index outside 1..2 or more than 1000 events.
  *
  * ROUTES (suggested, for the lead): GET /v1/traces/:id/report.pdf, GET /v1/traces/:id/events.csv
- * (?bom=1), GET /v1/traces/:id/labeled.sor, POST /v1/reports/cable.pdf and /v1/reports/cable.csv;
+ * (?bom=1), GET /v1/traces/:id/labeled.sor, POST /v1/cable/report.pdf and /v1/cable/report.csv;
  * read scope, Cache-Control: no-store, nosniff, Content-Disposition: attachment with
  * safeDownloadName([cableId, 'fiber ' + fiberId, nm + 'nm', 'report'], 'pdf'); audit as 'export'.
  */

@@ -141,7 +141,7 @@ export function setEventLabel(ctx: ServiceCtx, traceId: string, eventId: string,
 export function clearLabels(ctx: ServiceCtx, traceId: string): StoredTrace {
   const raw = getRaw(ctx, traceId);
   ctx.store.setLabels(ctx.owner, raw.id, {});
-  return { ...raw, labels: undefined };
+  return viewOf({ ...raw, labels: undefined });
 }
 
 export function getRaw(ctx: ServiceCtx, id: string): StoredTrace {
