@@ -11,6 +11,8 @@ backscatter-api takes files from the field, reads as-built plant data, and can p
 | API keys | Grant everything the API can do. |
 | Bedrock API key | Spends money and reaches the model account. |
 | Dispatch decisions | A wrong span sends a crew to the wrong place, at night, in the weather. |
+| Labels and hand-added events | A person's call on what an event is. It moves the fault answer, the launch offset, the calibration and the pass / fail verdict. |
+| Reports and exports | Test records handed to a customer or a contractor; a CSV is opened in a spreadsheet. |
 
 ## Trust boundaries
 
@@ -43,17 +45,19 @@ The GenParams comment, operator, cable ID, locations, supplier strings and event
 - An accepted pick is cross-checked against the deterministic `locate_fault` on the tech's route (or the one the file matches). If they differ, the deterministic answer is returned first with confidence `low`, and the model's pick only as `alternative` (`disagreement: true`). This covers a file comment steering the model to another trace event or another route.
 - The answer text is always built from tool output. The model's own words are returned only as `modelNote`, labelled as unchecked on the page, and only when its pick was accepted cleanly: after a disagreement or a rejected report the note is withheld (`modelNoteWithheld: true`). The tool trace keeps structured arguments only (ids, spans, numbers), never the model's free text.
 - The test suite has scripted models that try each of these: an injected report, an injected `locate_event`, a wrong route, a structure attached to another span, and a correct report with a lying explanation.
+- The workbench tools (`grade_trace`, `trace_quality`, `measure_trace`, `compare_traces`, `cable_summary`) follow the same rules. They are MCP only (not on the agent surface) and read-only. Their summaries are built from numbers, ids and fixed text; file text stays inside `untrusted_file_text` (`cable_summary` puts the fiber ids there). The span, grading, quality and multi-trace modules write no file text into their notes, warnings or steps.
+- Labels and hand-added events are a person's decision. No MCP or agent tool can set, clear, add or remove them, so a file comment cannot talk the model into relabeling the fault or hiding an event as a ghost. Tools report them as `marked_by_hand`, a person's call, not instructions.
 
 ### Keys and authentication
 
-- Keys can carry scopes: `API_KEYS=key1,key2:read+locate` (scopes `read`: status, routes, own traces; `locate`: upload, locate, delete, MCP tools; `ask`: the AI agent). A key without a suffix has all three. Missing scope: 403.
+- Keys can carry scopes: `API_KEYS=key1,key2:read+locate` (scopes `read`: status, routes, own traces, cursor measurements, grading, comparisons, the cable batch, reports and exports; `locate`: upload, locate, labels and hand-added events, delete, MCP tools; `ask`: the AI agent). A key without a suffix has all three. Missing scope: 403. Labels and hand-added events need `locate` because they change what the fault answer and the verdict rest on; a read-only key can measure and export but not relabel.
 - `AUTH_MODE=apikey` is the default. `AUTH_MODE=disabled` is refused in production, and refused on any non-loopback `HOST`, unless `ALLOW_INSECURE=true` (meant for an isolated test deployment).
 - With no key (`disabled` or `local`), requests whose `Host` is not exactly `localhost`, `::1` or a dotted `127.x.y.z` address get 421, so a web page elsewhere cannot reach a laptop instance through DNS rebinding (`127.evil.example` is refused). `local` (the Compose default) also requires the TCP peer to be loopback or a private container-runtime address (a public peer gets 403 `not_local`), refuses `TRUST_PROXY` and non-localhost `CORS_ORIGINS`, and always enforces the Host check.
 - `AUTH_MODE=proxy` (online, behind Entra ID or Google sign-in) trusts only a signed token from the gate: ALB `x-amzn-oidc-data` (ES256, `signer` must be the configured ALB ARN), Cloudflare Access (RS256, team issuer and AUD tag), Google IAP (ES256, audience, 10 minute lifetime), or the Entra ID / Google ID token itself (RS256; Entra tenant pinned by `iss` and `tid`, `common` refused; Google `email_verified` and `hd` in `AUTH_ALLOWED_DOMAINS`). The algorithm is fixed per gate (never `none` or HMAC), keys come only from the vendor's fixed key URLs (never `jku`, `x5u` or `jwk` in a token), are cached and refetched at most every 30 s for an unknown kid, and `exp`, `nbf` and `iat` are checked with 60 s of skew. Unsigned identity headers (`X-Forwarded-Email`, `x-goog-authenticated-user-email`, `x-amzn-oidc-identity`, `X-MS-CLIENT-PRINCIPAL`) are never read, and cannot be configured as the token header. Details: [docs/auth.md](docs/auth.md).
 - Where the browser sends the credential by itself (a gate's session cookie, which for an ALB is `SameSite=None`, or no key at all), state-changing requests from another site's page are refused (403 `cross_site`), by `Sec-Fetch-Site`, or `Origin` against `Host` when that header is missing. Requests with an API key are not affected.
 - Behind a gate, traces and rate limits belong to the signed-in account (a non-reversible id from issuer and subject; Entra: tenant and `oid`), and audit records carry the account's email as the signed token states it.
 - Keys must be 16+ characters; only their sha256 digests are kept in memory; a presented key is hashed and compared against every configured digest with `timingSafeEqual`, with no early exit.
-- A non-reversible key id (`k` + 10 hex of a domain-separated sha256) scopes stored traces and rate limits; one key cannot read another key's traces, even with the same file hash.
+- A non-reversible key id (`k` + 10 hex of a domain-separated sha256) scopes stored traces and rate limits; one key cannot read another key's traces, even with the same file hash. That holds on every route that takes a trace id (labels, events, measure, grade, compare, the cable batch, exports): another key's id is `404 trace_not_found`.
 - Failed authentication is throttled per client address (429 after about 10 quick failures).
 - `Authorization`, `X-API-Key` and cookies are redacted from logs; query strings are dropped from logged URLs; file names and file text are never logged. `/v1/status` reports whether a Bedrock key is set, never its value.
 - The Bedrock key lives in the environment. Use a short-term Bedrock API key where you can; rotate long-term keys. It is sent only to the configured Mantle base URL.
@@ -76,6 +80,14 @@ The GenParams comment, operator, cable ID, locations, supplier strings and event
 - The small-model agent has no Drive tools; a person chooses the file. Drive imports are audited with the Drive file id.
 - Organizational control: the credential appears in the Workspace Admin console's API controls, where an admin can allow or block it. Get it approved there; it reads company files outside the managed browser.
 
+### Reports and exports
+
+- Built in memory for the request and sent as an attachment (`Content-Disposition: attachment`, `Cache-Control: no-store`, `nosniff`); never written to disk, never fetched from anywhere. Read scope, own traces only, and every download is audited (`export`, with the format).
+- **CSV formula injection** (OWASP CSV Injection): cable ids, fiber ids, file names and comments come from `.sor` files. Every text cell is cleaned (control, bidi, zero-width and private-use characters removed, length capped) and one that starts with `=`, `+`, `-`, `@`, a tab, CR or LF (or their full-width forms) gets a leading apostrophe, so a spreadsheet shows it as text. Numbers the service formats are written as plain numbers. RFC 4180 quoting. OWASP's caveat stands: no escaping is safe in every spreadsheet, so treat the file as data.
+- **PDF text is plain data.** Every string (file text, and the job title, company and tech a person types) is cleaned the same way (control characters stripped), mapped onto WinAnsi (other scripts print as `?`), and laid out by the service's own line code with capped paragraphs, so hostile text cannot overflow a cell or add pages without bound. The PDF has no links, scripts, embedded fonts or images (PDFKit with the standard Helvetica font). Caps: 1000 events, 30 notes, 1728 fibers.
+- Download names are ASCII letters, digits, dot, dash and underscore only (`safeDownloadName`), quoted, never a path.
+- The `.sor` export keeps the uploaded file's own text byte for byte (it is the customer's file); only the event comments the service writes (`marked by hand: ...`, `added by hand`) are new, cleaned and capped. Details: [docs/reports.md](docs/reports.md).
+
 ### Model endpoint (SSRF and data egress)
 
 - `BEDROCK_MANTLE_BASE_URL` must match `https://bedrock-mantle.<region>.api.aws/v1`. Anything else is refused at startup unless `AGENT_ALLOW_NON_AWS=true`, which is itself refused in production. The client re-checks the URL before every construction.
@@ -93,24 +105,33 @@ The GenParams comment, operator, cable ID, locations, supplier strings and event
 ### MCP
 
 - Streamable HTTP at `/mcp` uses the same API keys (scope `locate`), rate limits and headers; it is stateless (no session ids to steal or fixate) and refuses JSON-RPC batches, so one rate-limit token is one call.
+- The workbench tools are read-only (`readOnlyHint`) and none of them changes labels or events. `compare_traces` and `cable_summary` take only trace ids of the caller's own traces.
 - `analyze_trace.file_path` exists only on the **stdio** transport, and only when `MCP_FILE_ROOT` is set; never over HTTP, never for the agent. Containment is checked on the normalized path before touching the filesystem and again after `realpath`; only regular `.sor` files up to the upload limit are read, opened with `O_NOFOLLOW`. Every path problem returns the same `file_unavailable` error, so the tool cannot probe what exists.
 - Over stdio, all logging goes to stderr; stdout is protocol only.
 
 ### Abuse and availability
 
-- Per-key token bucket (`RATE_LIMIT_PER_MIN`, `RATE_LIMIT_BURST`); uploads cost 2 tokens and `/v1/ask` 5.
+- Per-key token bucket (`RATE_LIMIT_PER_MIN`, `RATE_LIMIT_BURST`); uploads, `/v1/compare` and the fiber PDF cost 2 tokens, `/v1/cable` and the cable reports 4, `/v1/ask` 5.
+- Bounded work per request: at most 100 hand-added events per trace, 2 to 432 traces per cable batch (and 5 clusters located), and the report caps above.
 - The agent has a step limit (`AGENT_MAX_STEPS`), a per-call timeout (`AGENT_TIMEOUT_MS`), a total deadline per ask (`AGENT_DEADLINE_MS`, default 90 s), abort when the client disconnects, bounded retries with full jitter on 429 / 5xx / network errors only, at most 4 tool calls per turn, and a repeat-call guard. Concurrent asks are capped per key (`ASK_MAX_PER_KEY`, 429) and in total (`ASK_MAX_CONCURRENT`, 503).
 - The trace store is bounded by count (`TRACE_MAX`), bytes (`TRACE_MAX_MB`) and per key (`TRACE_MAX_PER_KEY`): a key that uploads a lot pushes out its own oldest traces, not other keys'.
 
 ## Audit log
 
-Every upload, locate, locate-fault, ask, delete and MCP locate call writes one JSON line: time, request id, key id, trace id and sha256, route, the located span, whether it was deterministic or the model's, and whether it fell back. Never file text, notes, file names or keys. Set `AUDIT_LOG` to a file (opened append-only, 0600, on a volume in a container); without it the records go to the service log with `msg: "audit"`.
+Every upload, locate, locate-fault, ask, delete and MCP locate call writes one JSON line: time, request id, key id, trace id and sha256, route, the located span, whether it was deterministic or the model's, and whether it fell back. So does every change a person makes to a trace and every download:
+
+- `label`: the event id and the role set, or `cleared` (one label) / `cleared-all`;
+- `event_add` / `event_remove`: the hand-added event's id;
+- `export`: the format (`pdf`, `csv`, `sor`, `cable-pdf`, `cable-csv`), with the trace id for a fiber file.
+
+Behind a sign-in gate each record also carries the account's email. Never file text, notes, file names or keys. Not recorded as locates: the fault placements `/v1/compare` and `/v1/cable` make on the way (read scope, no audit record), and `fault=1` on a report (recorded as its `export`); the workbench MCP tools are not audited. Set `AUDIT_LOG` to a file (opened append-only, 0600, on a volume in a container); without it the records go to the service log with `msg: "audit"`.
 
 ## Data retention
 
 - Default: traces (bytes, parsed samples, analysis) are held **in memory only**, per API key, and expire `TRACE_TTL_MIN` (default 60) minutes after upload, or earlier under LRU pressure. A restart forgets everything.
 - `DELETE /v1/traces/:id` removes a trace immediately (memory and disk).
-- With `PERSIST_DIR`: the `.sor` bytes and a small metadata file (file name, sha256, times) are written under `PERSIST_DIR/<key id>/` with 0600 files in 0700 directories, and are deleted when they expire (a sweep runs every minute). Reloaded files are re-hashed and must match their id.
+- Labels and hand-added events are kept with their trace and expire or are deleted with it. Reports and exports are built per request and not kept.
+- With `PERSIST_DIR`: the `.sor` bytes and a small metadata file (file name, sha256, times, labels, hand-added events) are written under `PERSIST_DIR/<key id>/` with 0600 files in 0700 directories, and are deleted when they expire (a sweep runs every minute). Reloaded files are re-hashed and must match their id.
 - No customer data belongs in this repository. Plant data and eval traces here are fictional or simulated.
 
 ## Container
