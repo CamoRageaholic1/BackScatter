@@ -8,7 +8,8 @@
  *   alb         AWS Application Load Balancer, authenticate-oidc (Entra ID or Google as the IdP).
  *               Header x-amzn-oidc-data, ES256, base64url WITH padding. Key per kid, PEM, from
  *               https://public-keys.auth.elb.<region>.amazonaws.com/<kid> (GovCloud: the S3 bucket per region).
- *               The JWT header's `signer` must be this ALB's ARN, and its `iss` (the IdP) may be pinned.
+ *               The JWT header's `signer` must be this ALB's ARN, and its `iss` (the IdP) may be pinned. With Google
+ *               as the IdP, the claims come from Google's userinfo: email_verified, and hd for the domain check.
  *   cloudflare  Cloudflare Access (any IdP, including Entra ID and Google together). Header
  *               cf-access-jwt-assertion, RS256, keys from https://<team>.cloudflareaccess.com/cdn-cgi/access/certs,
  *               iss https://<team>.cloudflareaccess.com, aud contains the application's AUD tag.
@@ -37,7 +38,8 @@ export interface GateSettings {
   preset: GatePreset;
   /** Lowercase request header names the token may arrive in, in order. */
   headers: string[];
-  alb: { arn: string; region: string; issuer: string | null; keysBase: string } | null;
+  /** issuers: the identity providers the ALB may sign in with (empty: any the ALB is configured for). */
+  alb: { arn: string; region: string; issuers: string[]; keysBase: string } | null;
   cloudflare: { issuer: string; aud: string; jwks: string } | null;
   iap: { aud: string; jwks: string } | null;
   entra: { tenant: string; clientId: string; jwks: string; jwksV1: string } | null;
@@ -340,9 +342,14 @@ export class Gate {
       const a = s.alb!;
       if (header.signer !== a.arn) throw new Reject('token was not signed by this load balancer');
       const iss = str(header.iss);
-      if (a.issuer && iss !== a.issuer) throw new Reject('token is from an identity provider this service does not trust');
+      if (a.issuers.length && (!iss || !a.issuers.includes(iss))) throw new Reject('token is from an identity provider this service does not trust');
       const sub = str(payload.sub);
       if (!sub) throw new Reject('token has no subject');
+      if (iss && GOOGLE_ISSUERS.includes(iss)) {
+        google = true;
+        if (payload.email_verified !== true && payload.email_verified !== 'true') throw new Reject('Google account email is not verified');
+        hd = lc(str(payload.hd));
+      }
       user = { id: idOf('alb', iss ?? '', sub), email: lc(str(payload.email)), name: str(payload.name) };
     } else if (s.preset === 'cloudflare') {
       const c = s.cloudflare!;

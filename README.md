@@ -43,7 +43,7 @@ curl -s -H "Authorization: Bearer $KEY" http://127.0.0.1:8080/v1/status
 
 ## REST API
 
-Auth: `Authorization: Bearer <key>` or `X-API-Key: <key>` on everything except `GET /healthz` and the page shell `GET /`. Online, put it behind Entra ID or Google sign-in (an AWS load balancer, Cloudflare Access, Google IAP or oauth2-proxy) with `AUTH_MODE=proxy`: no key box, the page shows who is signed in, and API keys stay optional for scripts ([docs/auth.md](docs/auth.md)). Docker on your own computer runs `AUTH_MODE=local`: no key, this computer only. Errors are always `{"error": {"code", "message", "request_id"}}`. Full reference: [docs/api.md](docs/api.md); machine-readable: `GET /openapi.json`.
+Auth: `Authorization: Bearer <key>` or `X-API-Key: <key>` on everything except `GET /healthz` and the page shell `GET /`. Online, put it behind Entra ID or Google sign-in (an AWS load balancer, Cloudflare Access, Google IAP or oauth2-proxy) with `AUTH_MODE=proxy`: no key box, the page shows who is signed in, and API keys stay optional for scripts ([docs/auth.md](docs/auth.md)). On AWS EKS behind an ALB with Entra ID sign-in: `deploy/eks/` and [docs/eks.md](docs/eks.md). Docker on your own computer runs `AUTH_MODE=local`: no key, this computer only. Errors are always `{"error": {"code", "message", "request_id"}}`. Full reference: [docs/api.md](docs/api.md); machine-readable: `GET /openapi.json`.
 
 | Method | Path | What it does |
 |---|---|---|

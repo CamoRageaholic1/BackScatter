@@ -4,7 +4,7 @@
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { parseIdList } from './drive/refs.js';
-import { albKeysBase, cloudflareIssuer, cloudflareJwks, ENTRA_JWKS, ENTRA_JWKS_V1, GATE_HEADERS, GOOGLE_JWKS, IAP_JWKS, type GatePreset, type GateSettings } from './http/gate.js';
+import { albKeysBase, cloudflareIssuer, cloudflareJwks, ENTRA_JWKS, ENTRA_JWKS_V1, GATE_HEADERS, GOOGLE_ISSUERS, GOOGLE_JWKS, IAP_JWKS, type GatePreset, type GateSettings } from './http/gate.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -138,7 +138,7 @@ const EnvSchema = z.object({
   AUTH_ALLOWED_EMAILS: listStr,
   AUTH_USER_SCOPES: optStr,
   AUTH_ALB_ARN: optStr,
-  AUTH_ALB_ISSUER: optStr,
+  AUTH_ALB_ISSUER: listStr,
   AUTH_CF_TEAM: optStr,
   AUTH_CF_AUD: optStr,
   AUTH_IAP_AUDIENCE: optStr,
@@ -511,8 +511,12 @@ function gateSettings(e: z.infer<typeof EnvSchema>, prod: boolean, issues: strin
     const m = e.AUTH_ALB_ARN ? ALB_ARN_RE.exec(e.AUTH_ALB_ARN) : null;
     if (!m) issues.push('AUTH_PROXY=alb needs AUTH_ALB_ARN, the load balancer ARN (arn:aws:elasticloadbalancing:<region>:<account>:loadbalancer/app/<name>/<id>); the token must be signed by it');
     else if (m[1] === 'aws-cn') issues.push('AUTH_PROXY=alb: the China partition is not supported (its key endpoint is not documented here)');
-    if (e.AUTH_ALB_ISSUER && !/^https:\/\/\S+$/.test(e.AUTH_ALB_ISSUER)) issues.push('AUTH_ALB_ISSUER must be the identity provider issuer URL, e.g. https://login.microsoftonline.com/<tenant id>/v2.0');
-    if (m) s.alb = { arn: e.AUTH_ALB_ARN!, region: m[2], issuer: e.AUTH_ALB_ISSUER, keysBase: testKeys ?? albKeysBase(m[2]) };
+    for (const i of e.AUTH_ALB_ISSUER) {
+      if (!/^https:\/\/\S+$/.test(i)) issues.push(`AUTH_ALB_ISSUER "${i}" must be an identity provider issuer URL, e.g. https://login.microsoftonline.com/<tenant id>/v2.0`);
+      if (/^https:\/\/login\.microsoftonline\.com\/(common|organizations|consumers)\//i.test(i)) issues.push('AUTH_ALB_ISSUER: "common", "organizations" and "consumers" are refused; use https://login.microsoftonline.com/<tenant id>/v2.0');
+    }
+    if (e.AUTH_ALB_ISSUER.some((i) => GOOGLE_ISSUERS.includes(i)) && !allowedDomains.length) issues.push('AUTH_ALB_ISSUER includes Google: set AUTH_ALLOWED_DOMAINS to your Google Workspace domain(s) (checked against the signed hd claim), or any Google account could sign in');
+    if (m) s.alb = { arn: e.AUTH_ALB_ARN!, region: m[2], issuers: e.AUTH_ALB_ISSUER, keysBase: testKeys ?? albKeysBase(m[2]) };
   } else if (preset === 'cloudflare') {
     const team = (e.AUTH_CF_TEAM ?? '').replace(/^https:\/\//, '').replace(/\/.*$/, '').toLowerCase();
     const host = team.includes('.') ? team : team ? `${team}.cloudflareaccess.com` : '';
@@ -576,7 +580,7 @@ export function redactedConfig(c: Config): Record<string, unknown> {
       ...(c.auth.gate
         ? {
             gate: c.auth.gate.preset,
-            issuers: [c.auth.gate.entra ? 'entra' : null, c.auth.gate.google ? 'google' : null].filter(Boolean),
+            issuers: c.auth.gate.alb ? c.auth.gate.alb.issuers : [c.auth.gate.entra ? 'entra' : null, c.auth.gate.google ? 'google' : null].filter(Boolean),
             allowedDomains: c.auth.gate.allowedDomains,
             allowedEmails: c.auth.gate.allowedEmails.length,
             userScopes: c.auth.gate.scopes,

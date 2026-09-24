@@ -42,11 +42,13 @@ The listener rule authenticates with OIDC against Entra ID (issuer `https://logi
 AUTH_MODE=proxy
 AUTH_PROXY=alb
 AUTH_ALB_ARN=arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/backscatter/0123456789abcdef
-AUTH_ALB_ISSUER=https://login.microsoftonline.com/<tenant id>/v2.0     # recommended: only this IdP
+AUTH_ALB_ISSUER=https://login.microsoftonline.com/<tenant id>/v2.0     # recommended: only this IdP (comma separated for two)
 TRUST_PROXY=true
 ```
 
-Checked: ES256 signature with the key for `kid` from `https://public-keys.auth.elb.<region>.amazonaws.com/<kid>` (GovCloud: the regional S3 bucket), `signer` equals `AUTH_ALB_ARN` (any ALB in the region signs with the same keys, so this is what makes it yours), `iss` equals `AUTH_ALB_ISSUER` when set, `exp`. The account is `sub` from the IdP; the email shown is the IdP's `email` claim. With Entra, set the app registration to "Assignment required" so only assigned people get through. Set the rule's unauthenticated behavior to `authenticate` for the page; the ALB's session cookie is `SameSite=None`, which is why the service also refuses state-changing requests from other sites.
+On EKS, `deploy/eks/deploy.sh` sets all of this from the Ingress it creates: see [eks.md](eks.md).
+
+Checked: ES256 signature with the key for `kid` from `https://public-keys.auth.elb.<region>.amazonaws.com/<kid>` (GovCloud: the regional S3 bucket), `signer` equals `AUTH_ALB_ARN` (any ALB in the region signs with the same keys, so this is what makes it yours), `iss` is one of `AUTH_ALB_ISSUER` when set (`common`, `organizations` and `consumers` are refused), `exp`. With Google as the IdP (`https://accounts.google.com`), the claims come from Google's user info: `email_verified` must be true and `hd`, the signed Workspace domain, must be in `AUTH_ALLOWED_DOMAINS`, which is then required. The account is `sub` from the IdP; the email shown is the IdP's `email` claim. With Entra, set the app registration to "Assignment required" so only assigned people get through. Set the rule's unauthenticated behavior to `authenticate` for the page; the ALB's session cookie is `SameSite=None`, which is why the service also refuses state-changing requests from other sites.
 
 ### Cloudflare Access (`cloudflare`)
 

@@ -37,8 +37,9 @@ COPY --chown=root:root src/web/static ./dist/src/web/static
 COPY --chown=root:root examples ./examples
 # `bsx` on the PATH for `docker compose run --rm backscatter-api bsx ...`
 RUN printf '#!/bin/sh\nexec node /app/dist/src/cli.js "$@"\n' > /usr/local/bin/bsx && chmod 0755 /usr/local/bin/bsx
-# Code and assets are root-owned and read-only to the service user.
-USER node
+# Code and assets are root-owned and read-only to the service user (node, uid/gid 1000; numeric so
+# Kubernetes can check runAsNonRoot).
+USER 1000:1000
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
   CMD wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1
