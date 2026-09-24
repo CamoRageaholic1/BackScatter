@@ -1,0 +1,26 @@
+# Paths that must work without a browser sign-in, on the same ALB. Evaluated before the signed-in rule
+# (lower group.order). The service still checks them itself: the VETRO webhook by its path secret, /mcp
+# by API key (API_KEYS in secrets.env).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: backscatter-open
+  annotations:
+    alb.ingress.kubernetes.io/group.name: backscatter
+    alb.ingress.kubernetes.io/group.order: "10"
+    alb.ingress.kubernetes.io/load-balancer-name: "@LB_NAME@"
+    alb.ingress.kubernetes.io/scheme: "@SCHEME@"
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS": 443}]'
+    alb.ingress.kubernetes.io/certificate-arn: "@CERT_ARN@"
+    alb.ingress.kubernetes.io/healthcheck-path: /healthz
+    alb.ingress.kubernetes.io/success-codes: "200"
+    alb.ingress.kubernetes.io/target-group-attributes: deregistration_delay.timeout_seconds=30
+    alb.ingress.kubernetes.io/auth-type: none
+spec:
+  ingressClassName: alb
+  rules:
+    - host: "@HOSTNAME@"
+      http:
+        paths:
+@OPEN_PATHS@

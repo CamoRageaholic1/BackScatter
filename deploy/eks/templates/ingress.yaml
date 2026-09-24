@@ -1,0 +1,38 @@
+# The ALB signs everyone in (@IDP_LABEL@) before any request reaches the service, and adds the signed
+# x-amzn-oidc-data header the service verifies (AUTH_PROXY=alb). HTTPS only; HTTP redirects.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: backscatter
+  annotations:
+    alb.ingress.kubernetes.io/group.name: backscatter
+    alb.ingress.kubernetes.io/group.order: "100"
+    alb.ingress.kubernetes.io/load-balancer-name: "@LB_NAME@"
+    alb.ingress.kubernetes.io/scheme: "@SCHEME@"
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
+    alb.ingress.kubernetes.io/ssl-redirect: "443"
+    alb.ingress.kubernetes.io/certificate-arn: "@CERT_ARN@"
+    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+    alb.ingress.kubernetes.io/healthcheck-path: /healthz
+    alb.ingress.kubernetes.io/success-codes: "200"
+    alb.ingress.kubernetes.io/target-group-attributes: deregistration_delay.timeout_seconds=30
+    alb.ingress.kubernetes.io/load-balancer-attributes: routing.http.drop_invalid_header_fields.enabled=true
+    alb.ingress.kubernetes.io/auth-type: oidc
+    alb.ingress.kubernetes.io/auth-idp-oidc: '@IDP_JSON@'
+    alb.ingress.kubernetes.io/auth-scope: openid email profile
+    alb.ingress.kubernetes.io/auth-on-unauthenticated-request: authenticate
+    alb.ingress.kubernetes.io/auth-session-timeout: "@SESSION_SECONDS@"
+spec:
+  ingressClassName: alb
+  rules:
+    - host: "@HOSTNAME@"
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: backscatter-api
+                port:
+                  name: http

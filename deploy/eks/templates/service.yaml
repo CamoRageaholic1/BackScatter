@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: backscatter-api
+  labels:
+    app.kubernetes.io/name: backscatter-api
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: backscatter-api
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

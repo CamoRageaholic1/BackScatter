@@ -1,0 +1,103 @@
+# One replica: analyzed traces live in this process's memory (see docs/eks.md, "Limits").
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backscatter-api
+  labels:
+    app.kubernetes.io/name: backscatter-api
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: backscatter-api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: backscatter-api
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: api
+          image: backscatter-api
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: backscatter-config
+            - configMapRef:
+                name: backscatter-gate
+            - secretRef:
+                name: backscatter-secrets
+          # Pinned here so config.env cannot turn sign-in off.
+          env:
+            - name: ENVIRONMENT
+              value: production
+            - name: HOST
+              value: 0.0.0.0
+            - name: PORT
+              value: "8080"
+            - name: AUTH_MODE
+              value: proxy
+            - name: AUTH_PROXY
+              value: alb
+            - name: TRUST_PROXY
+              value: "true"
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            # Optional files (a Google Drive service account key): kubectl create secret generic backscatter-files ...
+            - name: files
+              mountPath: /run/secrets
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
+        - name: files
+          secret:
+            secretName: backscatter-files
+            optional: true
+            defaultMode: 0440

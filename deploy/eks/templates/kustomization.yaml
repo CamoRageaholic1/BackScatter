@@ -1,0 +1,33 @@
+# Rendered by deploy.sh into ../.build/ with site.env values. Do not apply the templates directly.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: "@NAMESPACE@"
+resources:
+  - namespace.yaml
+  - deployment.yaml
+  - service.yaml
+  - ingress.yaml
+@OPEN_RESOURCE@
+images:
+  - name: backscatter-api
+    newName: "@IMAGE_REPO@"
+    newTag: "@IMAGE_TAG@"
+replicas:
+  - name: backscatter-api
+    count: @REPLICAS@
+configMapGenerator:
+  - name: backscatter-config
+    envs: [config.env]
+  - name: backscatter-gate
+    envs: [gate.env]
+secretGenerator:
+  - name: backscatter-secrets
+    envs: [secrets.env]
+  # The ALB reads its OIDC client from this secret by name (auth-idp-oidc secretName): keys clientID, clientSecret.
+  - name: alb-oidc
+    envs: [oidc.env]
+    options:
+      disableNameSuffixHash: true
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: backscatter

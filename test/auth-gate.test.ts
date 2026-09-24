@@ -163,6 +163,22 @@ describe('sign-in gate (AUTH_MODE=proxy)', () => {
     }
   });
 
+  it('ALB with Entra and Google on two hostnames: both issuers pinned; Google needs email_verified and an allowed hd', async () => {
+    throwsConfig({ ...PRESETS.alb, AUTH_ALB_ISSUER: 'https://accounts.google.com' }, /includes Google: set AUTH_ALLOWED_DOMAINS/);
+    throwsConfig({ ...PRESETS.alb, AUTH_ALB_ISSUER: 'https://login.microsoftonline.com/common/v2.0' }, /"common".*refused/);
+    const { app } = await gated('alb', { AUTH_ALB_ISSUER: `https://login.microsoftonline.com/${TENANT}/v2.0,https://accounts.google.com`, AUTH_ALLOWED_DOMAINS: 'example.net' });
+    try {
+      const g = (payload: object) => alb({ email: 'tech@example.net', email_verified: true, hd: 'example.net', ...payload }, { iss: 'https://accounts.google.com' });
+      assert.equal((await status(app, { 'x-amzn-oidc-data': alb() })).statusCode, 200, 'Entra');
+      assert.equal((await status(app, { 'x-amzn-oidc-data': g({}) })).statusCode, 200, 'Google Workspace');
+      assert.equal((await status(app, { 'x-amzn-oidc-data': g({ email_verified: false }) })).statusCode, 401);
+      assert.equal((await status(app, { 'x-amzn-oidc-data': g({ hd: undefined }) })).statusCode, 403, 'consumer Google account with a company-looking email');
+      assert.equal((await status(app, { 'x-amzn-oidc-data': alb({}, { iss: 'https://login.microsoftonline.com/00000000-0000-4000-8000-000000000000/v2.0' }) })).statusCode, 401, 'another tenant');
+    } finally {
+      await app.close();
+    }
+  });
+
   it('Cloudflare Access: team and AUD tag enforced; an unknown kid refetches the certs at most every 30 s', async () => {
     const { app, ks } = await gated('cloudflare');
     try {
