@@ -25,7 +25,7 @@
  * Last structure (B end): its riser/slack/coils, then the B entrance coil and B IFC (if given).
  */
 import type { PlantRoute, RouteStructure, StructureKind } from '../contract.js';
-import { FT_M, fiberTypeKey, pickGroupIndex, round } from './fiber.js';
+import { FT_M, fiberTypeKey, pickGroupIndex, round, wavelengthFiberMismatch } from './fiber.js';
 
 export const DEFAULT_HELIX_TOL_PCT = 0.3;
 export const DEFAULT_SAG_PCT = 0.15;
@@ -171,12 +171,16 @@ export function buildCableModel(route: PlantRoute, opts: ModelOptions): CableMod
     if (k === 0 && typeof opts.helixPct === 'number') return { pct: opts.helixPct, src: 'given for this locate' };
     return { pct: asBuilt, src: 'as-built cable spec' };
   };
-  const addCable = (spec: { name: string; fiberType: string; count?: number; helixFactorPct: number; helixTolPct?: number; sagPct?: number; groupIndex?: Partial<Record<number, number>> },
+  const addCable = (spec: { name: string; fiberType: string; count?: number; helixFactorPct: number; helixTolPct?: number; sagPct?: number; groupIndex?: Partial<Record<number, number>>; spec?: string },
     startsAt: string, spliceId: string | null, inheritSag: number) => {
     const k = cables.length;
     const hx = helixFor(k, spec.name, spec.helixFactorPct);
     const sagPct = spec.sagPct ?? inheritSag;
-    const pick = pickGroupIndex(spec.groupIndex, spec.fiberType, lam, k === 0 ? 'the cable' : `cable ${spec.name}`);
+    const what = k === 0 ? 'the cable' : `cable ${spec.name}`;
+    // a multimode wavelength on a singlemode cable (or the reverse) is said first, before the group index fallbacks
+    const mismatch = wavelengthFiberMismatch(spec.fiberType, spec.groupIndex, lam, what, spec.spec);
+    if (mismatch) warnings.push(mismatch);
+    const pick = pickGroupIndex(spec.groupIndex, spec.fiberType, lam, what);
     if (pick.warning) warnings.push(pick.warning);
     cables.push({
       index: k, name: spec.name, fiberType: spec.fiberType, count: spec.count, helixPct: hx.pct, h: hx.pct / 100, helixSource: hx.src,
@@ -338,6 +342,10 @@ export function buildCableModel(route: PlantRoute, opts: ModelOptions): CableMod
       if (!sp.fiberTypeAfter && !sp.groupIndexAfter) continue;
       type = sp.fiberTypeAfter ? fiberTypeKey(sp.fiberTypeAfter) ?? sp.fiberTypeAfter : curType;
       if (!sp.groupIndexAfter && type === curType) continue;
+      if (sp.fiberTypeAfter) {
+        const mismatch = wavelengthFiberMismatch(sp.fiberTypeAfter, sp.groupIndexAfter, lam, `the fiber after ${sp.id}`);
+        if (mismatch) warnings.push(mismatch);
+      }
       const pick = sp.groupIndexAfter ? pickGroupIndex(sp.groupIndexAfter, type, lam, `the fiber after ${sp.id}`)
         : type === curCableType ? { n: cables[curCable].n, source: cables[curCable].nSource, warning: null }
           : pickGroupIndex(undefined, type, lam, `the ${type} fiber after ${sp.id}`);
