@@ -211,10 +211,12 @@ record with the event counts. The next route build reads the current features fr
 - The fiberpath helper prints what VETRO returns (each fiberpath's ID and its two ends: equipment, port
   and side, or cable and fiber, with the point they sit in); it does not infer splice connectivity or
   build a strand route by itself. List the cables in order as `vetro:path:...`.
-- The layer roles rely on the `feature_type` names in the spec's list (`fiber_cable`, `pole`,
-  `slack_loop`, `network_point`, `equipment_splice_closure`, `duct`, `chief_office`, `junction`). The
-  exported API Reference text shows only `network_point` in its examples, so check `bsx vetro layers`
-  first: a role with no layer is reported there and in every route's warnings, and `VETRO_LAYERS` fixes it.
+- The layer roles rely on `feature_type`. The exported models section confirms `network_point`,
+  `chief_office`, `junction` and `service_location` (and that the field can be null); `fiber_cable`,
+  `pole`, `slack_loop`, `equipment_splice_closure` and `duct` come from the spec's full list, behind
+  the export's "Show all values" button. Check `bsx vetro layers` first: a role with no layer is
+  reported there and in every route's warnings, untyped custom layers are listed, and `VETRO_LAYERS`
+  assigns layers by id.
 - No live run against the tenant from the build sandbox (no network path). Run the checklist below.
 
 ### Checklist against the real tenant (read-only, before relying on it)

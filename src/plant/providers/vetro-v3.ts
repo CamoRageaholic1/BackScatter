@@ -432,6 +432,7 @@ export interface V3Feature {
   parentLines: string[];
   materialTemplateId: number | null;
 }
+/** A fiberpath end: `CircuitEndpointDataEquipment` (port, side a / b) or `CircuitEndpointDataCable` (fiber, side start / end). */
 export interface V3CircuitEnd { type: string; vetroId?: string; id?: string; port?: number; side?: string; fiber?: number; pointVetroId?: string; point?: string }
 export interface V3Fiberpath { id: number; label?: string; type?: string; start: V3CircuitEnd | null; end: V3CircuitEnd | null }
 export interface V3Material { id: number; label: string; manufacturer?: string; partNumber?: string; description?: string }
