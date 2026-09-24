@@ -1,0 +1,235 @@
+# Span, pass / fail and shot quality
+
+Three pure, deterministic pieces that sit on top of the trace analysis (`analyzeTrace`, with labels applied by `applyLabels`):
+
+| Function | File | What it answers |
+|---|---|---|
+| `defineSpan(trace, opts)` | `src/span/span.ts` | Which part of the trace is the fiber under test, how long it is, and what it loses end to end |
+| `grade(trace, span, profile, wavelengthNm, opts?)` | `src/span/grade.ts` | Does it pass the limits of a profile (TIA-568.3-E, ISO/IEC 14763-3, or the job's own) |
+| `shotQuality(trace, sor, opts?)` | `src/quality/quality.ts` | Can this shot be trusted, and if not, how to shoot it again |
+
+Limit profiles, their values and their sources are in `src/span/profiles.ts`. No model computes anything here; every number comes with its worked steps.
+
+## Why launch and receive cables
+
+An OTDR measures a connector by comparing the backscatter just before it with the backscatter just after it. That needs clean fiber on both sides:
+
+- **The first connector** of the fiber sits right behind the OTDR port. The port's own reflection blinds the receiver for a while (the attenuation dead zone: about 7 m at 30 ns, 22 m at 100 ns, 200 m at 1 us, and several times that when the reflection saturates). Without a launch cable the first connector is inside that blind zone: it cannot be measured, graded, or counted in the span loss.
+- **The last connector** of the fiber has nothing after it but the open end. Without a receive (tail) cable there is no backscatter after it, so its loss cannot be measured either.
+
+A launch cable in front and a receive cable behind put backscatter on both sides of both end connectors. That is what makes span loss "connector to connector" and connector grading at both ends possible (Fluke Networks, [OLTS & OTDR: A Complete Testing Strategy](https://www.flukenetworks.com/edocs/olts-otdr-complete-testing-strategy): the launch fiber lets the OTDR characterize the first connector, the tail fiber the last). AS/NZS 14763.3:2017 (the ISO/IEC 14763-3 adoption) asks for launch and tail cords of at least 75 m on multimode and 150 m on single-mode ([VTI Services TB004](https://vti.net.au/node/11528)); how long they must be for a given pulse is a shot-quality check (below).
+
+When a cable is missing, `defineSpan` still defines the span, leaves that connector out of the span loss, and says so in `warnings`; `grade` notes the connector as not graded.
+
+## Defining the span
+
+`defineSpan(trace, { launchEnd?, receiveStart?, receiveCableM?, groupIndex?, sor?, samples? })`
+
+The **span start** (end of the launch cable) comes from, in order:
+
+1. `launchEnd`: an event id (`"sor-2"`) or a display distance in meters. A distance snaps to the nearest event within max(2 pulse widths, 5 m, 2 samples); with no event there, the span starts at that distance (a marker) and a warning says the first connector's loss is not in the event table.
+2. The trace's labels: the event labeled `launch`.
+3. The analysis: `trace.launch` (a given launch length, the unit's user offset, the fiber start marker, or the first reflective event at 100 m to 2 km).
+4. Otherwise the OTDR front panel (no launch cable).
+
+The **span end** (start of the receive cable) comes from `receiveStart` (event id or distance, snapped the same way), else `receiveCableM` (the receive start is that far before the far end), else the event labeled `end`, else the analysis' far end (`trace.endM`). Only an explicit receive start before the far end counts as a receive cable.
+
+Events are then sorted into: the two boundary connectors (`launchEvent`, `receiveEvent`), events inside the span (`events`), and `excluded` with a reason: the front panel, events inside the launch or receive cable, past the far end, ghosts (labeled or flagged), engine-only events a second measurement did not reproduce, and duplicates of a boundary connector.
+
+`lengthM` is display meters (the IOR set on the unit). With `groupIndex` (the fiber's true group index at this wavelength, from the cable spec) the fiber length is
+
+    fiberLengthM = lengthM x IOR on the unit / groupIndex
+
+### Span loss, two ways
+
+Both are always shown, with every intermediate number in `steps`.
+
+**Level method.** Straight lines are least-squares fitted to the backscatter on each side of the span start and the span end (clear of each event's dead zone, up to max(100 m, 30 pulse widths) long) and extrapolated to the event position. OTDR display dB are one-way dB, so a level difference is a loss.
+
+| Fit | Where | Extrapolated to |
+|---|---|---|
+| A | launch cable, before the span start | span start |
+| B | fiber, just after the span start | span start |
+| C | fiber, just before the span end | span end |
+| D | receive cable, after the span end | span end |
+
+    levelDb          = (launch cable ? A : B) - (receive cable ? D : C)     end to end, with the end connectors that have a cable
+    fiberOnlyLevelDb = B - C                                               just after the launch end to just before the receive start
+    launch connector = A - B,  receive connector = C - D
+
+`levelUncertaintyDb` is one standard error from the two fits.
+
+**Sum method.** The event losses inside the span, plus each section's length x its attenuation (the OTDR's "attenuation before" the event that ends the section; else the fitted slope of the trace; else the median of the other sections), plus the two end connectors when `levelDb` includes them. `differenceDb = levelDb - sumDb`; a difference over max(0.3 dB, 10 %, 3 standard errors) is warned (an event the table missed, a gainer, a bend spread over distance, or noise).
+
+**Worked example** (the simulated link in `test/span.test.ts` at 1550 nm, 30 ns: 300 m launch, 0.3 dB connector, 4 km, 0.1 dB splice, 3 km, 0.9 dB connector, 2 km, 0.4 dB connector, 300 m receive; fiber 0.19 dB/km):
+
+| Step | Value |
+|---|---|
+| Span start / end | sor-2 at 300.0 m (engine launch) / sor-5 at 9,300.0 m (given) |
+| A, B at 300.0 m | -33.521 dB, -33.820 dB |
+| C, D at 9,300.0 m | -36.530 dB, -36.931 dB |
+| Launch-end connector (level) | -33.521 - (-33.820) = 0.299 dB |
+| Receive-start connector (level) | -36.530 - (-36.931) = 0.401 dB |
+| Span loss, fiber only (level) | -33.820 - (-36.530) = 2.710 dB |
+| Span loss, end to end (level) | -33.521 - (-36.931) = 3.410 dB |
+| Sections | 4.000 x 0.190 + 3.000 x 0.190 + 2.000 x 0.190 = 1.710 dB |
+| Span loss, sum | 1.710 + (0.100 + 0.901) + 0.300 + 0.401 = 3.412 dB |
+| Truth (simulation) | 0.3 + 0.1 + 0.9 + 0.4 + 9.0 x 0.19 = 3.410 dB |
+
+## Limit profiles
+
+A `Profile` gives, per wavelength, the maximum cable attenuation (dB/km); the maximum loss per event kind (connector, splice, and a mechanical splice only if the standard separates it; optionally a splitter); the maximum reflectance per connector kind (UPC, APC, multimode; optionally for splices); optionally a minimum span ORL, a loss budget rule and minimum launch / receive cord lengths. Every value is a `Limit { value, source, note? }`: `source` is a key of `CITATIONS` (title and URL), `default` (not from a standard; the note says where it comes from), or `job`.
+
+Where the standard's own text could not be read (TIA and ISO standards are sold, not published), the value comes from a vendor or test-lab page that quotes it; both are named. Nothing without a source is presented as a standard.
+
+### TIA-568.3-E (current revision, September 2022)
+
+ANSI/TIA-568.3-E revises 568.3-D and folds in 568.3-D-1 ([TIA announcement](https://tiaonline.org/standardannouncement/tia-issues-updated-optical-fiber-cabling-component-standard-ansi-tia-568-3-e/)). Three profiles differ only in the single-mode cable attenuation:
+
+| Limit | `tia-568.3-e-osp` | `tia-568.3-e-isp` | `tia-568.3-e-indoor-outdoor` | Source |
+|---|---|---|---|---|
+| Single-mode 1310 / 1550 nm | 0.4 dB/km (OS2) | 1.0 dB/km (OS1a) | 0.5 dB/km | Trend Networks (568.3-E), Corning LAN-1561 (568.3-D) |
+| Single-mode 1625 nm | 0.4 dB/km | 1.0 dB/km | 0.5 dB/km | OSP: ITU-T G.652.D cable, 0.4 dB/km from 1310 to 1625 nm. ISP, I/O: **default, not from a standard** (TIA lists 1310 / 1383 / 1550 nm only; the 1310 / 1550 value is applied) |
+| Multimode 850 nm (OM3 / OM4 / OM5) | 3.0 dB/km | 3.0 dB/km | 3.0 dB/km | Trend Networks, Corning, Hexatronic (lowered to 3.0 in 568.3-D) |
+| Multimode 1300 nm | 1.5 dB/km | 1.5 dB/km | 1.5 dB/km | Trend Networks, Corning |
+| Connector (mated pair, standard grade) | 0.75 dB | same | same | Trend Networks, Corning |
+| Reference-grade to standard-grade connector | 0.50 dB (MM and SM) | same | same | Trend Networks, Fluke Networks |
+| Splice (fusion or mechanical: one limit) | 0.30 dB | same | same | Trend Networks, Corning |
+| Reflectance, single-mode connector (UPC) and splice | -35 dB (return loss 35 dB) | same | same | Hexatronic: 568.3-D raised it from 26 to 35 dB |
+| Reflectance, multimode connector and splice | -20 dB | same | same | FOA summary of TIA-568-B.3 (20 dB); the 568.3-D change named only single-mode |
+| Reflectance, APC connector | -55 dB | same | same | **default, not from a standard**: no 568.3-E APC value could be checked; -55 dB is the 55 dB return loss 568-B.3 gave for single-mode CATV connections (FOA). Set a job value for the APC connectors you install |
+| Loss budget | length x attenuation + 0.75 dB per connector + 0.3 dB per splice | same | same | Corning: total = fiber loss + connector loss + splice loss |
+| ORL minimum, splitter loss, cord length | none | none | none | not in the sources; add them in a job profile |
+
+Multimode values are for 50 um laser-optimized fiber (OM3 / OM4 / OM5); OM1 is 3.5 dB/km at 850 nm (Corning): use a job profile.
+
+Older revisions differ: Fluke Networks' [OM1 to OS2 page](https://www.flukenetworks.com/knowledge-base/copper-testing/om1-om2-om3-om4-om5-and-os1-os2-fiber) and the FOA 568-B.3 page still show 0.5 dB/km outside plant and 3.5 dB/km at 850 nm; the profiles follow the two sources that name 568.3-D / 568.3-E.
+
+### ISO/IEC 14763-3 / 11801-1
+
+IEC 61300-3-35 is connector end-face inspection, not a loss or reflectance limit, so it is not a grading source. The OTDR acceptance values below are as AS/NZS 14763.3:2017 (the Australian / New Zealand adoption of ISO/IEC 14763-3, with AS/NZS 11801.1 cabling limits) states them, summarized by [VTI Services TB004](https://vti.net.au/node/11528). ISO/IEC 14763-3 is now at edition 3 (2024); check the current text before relying on this for a contract.
+
+| Limit | `iso-iec-14763-3-os2` | `iso-iec-14763-3-os1a` | Source |
+|---|---|---|---|
+| Single-mode 1310 / 1550 nm | 0.40 dB/km (OS2) | 1.00 dB/km (OS1a) | TB004 |
+| Single-mode 1625 nm | 0.4 dB/km (ITU-T G.652.D cable) | 1.0 dB/km, **default, not from a standard** | G.652 / default |
+| Multimode 850 nm (OM3 / OM4) | 3.50 dB/km | 3.50 dB/km | TB004 (OM5: 3.00 dB/km, use a job profile) |
+| Multimode 1300 nm | 1.50 dB/km | 1.50 dB/km | TB004 |
+| Connection (non-reference to non-reference) | 0.75 dB | 0.75 dB | TB004 |
+| Reference-grade to non-reference connection | 0.50 dB MM, 0.75 dB SM | same | TB004 |
+| Splice | 0.30 dB | 0.30 dB | TB004 |
+| Reflectance: SM PC (UPC), SM APC, MM PC | -35 dB, -60 dB, -20 dB | same | TB004 (return loss 35 / 60 / 20 dB) |
+| Launch and tail cord minimum | 150 m SM, 75 m MM | same | TB004 |
+| Loss budget | length x attenuation + 0.75 dB per connection + 0.3 dB per splice | same | TB004 allowances |
+
+`DEFAULT_PROFILE_ID` is `tia-568.3-e-osp` (outside plant, the plant this service locates faults on).
+
+### A job's own profile
+
+A job can send a profile object; it is validated with zod (`ProfileInputSchema`, `checkProfile`, `resolveProfile`) and may `extends` a named profile, changing only what it names. A plain number is a limit with source `job`; `{ "value": 0.25, "source": "spec sheet" }` names its own source.
+
+```json
+{
+  "extends": "tia-568.3-e-osp",
+  "name": "PON build, 1x32",
+  "attenuationDbPerKm": { "1550": { "value": 0.25, "source": "cable spec sheet" } },
+  "eventLossMaxDb": { "connector": 0.5, "splitter": 17.5 },
+  "reflectanceMaxDb": { "apc": -60 },
+  "orlMinDb": 32,
+  "budget": { "splitterDb": 17.5, "marginDb": 1 }
+}
+```
+
+Errors come back one per problem, with the path: `eventLossMaxDb.connector: a loss limit must be 0 to 40 dB`, `reflectanceMaxDb.upc: a reflectance limit is negative dB, -90 to below 0 (for example -35)`, `attenuationDbPerKm.abc: wavelength keys are nm, e.g. "1550"`, `extends: "tia-9999" is not a named profile (...)`, `reflectanceMaxDb.apc (-40 dB) must be at or below the UPC limit (-50 dB)`, and a missing connector, splice or reflectance limit when nothing is extended. Unknown keys are refused.
+
+## Grading
+
+`grade(trace, span, profile, wavelengthNm, { fiberMode?, connectorKind?, connectorKindByEvent?, referenceGradeCords?, orlDb?, budgetCounts?, minSectionM?, farEndM? })`
+
+Each check is `{ name, value, limit, unit, pass, why }` (plus `eventId`, `xM`, `source`). `pass` is `true`, `false`, or `null` for not graded, and `why` says which in plain words. The fiber passes when no graded check fails; `reasons` lists the failures (or one line saying it passes) and `notes` lists what was not graded.
+
+**What an event is graded as** (a person's label first, then what the trace measured):
+
+| Label or reading | Graded as | Loss limit |
+|---|---|---|
+| `patch`, `launch`, and the launch-end / receive-start connectors | connector (reference-grade end connection with `referenceGradeCords`) | connector (or reference-grade) |
+| `splice` | splice; a reflective one is a mechanical splice | splice (mechanical splice limit only if the profile separates it) |
+| `bend` | bend | the splice limit: over it, the fiber fails as a bend; under it, it passes with a note that a bend is not planned plant |
+| `ghost` (or flagged `possible-ghost`) | not graded (the span already leaves it out) | none |
+| `splitter` (label or the analysis) | splitter | the profile's splitter loss; without one, not graded |
+| `fault` | fails: a person marked it the fault | its loss is shown against the limit of what it measured as |
+| `end` | not graded (the far end) | none |
+| no label, reflective | connector | connector |
+| no label, non-reflective | splice | splice |
+
+A **gain** (negative loss) on a one-way trace is not failed: the fiber after the splice scatters more light (a mode field or backscatter mismatch), and the true loss is the average of shots from both ends (Corning LAN-1561; TB004 averages both directions for component attenuation). The check is `pass: null` with that explanation.
+
+**Reflectance**: connectors (and mechanical splices, and a reflective event marked as the fault) against the limit for the connector kind: `connectorKindByEvent[id]`, else `connectorKind`, else multimode on multimode fiber and UPC on single-mode. A connector with no measurable reflection passes (a good APC reads non-reflective). A saturated reflection cannot be measured: not graded, with a note to clean it and re-shoot with a shorter pulse.
+
+**Attenuation**: each section of the span against the wavelength's limit (the nearest profile wavelength within 15 nm of the same fiber mode, so 1300 nm multimode never takes the 1310 nm single-mode limit), and the span average (section losses / length). Sections shorter than `minSectionM` (default max(500 m, 20 pulse widths), a rule of this service, not a standard: a slope over a short section is noise) are not graded but still count in the average and the budget.
+
+**Loss budget** (when the profile has one):
+
+    budget = span length (km, fiber length when a group index was given) x attenuation limit
+           + connectors x connector allowance (reference-grade end connections at their own value)
+           + splices x splice allowance (+ splitters x splitter allowance) (+ margin)
+
+The counts come from the events the span grades (the end connectors only when they have a cable, so the counts match what `levelDb` includes), or from `budgetCounts` (the as-built). The span loss graded is `levelDb`, else `sumDb`. For the worked example above: 9.000 km x 0.40 + 3 x 0.75 + 1 x 0.30 = 3.60 + 2.25 + 0.30 = 6.15 dB against 3.41 dB measured: pass; the 0.90 dB connector at 7,300 m fails its own 0.75 dB limit, so the fiber fails.
+
+**Continuity**: with a receive cable, the trace must reach it. When the trace ends before the receive start (an end event inside the span, or the far end short of it), `span.continuity` is `{ ok: false, brokenAtM }`, the span loss is not measured past the break, and the `continuity` check fails. Without a receive cable no continuity is claimed.
+
+**ORL** against `orlMinDb` (pass `orlDb`, for example `sor.eventSummary.orlDb`), and **launch / receive cord length** against `launchCordMinM`, when the profile has them.
+
+## Shot quality
+
+`shotQuality(trace, sor | null, { expectedLengthM?, route?, cableGroupIndex?, otherWavelengthsNm?, span? })` returns findings `{ code, severity, message, value?, unit?, suggestion, source?, eventIds? }`, worst first. `fail`: the shot cannot answer its question; `warn`: a number on it is not trustworthy; `info`: a better way to shoot next time. Messages are for a field tech and always carry the fix.
+
+Dead zones come from the Backscatter engine's receiver model for the pulse and wavelength (`BSEngine.deadZones`: event dead zone, attenuation dead zone at a -45 dB reflection, and after a saturating one). At 850 / 1300 nm the engine's single-mode model is used (dead zones depend mostly on the pulse).
+
+| Code | Severity | Rule | Source |
+|---|---|---|---|
+| `pulse-too-wide` | warn | two events closer than the event dead zone of the pulse; the fix names the largest standard pulse whose dead zone is under 0.8 x the spacing | EXFO AN142 (dead zone definitions) |
+| `event-in-dead-zone` | warn | an event inside the attenuation dead zone of the reflection before it | EXFO AN142 |
+| `merged-events` | info | the OTDR marked an event as several merged ones | the file |
+| `launch-too-short` | warn / fail | launch cable shorter than max(VIAVI size for the pulse, front attenuation dead zone + 2 pulse widths); fail when it is inside the dead zone itself | VIAVI launch cable sizes: 10 to 20 m at 3 to 30 ns, 100 to 200 m at 100 to 300 ns, 1 to 2 km at 3 us and up (the low end is used; between 300 ns and 3 us, 100 m and the dead-zone term); AFL: 150 m up to 2 km, 1 km up to 50 km |
+| `no-launch-cable` | info | no launch cable found | Fluke (first connector) |
+| `receive-too-short` | warn / fail | the same rule for the receive cable, when the span has one | VIAVI |
+| `end-not-found` | fail | no end of fiber in the record | |
+| `end-in-noise` | fail | backscatter just before the end under 2 dB above the RMS noise floor, or under 5 dB when the end is short of `expectedLengthM` (the signal ran out, not a break) | 2 dB: default; 5 dB: EXFO AN142 (dynamic range 5 to 8 dB over the loss) |
+| `low-snr-at-end` | warn | 2 to 5 dB above the noise at the end | EXFO AN142 |
+| `short-averaging` | warn / info | under 10 s up to 2 km, 20 s up to 20 km, 30 s beyond (info when the end is still 5 dB clear of the noise) | Huawei: 20 or 30 s recommended; the tiers are a default. Each doubling of the time lowers the noise about 0.75 dB (display dB, noise falls as the square root of the averages) |
+| `range-too-short` | fail / warn | record shorter than the fiber (fail), or under 1.5 times it (warn) | Huawei: 1.5 to 2 times the length; AFL: longer than launch + fiber + tail |
+| `ior-mismatch` | warn / info | IOR on the unit vs the cable group index at the wavelength (`cableGroupIndex` or `route.cable.groupIndex`): warn at 0.001 or more, info at 0.0003 or more; the message gives the distance error per km, (1 - IOR / group index) x 1000 m | Huawei: 0.001 is about 0.7 m/km; thresholds are a default |
+| `wavelength-fiber-mismatch` | fail | 850 / 1300 nm on single-mode, or 1310 / 1550 / 1625 nm on multimode, per the route's fiber type or the file's (SR-4731 fiber type 651 = multimode, 652 to 657 single-mode) | pubOTDR format notes |
+| `fiber-type-conflict` | warn | the route and the file disagree (many units write G.652 by default) | |
+| `saturated-front` | warn | the front reflection saturates (front dead zone grows) | |
+| `saturated-events` | warn | a reflection inside the fiber saturates | |
+| `ghosts` | warn / info | possible ghosts (info when all are labeled) | |
+| `single-wavelength` | info | only one of 1310 and 1550 / 1625 nm (or of 850 and 1300 nm) was shot; bends lose more at the longer wavelength | |
+
+`endSnr(trace, sor)` returns the end signal to noise measurement on its own, for display.
+
+## Sources
+
+- TIA Online, [TIA Issues Updated Optical Fiber Cabling Component Standard, ANSI/TIA-568.3-E](https://tiaonline.org/standardannouncement/tia-issues-updated-optical-fiber-cabling-component-standard-ansi-tia-568-3-e/) (29 Sep 2022)
+- Trend Networks, [Fiber Optic Cabling Loss Limits Explained](https://www.trend-networks.com/us/fibre-optic-cabling-how-much-loss-is-ok/) (TIA-568.3-E values)
+- Corning, [Recommended Fiber Optic Test Guidelines, LAN-1561-AEN](https://www.corning.com/catalog/coc/documents/misc/LAN-1561-AEN.pdf) (February 2020, TIA-568.3-D values, budget formula, bidirectional averaging)
+- Hexatronic Data Center, [Understanding Telecommunications Industry Association (TIA) Standards](https://hexatronicdatacenter.com/en/knowledge/understanding-telecommunications-industry-association-tia-standards) (568.3-D: single-mode return loss 26 to 35 dB; OM3 / OM4 850 nm to 3.0 dB/km)
+- The Fiber Optic Association, [EIA/TIA 568 B.3 For Fiber Optics](https://www.thefoa.org/tech/tia568b3.htm) (multimode 20 dB return loss; 55 dB CATV)
+- IEEE 802.3, [liaison to TIA TR-42.11, July 2013](https://grouper.ieee.org/groups/802/3/minutes/jul13/outgoing/IEEE_802d3_to_TIA_TR-42d11_0713.pdf) (asks 568-D to harmonize single-mode return loss with ISO/IEC 11801 at 35 dB)
+- Fluke Networks, [New Loss Budget Values for Reference Grade Connectors in ANSI/TIA-568.3-E](https://www.flukenetworks.com/knowledge-base/certifiber-pro/new-loss-budget-values-reference-grade-connectors-ansitia-5683-d)
+- VTI Services, [TB004 OTDR Measurement of Installed Optical Fibre Cabling Permanent Links and Links](https://vti.net.au/node/11528) (30 Sep 2019, AS/NZS 14763.3:2017)
+- ITU-T, [G.652 (11/2009) Table 4, G.652.D attributes (copy)](https://www.unicorsa.com.ar/archivos/datasheet/ITU-T-G652D.pdf); current revision [G.652 (08/2024)](https://www.itu.int/epublications/publication/itu-t-g-652-2024-08-characteristics-of-a-single-mode-optical-fibre-and-cable)
+- VIAVI Solutions, [OTDR recommended launch cable sizes](https://www.viavisolutions.com/en-us/support/knowledge-base/faq/otdr-recommended-launch-cable-sizes)
+- AFL, [OTDR FAQs: General Questions](https://www.aflglobal.com/en/resources/product-related-materials/frequently-asked-questions/faq-test-and-inspection/otdr-general-questions)
+- Huawei, [Using the OTDR to Locate Abnormal Attenuation Points on the Optical Line](https://info.support.huawei.com/network/ptmngsys/Web/tsrev_access/en/content/access/15_odn_fault_location/coper_6018.html)
+- EXFO, [Selecting the Right OTDR, Application Note 142](https://www.exfo.com/contentassets/7529986731fd4ce69ef4852cdc4855a2/exfo_anote142_otdr-selection_en.pdf)
+- pubOTDR wiki, [The OTDR Data Format](https://github.com/sid5432/pubOTDR/wiki/The-OTDR-(Optical-Time-Domain-Reflectometer)-Data-Format) (SR-4731 fiber type codes)
+- Fluke Networks, [OLTS & OTDR: A Complete Testing Strategy](https://www.flukenetworks.com/edocs/olts-otdr-complete-testing-strategy)
+
+## Known limits
+
+- One-way traces: splice losses between dissimilar fibers read high or low (a gainer); grade those from the bidirectional average (the multi-trace module).
+- The TIA and ISO values come from vendor and test-lab summaries of the standards, not the standards' own text; the APC reflectance under TIA and the 1625 nm inside-plant attenuation are defaults.
+- The SNR thresholds (2 dB fail), the averaging tiers, the IOR thresholds and the shortest graded section are rules of this service, marked `default` in the findings and checks.
+- Multimode is graded with the same code; the engine cannot simulate 850 / 1300 nm yet, so it is tested with synthetic traces.
