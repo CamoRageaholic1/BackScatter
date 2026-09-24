@@ -34,6 +34,42 @@ export interface StoredTrace {
   expiresAt: number;
   /** What a person said events are (src/trace/labels.ts), by event id. `trace` stays the engine's reading. */
   labels?: Labels;
+  /** Events a person added at a cursor (ids man-1, man-2, ...), measured from the samples. */
+  added?: ManualEventRecord[];
+}
+
+/** A hand-added event as stored (and persisted): the measured values, never recomputed on reload. */
+export interface ManualEventRecord {
+  id: string;
+  xM: number;
+  type: 'reflective' | 'nonreflective';
+  lossDb: number | null;
+  reflDb: number | null;
+  saturated: boolean;
+  attBeforeDbPerKm: number | null;
+  flags: string[];
+}
+
+export function cleanManual(x: unknown): ManualEventRecord[] {
+  if (!Array.isArray(x)) return [];
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const out: ManualEventRecord[] = [];
+  for (const r of x.slice(0, 200)) {
+    if (!r || typeof r !== 'object') continue;
+    const o = r as Record<string, unknown>;
+    if (typeof o.id !== 'string' || !/^man-\d{1,5}$/.test(o.id) || num(o.xM) === null) continue;
+    out.push({
+      id: o.id,
+      xM: num(o.xM)!,
+      type: o.type === 'reflective' ? 'reflective' : 'nonreflective',
+      lossDb: num(o.lossDb),
+      reflDb: num(o.reflDb),
+      saturated: o.saturated === true,
+      attBeforeDbPerKm: num(o.attBeforeDbPerKm),
+      flags: Array.isArray(o.flags) ? o.flags.filter((f): f is string => typeof f === 'string' && /^[a-z0-9-]{1,40}$/.test(f)).slice(0, 8) : [],
+    });
+  }
+  return out;
 }
 
 export interface StoreOptions {
@@ -200,6 +236,20 @@ export class TraceStore {
     return true;
   }
 
+  /** Replace this trace's hand-added events (and optionally its labels in the same write). */
+  setManual(owner: string, id: string, added: ManualEventRecord[], labels?: Labels): boolean {
+    const e = this.get(owner, id);
+    if (!e) return false;
+    if (added.length) e.added = added.map((r) => ({ ...r, flags: [...r.flags] }));
+    else delete e.added;
+    if (labels) {
+      if (Object.keys(labels).length) e.labels = { ...labels };
+      else delete e.labels;
+    }
+    if (this.opts.persistDir) this.persist(e);
+    return true;
+  }
+
   delete(owner: string, id: string): boolean {
     if (!OWNER_RE.test(owner) || !isTraceId(id)) return false;
     const had = this.map.has(this.key(owner, id)) || (!!this.opts.persistDir && existsSync(this.filePath(owner, id, 'sor')));
@@ -280,7 +330,7 @@ export class TraceStore {
     writeFileSync(sorPath, e.bytes, { mode: 0o600 });
     writeFileSync(
       metaPath,
-      JSON.stringify({ id: e.id, sha256: e.sha256, fileName: e.fileName, size: e.size, launchM: e.launchM ?? null, createdAt: e.createdAt, expiresAt: e.expiresAt, ...(e.labels ? { labels: e.labels } : {}) }),
+      JSON.stringify({ id: e.id, sha256: e.sha256, fileName: e.fileName, size: e.size, launchM: e.launchM ?? null, createdAt: e.createdAt, expiresAt: e.expiresAt, ...(e.labels ? { labels: e.labels } : {}), ...(e.added ? { added: e.added } : {}) }),
       { mode: 0o600 },
     );
     try {
@@ -330,6 +380,8 @@ export class TraceStore {
       };
       const labels = cleanLabels(meta.labels);
       if (Object.keys(labels).length) e.labels = labels;
+      const added = cleanManual(meta.added);
+      if (added.length) e.added = added;
       this.insert(e);
       return e;
     } catch {

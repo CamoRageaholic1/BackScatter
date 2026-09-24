@@ -42,7 +42,7 @@ describe('MCP over Streamable HTTP (/mcp)', () => {
     const c = await connect(KEY);
     try {
       const { tools } = await c.listTools();
-      assert.deepEqual(tools.map((t) => t.name).sort(), ['analyze_trace', 'find_route', 'get_route', 'locate_event', 'locate_fault']);
+      assert.deepEqual(tools.map((t) => t.name).sort(), ['analyze_trace', 'cable_summary', 'compare_traces', 'find_route', 'get_route', 'grade_trace', 'locate_event', 'locate_fault', 'measure_trace', 'trace_quality']);
       const lf = tools.find((t) => t.name === 'locate_fault')!;
       assert.match(lf.description ?? '', /Call this first/);
       assert.deepEqual(lf.inputSchema.required, ['trace_id']);
@@ -119,7 +119,7 @@ describe('MCP over stdio (real modules)', { skip: REAL_MODULES ? false : 'SOR / 
     await c.connect(transport);
     try {
       const { tools } = await c.listTools();
-      assert.equal(tools.length, 5);
+      assert.equal(tools.length, 10);
       const an = tools.find((t) => t.name === 'analyze_trace')!;
       assert.ok('file_path' in (an.inputSchema.properties ?? {}), 'file_path offered when MCP_FILE_ROOT is set');
       const a = await c.callTool({ name: 'analyze_trace', arguments: { file_path: 'demo_ab.sor' } });

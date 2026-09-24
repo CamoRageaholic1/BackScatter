@@ -70,7 +70,7 @@ export interface ServiceCtx {
 }
 
 export interface AuditEvent {
-  action: 'upload' | 'locate' | 'locate_fault' | 'ask' | 'delete' | 'mcp_tool' | 'vetro_webhook';
+  action: 'upload' | 'locate' | 'locate_fault' | 'ask' | 'delete' | 'mcp_tool' | 'vetro_webhook' | 'label' | 'event_add' | 'event_remove' | 'export';
   key_id?: string;
   /** AUTH_MODE=proxy: the signed-in account (email or sign-in name from the gate's signed token) */
   user?: string;
@@ -88,6 +88,11 @@ export interface AuditEvent {
   /** vetro_webhook: events received by type, and how many providers dropped cached data */
   events?: Record<string, number>;
   invalidated?: number;
+  /** label / event_add / event_remove: the event, and the role set (or cleared) */
+  event_id?: string;
+  role?: string;
+  /** export: pdf, csv, sor, cable-pdf, cable-csv */
+  format?: string;
 }
 
 export type Surface = 'mcp' | 'agent';

@@ -562,6 +562,7 @@ function describe(e: TraceEvent): string {
   return `${fm(e.xM)}${l}${r}`;
 }
 function trust(e: TraceEvent): string {
+  if (e.source === 'manual') return 'Added by hand at a cursor and measured from the trace samples.';
   if (e.source === 'sor') return e.flags.includes('confirmed-by-engine') ? 'The OTDR\'s event table and an independent analysis of the trace agree on it.' : 'It is in the OTDR\'s event table (the independent analysis did not confirm it).';
   return 'Found by the independent analysis only: the OTDR\'s event table does not list it, so treat it with more caution.';
 }

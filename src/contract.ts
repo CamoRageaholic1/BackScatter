@@ -88,7 +88,7 @@ export type TraceEventType = 'front' | 'launch' | 'reflective' | 'nonreflective'
 
 export interface TraceEvent {
   id: string;                       // stable within a trace, e.g. "sor-3" or "eng-5"
-  source: 'sor' | 'engine';
+  source: 'sor' | 'engine' | 'manual';   // manual: added by a person at a cursor (src/measure, measureEventAt)
   index: number;                    // 1-based within its source
   xM: number;                       // display meters (file IOR)
   type: TraceEventType;

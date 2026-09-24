@@ -7,7 +7,8 @@ import { z } from 'zod';
 import type { Config } from '../config.js';
 import { compactLocate, compactRoute, compactRouteSummary, compactTrace } from './compact.js';
 import { readSorConfined } from './files.js';
-import { cleanText, round } from './sanitize.js';
+import { cleanList, cleanText, round, untrustedBlock } from './sanitize.js';
+import { cable, compareTraces, gradeTrace, measure, MEASURE_TOOLS, traceQuality, type MeasureTool } from './workbench.js';
 import { driveList, driveReady, importDriveTrace } from '../drive/index.js';
 import { analyzeBytes, findRoutes, getRoute, getStored, groundOfReport, locateEvent, locateFault, routeGround, safePick, ServiceError } from './service.js';
 import type { ServiceCtx, Surface } from './types.js';
@@ -277,7 +278,130 @@ const driveImportTool: ToolDef = {
   },
 };
 
-export const TOOLS: ToolDef[] = [locateFaultTool, locateEventTool, analyzeTrace, findRoute, getRouteTool, reportLocation, driveListTool, driveImportTool];
+// ───────────────────────────── the OTDR workbench (MCP only; read-only) ─────────────────────────────
+// Labels and hand-added events are a person's decisions, made on the page or through REST: no tool
+// changes them. These tools read and grade what is stored.
+
+const firstLines = (x: unknown, n: number) => (Array.isArray(x) ? x.slice(0, n) : []);
+
+const gradeTool: ToolDef = {
+  name: 'grade_trace',
+  title: 'Grade a fiber (pass / fail)',
+  description:
+    'Define the span (launch and receive cables) and grade every event, section and the span loss against a limit profile (TIA-568.3 or ISO/IEC 14763-3 based, see GET /v1/profiles), ' +
+    'with the shot-quality findings. Uses the labels a person set on the events.',
+  surfaces: ['mcp'],
+  schema: () =>
+    z.object({
+      trace_id: TraceId,
+      profile: z.string().min(1).max(64).optional().describe('Profile id, e.g. tia-568.3-e-osp'),
+      launch_end: z.union([z.string().regex(/^[a-z]{2,8}-\d{1,5}$/), z.number().min(0)]).optional().describe('Launch cable end: event id or display m'),
+      receive_start: z.union([z.string().regex(/^[a-z]{2,8}-\d{1,5}$/), z.number().min(0)]).optional().describe('Receive cable start: event id or display m'),
+      connector_kind: z.enum(['upc', 'apc', 'multimode']).optional(),
+      route_id: RouteId.optional(),
+    }),
+  async handler(args, ctx) {
+    const g = await gradeTrace(ctx, args.trace_id as string, { profile: args.profile as string | undefined, launch_end: args.launch_end as string | number | undefined, receive_start: args.receive_start as string | number | undefined, connector_kind: args.connector_kind as 'upc' | 'apc' | 'multimode' | undefined, route_id: args.route_id as string | undefined });
+    const failed = g.grade.checks.filter((c) => c.pass === false).slice(0, 12).map((c) => ({ name: c.name, event_id: c.eventId, value: c.value, limit: c.limit, unit: c.unit, why: cleanText(c.why, 200) }));
+    return {
+      summary: cleanText(g.grade.summary, 300),
+      data: {
+        pass: g.grade.pass,
+        profile: g.grade.profile,
+        span: { start_m: round(g.span.start.xM, 1), end_m: round(g.span.end.xM, 1), length_m: round(g.span.lengthM, 1), loss_db: round(g.span.loss.levelDb ?? g.span.loss.sumDb, 2) },
+        failed_checks: failed,
+        reasons: cleanList(g.grade.reasons, 8, 240),
+        budget: g.grade.budget ? { limit_db: round(g.grade.budget.limitDb, 2), loss_db: round(g.grade.budget.lossDb, 2) } : null,
+        quality: { worst: g.quality.worst, findings: g.quality.findings.slice(0, 8).map((f) => ({ code: f.code, severity: f.severity, message: cleanText(f.message, 240) })) },
+      },
+    };
+  },
+};
+
+const qualityTool: ToolDef = {
+  name: 'trace_quality',
+  title: 'Check the shot quality',
+  description: 'Is this shot good enough to trust: pulse width vs event spacing, launch cable vs dead zone, range, averaging, signal left at the far end, IOR vs the cable spec, wavelength vs fiber type. Each finding says what to change.',
+  surfaces: ['mcp'],
+  schema: () => z.object({ trace_id: TraceId, route_id: RouteId.optional(), expected_length_m: z.number().min(1).max(400000).optional() }),
+  async handler(args, ctx) {
+    const q = await traceQuality(ctx, args.trace_id as string, { route_id: args.route_id as string | undefined, expected_length_m: args.expected_length_m as number | undefined });
+    return {
+      summary: q.findings.length ? `${q.findings.length} finding(s), worst: ${q.worst}. ${cleanText(q.findings[0].message, 200)}` : 'No shot-quality findings.',
+      data: { worst: q.worst, findings: q.findings.slice(0, 12).map((f) => ({ code: f.code, severity: f.severity, message: cleanText(f.message, 300), suggestion: cleanText(f.suggestion, 300) })) },
+    };
+  },
+};
+
+const measureTool: ToolDef = {
+  name: 'measure_trace',
+  title: 'Measure at cursors',
+  description:
+    'OTDR cursor measurements on the trace samples: level (x_m), two_point loss (a_m, b_m), section attenuation dB/km by least squares (a_m, b_m), 5-point splice loss (x_m), reflectance (x_m), ORL (a_m, b_m), or event (x_m: what adding an event there would measure). ' +
+    'Returns the value and the worked steps. Read-only: it does not add events.',
+  surfaces: ['mcp'],
+  schema: () =>
+    z.object({
+      trace_id: TraceId,
+      tool: z.enum(MEASURE_TOOLS as [MeasureTool, ...MeasureTool[]]),
+      x_m: z.number().min(0).max(400000).optional(),
+      a_m: z.number().min(0).max(400000).optional(),
+      b_m: z.number().min(0).max(400000).optional(),
+    }),
+  async handler(args, ctx) {
+    const r = measure(ctx, args.trace_id as string, { tool: args.tool as MeasureTool, x_m: args.x_m as number | undefined, a_m: args.a_m as number | undefined, b_m: args.b_m as number | undefined });
+    const pick = ['lossDb', 'attenuationDbPerKm', 'reflectanceDb', 'reflDb', 'orlDb', 'levelDb', 'distanceM', 'lossSeDb', 'saturated', 'bound', 'reason'];
+    const key: Record<string, unknown> = {};
+    for (const k of pick) if (r[k] !== undefined) key[k] = r[k];
+    return {
+      summary: `${args.tool}: ${Object.entries(key).map(([k, v]) => `${k} ${typeof v === 'number' ? round(v, 3) : v}`).join(', ') || 'no value'}.`,
+      data: { ...key, steps: firstLines(r.steps, 12), warnings: cleanList(r.warnings, 6, 240) },
+    };
+  },
+};
+
+const compareTool: ToolDef = {
+  name: 'compare_traces',
+  title: 'Compare two traces of one fiber',
+  description:
+    'kind bidirectional: a = shot from the A end, b = from the B end: averaged event losses (no gainers), both lengths, and with locate the fault placed from both ends. ' +
+    'kind wavelengths: two wavelengths of one fiber (1310 / 1550 / 1625, or 850 / 1300 multimode): bends and crushes. ' +
+    'kind baseline: a = the acceptance or last good trace, b = today: what changed, the top change is the likely fault; with locate, placed on the route.',
+  surfaces: ['mcp'],
+  schema: () => z.object({ kind: z.enum(['bidirectional', 'wavelengths', 'baseline']), a: TraceId, b: TraceId, locate: z.boolean().optional(), route_id: RouteId.optional() }),
+  async handler(args, ctx) {
+    const r = await compareTraces(ctx, args.kind as 'bidirectional' | 'wavelengths' | 'baseline', args.a as string, args.b as string, { locate: !!args.locate, route_id: args.route_id as string | undefined });
+    const res = (r.result ?? {}) as Record<string, unknown>;
+    const data: Record<string, unknown> = { kind: r.kind, a: r.a, b: r.b };
+    for (const k of ['summary', 'valid', 'comparable', 'lengthM', 'length', 'topChange', 'likelyBends', 'verdict']) if (res[k] !== undefined) data[k] = res[k];
+    data.events = firstLines(res.events ?? res.changes, 20);
+    data.warnings = cleanList(res.warnings, 6, 240);
+    if (r.locate) data.locate = r.locate;
+    const sum = typeof res.summary === 'string' ? cleanText(res.summary, 300) : `${r.kind} comparison of ${r.a} and ${r.b}.`;
+    return { summary: sum, data };
+  },
+};
+
+const cableTool: ToolDef = {
+  name: 'cable_summary',
+  title: 'Whole-cable summary',
+  description: 'Many fibers of one cable (trace_ids): a row per fiber with pass / fail, clusters where several fibers break or lose light at the same distance (a cable cut or damage, placed on the route when one matches), and outliers.',
+  surfaces: ['mcp'],
+  schema: () => z.object({ trace_ids: z.array(TraceId).min(2).max(432), expected_length_m: z.number().min(1).max(400000).optional(), profile: z.string().min(1).max(64).optional(), route_id: RouteId.optional() }),
+  async handler(args, ctx) {
+    const c = await cable(ctx, { trace_ids: args.trace_ids as string[], expected_length_m: args.expected_length_m as number | undefined, profile: args.profile as string | undefined, route_id: args.route_id as string | undefined });
+    const rows = c.summary.rows.map((r) => ({ trace_id: r.traceId, wavelength_nm: r.wavelengthNm, length_m: round(r.lengthM, 1), loss_db: round(r.totalLossDb, 2), status: r.status, worst: r.worstEvent ? { event_id: r.worstEvent.eventId, x_m: round(r.worstEvent.xM, 1), loss_db: round(r.worstEvent.lossDb, 2) } : null, pass: (c.grades[r.traceId] as { pass?: boolean })?.pass ?? null }));
+    const fiberIds: Record<string, string> = {};
+    for (const r of c.summary.rows) fiberIds[r.traceId] = r.fiberId;
+    const clusters = c.summary.clusters.map((k) => ({ kind: k.kind, fiber_m: round(k.fiberM, 1), fibers: k.fiberCount, trace_ids: k.fibers.map((f) => f.traceId) }));
+    return {
+      summary: `${rows.length} fibers, ${rows.filter((r) => r.pass === false).length} failing, ${clusters.length} cluster(s)${clusters[0] ? `: ${clusters[0].fibers} fibers at about ${clusters[0].fiber_m} m (${clusters[0].kind})` : ''}.`,
+      data: { rows, clusters, ...(c.locate ? { locate: c.locate } : {}), untrusted_file_text: untrustedBlock(fiberIds, 60) },
+    };
+  },
+};
+
+export const TOOLS: ToolDef[] = [locateFaultTool, locateEventTool, analyzeTrace, findRoute, getRouteTool, reportLocation, driveListTool, driveImportTool, gradeTool, qualityTool, measureTool, compareTool, cableTool];
 
 /** The tools on a surface; with a configuration, only those enabled for it. */
 export function toolsFor(surface: Surface, config?: Config): ToolDef[] {

@@ -89,9 +89,23 @@ export async function analyzeBytes(ctx: ServiceCtx, bytes: Uint8Array, fileName:
   return { stored, fault: safePick(ctx.deps, stored.trace), reused: false };
 }
 
-/** The stored trace as everything downstream sees it: the engine's analysis with the person's labels applied. */
+/** The engine's analysis plus the events a person added at a cursor (source 'manual'), before labels. */
+export function withManual(e: StoredTrace): AnalyzedTrace {
+  const t = e.trace;
+  if (!e.added?.length) return t;
+  const man: TraceEvent[] = e.added.map((r, i) => ({
+    id: r.id, source: 'manual', index: i + 1, xM: r.xM, type: r.type, lossDb: r.lossDb, reflDb: r.reflDb,
+    saturated: r.saturated, attBeforeDbPerKm: r.attBeforeDbPerKm, flags: [...new Set([...r.flags, 'manual'])],
+  }));
+  return { ...t, events: [...(t.events ?? []), ...man].sort((a, b) => a.xM - b.xM) };
+}
+
+/** The stored trace as everything downstream sees it: the engine's analysis, the hand-added events, and the person's labels applied. */
 export function viewOf(e: StoredTrace): StoredTrace {
-  return e.labels && Object.keys(e.labels).length ? { ...e, trace: applyLabels(e.trace, e.labels) } : e;
+  const hasLabels = !!e.labels && Object.keys(e.labels).length > 0;
+  if (!hasLabels && !e.added?.length) return e;
+  const merged = withManual(e);
+  return { ...e, trace: hasLabels ? applyLabels(merged, e.labels) : merged };
 }
 
 export function getStored(ctx: ServiceCtx, id: string): StoredTrace {
@@ -117,7 +131,7 @@ export function setEventLabel(ctx: ServiceCtx, traceId: string, eventId: string,
     if (role === 'launch' || role === 'end' || role === 'fault') for (const [k, v] of Object.entries(next)) if (v === role) delete next[k];
     next[id] = role;
   }
-  const problems = validateLabels(raw.trace, next);
+  const problems = validateLabels(withManual(raw), next);
   if (problems.length) throw new ServiceError(400, 'invalid_label', problems.join(' '));
   ctx.store.setLabels(ctx.owner, raw.id, next);
   return viewOf({ ...raw, labels: next });
@@ -130,7 +144,7 @@ export function clearLabels(ctx: ServiceCtx, traceId: string): StoredTrace {
   return { ...raw, labels: undefined };
 }
 
-function getRaw(ctx: ServiceCtx, id: string): StoredTrace {
+export function getRaw(ctx: ServiceCtx, id: string): StoredTrace {
   if (!isTraceId(id)) throw new ServiceError(400, 'invalid_trace_id', 'trace_id must be the 16 hex character id returned by the upload.');
   const e = ctx.store.get(ctx.owner, id);
   if (!e) throw new ServiceError(404, 'trace_not_found', `No trace ${id}. Traces expire after ${Math.round(ctx.config.traceTtlMs / 60000)} minutes; upload the file again.`);
