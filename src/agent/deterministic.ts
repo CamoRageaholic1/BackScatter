@@ -38,6 +38,7 @@ export function templateAnswer(o: LocateFaultOutcome): string {
   const ev = o.fault.event;
   lines.push(`OTDR event: ${ev.type} at ${fmt(ev.xM, 1)} m (${o.stored.trace.meta.wavelengthNm} nm, IOR ${round(o.input.iorUsed, 4)} set on the unit${(o.input.launchM ?? 0) > 0 ? `, ${fmt(o.input.launchM)} m launch removed` : ''}).`);
   if (r.calibration?.used) lines.push(`Calibrated on ${r.calibration.matched.length} known structure(s): helix factor ${round(r.calibration.helixFactorPct, 2)}%.`);
+  if (o.labeled) lines.push(o.labeled);
   for (const wn of o.warnings.slice(0, 3)) lines.push('Warning: ' + wn);
   return lines.join(' ');
 }
@@ -66,6 +67,7 @@ export function templateFromCompact(d: Record<string, unknown>): string {
   const ev = d.event as { type?: string; x_m?: number } | undefined;
   const inp = (d.inputs ?? {}) as { wavelength_nm?: number; ior_in_file?: number; launch_m?: number };
   if (ev) lines.push(`OTDR event: ${ev.type} at ${fmt(ev.x_m, 1)} m (${inp.wavelength_nm} nm, IOR ${inp.ior_in_file} set on the unit${(inp.launch_m ?? 0) > 0 ? `, ${fmt(inp.launch_m)} m launch removed` : ''}).`);
+  if (typeof d.marked_by_hand === 'string') lines.push(cleanText(d.marked_by_hand, 400));
   for (const w of ((d.warnings as string[] | undefined) ?? []).slice(0, 3)) lines.push('Warning: ' + cleanText(w, 400));
   return lines.join(' ');
 }

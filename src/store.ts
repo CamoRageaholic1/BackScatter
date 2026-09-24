@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AnalyzedTrace, SorFile } from './contract.js';
+import { cleanLabels, type Labels } from './trace/labels.js';
 
 export interface Analysis {
   trace: AnalyzedTrace;
@@ -31,6 +32,8 @@ export interface StoredTrace {
   createdAt: number;
   lastAccess: number;
   expiresAt: number;
+  /** What a person said events are (src/trace/labels.ts), by event id. `trace` stays the engine's reading. */
+  labels?: Labels;
 }
 
 export interface StoreOptions {
@@ -187,6 +190,16 @@ export class TraceStore {
     return e;
   }
 
+  /** Replace this trace's labels (validated by the caller). False when the trace is gone. */
+  setLabels(owner: string, id: string, labels: Labels): boolean {
+    const e = this.get(owner, id);
+    if (!e) return false;
+    if (Object.keys(labels).length) e.labels = { ...labels };
+    else delete e.labels;
+    if (this.opts.persistDir) this.persist(e);
+    return true;
+  }
+
   delete(owner: string, id: string): boolean {
     if (!OWNER_RE.test(owner) || !isTraceId(id)) return false;
     const had = this.map.has(this.key(owner, id)) || (!!this.opts.persistDir && existsSync(this.filePath(owner, id, 'sor')));
@@ -267,7 +280,7 @@ export class TraceStore {
     writeFileSync(sorPath, e.bytes, { mode: 0o600 });
     writeFileSync(
       metaPath,
-      JSON.stringify({ id: e.id, sha256: e.sha256, fileName: e.fileName, size: e.size, launchM: e.launchM ?? null, createdAt: e.createdAt, expiresAt: e.expiresAt }),
+      JSON.stringify({ id: e.id, sha256: e.sha256, fileName: e.fileName, size: e.size, launchM: e.launchM ?? null, createdAt: e.createdAt, expiresAt: e.expiresAt, ...(e.labels ? { labels: e.labels } : {}) }),
       { mode: 0o600 },
     );
     try {
@@ -315,6 +328,8 @@ export class TraceStore {
         lastAccess: now,
         expiresAt: meta.expiresAt,
       };
+      const labels = cleanLabels(meta.labels);
+      if (Object.keys(labels).length) e.labels = labels;
       this.insert(e);
       return e;
     } catch {

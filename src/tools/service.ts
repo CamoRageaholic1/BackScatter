@@ -5,6 +5,7 @@
  */
 import type {
   AnalyzedTrace,
+  EventRole,
   FaultPick,
   LocateInput,
   LocateResult,
@@ -18,6 +19,7 @@ import type { AnalyzeFn, StoredTrace } from '../store.js';
 import { isTraceId } from '../store.js';
 import { cleanFileName, cleanList, cleanText } from './sanitize.js';
 import type { Deps, FiberTypeChange, ServiceCtx } from './types.js';
+import { applyLabels, EVENT_ID_RE, EVENT_ROLES, isRole, labelsNote, validateLabels, type Labels } from '../trace/labels.js';
 
 export class ServiceError extends Error {
   readonly status: number;
@@ -72,8 +74,11 @@ export async function analyzeBytes(ctx: ServiceCtx, bytes: Uint8Array, fileName:
   const name = cleanFileName(fileName);
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   // Same bytes from the same key: no second analysis.
-  const again = ctx.store.reuse(ctx.owner, sha256, opts.launchM);
-  if (again) return { stored: again, fault: safePick(ctx.deps, again.trace), reused: true };
+  const found = ctx.store.reuse(ctx.owner, sha256, opts.launchM);
+  if (found) {
+    const again = viewOf(found);
+    return { stored: again, fault: safePick(ctx.deps, again.trace), reused: true };
+  }
   let stored: StoredTrace;
   if (ctx.deps.analyzeAsync) {
     const analysis = await ctx.deps.analyzeAsync(bytes, { fileName: name, sha256, launchM: opts.launchM, owner: ctx.owner });
@@ -84,7 +89,48 @@ export async function analyzeBytes(ctx: ServiceCtx, bytes: Uint8Array, fileName:
   return { stored, fault: safePick(ctx.deps, stored.trace), reused: false };
 }
 
+/** The stored trace as everything downstream sees it: the engine's analysis with the person's labels applied. */
+export function viewOf(e: StoredTrace): StoredTrace {
+  return e.labels && Object.keys(e.labels).length ? { ...e, trace: applyLabels(e.trace, e.labels) } : e;
+}
+
 export function getStored(ctx: ServiceCtx, id: string): StoredTrace {
+  if (!isTraceId(id)) throw new ServiceError(400, 'invalid_trace_id', 'trace_id must be the 16 hex character id returned by the upload.');
+  const e = ctx.store.get(ctx.owner, id);
+  if (!e) throw new ServiceError(404, 'trace_not_found', `No trace ${id}. Traces expire after ${Math.round(ctx.config.traceTtlMs / 60000)} minutes; upload the file again.`);
+  return viewOf(e);
+}
+
+/**
+ * Say what one event is (role), or clear it (role null) so the engine's reading applies again. A person
+ * decides this, never the model: the tools do not expose it. Returns the trace with the labels applied.
+ */
+export function setEventLabel(ctx: ServiceCtx, traceId: string, eventId: string, role: EventRole | null): StoredTrace {
+  const raw = getRaw(ctx, traceId);
+  const id = eventId.trim().toLowerCase();
+  if (!EVENT_ID_RE.test(id)) throw new ServiceError(400, 'invalid_label', 'event_id must be an event id from the trace, e.g. sor-3 or eng-5.');
+  if (role !== null && !isRole(role)) throw new ServiceError(400, 'invalid_label', `role must be one of ${EVENT_ROLES.join(', ')}, or null to clear it.`);
+  const next: Labels = { ...(raw.labels ?? {}) };
+  if (role === null) delete next[id];
+  else {
+    // One launch end, one far end, one fault: setting one moves it.
+    if (role === 'launch' || role === 'end' || role === 'fault') for (const [k, v] of Object.entries(next)) if (v === role) delete next[k];
+    next[id] = role;
+  }
+  const problems = validateLabels(raw.trace, next);
+  if (problems.length) throw new ServiceError(400, 'invalid_label', problems.join(' '));
+  ctx.store.setLabels(ctx.owner, raw.id, next);
+  return viewOf({ ...raw, labels: next });
+}
+
+/** Clear every label on a trace. */
+export function clearLabels(ctx: ServiceCtx, traceId: string): StoredTrace {
+  const raw = getRaw(ctx, traceId);
+  ctx.store.setLabels(ctx.owner, raw.id, {});
+  return { ...raw, labels: undefined };
+}
+
+function getRaw(ctx: ServiceCtx, id: string): StoredTrace {
   if (!isTraceId(id)) throw new ServiceError(400, 'invalid_trace_id', 'trace_id must be the 16 hex character id returned by the upload.');
   const e = ctx.store.get(ctx.owner, id);
   if (!e) throw new ServiceError(404, 'trace_not_found', `No trace ${id}. Traces expire after ${Math.round(ctx.config.traceTtlMs / 60000)} minutes; upload the file again.`);
@@ -290,6 +336,8 @@ export interface LocateOutcome {
   directionWhy: string;
   result: LocateResult;
   notes: string[];
+  /** The events a person labeled, in one line (null when none). Kept apart from notes: a label is not a warning. */
+  labeled: string | null;
 }
 
 function launchOf(t: AnalyzedTrace): number {
@@ -383,7 +431,7 @@ export async function locateEvent(ctx: ServiceCtx, a: LocateEventArgs): Promise<
   }
   const ab = asBuiltNote(route);
   if (ab) notes.push(ab);
-  return { stored, route, event, displayM, input, directionWhy: dir.why, result, notes };
+  return { stored, route, event, displayM, input, directionWhy: dir.why, result, notes, labeled: labelsNote(t) };
 }
 
 export interface LocateFaultOutcome extends LocateOutcome {
@@ -547,6 +595,8 @@ export function refinePick(
     return null;
   }
   const notes: string[] = [];
+  // Marked by hand: the person's call stands; none of the refinements below second-guess it.
+  if (fault.event.role === 'fault') return { fault, notes, lowSignal: false };
   if (expectedEndM === null) return { fault, notes, lowSignal: false };
   const W = resolutionM(t) ?? 10;
   const tolEnd = Math.max(0.02 * expectedEndM, 50, 4 * W, 2 * (t.meta.spacingM || 0));
@@ -585,6 +635,8 @@ export function refinePick(
         !nearEnd(e) &&
         !(launchX !== null && e.xM <= launchX + tolX) &&
         !e.flags.includes('possible-ghost') &&
+        !e.flags.includes('ignored') &&
+        e.role !== 'splitter' &&
         !e.flags.includes('beyond-end') &&
         (e.type !== 'gain' || changeAt(e) !== null),
     )
@@ -656,8 +708,10 @@ export function refinePick(
 
 /** First reflective connector-like event where a launch cable end would be (100 m to 5 km), if the analysis did not call one. */
 export function undetectedLaunchCandidate(t: AnalyzedTrace): TraceEvent | null {
+  // A person has already said where the launch is (or that the engine's launch is something else).
+  if (t.labels?.some((l) => l.role === 'launch' || l.engineType === 'launch')) return null;
   const evs = [...(t.events ?? [])].sort((a, b) => a.xM - b.xM);
-  const c = evs.find((e) => e.type !== 'front' && e.type !== 'end' && e.reflDb !== null && e.xM >= 100 && e.xM <= 5000 && !e.flags.includes('possible-ghost'));
+  const c = evs.find((e) => e.type !== 'front' && e.type !== 'end' && e.reflDb !== null && e.xM >= 100 && e.xM <= 5000 && !e.flags.includes('possible-ghost') && !e.role);
   return c ?? null;
 }
 
