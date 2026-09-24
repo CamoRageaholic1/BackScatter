@@ -3,6 +3,7 @@
  * Secrets (API_KEYS, BEDROCK_API_KEY) are never logged: use redactedConfig() for anything printed.
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
+import { parseIdList } from './drive/refs.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -60,6 +61,7 @@ export interface Config {
   rateLimit: { perMin: number; burst: number };
   /** POST /v1/vetro/webhook/<secret>: sha256 of the secret, or null when the receiver is off. */
   vetroWebhook: { secretHash: Buffer | null };
+  drive: DriveSettings;
 }
 
 export class ConfigError extends Error {
@@ -162,7 +164,38 @@ const EnvSchema = z.object({
   RATE_LIMIT_PER_MIN: intStr(120, 1, 100000),
   RATE_LIMIT_BURST: intStr(60, 1, 100000),
   VETRO_WEBHOOK_SECRET: optStr,
+  GDRIVE_SERVICE_ACCOUNT_FILE: optStr,
+  GDRIVE_IMPERSONATE: optStr,
+  GDRIVE_OAUTH_CLIENT_FILE: optStr,
+  GDRIVE_TOKEN_FILE: optStr,
+  GDRIVE_FOLDER_IDS: optStr,
+  GDRIVE_DRIVE_IDS: optStr,
+  GDRIVE_ALLOW_TEST_ENDPOINTS: boolStr(false),
+  GDRIVE_API_BASE: optStr,
+  GDRIVE_TOKEN_URL: optStr,
+  GDRIVE_AUTH_URL: optStr,
 });
+
+export const GOOGLE_DRIVE_API = 'https://www.googleapis.com';
+export const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
+export const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
+/** Read-only: list, read metadata and download. Nothing is ever written to Drive. */
+export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
+
+export interface DriveSettings {
+  /** service_account: a key file (optionally impersonating a user); oauth: a user's refresh token from `bsx drive login` */
+  mode: 'off' | 'service_account' | 'oauth';
+  serviceAccountFile: string | null;
+  impersonate: string | null;
+  oauthClientFile: string | null;
+  tokenFile: string | null;
+  /** The only folders (and shared drives) files may be read from, with everything under them. */
+  folderIds: string[];
+  driveIds: string[];
+  apiBase: string;
+  tokenUrl: string;
+  authUrl: string;
+}
 
 /** Exactly localhost, ::1 or a dotted 127.x.y.z address (no "127.evil.example"). */
 export function isLoopbackHost(host: string): boolean {
@@ -297,6 +330,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     if (!/^[A-Za-z0-9_-]+$/.test(e.VETRO_WEBHOOK_SECRET)) issues.push('VETRO_WEBHOOK_SECRET must be URL safe: letters, digits, _ and - only (it is a path segment)');
   }
 
+  // Google Drive (read-only source of .sor files)
+  const drive = driveSettings(e, prod, absOrNull, issues);
+
   if (issues.length) throw new ConfigError(issues);
 
   return {
@@ -342,6 +378,47 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     corsOrigins: cors,
     rateLimit: { perMin: e.RATE_LIMIT_PER_MIN, burst: e.RATE_LIMIT_BURST },
     vetroWebhook: { secretHash: e.VETRO_WEBHOOK_SECRET ? hashKey(e.VETRO_WEBHOOK_SECRET) : null },
+    drive,
+  };
+}
+
+function driveSettings(e: z.infer<typeof EnvSchema>, prod: boolean, abs: (p: string | null) => string | null, issues: string[]): DriveSettings {
+  const sa = abs(e.GDRIVE_SERVICE_ACCOUNT_FILE);
+  const client = abs(e.GDRIVE_OAUTH_CLIENT_FILE);
+  const token = abs(e.GDRIVE_TOKEN_FILE);
+  if (sa && (client || token)) issues.push('Google Drive: set GDRIVE_SERVICE_ACCOUNT_FILE or GDRIVE_OAUTH_CLIENT_FILE + GDRIVE_TOKEN_FILE, not both');
+  if (client && !token) issues.push('Google Drive: GDRIVE_OAUTH_CLIENT_FILE needs GDRIVE_TOKEN_FILE (where `bsx drive login` keeps the refresh token)');
+  if (token && !client) issues.push('Google Drive: GDRIVE_TOKEN_FILE needs GDRIVE_OAUTH_CLIENT_FILE (the OAuth client the token was issued to)');
+  if (e.GDRIVE_IMPERSONATE && !sa) issues.push('Google Drive: GDRIVE_IMPERSONATE works only with GDRIVE_SERVICE_ACCOUNT_FILE (domain-wide delegation)');
+  if (e.GDRIVE_IMPERSONATE && !/^[^\s@]{1,64}@[^\s@]{1,190}$/.test(e.GDRIVE_IMPERSONATE)) issues.push('Google Drive: GDRIVE_IMPERSONATE must be a user email address');
+  const folders = parseIdList(e.GDRIVE_FOLDER_IDS);
+  const drives = parseIdList(e.GDRIVE_DRIVE_IDS);
+  for (const b of [...folders.bad, ...drives.bad]) issues.push(`Google Drive: "${b}" is not a Drive folder id, shared drive id or link`);
+  // Test doubles only: these URLs receive the credentials, so they are locked to Google unless explicitly overridden outside production.
+  const overridden = [e.GDRIVE_API_BASE, e.GDRIVE_TOKEN_URL, e.GDRIVE_AUTH_URL].some(Boolean);
+  if (overridden && !e.GDRIVE_ALLOW_TEST_ENDPOINTS) issues.push('Google Drive: GDRIVE_API_BASE / GDRIVE_TOKEN_URL / GDRIVE_AUTH_URL are for local test doubles and need GDRIVE_ALLOW_TEST_ENDPOINTS=true');
+  if (e.GDRIVE_ALLOW_TEST_ENDPOINTS && prod) issues.push('Google Drive: GDRIVE_ALLOW_TEST_ENDPOINTS=true is refused in production');
+  for (const [k, v] of [['GDRIVE_API_BASE', e.GDRIVE_API_BASE], ['GDRIVE_TOKEN_URL', e.GDRIVE_TOKEN_URL], ['GDRIVE_AUTH_URL', e.GDRIVE_AUTH_URL]] as const) {
+    if (!v) continue;
+    try {
+      const u = new URL(v);
+      if (u.username || u.password) issues.push(`Google Drive: ${k} must not carry credentials`);
+      if (!(u.protocol === 'https:' || (u.protocol === 'http:' && isLoopbackHost(u.hostname.replace(/^\[|\]$/g, ''))))) issues.push(`Google Drive: ${k} must be https, or http on a loopback address`);
+    } catch {
+      issues.push(`Google Drive: ${k} is not a URL`);
+    }
+  }
+  return {
+    mode: sa ? 'service_account' : client && token ? 'oauth' : 'off',
+    serviceAccountFile: sa,
+    impersonate: e.GDRIVE_IMPERSONATE,
+    oauthClientFile: client,
+    tokenFile: token,
+    folderIds: folders.ids,
+    driveIds: drives.ids,
+    apiBase: (e.GDRIVE_ALLOW_TEST_ENDPOINTS && e.GDRIVE_API_BASE ? e.GDRIVE_API_BASE : GOOGLE_DRIVE_API).replace(/\/+$/, ''),
+    tokenUrl: e.GDRIVE_ALLOW_TEST_ENDPOINTS && e.GDRIVE_TOKEN_URL ? e.GDRIVE_TOKEN_URL : GOOGLE_TOKEN_URL,
+    authUrl: e.GDRIVE_ALLOW_TEST_ENDPOINTS && e.GDRIVE_AUTH_URL ? e.GDRIVE_AUTH_URL : GOOGLE_AUTH_URL,
   };
 }
 
@@ -379,6 +456,7 @@ export function redactedConfig(c: Config): Record<string, unknown> {
     mcpFileRoot: c.mcpFileRoot ? 'set' : 'unset',
     corsOrigins: c.corsOrigins,
     vetroWebhook: c.vetroWebhook.secretHash ? 'on' : 'off',
+    drive: { mode: c.drive.mode, folders: c.drive.folderIds.length, sharedDrives: c.drive.driveIds.length },
   };
 }
 

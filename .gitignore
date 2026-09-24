@@ -5,3 +5,4 @@ dist/
 data/traces/
 eval/out/
 .done-*
+secrets/

@@ -99,6 +99,7 @@ describe('VETRO webhook receiver', () => {
     }
     const log = lines.join('');
     assert.ok(log.includes('vetro_webhook'), 'the delivery is audited');
+    assert.match(log, /"action":"vetro_webhook"[^\n]*"events":\{"feature\.updated":1,"feature\.created":1\},"invalidated":1/, 'with the event counts');
     assert.ok(log.includes('/v1/vetro/webhook/[redacted]'));
     assert.ok(!log.includes(SECRET), 'the secret is never logged');
   });

@@ -5,7 +5,7 @@ Base URL: wherever the service listens (default `http://127.0.0.1:8080`). The Op
 ## Conventions
 
 - **Auth**: `Authorization: Bearer <key>` or `X-API-Key: <key>` on every route except `GET /healthz` and `GET /` (the page shell). Missing or wrong key: `401 unauthorized`.
-- **Scopes**: `API_KEYS=key:read+locate` limits a key. `read`: status, routes, own traces and samples, OpenAPI, `POST /v1/routes/find`. `locate`: `POST /v1/traces`, `/v1/locate`, `/v1/locate-fault`, `DELETE /v1/traces/:id`, `/mcp`. `ask`: `/v1/ask`. A key without a suffix has all three; a missing scope is `403 forbidden`. `/v1/status` shows the scopes of the calling key.
+- **Scopes**: `API_KEYS=key:read+locate` limits a key. `read`: status, routes, own traces and samples, OpenAPI, `POST /v1/routes/find`, Drive listing. `locate`: `POST /v1/traces`, `/v1/drive/import`, `/v1/locate`, `/v1/locate-fault`, `DELETE /v1/traces/:id`, `/mcp`. `ask`: `/v1/ask`. A key without a suffix has all three; a missing scope is `403 forbidden`. `/v1/status` shows the scopes of the calling key.
 - **Audit**: uploads, locates, asks, deletes and MCP locate calls are recorded as JSON lines (`AUDIT_LOG`): key id, trace sha256, route, span, deterministic or model. No file text.
 - **Errors**: always JSON, always this shape, with the request id to quote:
 
@@ -71,6 +71,22 @@ The trace id is the first 16 hex characters of the file's sha256. Uploading the 
 curl -s -H "Authorization: Bearer $KEY" -F file=@shot.sor http://127.0.0.1:8080/v1/traces
 curl -s -H "Authorization: Bearer $KEY" -H 'content-type: application/octet-stream' --data-binary @shot.sor 'http://127.0.0.1:8080/v1/traces?name=shot.sor'
 ```
+
+### GET /v1/drive
+
+Google Drive status: `{ ready, status, mode, account, roots: [{ id, name, kind, error? }] }`. Scope `read`. See [google-drive.md](google-drive.md).
+
+### GET /v1/drive/files?folder=&q=&page=
+
+Scope `read`. No parameters: the configured folders and shared drives. `folder` (id or link): its subfolders and `.sor` files, newest first, one page (`next_page` for more). `q`: files whose name starts with the text, inside the configured folders only. Other files are counted in `other_files`, not listed. A folder outside the configuration is `403 drive_outside_folders`.
+
+```json
+{ "folder": { "id": "1AbC...", "name": "Rt 186 job" }, "items": [{ "id": "1XyZ...", "name": "F2-s1-1550.sor", "kind": "file", "size": 31744, "modified_time": "2026-09-21T01:15:00.000Z", "trace": true }], "other_files": 1, "next_page": null }
+```
+
+### POST /v1/drive/import
+
+Scope `locate` (costs 2 rate-limit tokens, like an upload). Body `{ "file": "<id, drive:<id> or a drive.google.com link>", "launch_m"?: 1000 }`. Loads the `.sor` file and analyzes it like `POST /v1/traces`; `201` with the same body plus `drive: { file_id, name, modified_time, root }`. Errors: `drive_outside_folders` (403), `drive_not_found` / `drive_trashed` (404), `drive_native_doc` / `drive_wrong_type` (415), `payload_too_large` (413), `drive_is_folder` / `invalid_drive_ref` (400), `drive_auth` (502), `drive_not_configured` (503).
 
 ### GET /v1/traces/:id
 
@@ -165,7 +181,7 @@ OpenAPI 3.1 for all of the above.
 
 ### POST /mcp
 
-MCP Streamable HTTP, stateless, JSON responses (`GET` and `DELETE` return 405). Same API keys (scope `locate`). One JSON-RPC message per request: batches are refused (400). Tools: `locate_fault`, `locate_event`, `analyze_trace`, `find_route`, `get_route`. `analyze_trace.file_path` is offered only over stdio, never here.
+MCP Streamable HTTP, stateless, JSON responses (`GET` and `DELETE` return 405). Same API keys (scope `locate`). One JSON-RPC message per request: batches are refused (400). Tools: `locate_fault`, `locate_event`, `analyze_trace`, `find_route`, `get_route`, and with Google Drive configured `drive_list` and `drive_import`. `analyze_trace.file_path` is offered only over stdio, never here.
 
 ```sh
 claude mcp add --transport http backscatter https://bsx.example.net/mcp --header "Authorization: Bearer $KEY"

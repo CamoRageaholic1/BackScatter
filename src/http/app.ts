@@ -36,7 +36,8 @@ import type { AuditEvent, Deps, ServiceCtx } from '../tools/types.js';
 import { openAudit } from './audit.js';
 import { loadPage } from '../web/page.js';
 import { buildOpenApi } from './openapi.js';
-import { AskJsonBody, FindRouteBody, LocateBody, LocateFaultBody, RouteIdParam, RoutesQuery, SamplesQuery, TraceIdParam, UploadQuery } from './schemas.js';
+import { AskJsonBody, DriveFilesQuery, DriveImportBody, FindRouteBody, LocateBody, LocateFaultBody, RouteIdParam, RoutesQuery, SamplesQuery, TraceIdParam, UploadQuery } from './schemas.js';
+import { driveList, driveReady, driveStatus, importDriveTrace } from '../drive/index.js';
 import { corsHeaders, hostAllowed, JSON_CSP, presentedKey, RateLimiter, securityHeaders } from './security.js';
 
 export interface AppOptions {
@@ -63,7 +64,7 @@ export function scopeFor(method: string, path: string): Scope {
   if (path === '/v1/ask') return 'ask';
   if (path === '/mcp') return 'locate';
   if (method === 'DELETE') return 'locate';
-  if (method === 'POST' && (path === '/v1/traces' || path === '/v1/locate' || path === '/v1/locate-fault')) return 'locate';
+  if (method === 'POST' && (path === '/v1/traces' || path === '/v1/locate' || path === '/v1/locate-fault' || path === '/v1/drive/import')) return 'locate';
   return 'read';
 }
 
@@ -211,7 +212,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     if (!auth.scopes.includes(need)) {
       return reply.code(403).send(errBody('forbidden', `This API key does not have the "${need}" scope.`, req.id));
     }
-    const cost = route.startsWith('POST /v1/ask') ? 5 : route.startsWith('POST /v1/traces') ? 2 : 1;
+    const cost = route.startsWith('POST /v1/ask') ? 5 : route.startsWith('POST /v1/traces') || route.startsWith('POST /v1/drive/import') ? 2 : 1;
     const rl = limiter.take(config.auth.mode === 'disabled' ? 'ip:' + ip : auth.keyId, cost);
     if (!rl.ok) {
       reply.header('retry-after', String(rl.retryAfterS));
@@ -281,6 +282,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       store: { entries: s.entries, persist: s.persist ? 'disk' : 'memory', ttl_min: Math.round(s.ttlMs / 60000) },
       limits: { max_upload_mb: config.maxUploadMb, rate_limit_per_min: config.rateLimit.perMin },
       mcp: { http: '/mcp', file_root: !!config.mcpFileRoot },
+      drive: { ...driveReady(config.drive), mode: config.drive.mode },
       config: redactedConfig(config),
     };
   });
@@ -336,6 +338,22 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     req.log.info({ trace: stored.id, size: stored.size, reused }, 'trace analyzed');
     audit.write({ action: 'upload', key_id: req.keyId, request_id: req.id, trace_id: stored.id, trace_sha: stored.sha256 });
     return reply.code(201).send({ id: stored.id, trace: publicTrace(stored.trace), fault, expires_at: new Date(stored.expiresAt).toISOString() });
+  });
+
+  // ── Google Drive (read-only, configured folders only) ──
+  app.get('/v1/drive', async () => driveStatus(config));
+
+  app.get('/v1/drive/files', async (req) => {
+    const q = parse(DriveFilesQuery, req.query);
+    return driveList(ctxFor(req), { folder: q.folder, query: q.q, pageToken: q.page });
+  });
+
+  app.post('/v1/drive/import', async (req, reply) => {
+    const b = parse(DriveImportBody, req.body);
+    const { stored, fault, reused, drive } = await importDriveTrace(ctxFor(req), b.file, { launchM: b.launch_m });
+    req.log.info({ trace: stored.id, size: stored.size, reused, drive_file: drive.file_id }, 'trace analyzed from Google Drive');
+    audit.write({ action: 'upload', key_id: req.keyId, request_id: req.id, trace_id: stored.id, trace_sha: stored.sha256, drive_file_id: drive.file_id });
+    return reply.code(201).send({ id: stored.id, trace: publicTrace(stored.trace), fault, expires_at: new Date(stored.expiresAt).toISOString(), drive });
   });
 
   app.get('/v1/traces/:id', async (req) => {

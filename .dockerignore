@@ -6,3 +6,7 @@ data
 .env
 .done-*
 *.log
+secrets
+config
+routes
+test
