@@ -989,7 +989,8 @@ function spliceFromPlan(c: Ctx, x: number, P: Plan, log: Log): SpliceResult {
     addFlag(out, 'slopes-differ');
     log.warn(`The fiber falls at ${f2(attL)} dB/km before the event and ${f2(attR)} dB/km after it (+/- ${f2(seD)}): a receiver tail after the event, a bend, or a different fiber. The loss depends on where the windows sit; check them, or move the right window further out.`);
   }
-  if (loss < 0) log.warn(`Negative loss (a gainer, ${f3(loss)} dB): the fiber after the event backscatters more than the fiber before it (e.g. a smaller mode field diameter). The true loss is the average of the readings from both ends.`);
+  // A reading within its own noise of zero is no event, not a gainer.
+  if (loss < 0 && -loss > Math.max(0.01, 2 * se)) log.warn(`Negative loss (a gainer, ${f3(loss)} dB): the fiber after the event backscatters more than the fiber before it (e.g. a smaller mode field diameter). The true loss is the average of the readings from both ends.`);
   if (P.peak && P.peak.saturated) log.warn('The reflection at the event saturates the receiver; the right window starts after its recovery tail.');
   return out;
 }
