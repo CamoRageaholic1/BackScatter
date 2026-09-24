@@ -1,0 +1,485 @@
+/**
+ * Fastify app: REST API, the web page, OpenAPI, and the MCP Streamable HTTP endpoint.
+ * Auth (API key) on everything except GET /healthz and the page shell. Consistent JSON errors,
+ * request ids, security headers, per-key rate limit, and no secrets or file contents in logs.
+ */
+import { randomUUID } from 'node:crypto';
+import multipart from '@fastify/multipart';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
+import type OpenAI from 'openai';
+import { ZodError, type z } from 'zod';
+import { ask } from '../agent/index.js';
+import { templateAnswer } from '../agent/deterministic.js';
+import type { Config, Scope } from '../config.js';
+import { redactedConfig, verifyApiKey } from '../config.js';
+import { createMcpServer } from '../mcp/server.js';
+import { TraceStore } from '../store.js';
+import { reportArgs } from '../tools/compact.js';
+import { cleanFileName, cleanText } from '../tools/sanitize.js';
+import {
+  analyzeBytes,
+  decimate,
+  findRoutes,
+  getRoute,
+  getStored,
+  listRoutes,
+  locateEvent,
+  locateFault,
+  makeAnalyzer,
+  providerStatus,
+  publicTrace,
+  safePick,
+  ServiceError,
+} from '../tools/service.js';
+import type { AuditEvent, Deps, ServiceCtx } from '../tools/types.js';
+import { openAudit } from './audit.js';
+import { loadPage } from '../web/page.js';
+import { buildOpenApi } from './openapi.js';
+import { AskJsonBody, FindRouteBody, LocateBody, LocateFaultBody, RouteIdParam, RoutesQuery, SamplesQuery, TraceIdParam, UploadQuery } from './schemas.js';
+import { corsHeaders, hostAllowed, JSON_CSP, presentedKey, RateLimiter, securityHeaders } from './security.js';
+
+export interface AppOptions {
+  config: Config;
+  deps: Deps;
+  store?: TraceStore;
+  /** Fastify logger option; default: JSON logs at LOG_LEVEL with auth headers redacted. */
+  logger?: boolean | Record<string, unknown>;
+  /** Test hook: use this OpenAI-compatible client for the agent. */
+  modelClient?: OpenAI;
+  /** Where the default logger writes (default stdout). */
+  logStream?: { write(s: string): void };
+}
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    keyId: string;
+    scopes: Scope[];
+  }
+}
+
+/** The scope a route needs: read (status, routes, own traces), locate (upload, locate, delete, MCP), ask (AI). */
+export function scopeFor(method: string, path: string): Scope {
+  if (path === '/v1/ask') return 'ask';
+  if (path === '/mcp') return 'locate';
+  if (method === 'DELETE') return 'locate';
+  if (method === 'POST' && (path === '/v1/traces' || path === '/v1/locate' || path === '/v1/locate-fault')) return 'locate';
+  return 'read';
+}
+
+const PUBLIC = new Set(['GET /healthz', 'HEAD /healthz', 'GET /', 'HEAD /', 'GET /favicon.svg', 'HEAD /favicon.svg']);
+const REQ_ID_RE = /^[A-Za-z0-9._:-]{8,64}$/;
+
+function errBody(code: string, message: string, requestId: string, issues?: Array<{ path: string; message: string }>) {
+  return { error: { code, message, request_id: requestId, ...(issues ? { issues } : {}) } };
+}
+
+function parse<T extends z.ZodTypeAny>(schema: T, v: unknown): z.infer<T> {
+  return schema.parse(v ?? {});
+}
+
+export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
+  const { config, deps } = opts;
+  const store =
+    opts.store ??
+    new TraceStore({
+      ttlMs: config.traceTtlMs,
+      maxEntries: config.traceMax,
+      maxBytes: config.traceMaxBytes,
+      maxPerOwner: config.traceMaxPerKey,
+      persistDir: config.persistDir,
+      analyze: makeAnalyzer(deps),
+    });
+  const page = loadPage();
+  const asksByKey = new Map<string, number>();
+  let asksTotal = 0;
+  const limiter = new RateLimiter(config.rateLimit.perMin, config.rateLimit.burst);
+  const authFails = new RateLimiter(20, 10);
+  const secHeaders = securityHeaders(config);
+
+  const logger =
+    opts.logger ??
+    ({
+      level: config.logLevel,
+      redact: { paths: ['req.headers.authorization', 'req.headers["x-api-key"]', 'req.headers.cookie'], censor: '[redacted]' },
+      ...(opts.logStream ? { stream: opts.logStream } : {}),
+      serializers: {
+        req(req: { method: string; url: string; id: string }) {
+          return { method: req.method, url: (req.url ?? '').split('?')[0], id: req.id };
+        },
+        res(res: { statusCode: number }) {
+          return { statusCode: res.statusCode };
+        },
+      },
+    } as Record<string, unknown>);
+
+  const app = Fastify({
+    logger,
+    trustProxy: config.trustProxy,
+    bodyLimit: 1024 * 1024,
+    genReqId: (req) => {
+      const h = req.headers['x-request-id'];
+      return typeof h === 'string' && REQ_ID_RE.test(h) ? h : randomUUID();
+    },
+  });
+
+  const audit = openAudit(config.auditLog, (obj) => app.log.info(obj, 'audit'));
+  const auditFor = (req: FastifyRequest) => (e: AuditEvent) => audit.write({ key_id: req.keyId, request_id: req.id, ...e });
+  const ctxFor = (req: FastifyRequest): ServiceCtx => ({ config, store, deps, owner: req.keyId, audit: auditFor(req) });
+  const spanOf = (a: { span_from?: string; span_to?: string | null; offset_ft?: number | null; structure?: string } | null | undefined): AuditEvent['span'] =>
+    a ? { from: a.span_from ?? '', to: a.span_to ?? null, offset_ft: a.offset_ft ?? null, ...(a.structure ? { structure: a.structure } : {}) } : null;
+
+  await app.register(multipart, {
+    limits: { fileSize: config.maxUploadBytes, files: 1, fields: 8, fieldSize: 16 * 1024, parts: 12, headerPairs: 200 },
+  });
+  app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer', bodyLimit: config.maxUploadBytes }, (_req, body, done) => done(null, body));
+
+  app.addHook('onClose', async () => {
+    store.close();
+    audit.close();
+  });
+
+  // ── request pipeline: ids, host check, CORS, auth, rate limit ──
+  app.addHook('onRequest', async (req, reply) => {
+    reply.header('x-request-id', req.id);
+    if (!hostAllowed(config, req.headers.host)) {
+      return reply.code(421).send(errBody('host_not_allowed', 'This server only answers to localhost when authentication is disabled.', req.id));
+    }
+    const cors = corsHeaders(config, req.headers.origin);
+    if (cors) for (const [k, v] of Object.entries(cors)) reply.header(k, v);
+    if (req.method === 'OPTIONS') {
+      return reply.code(cors ? 204 : 403).send();
+    }
+    const route = `${req.method} ${(req.url ?? '').split('?')[0]}`;
+    if (PUBLIC.has(route)) {
+      req.keyId = 'public';
+      req.scopes = [];
+      return;
+    }
+    const ip = req.ip || 'unknown';
+    const auth = verifyApiKey(config, presentedKey(req.headers));
+    if (!auth.ok) {
+      const t = authFails.take('ip:' + ip);
+      if (!t.ok) {
+        reply.header('retry-after', String(t.retryAfterS));
+        return reply.code(429).send(errBody('rate_limited', 'Too many failed authentication attempts. Try again later.', req.id));
+      }
+      reply.header('www-authenticate', 'Bearer realm="backscatter"');
+      return reply.code(401).send(errBody('unauthorized', 'Missing or invalid API key. Send Authorization: Bearer <key> or X-API-Key.', req.id));
+    }
+    req.keyId = auth.keyId;
+    req.scopes = auth.scopes;
+    const need = scopeFor(req.method, (req.url ?? '').split('?')[0]);
+    if (!auth.scopes.includes(need)) {
+      return reply.code(403).send(errBody('forbidden', `This API key does not have the "${need}" scope.`, req.id));
+    }
+    const cost = route.startsWith('POST /v1/ask') ? 5 : route.startsWith('POST /v1/traces') ? 2 : 1;
+    const rl = limiter.take(config.auth.mode === 'disabled' ? 'ip:' + ip : auth.keyId, cost);
+    if (!rl.ok) {
+      reply.header('retry-after', String(rl.retryAfterS));
+      return reply.code(429).send(errBody('rate_limited', `Rate limit exceeded (${config.rateLimit.perMin} requests per minute). Retry after ${rl.retryAfterS} s.`, req.id));
+    }
+  });
+
+  app.addHook('onSend', async (req, reply, payload) => {
+    for (const [k, v] of Object.entries(secHeaders)) if (!reply.hasHeader(k)) reply.header(k, v);
+    if (!reply.hasHeader('content-security-policy')) reply.header('content-security-policy', JSON_CSP);
+    return payload;
+  });
+
+  // ── errors ──
+  app.setErrorHandler((err: Error & { statusCode?: number; code?: string; validation?: unknown }, req, reply) => {
+    if (err instanceof ServiceError) {
+      return reply.code(err.status).send(errBody(err.code, err.message, req.id));
+    }
+    if (err instanceof ZodError) {
+      const issues = err.issues.slice(0, 10).map((i) => ({ path: i.path.join('.'), message: i.message }));
+      return reply.code(400).send(errBody('invalid_request', 'The request is not valid: ' + issues.map((i) => `${i.path || 'body'}: ${i.message}`).join('; '), req.id, issues));
+    }
+    const status = typeof err.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 500;
+    if (err.code === 'FST_FILES_LIMIT') return reply.code(400).send(errBody('too_many_files', 'Send one file per request.', req.id));
+    if (err.code === 'FST_PARTS_LIMIT' || err.code === 'FST_FIELDS_LIMIT') return reply.code(400).send(errBody('too_many_parts', 'Too many form fields in the upload.', req.id));
+    if (err.code === 'FST_PROTO_VIOLATION' || err.code === 'FST_INVALID_MULTIPART_CONTENT_TYPE') return reply.code(400).send(errBody('bad_multipart', 'The multipart body is malformed.', req.id));
+    if (status === 413 || err.code === 'FST_REQ_FILE_TOO_LARGE' || err.code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
+      return reply.code(413).send(errBody('payload_too_large', `The upload is larger than MAX_UPLOAD_MB (${config.maxUploadMb} MB).`, req.id));
+    }
+    if (status === 415) return reply.code(415).send(errBody('unsupported_media_type', 'Unsupported Content-Type.', req.id));
+    if (status >= 400 && status < 500) {
+      const code = err.code === 'FST_ERR_CTP_INVALID_JSON_BODY' || err.name === 'SyntaxError' ? 'invalid_json' : 'bad_request';
+      return reply.code(status).send(errBody(code, cleanText(err.message, 200) || 'Bad request.', req.id));
+    }
+    req.log.error({ err: { name: err.name, message: cleanText(err.message, 300), stack: err.stack } }, 'unhandled error');
+    return reply.code(500).send(errBody('internal_error', 'Internal error. Quote the request id when reporting it.', req.id));
+  });
+
+  app.setNotFoundHandler((req, reply) => {
+    reply.code(404).send(errBody('not_found', `No route ${req.method} ${cleanText((req.url ?? '').split('?')[0], 100)}.`, req.id));
+  });
+
+  // ── public ──
+  app.get('/healthz', async () => ({ ok: true }));
+
+  app.get('/', async (_req, reply) => {
+    reply.header('content-security-policy', page.csp);
+    reply.header('cache-control', 'no-store');
+    return reply.type('text/html; charset=utf-8').send(page.html);
+  });
+  app.get('/favicon.svg', async (_req, reply) => {
+    reply.header('cache-control', 'public, max-age=86400');
+    return reply.type('image/svg+xml').send(page.favicon);
+  });
+
+  // ── status / docs ──
+  app.get('/v1/status', async (req) => {
+    const ctx = ctxFor(req);
+    const s = store.stats();
+    return {
+      service: 'backscatter-api',
+      version: config.version,
+      environment: config.environment,
+      auth: { mode: config.auth.mode, key_id: req.keyId, scopes: req.scopes },
+      providers: providerStatus(ctx),
+      ai: { provider: config.ai.provider, model: config.ai.provider === 'off' ? null : config.ai.model, api: config.ai.api, max_steps: config.ai.maxSteps },
+      store: { entries: s.entries, persist: s.persist ? 'disk' : 'memory', ttl_min: Math.round(s.ttlMs / 60000) },
+      limits: { max_upload_mb: config.maxUploadMb, rate_limit_per_min: config.rateLimit.perMin },
+      mcp: { http: '/mcp', file_root: !!config.mcpFileRoot },
+      config: redactedConfig(config),
+    };
+  });
+
+  let openapi: Record<string, unknown> | null = null;
+  app.get('/openapi.json', async () => (openapi ??= buildOpenApi(config)));
+
+  // ── traces ──
+  async function readUpload(req: FastifyRequest, wantFields: string[]): Promise<{ bytes: Uint8Array; fileName: string; fields: Record<string, string> }> {
+    const fields: Record<string, string> = {};
+    if (req.isMultipart()) {
+      let bytes: Uint8Array | null = null;
+      let fileName = 'upload.sor';
+      for await (const part of req.parts()) {
+        if (part.type === 'file') {
+          if (bytes) {
+            await part.toBuffer().catch(() => undefined);
+            throw new ServiceError(400, 'invalid_request', 'Send one file per request.');
+          }
+          const buf = await part.toBuffer();
+          if (part.file.truncated) throw new ServiceError(413, 'payload_too_large', `The upload is larger than MAX_UPLOAD_MB (${config.maxUploadMb} MB).`);
+          bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+          fileName = cleanFileName(part.filename);
+        } else if (wantFields.includes(part.fieldname)) {
+          fields[part.fieldname] = String(part.value ?? '');
+        }
+      }
+      if (!bytes) throw new ServiceError(400, 'missing_file', 'Attach the .sor file as the multipart field "file".');
+      return { bytes, fileName, fields };
+    }
+    const ct = String(req.headers['content-type'] ?? '');
+    if (ct.startsWith('application/octet-stream') && Buffer.isBuffer(req.body)) {
+      const q = parse(UploadQuery, req.query);
+      const buf = req.body as Buffer;
+      const nameHeader = req.headers['x-file-name'];
+      return { bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength), fileName: cleanFileName(q.name ?? (typeof nameHeader === 'string' ? nameHeader : 'upload.sor')), fields };
+    }
+    throw new ServiceError(415, 'unsupported_media_type', 'Send multipart/form-data with a "file" field, or application/octet-stream.');
+  }
+
+  function launchFrom(q: unknown, field?: string): number | undefined {
+    const fromQuery = parse(UploadQuery, q).launch_m;
+    if (fromQuery !== undefined) return fromQuery;
+    if (field === undefined || field.trim() === '') return undefined;
+    const n = Number(field);
+    if (!Number.isFinite(n) || n < 0 || n > 50000) throw new ServiceError(400, 'invalid_request', 'launch_m must be 0 to 50000 meters.');
+    return n;
+  }
+
+  app.post('/v1/traces', { bodyLimit: config.maxUploadBytes + 64 * 1024 }, async (req, reply) => {
+    const up = await readUpload(req, ['launch_m']);
+    const { stored, fault, reused } = await analyzeBytes(ctxFor(req), up.bytes, up.fileName, { launchM: launchFrom(req.query, up.fields.launch_m) });
+    req.log.info({ trace: stored.id, size: stored.size, reused }, 'trace analyzed');
+    audit.write({ action: 'upload', key_id: req.keyId, request_id: req.id, trace_id: stored.id, trace_sha: stored.sha256 });
+    return reply.code(201).send({ id: stored.id, trace: publicTrace(stored.trace), fault, expires_at: new Date(stored.expiresAt).toISOString() });
+  });
+
+  app.get('/v1/traces/:id', async (req) => {
+    const { id } = parse(TraceIdParam, req.params);
+    const ctx = ctxFor(req);
+    const s = getStored(ctx, id);
+    return { id: s.id, trace: publicTrace(s.trace), fault: safePick(deps, s.trace), expires_at: new Date(s.expiresAt).toISOString() };
+  });
+
+  app.get('/v1/traces/:id/samples', async (req) => {
+    const { id } = parse(TraceIdParam, req.params);
+    const { max } = parse(SamplesQuery, req.query);
+    const s = getStored(ctxFor(req), id);
+    const d = s.sor.data;
+    const dec = decimate(d.samplesDb, d.n, max);
+    return { id: s.id, n: d.n, spacing_m: d.spacingM, bin_samples: dec.binSamples, bin_m: dec.binSamples * d.spacingM, min: dec.min, max: dec.max };
+  });
+
+  app.delete('/v1/traces/:id', async (req, reply) => {
+    const { id } = parse(TraceIdParam, req.params);
+    if (!store.delete(req.keyId, id)) throw new ServiceError(404, 'trace_not_found', `No trace ${id}.`);
+    audit.write({ action: 'delete', key_id: req.keyId, request_id: req.id, trace_id: id });
+    return reply.code(204).send();
+  });
+
+  // ── routes ──
+  app.get('/v1/routes', async (req) => {
+    const { q } = parse(RoutesQuery, req.query);
+    return { routes: await listRoutes(ctxFor(req), q) };
+  });
+
+  app.get('/v1/routes/:id', async (req) => {
+    const { id } = parse(RouteIdParam, req.params);
+    return { route: await getRoute(ctxFor(req), id) };
+  });
+
+  app.post('/v1/routes/find', async (req) => {
+    const b = parse(FindRouteBody, req.body);
+    const candidates = await findRoutes(ctxFor(req), { cableId: b.cable_id, fiberId: b.fiber_id, locationA: b.location_a, locationB: b.location_b, text: b.text });
+    return { candidates };
+  });
+
+  // ── locate ──
+  app.post('/v1/locate', async (req) => {
+    const b = parse(LocateBody, req.body);
+    const o = await locateEvent(ctxFor(req), {
+      traceId: b.trace_id,
+      routeId: b.route_id,
+      eventId: b.event_id,
+      displayM: b.display_m,
+      direction: b.direction,
+      launchM: b.launch_m,
+      helixFactorPct: b.helix_factor_pct,
+      calibrate: b.calibrate,
+    });
+    audit.write({ action: 'locate', key_id: req.keyId, request_id: req.id, trace_id: o.stored.id, trace_sha: o.stored.sha256, route_id: o.route.id, span: spanOf(reportArgs(o.route, o.result) as never), source: 'deterministic' });
+    return {
+      trace_id: o.stored.id,
+      route_id: o.route.id,
+      event: o.event,
+      display_m: o.displayM,
+      input: o.input,
+      direction_why: o.directionWhy,
+      result: o.result,
+      notes: o.notes,
+      report_location_args: reportArgs(o.route, o.result),
+    };
+  });
+
+  app.post('/v1/locate-fault', async (req) => {
+    const b = parse(LocateFaultBody, req.body);
+    const o = await locateFault(ctxFor(req), { traceId: b.trace_id, routeId: b.route_id });
+    audit.write({ action: 'locate_fault', key_id: req.keyId, request_id: req.id, trace_id: o.stored.id, trace_sha: o.stored.sha256, route_id: o.route.id, span: spanOf(reportArgs(o.route, o.result) as never), source: 'deterministic' });
+    return {
+      trace_id: o.stored.id,
+      route_id: o.route.id,
+      route_name: o.route.name,
+      answer: templateAnswer(o),
+      confidence: o.confidence,
+      fault: o.fault,
+      route_choice: o.routeChoice,
+      input: o.input,
+      direction_why: o.directionWhy,
+      result: o.result,
+      alternatives: o.alternatives,
+      warnings: o.warnings,
+      report_location_args: reportArgs(o.route, o.result),
+    };
+  });
+
+  // ── ask ──
+  app.post('/v1/ask', { bodyLimit: config.maxUploadBytes + 64 * 1024 }, async (req, reply) => {
+    const ctx = ctxFor(req);
+    // Concurrency: per key and in total (asks hold model calls open for up to AGENT_DEADLINE_MS).
+    const mine = asksByKey.get(req.keyId) ?? 0;
+    if (mine >= config.ask.maxPerKey) {
+      reply.header('retry-after', '5');
+      throw new ServiceError(429, 'too_many_asks', `This key already has ${mine} ask(s) running (limit ${config.ask.maxPerKey}). Wait for them to finish.`);
+    }
+    if (asksTotal >= config.ask.maxConcurrent) {
+      reply.header('retry-after', '5');
+      throw new ServiceError(503, 'busy', 'Too many asks are running right now. Retry in a few seconds.');
+    }
+    asksByKey.set(req.keyId, mine + 1);
+    asksTotal++;
+    const ac = new AbortController();
+    const onClose = () => {
+      if (!reply.raw.writableFinished) ac.abort();
+    };
+    reply.raw.on('close', onClose);
+    try {
+      let traceId: string;
+      let note = '';
+      let routeId: string | undefined;
+      if (req.isMultipart()) {
+        const up = await readUpload(req, ['note', 'route_id', 'launch_m']);
+        note = (up.fields.note ?? '').slice(0, 4000);
+        routeId = up.fields.route_id?.trim() || undefined;
+        if (routeId && routeId.length > 200) throw new ServiceError(400, 'invalid_request', 'route_id is too long.');
+        traceId = (await analyzeBytes(ctx, up.bytes, up.fileName, { launchM: launchFrom({}, up.fields.launch_m) })).stored.id;
+      } else {
+        const b = parse(AskJsonBody, req.body);
+        traceId = b.trace_id;
+        note = b.note;
+        routeId = b.route_id;
+      }
+      const result = await ask(ctx, { traceId, note, routeId }, { ...(opts.modelClient ? { client: opts.modelClient } : {}), signal: ac.signal });
+      req.log.info({ trace: traceId, deterministic: result.deterministic, fallback: result.fallback, disagreement: !!result.disagreement, steps: result.steps, ms: result.latencyMs }, 'ask answered');
+      const st = store.get(req.keyId, traceId);
+      audit.write({
+        action: 'ask',
+        key_id: req.keyId,
+        request_id: req.id,
+        trace_id: traceId,
+        trace_sha: st?.sha256,
+        route_id: result.location?.route_id ?? null,
+        span: spanOf(result.location),
+        source: result.location?.source ?? (result.deterministic ? 'deterministic' : 'model'),
+        fallback: result.fallback,
+      });
+      return result;
+    } finally {
+      reply.raw.off('close', onClose);
+      asksTotal--;
+      const left = (asksByKey.get(req.keyId) ?? 1) - 1;
+      if (left <= 0) asksByKey.delete(req.keyId);
+      else asksByKey.set(req.keyId, left);
+    }
+  });
+
+  // ── MCP (Streamable HTTP, stateless, JSON responses) ──
+  const mcpBodyLimit = Math.ceil((config.maxUploadBytes * 4) / 3) + 256 * 1024;
+  const mcpHandler = async (req: FastifyRequest, reply: FastifyReply) => {
+    if (Array.isArray(req.body)) {
+      // One rate-limit token per request: JSON-RPC batches would multiply tool calls per token.
+      return reply.code(400).send({ jsonrpc: '2.0', error: { code: -32600, message: 'Batch requests are not supported; send one JSON-RPC message per request.' }, id: null });
+    }
+    const server = createMcpServer(ctxFor(req));
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    const headers = { ...secHeaders, 'content-security-policy': JSON_CSP, 'x-request-id': req.id, ...(corsHeaders(config, req.headers.origin) ?? {}) };
+    reply.hijack();
+    for (const [k, v] of Object.entries(headers)) reply.raw.setHeader(k, v);
+    reply.raw.on('close', () => {
+      transport.close().catch(() => undefined);
+      server.close().catch(() => undefined);
+    });
+    try {
+      await server.connect(transport);
+      await transport.handleRequest(req.raw, reply.raw, req.body);
+    } catch (err) {
+      req.log.error({ err: { message: cleanText((err as Error).message, 200) } }, 'mcp request failed');
+      if (!reply.raw.headersSent) {
+        reply.raw.writeHead(500, { 'content-type': 'application/json' });
+        reply.raw.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal error' }, id: null }));
+      }
+    }
+  };
+  app.post('/mcp', { bodyLimit: mcpBodyLimit }, mcpHandler);
+  const mcpNotAllowed = async (_req: FastifyRequest, reply: FastifyReply) =>
+    reply.code(405).header('allow', 'POST').send({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed: this MCP endpoint is stateless, use POST.' }, id: null });
+  app.get('/mcp', mcpNotAllowed);
+  app.delete('/mcp', mcpNotAllowed);
+
+  return app;
+}

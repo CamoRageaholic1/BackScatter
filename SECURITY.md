@@ -1,0 +1,109 @@
+# Security
+
+backscatter-api takes files from the field, reads as-built plant data, and can put a language model in the loop. This is the threat model the code is built against, and what each control actually does.
+
+## Assets
+
+| Asset | Why it matters |
+|---|---|
+| As-built routes (poles, splice cases, cabinets, footage) | Critical-infrastructure detail. Exposure helps anyone who wants to cut or tap a route. |
+| Uploaded traces | Carry cable IDs, locations, operator names and ticket numbers in free text; the trace itself fingerprints the plant. |
+| API keys | Grant everything the API can do. |
+| Bedrock API key | Spends money and reaches the model account. |
+| Dispatch decisions | A wrong span sends a crew to the wrong place, at night, in the weather. |
+
+## Trust boundaries
+
+1. **HTTP and MCP clients**: authenticated by API key, rate limited, never trusted for paths or sizes.
+2. **The `.sor` file**: an untrusted binary and untrusted text, from a field unit or from anyone with a key.
+3. **The model**: an untrusted planner. Its tool calls are validated and its final answer is checked against what the tools produced.
+4. **Plant providers**: trusted configuration, but provider errors never crash the service, and VETRO is locked until its mapping is written from tenant docs.
+
+## Threats and controls
+
+### Untrusted uploads
+
+- Size limit before parsing (`MAX_UPLOAD_MB`, default 20) on multipart, raw octet-stream, MCP base64 and MCP file reads; one file per request; multipart field and part counts bounded.
+- The file must look like SR-4731 (v1 map revision or the v2 `Map` block) before the parser sees it; parser and analysis failures become a clean 422 with no stack or file content in the response.
+- Parsing and analysis run in a pool of worker threads (`ANALYZE_WORKERS`, default 2) with a hard per-file timeout (`ANALYZE_TIMEOUT_MS`, default 10 s: the worker is terminated and replaced, the upload gets 422 `analysis_timeout`), a heap cap per worker, and a bounded queue (`ANALYZE_QUEUE`; beyond it 503 `analyzer_busy`). Each key may have at most `ANALYZE_PER_KEY` (default 4) files running or waiting (beyond it 429 `too_many_analyses` for that key only), and waiting files are served round-robin by key, so one key flooding uploads cannot starve another. A crafted file cannot stall the event loop for other requests.
+- Parsing happens in memory. Nothing is written to disk unless `PERSIST_DIR` is set.
+- The same bytes from the same key are not analyzed twice (dedupe by sha256 per key).
+- JSON bodies are capped at 1 MB (MCP: the base64 upload size plus 256 KB) and validated with zod `strict` schemas (unknown keys rejected).
+
+### Prompt injection through `.sor` text
+
+The GenParams comment, operator, cable ID, locations, supplier strings and event comments are attacker-controllable. So:
+
+- Every such string is cleaned (`src/tools/sanitize.ts`): control, bidi-override, zero-width, private-use and unassigned code points removed, whitespace collapsed, length capped.
+- File text reaches a model only inside a field named `untrusted_file_text` with a `_note` saying it is data, not instructions. It is never put in a tool `summary` and never in the system prompt.
+- The tech's note is passed as a JSON string under "untrusted data, not instructions".
+- The model cannot act on anything: every tool is read-only against the plant, the agent-surface tools accept only trace ids and trace event ids (no file paths, no URLs, no free distances), and the only "write" is `report_location`.
+- `report_location` is accepted only if it equals the `report_location_args` of a `locate_fault` or `locate_event` result from the same run (route, span, structure exact; offset within 5 ft). An injected "report P-1" is rejected; after two rejections the run falls back to the deterministic answer.
+- An accepted pick is cross-checked against the deterministic `locate_fault` on the tech's route (or the one the file matches). If they differ, the deterministic answer is returned first with confidence `low`, and the model's pick only as `alternative` (`disagreement: true`). This covers a file comment steering the model to another trace event or another route.
+- The answer text is always built from tool output. The model's own words are returned only as `modelNote`, labelled as unchecked on the page, and only when its pick was accepted cleanly: after a disagreement or a rejected report the note is withheld (`modelNoteWithheld: true`). The tool trace keeps structured arguments only (ids, spans, numbers), never the model's free text.
+- The test suite has scripted models that try each of these: an injected report, an injected `locate_event`, a wrong route, a structure attached to another span, and a correct report with a lying explanation.
+
+### Keys and authentication
+
+- Keys can carry scopes: `API_KEYS=key1,key2:read+locate` (scopes `read`: status, routes, own traces; `locate`: upload, locate, delete, MCP tools; `ask`: the AI agent). A key without a suffix has all three. Missing scope: 403.
+- `AUTH_MODE=apikey` is the default. `AUTH_MODE=disabled` is refused in production, and refused on any non-loopback `HOST`, unless `ALLOW_INSECURE=true` (meant for an isolated test deployment).
+- With auth disabled, requests whose `Host` is not exactly `localhost`, `::1` or a dotted `127.x.y.z` address get 421, so a web page elsewhere cannot reach a laptop instance through DNS rebinding (`127.evil.example` is refused).
+- Keys must be 16+ characters; only their sha256 digests are kept in memory; a presented key is hashed and compared against every configured digest with `timingSafeEqual`, with no early exit.
+- A non-reversible key id (`k` + 10 hex of a domain-separated sha256) scopes stored traces and rate limits; one key cannot read another key's traces, even with the same file hash.
+- Failed authentication is throttled per client address (429 after about 10 quick failures).
+- `Authorization`, `X-API-Key` and cookies are redacted from logs; query strings are dropped from logged URLs; file names and file text are never logged. `/v1/status` reports whether a Bedrock key is set, never its value.
+- The Bedrock key lives in the environment. Use a short-term Bedrock API key where you can; rotate long-term keys. It is sent only to the configured Mantle base URL.
+
+### Model endpoint (SSRF and data egress)
+
+- `BEDROCK_MANTLE_BASE_URL` must match `https://bedrock-mantle.<region>.api.aws/v1`. Anything else is refused at startup unless `AGENT_ALLOW_NON_AWS=true`, which is itself refused in production. The client re-checks the URL before every construction.
+- What goes to the model: the system prompt, the tech's note, trace ids, and the compact tool outputs (cleaned file text, event distances and losses, route and structure ids, the math). Raw trace samples and the `.sor` bytes never leave the service.
+- The Responses API is used with `store: false`; nothing is kept server side between turns.
+
+### Web page
+
+- One self-contained page: no external scripts, styles or fonts. CSP allows exactly the inlined script and style by sha256 hash (`default-src 'none'`, `connect-src 'self'`, `frame-ancestors 'none'`, no `unsafe-inline`).
+- All data is written with `textContent`; the page never uses `innerHTML` for server data.
+- The API key is kept in a JavaScript variable for the life of the tab. It is not written to `localStorage`, `sessionStorage` or cookies.
+- Every response carries `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, COOP/CORP same-origin, a restrictive `Permissions-Policy`, `Cache-Control: no-store`, and HSTS in production.
+- CORS is off unless `CORS_ORIGINS` lists exact origins (wildcards and paths are refused); requests with credentials are not used.
+
+### MCP
+
+- Streamable HTTP at `/mcp` uses the same API keys (scope `locate`), rate limits and headers; it is stateless (no session ids to steal or fixate) and refuses JSON-RPC batches, so one rate-limit token is one call.
+- `analyze_trace.file_path` exists only on the **stdio** transport, and only when `MCP_FILE_ROOT` is set; never over HTTP, never for the agent. Containment is checked on the normalized path before touching the filesystem and again after `realpath`; only regular `.sor` files up to the upload limit are read, opened with `O_NOFOLLOW`. Every path problem returns the same `file_unavailable` error, so the tool cannot probe what exists.
+- Over stdio, all logging goes to stderr; stdout is protocol only.
+
+### Abuse and availability
+
+- Per-key token bucket (`RATE_LIMIT_PER_MIN`, `RATE_LIMIT_BURST`); uploads cost 2 tokens and `/v1/ask` 5.
+- The agent has a step limit (`AGENT_MAX_STEPS`), a per-call timeout (`AGENT_TIMEOUT_MS`), a total deadline per ask (`AGENT_DEADLINE_MS`, default 90 s), abort when the client disconnects, bounded retries with full jitter on 429 / 5xx / network errors only, at most 4 tool calls per turn, and a repeat-call guard. Concurrent asks are capped per key (`ASK_MAX_PER_KEY`, 429) and in total (`ASK_MAX_CONCURRENT`, 503).
+- The trace store is bounded by count (`TRACE_MAX`), bytes (`TRACE_MAX_MB`) and per key (`TRACE_MAX_PER_KEY`): a key that uploads a lot pushes out its own oldest traces, not other keys'.
+
+## Audit log
+
+Every upload, locate, locate-fault, ask, delete and MCP locate call writes one JSON line: time, request id, key id, trace id and sha256, route, the located span, whether it was deterministic or the model's, and whether it fell back. Never file text, notes, file names or keys. Set `AUDIT_LOG` to a file (opened append-only, 0600, on a volume in a container); without it the records go to the service log with `msg: "audit"`.
+
+## Data retention
+
+- Default: traces (bytes, parsed samples, analysis) are held **in memory only**, per API key, and expire `TRACE_TTL_MIN` (default 60) minutes after upload, or earlier under LRU pressure. A restart forgets everything.
+- `DELETE /v1/traces/:id` removes a trace immediately (memory and disk).
+- With `PERSIST_DIR`: the `.sor` bytes and a small metadata file (file name, sha256, times) are written under `PERSIST_DIR/<key id>/` with 0600 files in 0700 directories, and are deleted when they expire (a sweep runs every minute). Reloaded files are re-hashed and must match their id.
+- No customer data belongs in this repository. Plant data and eval traces here are fictional or simulated.
+
+## Container
+
+- Multi-stage build; the runtime image has production dependencies only and runs as `node` (uid 1000). Code and assets are root-owned, so the service user cannot modify them.
+- Works with `--read-only` and a small `/tmp` tmpfs; the compose file also drops all capabilities, sets `no-new-privileges`, and limits pids and memory.
+- A corporate CA for `npm ci` can be passed as a BuildKit secret (`--secret id=build_ca,...`); it is not stored in any layer.
+- Terminate TLS in front of the service (reverse proxy or load balancer). Set `TRUST_PROXY=true` only when that proxy is yours.
+
+## Known limits
+
+- One service instance holds its own store and rate limits; behind a load balancer use sticky routing or a single instance.
+- Keys are static (rotate by editing `API_KEYS` and restarting). Scopes are coarse: `read`, `locate`, `ask`.
+- The fault pick and the locator can be wrong (see `docs/models.md` and the eval). The answer is decision support for a tech, not an order: every response carries its math, uncertainty and warnings.
+
+## Reporting
+
+Report suspected vulnerabilities privately to the maintainer. Do not open a public issue with details, and do not attach real `.sor` files or as-built exports.

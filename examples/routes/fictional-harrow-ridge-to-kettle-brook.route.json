@@ -1,0 +1,558 @@
+{
+  "id": "harrow-ridge-to-kettle-brook",
+  "name": "F12 Harrow Ridge hut to FDH-KB (fictional example)",
+  "provider": "file",
+  "cable": {
+    "name": "F12 96ct loose tube, lashed",
+    "fiberType": "G652D",
+    "count": 96,
+    "helixFactorPct": 1.4,
+    "helixTolPct": 0.3,
+    "sagPct": 0.2,
+    "sagTolPct": 0.1,
+    "markTolPct": 1,
+    "groupIndex": {
+      "1310": 1.4676,
+      "1550": 1.4682,
+      "1625": 1.4686
+    },
+    "spec": "96F (8 x 12) SZ-stranded loose tube, G.652.D. Group index 1.4676 @1310, 1.4682 @1550, 1.4686 @1625 (data sheet). Helix factor 1.4% (fiber length over sheath length). Sequential ft marks, tolerance +/-1% of length. Aerial allowance 0.2% (sag).",
+    "reel": {
+      "id": "R-1",
+      "markStart": 4127,
+      "markDir": 1
+    }
+  },
+  "insidePlant": {
+    "ifcFt": 120,
+    "entranceCoilFt": 50
+  },
+  "structures": [
+    {
+      "id": "HRG-HUT",
+      "kind": "hut",
+      "label": "Harrow Ridge hut",
+      "spanFt": 0,
+      "lat": 44.61842,
+      "lon": -69.87215,
+      "note": "Fictional. Cable vault on the east wall; IFC to FDP rack 2.",
+      "mark": 4127,
+      "markOut": 4177
+    },
+    {
+      "kind": "pole",
+      "id": "P-1",
+      "spanFt": 145,
+      "spanType": "ug",
+      "riserFt": 30,
+      "note": "Riser pole at the hut driveway",
+      "lat": 44.61865,
+      "lon": -69.871695,
+      "mark": 4322,
+      "markOut": 4352
+    },
+    {
+      "kind": "pole",
+      "id": "P-2",
+      "spanFt": 193,
+      "spanType": "aerial",
+      "lat": 44.618955,
+      "lon": -69.871088
+    },
+    {
+      "kind": "pole",
+      "id": "P-3",
+      "spanFt": 192,
+      "spanType": "aerial",
+      "lat": 44.619261,
+      "lon": -69.870486
+    },
+    {
+      "kind": "pole",
+      "id": "P-4",
+      "spanFt": 183,
+      "spanType": "aerial",
+      "lat": 44.619572,
+      "lon": -69.869932
+    },
+    {
+      "kind": "pole",
+      "id": "P-5",
+      "spanFt": 187,
+      "spanType": "aerial",
+      "lat": 44.61986,
+      "lon": -69.869337,
+      "mark": 5109,
+      "markOut": 5109
+    },
+    {
+      "kind": "pole",
+      "id": "P-6",
+      "spanFt": 168,
+      "spanType": "aerial",
+      "lat": 44.620115,
+      "lon": -69.868799
+    },
+    {
+      "kind": "pole",
+      "id": "P-7",
+      "spanFt": 188,
+      "spanType": "aerial",
+      "lat": 44.62041,
+      "lon": -69.868205
+    },
+    {
+      "kind": "pole",
+      "id": "P-8",
+      "spanFt": 171,
+      "spanType": "aerial",
+      "lat": 44.620703,
+      "lon": -69.86769
+    },
+    {
+      "kind": "pole",
+      "id": "P-9",
+      "spanFt": 194,
+      "spanType": "aerial",
+      "lat": 44.621039,
+      "lon": -69.867111
+    },
+    {
+      "kind": "pole",
+      "id": "P-10",
+      "spanFt": 187,
+      "spanType": "aerial",
+      "lat": 44.621333,
+      "lon": -69.866522,
+      "slackFt": 100,
+      "note": "Snowshoe slack",
+      "mark": 6018,
+      "markOut": 6118
+    },
+    {
+      "kind": "pole",
+      "id": "P-11",
+      "spanFt": 156,
+      "spanType": "aerial",
+      "lat": 44.621558,
+      "lon": -69.866011
+    },
+    {
+      "kind": "pole",
+      "id": "P-12",
+      "spanFt": 177,
+      "spanType": "aerial",
+      "lat": 44.621825,
+      "lon": -69.865441
+    },
+    {
+      "kind": "pole",
+      "id": "P-13",
+      "spanFt": 170,
+      "spanType": "aerial",
+      "lat": 44.622078,
+      "lon": -69.864892
+    },
+    {
+      "kind": "pole",
+      "id": "P-14",
+      "spanFt": 183,
+      "spanType": "aerial",
+      "lat": 44.622319,
+      "lon": -69.864273
+    },
+    {
+      "kind": "pole",
+      "id": "P-15",
+      "spanFt": 183,
+      "spanType": "aerial",
+      "lat": 44.622532,
+      "lon": -69.863635,
+      "mark": 6989,
+      "markOut": 6989
+    },
+    {
+      "kind": "pole",
+      "id": "P-16",
+      "spanFt": 165,
+      "spanType": "aerial",
+      "lat": 44.622712,
+      "lon": -69.863053
+    },
+    {
+      "kind": "pole",
+      "id": "P-17",
+      "spanFt": 176,
+      "spanType": "aerial",
+      "lat": 44.622909,
+      "lon": -69.862434
+    },
+    {
+      "kind": "pole",
+      "id": "P-18",
+      "spanFt": 169,
+      "spanType": "aerial",
+      "lat": 44.623124,
+      "lon": -69.861857
+    },
+    {
+      "kind": "pole",
+      "id": "P-19",
+      "spanFt": 183,
+      "spanType": "aerial",
+      "lat": 44.623338,
+      "lon": -69.86122
+    },
+    {
+      "kind": "pole",
+      "id": "P-20",
+      "spanFt": 177,
+      "spanType": "aerial",
+      "lat": 44.623549,
+      "lon": -69.860606,
+      "slackFt": 100,
+      "note": "Snowshoe slack",
+      "mark": 7861,
+      "markOut": 7961
+    },
+    {
+      "kind": "pole",
+      "id": "P-21",
+      "spanFt": 168,
+      "spanType": "aerial",
+      "lat": 44.623738,
+      "lon": -69.860016
+    },
+    {
+      "kind": "pole",
+      "id": "P-22",
+      "spanFt": 156,
+      "spanType": "aerial",
+      "lat": 44.62389,
+      "lon": -69.859454
+    },
+    {
+      "kind": "pole",
+      "id": "P-23",
+      "spanFt": 184,
+      "spanType": "aerial",
+      "lat": 44.624093,
+      "lon": -69.858806
+    },
+    {
+      "kind": "pole",
+      "id": "P-24",
+      "spanFt": 146,
+      "spanType": "aerial",
+      "lat": 44.624279,
+      "lon": -69.858307
+    },
+    {
+      "kind": "pole",
+      "id": "P-25",
+      "spanFt": 163,
+      "spanType": "aerial",
+      "lat": 44.624512,
+      "lon": -69.857772,
+      "mark": 8779,
+      "markOut": 8779
+    },
+    {
+      "kind": "pole",
+      "id": "P-26",
+      "spanFt": 172,
+      "spanType": "aerial",
+      "riserFt": 30,
+      "note": "Riser down to Kettle Brook crossing",
+      "lat": 44.624756,
+      "lon": -69.857205,
+      "mark": 8952,
+      "markOut": 8982
+    },
+    {
+      "kind": "handhole",
+      "id": "HH-1",
+      "label": "HH-1 (Kettle Brook, west)",
+      "spanFt": 48,
+      "spanType": "ug",
+      "slackFt": 50,
+      "lat": 44.624829,
+      "lon": -69.857051,
+      "mark": 9030,
+      "markOut": 9080
+    },
+    {
+      "kind": "handhole",
+      "id": "HH-2",
+      "label": "HH-2 (Kettle Brook, east)",
+      "spanFt": 310,
+      "spanType": "ug",
+      "slackFt": 50,
+      "note": "Conduit on the Mill Rd bridge",
+      "lat": 44.625326,
+      "lon": -69.856083,
+      "mark": 9390,
+      "markOut": 9440
+    },
+    {
+      "kind": "pole",
+      "id": "P-27",
+      "spanFt": 55,
+      "spanType": "ug",
+      "riserFt": 30,
+      "note": "Riser pole east of the bridge",
+      "lat": 44.625417,
+      "lon": -69.855914,
+      "mark": 9495,
+      "markOut": 9525
+    },
+    {
+      "kind": "pole",
+      "id": "P-28",
+      "spanFt": 194,
+      "spanType": "aerial",
+      "lat": 44.625764,
+      "lon": -69.855348
+    },
+    {
+      "kind": "pole",
+      "id": "P-29",
+      "spanFt": 187,
+      "spanType": "aerial",
+      "lat": 44.626089,
+      "lon": -69.854791
+    },
+    {
+      "kind": "pole",
+      "id": "P-30",
+      "spanFt": 190,
+      "spanType": "aerial",
+      "lat": 44.626445,
+      "lon": -69.854257,
+      "mark": 10097,
+      "markOut": 10097
+    },
+    {
+      "kind": "pole",
+      "id": "P-31",
+      "spanFt": 185,
+      "spanType": "aerial",
+      "lat": 44.626763,
+      "lon": -69.853702
+    },
+    {
+      "kind": "pole",
+      "id": "P-32",
+      "spanFt": 177,
+      "spanType": "aerial",
+      "lat": 44.627044,
+      "lon": -69.853146
+    },
+    {
+      "kind": "pole",
+      "id": "P-33",
+      "spanFt": 208,
+      "spanType": "aerial",
+      "lat": 44.627338,
+      "lon": -69.85246
+    },
+    {
+      "kind": "pole",
+      "id": "P-34",
+      "spanFt": 183,
+      "spanType": "aerial",
+      "lat": 44.627587,
+      "lon": -69.851848,
+      "splice": {
+        "id": "SC-34",
+        "coilFtEachSide": 60,
+        "reelAfter": "R-2",
+        "markDir": -1,
+        "note": "Reel end, R-1 to R-2 (R-2 installed with marks descending)",
+        "markStart": 21540
+      },
+      "mark": 10851,
+      "markOut": 21480
+    },
+    {
+      "kind": "pole",
+      "id": "P-35",
+      "spanFt": 183,
+      "spanType": "aerial",
+      "lat": 44.62786,
+      "lon": -69.851257,
+      "mark": 21297,
+      "markOut": 21297
+    },
+    {
+      "kind": "pole",
+      "id": "P-36",
+      "spanFt": 204,
+      "spanType": "aerial",
+      "lat": 44.62815,
+      "lon": -69.850584
+    },
+    {
+      "kind": "pole",
+      "id": "P-37",
+      "spanFt": 169,
+      "spanType": "aerial",
+      "lat": 44.628384,
+      "lon": -69.850023
+    },
+    {
+      "kind": "pole",
+      "id": "P-38",
+      "spanFt": 179,
+      "spanType": "aerial",
+      "lat": 44.628649,
+      "lon": -69.849442
+    },
+    {
+      "kind": "pole",
+      "id": "P-39",
+      "spanFt": 191,
+      "spanType": "aerial",
+      "lat": 44.62896,
+      "lon": -69.848851
+    },
+    {
+      "kind": "pole",
+      "id": "P-40",
+      "spanFt": 169,
+      "spanType": "aerial",
+      "lat": 44.629232,
+      "lon": -69.848324,
+      "mark": 20383,
+      "markOut": 20383
+    },
+    {
+      "kind": "pole",
+      "id": "P-41",
+      "spanFt": 169,
+      "spanType": "aerial",
+      "lat": 44.629494,
+      "lon": -69.847787
+    },
+    {
+      "kind": "pole",
+      "id": "P-42",
+      "spanFt": 163,
+      "spanType": "aerial",
+      "lat": 44.629718,
+      "lon": -69.847244
+    },
+    {
+      "kind": "pole",
+      "id": "P-43",
+      "spanFt": 182,
+      "spanType": "aerial",
+      "lat": 44.629956,
+      "lon": -69.846627
+    },
+    {
+      "kind": "pole",
+      "id": "P-44",
+      "spanFt": 162,
+      "spanType": "aerial",
+      "lat": 44.630154,
+      "lon": -69.846069,
+      "slackFt": 100,
+      "note": "Snowshoe slack",
+      "mark": 19705,
+      "markOut": 19605
+    },
+    {
+      "kind": "pole",
+      "id": "P-45",
+      "spanFt": 198,
+      "spanType": "aerial",
+      "lat": 44.630391,
+      "lon": -69.845383,
+      "mark": 19407,
+      "markOut": 19407
+    },
+    {
+      "kind": "pole",
+      "id": "P-46",
+      "spanFt": 193,
+      "spanType": "aerial",
+      "lat": 44.630632,
+      "lon": -69.844721
+    },
+    {
+      "kind": "pole",
+      "id": "P-47",
+      "spanFt": 183,
+      "spanType": "aerial",
+      "lat": 44.630833,
+      "lon": -69.844075
+    },
+    {
+      "kind": "pole",
+      "id": "P-48",
+      "spanFt": 178,
+      "spanType": "aerial",
+      "lat": 44.631052,
+      "lon": -69.843463
+    },
+    {
+      "kind": "pole",
+      "id": "P-49",
+      "spanFt": 173,
+      "spanType": "aerial",
+      "lat": 44.631282,
+      "lon": -69.84288
+    },
+    {
+      "kind": "pole",
+      "id": "P-50",
+      "spanFt": 176,
+      "spanType": "aerial",
+      "lat": 44.63152,
+      "lon": -69.842291,
+      "mark": 18502,
+      "markOut": 18502
+    },
+    {
+      "kind": "pole",
+      "id": "P-51",
+      "spanFt": 166,
+      "spanType": "aerial",
+      "riserFt": 30,
+      "note": "Riser pole for FDH-KB",
+      "lat": 44.631763,
+      "lon": -69.84175,
+      "mark": 18336,
+      "markOut": 18306
+    },
+    {
+      "kind": "cabinet",
+      "id": "FDH-KB",
+      "label": "FDH-KB (Kettle Brook Rd)",
+      "spanFt": 62,
+      "spanType": "ug",
+      "slackFt": 40,
+      "patch": true,
+      "note": "Fictional. Feeder panel, 1x32 splitters; pass-through panel for strands 13-24",
+      "lat": 44.631852,
+      "lon": -69.841546,
+      "mark": 18244,
+      "markOut": 18204
+    }
+  ],
+  "aEnd": {
+    "id": "HRG-HUT",
+    "name": "Harrow Ridge hut"
+  },
+  "bEnd": {
+    "id": "FDH-KB",
+    "name": "FDH-KB (Kettle Brook Rd)"
+  },
+  "meta": {
+    "fictional": true,
+    "note": "Fictional example route. Every name, id, mark and coordinate is invented; the style follows a Maine lashed-aerial feeder.",
+    "town": "Harrow Ridge (fictional)",
+    "operator": "Example Fiber Co. (fictional)"
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "name": "backscatter-api",
+  "version": "0.1.0",
+  "description": "OTDR trace reader, fault locator and AI tool server: .sor in, pole and span out.",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "bsx": "dist/src/cli.js"
+  },
+  "scripts": {
+    "vendor": "node scripts/vendor.mjs",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --import tsx --test --test-reporter=spec \"test/**/*.test.ts\"",
+    "dev": "tsx watch src/http/main.ts",
+    "start": "node dist/src/http/main.js",
+    "mcp": "tsx src/mcp/main.ts",
+    "cli": "tsx src/cli.ts"
+  },
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@fastify/multipart": "^9.4.0",
+    "@modelcontextprotocol/sdk": "^1.30.1",
+    "fastify": "^5.12.5",
+    "openai": "^7.23.0",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.2",
+    "tsx": "^4.23.15",
+    "typescript": "5.9"
+  }
+}

@@ -1,0 +1,58 @@
+# CLAUDE.md: maintainer notes for backscatter-api
+
+Read this before changing anything. It is short on purpose.
+
+## What this is
+
+OTDR `.sor` in, pole and span out. A deterministic core (parse, analyze, match the as-built, locate, calibrate) behind a REST API, a web page, an MCP server, and an optional small-model agent on Amazon Bedrock Mantle. Built on the Backscatter engine (`vendor/*.cjs`, refreshed with `npm run vendor` from `../backscatter/src`).
+
+## Non-negotiables
+
+1. **Never invent VETRO endpoints, field names, auth schemes or splice semantics.** The VETRO provider is a declarative adapter that ships with none of them and reports `ready=false`. It gets real mappings only from the tenant's API documentation, supplied by the user. If you do not have that document, the answer is "gated until tenant docs".
+2. **The AI is non-authoritative.** All distance math is code. The model reads notes, calls tools, chooses between tool results and explains. `report_location` must equal a tool result's `report_location_args` or it is rejected; an accepted pick that disagrees with the deterministic `locate_fault` is returned only as an `alternative` behind the deterministic answer; the answer text is built from tool output and the model's words are a labelled `modelNote`. Do not add a path where model text becomes a location or an answer without those checks, and do not let a model compute distances.
+3. **Bedrock Mantle only.** The model client talks to `https://bedrock-mantle.<region>.api.aws/v1` with a Bedrock API key. Other base URLs are refused unless `AGENT_ALLOW_NON_AWS=true`, which exists for local test doubles and is refused in production. Do not add other LLM providers, SDK fallbacks or hard-coded keys.
+4. **No customer data in the repo.** No real `.sor` files from the user's plant, no as-built exports, no names, tickets or addresses. The Backscatter plant (Northline Fiber, Maine) is fictional; eval traces are simulated. Keep it that way in tests, fixtures, docs and screenshots.
+5. **`.sor` text is untrusted.** Anything read from a file goes through `src/tools/sanitize.ts` and reaches a model only inside `untrusted_file_text`. Never put file text in a tool `summary`, a system prompt, a log line or `innerHTML`.
+6. **No em dashes (U+2014) in user-facing text.** Tool descriptions, summaries, answers, docs, the page.
+7. **Secrets stay secret.** Keys are compared as sha256 digests in constant time, never logged, never returned (`/v1/status` says only whether a Bedrock key is set).
+
+## Ownership
+
+| Path | Owner |
+|---|---|
+| `src/contract.ts`, `src/engine.ts`, `package.json`, `tsconfig.json`, `scripts/`, `docs/BUILD.md` | lead |
+| `src/sor/**`, `src/trace/**` | SOR module |
+| `src/plant/**`, `src/locate/**`, `examples/routes/**`, `docs/vetro-adapter.md` | locate module |
+| `src/config.ts`, `src/store.ts`, `src/tools/**`, `src/http/**`, `src/mcp/**`, `src/agent/**`, `src/eval/**`, `src/cli.ts`, `src/web/**`, service/agent/eval tests, Docker files, top-level docs | service |
+
+Code against `src/contract.ts`. Add optional fields only.
+
+## Where things are
+
+- `src/tools/defs.ts`: the one set of tool definitions (MCP and agent). `callTool()` never throws; errors are data.
+- `src/tools/service.ts`: everything the tools and routes do. `locateFault()` is the one-shot, including the as-built refinements in `refinePick()` (far-end equipment, dissimilar-fiber backscatter correction, bad launch connector, low-signal fallback, fade into noise) and the undetected-launch hypothesis. Every refinement is guarded to do nothing when the trace breaks short of the far end.
+- `src/tools/deps.ts`: the real wiring to the SOR, plant and locate modules. Tests use `test/service-doubles.ts`.
+- `src/agent/loop.ts`: the tool loop for Chat Completions and Responses. `src/agent/mockServer.ts`: the scripted OpenAI-compatible server used by tests and `eval mock`.
+- `src/http/app.ts`: Fastify, auth, rate limits, headers, errors, routes, `/mcp`.
+- `src/web/static/`: the page (plain JS, no build step), inlined at startup with a hash-based CSP.
+- `src/eval/`: `make-cases.ts` builds `.sor` cases from the scenarios; `run.ts` scores with `BSRoute.judge`.
+
+## Checks before you hand off
+
+```sh
+npm run typecheck
+npm test                                   # full suite, all modules
+npx tsx src/cli.ts eval baseline           # must stay at 100% (44/44) or explain each miss
+npx tsx src/cli.ts eval mock               # mock-good must match the baseline
+```
+
+If you touch the page, screenshot it at 1440x900 and 400x860 after loading a generated `.sor` and look at the pictures.
+
+## Known gaps and notes
+
+- `src/engine.ts` finds `vendor/` by walking up from its own location, so `npm run build && npm start` works from `dist/`; `BACKSCATTER_VENDOR_DIR` overrides it.
+- The one-way splice correction uses typical backscatter coefficients by fiber type from the engine table. Real reels differ by about 0.1 dB; answers from it carry a warning to confirm bidirectionally.
+- The store and rate limits are per process. For more than one instance, add a shared store before scaling out.
+- Scopes are coarse (`read`, `locate`, `ask`, as `key:read+locate` in `API_KEYS`); the audit log (`AUDIT_LOG`, JSON lines, no file text) is the record of who located what.
+- Parse + analysis run in a worker pool (`src/tools/analyze-pool.ts`) with a hard timeout. Reloading a persisted trace after a restart re-analyzes in process (it passed the timeout once already).
+- The first real Bedrock eval has not been run from here (no network path to Bedrock from the build sandbox). Command: `BEDROCK_API_KEY=... npx tsx src/cli.ts eval run openai.gpt-oss-20b openai.gpt-oss-120b`.

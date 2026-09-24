@@ -1,0 +1,95 @@
+# Models
+
+The agent is optional. With `AI_PROVIDER=off` every answer is deterministic. With `AI_PROVIDER=bedrock_mantle` a model on Amazon Bedrock Mantle reads the tech's note and drives the same tools the MCP server exposes. This page explains why a small model is enough, what it does and does not do, what a call costs, and how to measure it.
+
+## Why a 20B model is enough
+
+The model is not asked to be an OTDR expert or to do arithmetic. The code already does the hard parts:
+
+| Job | Who does it |
+|---|---|
+| Read the `.sor`, find events, the end, the launch cable | code (`src/sor`, `src/trace`) |
+| Match the as-built route from cable ID and locations | code (`src/plant`) |
+| Display meters to fiber to sheath to ground; slack, risers, coils, helix, IOR, calibration | code (`src/locate`) |
+| Pick the fault against the as-built (far-end equipment, dissimilar-fiber splices, launch) | code (`locate_fault`) |
+| Read the tech's note; decide whether it names a specific event, distance, route or launch | **model** |
+| Choose between candidates the tools return | **model** |
+| Explain the answer in plain words, quoting the tools' numbers | **model** |
+
+`locate_fault` returns `report_location_args`, the exact arguments of the final answer, so the common path is two calls: `locate_fault`, then `report_location` with those values copied. `openai.gpt-oss-20b` is trained for tool calling and handles that reliably; the extra reasoning a 120B model brings matters only when the note contradicts the file (a different strand, "no launch cable", "the break is after the second splice").
+
+The model cannot make the answer worse silently:
+
+- tool arguments are validated with zod; errors go back to the model as tool output, and count as `invalidToolCalls`;
+- for the agent, `locate_event` takes a trace `event_id` only (no free distance), so text in a file cannot steer it to an arbitrary point;
+- `report_location` is accepted only if it equals the `report_location_args` of a locate result from the same run (route, span and structure exact, offset within 5 ft);
+- the accepted pick is then checked against the deterministic `locate_fault` on the tech's route (or the route the file matches). If they differ, the **deterministic answer is returned first** with confidence `low`, the model's pick is only an `alternative`, and the response says `disagreement: true, fallback: true`;
+- the answer text is always built from the tool output; the model's own words come back separately as `modelNote`, labelled as unchecked;
+- if the model stops without a valid report, hits the step limit, is truncated twice, or runs past the deadline, the deterministic answer is returned with `fallback: true`.
+
+## Tools the model sees
+
+| Tool | Typical use |
+|---|---|
+| `locate_fault` | first call, nearly always |
+| `locate_event` | the note names an event or a distance ("the event at 6.9 km"), or gives a launch length the analysis missed |
+| `find_route` | `locate_fault` could not match a route; the note names a town, road or cabinet |
+| `get_route` | check structure ids or describe the route |
+| `analyze_trace` | list events (its fault pick is trace-only and marked preliminary) |
+| `report_location` | the required final answer |
+
+## Token budget
+
+Measured on the eval cases (characters / 4):
+
+| Part | Tokens |
+|---|---:|
+| System prompt | about 310 |
+| Tool schemas (6 tools) | about 1,300 |
+| User message (trace id, route, note) | about 90 |
+| `locate_fault` result | 800 to 970 |
+| `analyze_trace` result | 360 to 640 |
+| `get_route` result | 730 to 1,120 |
+| `find_route` result | about 150 |
+
+A typical run is 2 model calls: about 1.7k input tokens on the first, about 2.7k on the second (the transcript is re-sent), plus 100 to 400 output tokens each (reasoning plus the tool call). Budget **about 5k tokens per ask**. The worst case allowed by `AGENT_MAX_STEPS=8` with every tool is about 15k. Nothing comes close to the model's context window; raw samples and file bytes never go to the model.
+
+Per call, the output budget (`AGENT_MAX_OUTPUT_TOKENS`, default 4096) covers reasoning and the answer; reasoning effort is `AGENT_REASONING_EFFORT` (default `low`, which is enough for copying tool results). A truncated turn (`finish_reason: length`, or `status: incomplete`) is retried once at twice the budget, then the run falls back. The whole ask has a deadline (`AGENT_DEADLINE_MS`, default 90 s) and stops when the client disconnects.
+
+## Chat Completions or Responses
+
+`AGENT_API=chat` (default) uses `/v1/chat/completions` with `tools`, `role: "tool"` messages, `max_completion_tokens` and `reasoning_effort`. The model's chain of thought (`reasoning` on the assistant message) is passed back on tool-call turns and dropped after a final message, per the gpt-oss guidance. `AGENT_API=responses` uses `/v1/responses` with function tools, `store: false`, `include: ["reasoning.encrypted_content"]`, `reasoning.effort` and `max_output_tokens`; output items (reasoning included, ids kept) are re-sent as returned each turn, and reasoning is dropped after a final message. Both are stateless on the Bedrock side. The raw chain of thought is never shown to users. Try both in the eval; pick the one with fewer invalid calls and fallbacks for your model.
+
+## Running the eval
+
+```sh
+npx tsx src/cli.ts eval make        # 44 cases: 8 scenarios, ideal shot + strand / wavelength / seed / no-launch / far-end variants + the Downeast IOR trap
+npx tsx src/cli.ts eval baseline    # deterministic, no LLM: the ceiling a model should reach
+npx tsx src/cli.ts eval mock        # scripted fake models through the real loop (no network)
+```
+
+The first real run, with your key:
+
+```sh
+BEDROCK_API_KEY=... npx tsx src/cli.ts eval run openai.gpt-oss-20b openai.gpt-oss-120b
+```
+
+Options: `--api responses`, `--limit 10`, `--filter downeast`. `EVAL_MODELS` sets the default model list. `BEDROCK_MANTLE_BASE_URL` picks the region. Results: `eval/out/eval-agent-<time>.json` and `.md`, plus `eval/out/latest-agent.md`.
+
+Current baseline:
+
+| model | cases | hit rate | mean abs error ft | mean steps |
+|---|---:|---:|---:|---:|
+| deterministic | 44 | 100.0% (44/44) | 3 | 1 |
+
+The mock run shows what the numbers look like: `mock-good` (copies `locate_fault`) matches the baseline at 2 steps and about 4.5k input tokens per case. `mock-explorer` skips `locate_fault` and trusts the trace-only pick from `analyze_trace`: on 21 of 44 cases that pick is wrong, every one of them is caught (`disagreements: 21`, `fallbacks: 21`), and the deterministic answer is returned instead, so its hit rate stays at 100%. Disagreements are the number to watch: they are what a real model would have got wrong without the cross-check.
+
+## What to look for
+
+- **Hit rate against the baseline.** A model should equal the baseline. Below it means the model chose a worse candidate or went around `locate_fault`. Read the per-case table: `reported` versus `truth`, and the judge's verdict.
+- **Fallbacks and disagreements.** A fallback means the returned answer is the deterministic one. It happens when the model did not finish with a valid `report_location`, or when its pick disagreed (counted separately as a disagreement). A few are survivable (the answer is still right and flagged); many mean the model is not following the tool protocol at this size, or the step limit is too tight.
+- **Invalid tool calls.** Schema trouble: wrong types, invented keys, trace ids retyped wrong. If one tool dominates, shorten or sharpen its description.
+- **Mean steps.** 2 is ideal. Above 4 means the model is exploring; check which tools it calls.
+- **The traps.** Downeast with the unit left at IOR 1.4600: the tools correct it; a model that "fixes" the distance itself would be rejected by the match check. Gainer: one-way splice losses across G.652.D to G.657.A1 splices are misleading; the tools correct them from the as-built fiber types. No-launch cases: the note says "no launch cable"; the model must not invent a launch length (passing `launch_m: 0` is fine).
+- **Disagreements.** Legitimate when the note points at another event (the model's pick is still returned as `alternative`); otherwise a sign of confusion or of text in the file steering the model.
+- **Latency and tokens.** p95 latency drives the tech's wait in the truck; tokens drive cost. Compare 20B and 120B on both before paying for the bigger one.

@@ -1,0 +1,324 @@
+/**
+ * TTL + LRU store for analyzed traces, scoped per caller (API key id).
+ *
+ * - Trace id = first 16 hex chars of the file's sha256 (so the same file uploads to the same id).
+ * - Raw bytes and parsed samples live in memory only, unless PERSIST_DIR is set; then the .sor bytes
+ *   and a small metadata file are written under PERSIST_DIR/<owner>/ with 0600 permissions and are
+ *   deleted when the entry expires or is deleted. Nothing else ever touches the disk.
+ */
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, chmodSync } from 'node:fs';
+import { join } from 'node:path';
+import type { AnalyzedTrace, SorFile } from './contract.js';
+
+export interface Analysis {
+  trace: AnalyzedTrace;
+  sor: SorFile;
+}
+
+export type AnalyzeFn = (bytes: Uint8Array, info: { fileName: string; sha256: string; id: string; launchM?: number }) => Analysis;
+
+export interface StoredTrace {
+  id: string;
+  owner: string;
+  fileName: string;
+  sha256: string;
+  size: number;
+  launchM?: number;
+  trace: AnalyzedTrace;
+  sor: SorFile;
+  bytes: Uint8Array;
+  createdAt: number;
+  lastAccess: number;
+  expiresAt: number;
+}
+
+export interface StoreOptions {
+  ttlMs: number;
+  maxEntries: number;
+  maxBytes: number;
+  /** most traces one owner (API key) may hold; beyond it that owner's own oldest trace goes first */
+  maxPerOwner?: number;
+  persistDir?: string | null;
+  analyze: AnalyzeFn;
+  now?: () => number;
+  sweepIntervalMs?: number;
+}
+
+const OWNER_RE = /^[a-z0-9_-]{1,40}$/;
+const ID_RE = /^[a-f0-9]{16}$/;
+
+export function traceIdOf(sha256hex: string): string {
+  return sha256hex.slice(0, 16);
+}
+
+export function isTraceId(v: unknown): v is string {
+  return typeof v === 'string' && ID_RE.test(v);
+}
+
+export class TraceStore {
+  private readonly map = new Map<string, StoredTrace>(); // insertion order = LRU order
+  private readonly opts: Required<Omit<StoreOptions, 'persistDir' | 'maxPerOwner'>> & { persistDir: string | null; maxPerOwner: number };
+  private timer: NodeJS.Timeout | null = null;
+  private bytesInUse = 0;
+
+  constructor(opts: StoreOptions) {
+    this.opts = {
+      now: () => Date.now(),
+      sweepIntervalMs: 60_000,
+      ...opts,
+      persistDir: opts.persistDir ?? null,
+      maxPerOwner: opts.maxPerOwner ?? Number.MAX_SAFE_INTEGER,
+    };
+    if (this.opts.persistDir) {
+      mkdirSync(this.opts.persistDir, { recursive: true, mode: 0o700 });
+    }
+    if (this.opts.sweepIntervalMs > 0) {
+      this.timer = setInterval(() => this.sweep(), this.opts.sweepIntervalMs);
+      this.timer.unref();
+    }
+  }
+
+  private key(owner: string, id: string): string {
+    return owner + ':' + id;
+  }
+
+  private checkOwner(owner: string): void {
+    if (!OWNER_RE.test(owner)) throw new Error('invalid store owner');
+  }
+
+  private sizeOf(e: StoredTrace): number {
+    const samples = e.sor?.data?.samplesDb?.byteLength ?? 0;
+    return e.bytes.byteLength + samples + 4096;
+  }
+
+  /** Analyze (synchronously, in process) and store bytes. The service uses putAnalyzed with the worker pool. */
+  put(owner: string, bytes: Uint8Array, fileName: string, opts: { launchM?: number } = {}): StoredTrace {
+    this.checkOwner(owner);
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const analysis = this.opts.analyze(bytes, { fileName, sha256, id: traceIdOf(sha256), launchM: opts.launchM });
+    return this.putAnalyzed(owner, bytes, fileName, sha256, analysis, opts);
+  }
+
+  /** The same bytes (and launch) this owner already stored, with a fresh TTL; null if not stored. */
+  reuse(owner: string, sha256: string, launchM: number | undefined): StoredTrace | null {
+    const e = this.get(owner, traceIdOf(sha256));
+    if (!e || e.sha256 !== sha256 || e.launchM !== launchM) return null;
+    e.expiresAt = this.opts.now() + this.opts.ttlMs;
+    if (this.opts.persistDir) this.persist(e);
+    return e;
+  }
+
+  /** Store an analysis computed elsewhere (the worker pool). Same file for the same owner replaces the old entry. */
+  putAnalyzed(owner: string, bytes: Uint8Array, fileName: string, sha256: string, analysis: Analysis, opts: { launchM?: number } = {}): StoredTrace {
+    this.checkOwner(owner);
+    this.sweep();
+    const id = traceIdOf(sha256);
+    const { trace, sor } = analysis;
+    trace.id = id;
+    trace.sha256 = sha256;
+    const now = this.opts.now();
+    const entry: StoredTrace = {
+      id,
+      owner,
+      fileName,
+      sha256,
+      size: bytes.byteLength,
+      launchM: opts.launchM,
+      trace,
+      sor,
+      bytes: new Uint8Array(bytes),
+      createdAt: now,
+      lastAccess: now,
+      expiresAt: now + this.opts.ttlMs,
+    };
+    this.insert(entry);
+    if (this.opts.persistDir) this.persist(entry);
+    return entry;
+  }
+
+  private insert(entry: StoredTrace): void {
+    const k = this.key(entry.owner, entry.id);
+    const old = this.map.get(k);
+    if (old) {
+      this.bytesInUse -= this.sizeOf(old);
+      this.map.delete(k);
+    }
+    this.map.set(k, entry);
+    this.bytesInUse += this.sizeOf(entry);
+    this.evict(entry.owner);
+  }
+
+  private evict(owner?: string): void {
+    // Per-owner quota first: a key that uploads a lot pushes out its own oldest traces, not other keys'.
+    if (owner) {
+      const mine = [...this.map.entries()].filter(([, e]) => e.owner === owner);
+      for (let i = 0; i < mine.length - this.opts.maxPerOwner; i++) {
+        const [k, e] = mine[i];
+        this.map.delete(k);
+        this.bytesInUse -= this.sizeOf(e);
+      }
+    }
+    while (this.map.size > this.opts.maxEntries || (this.bytesInUse > this.opts.maxBytes && this.map.size > 1)) {
+      const oldestKey = this.map.keys().next().value as string | undefined;
+      if (!oldestKey) break;
+      const e = this.map.get(oldestKey)!;
+      this.map.delete(oldestKey);
+      this.bytesInUse -= this.sizeOf(e);
+      // LRU eviction drops the memory copy only; a persisted copy stays until its TTL.
+    }
+  }
+
+  get(owner: string, id: string): StoredTrace | null {
+    if (!OWNER_RE.test(owner) || !isTraceId(id)) return null;
+    const k = this.key(owner, id);
+    const now = this.opts.now();
+    let e = this.map.get(k) ?? null;
+    if (e && e.expiresAt <= now) {
+      this.remove(owner, id);
+      e = null;
+    }
+    if (!e && this.opts.persistDir) e = this.loadPersisted(owner, id);
+    if (!e) return null;
+    e.lastAccess = now;
+    // refresh LRU position
+    this.map.delete(k);
+    this.map.set(k, e);
+    return e;
+  }
+
+  delete(owner: string, id: string): boolean {
+    if (!OWNER_RE.test(owner) || !isTraceId(id)) return false;
+    const had = this.map.has(this.key(owner, id)) || (!!this.opts.persistDir && existsSync(this.filePath(owner, id, 'sor')));
+    this.remove(owner, id);
+    return had;
+  }
+
+  private remove(owner: string, id: string): void {
+    const k = this.key(owner, id);
+    const e = this.map.get(k);
+    if (e) {
+      this.bytesInUse -= this.sizeOf(e);
+      this.map.delete(k);
+    }
+    if (this.opts.persistDir) {
+      for (const ext of ['sor', 'json'] as const) {
+        try {
+          rmSync(this.filePath(owner, id, ext), { force: true });
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+
+  stats(): { entries: number; bytes: number; persist: boolean; ttlMs: number } {
+    return { entries: this.map.size, bytes: this.bytesInUse, persist: !!this.opts.persistDir, ttlMs: this.opts.ttlMs };
+  }
+
+  /** Drop expired entries from memory and disk. */
+  sweep(): void {
+    const now = this.opts.now();
+    for (const e of [...this.map.values()]) if (e.expiresAt <= now) this.remove(e.owner, e.id);
+    if (!this.opts.persistDir) return;
+    let owners: string[] = [];
+    try {
+      owners = readdirSync(this.opts.persistDir).filter((d) => OWNER_RE.test(d));
+    } catch {
+      return;
+    }
+    for (const owner of owners) {
+      const dir = join(this.opts.persistDir, owner);
+      let files: string[] = [];
+      try {
+        files = readdirSync(dir).filter((f) => f.endsWith('.json'));
+      } catch {
+        continue;
+      }
+      for (const f of files) {
+        const id = f.slice(0, -5);
+        if (!isTraceId(id)) continue;
+        try {
+          const meta = JSON.parse(readFileSync(join(dir, f), 'utf8'));
+          if (!(typeof meta.expiresAt === 'number') || meta.expiresAt <= now) this.remove(owner, id);
+        } catch {
+          this.remove(owner, id);
+        }
+      }
+    }
+  }
+
+  close(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  // ───────────────────────── persistence (opt-in) ─────────────────────────
+
+  private filePath(owner: string, id: string, ext: 'sor' | 'json'): string {
+    return join(this.opts.persistDir!, owner, `${id}.${ext}`);
+  }
+
+  private persist(e: StoredTrace): void {
+    const dir = join(this.opts.persistDir!, e.owner);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const sorPath = this.filePath(e.owner, e.id, 'sor');
+    const metaPath = this.filePath(e.owner, e.id, 'json');
+    writeFileSync(sorPath, e.bytes, { mode: 0o600 });
+    writeFileSync(
+      metaPath,
+      JSON.stringify({ id: e.id, sha256: e.sha256, fileName: e.fileName, size: e.size, launchM: e.launchM ?? null, createdAt: e.createdAt, expiresAt: e.expiresAt }),
+      { mode: 0o600 },
+    );
+    try {
+      chmodSync(sorPath, 0o600);
+      chmodSync(metaPath, 0o600);
+    } catch {
+      /* best effort on filesystems without modes */
+    }
+  }
+
+  private loadPersisted(owner: string, id: string): StoredTrace | null {
+    const sorPath = this.filePath(owner, id, 'sor');
+    const metaPath = this.filePath(owner, id, 'json');
+    try {
+      if (!existsSync(sorPath) || !existsSync(metaPath)) return null;
+      const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+      const now = this.opts.now();
+      if (typeof meta.expiresAt !== 'number' || meta.expiresAt <= now) {
+        this.remove(owner, id);
+        return null;
+      }
+      if (statSync(sorPath).size > 512 * 1024 * 1024) return null;
+      const bytes = new Uint8Array(readFileSync(sorPath));
+      const sha256 = createHash('sha256').update(bytes).digest('hex');
+      if (sha256 !== meta.sha256 || traceIdOf(sha256) !== id) {
+        this.remove(owner, id);
+        return null;
+      }
+      const fileName = typeof meta.fileName === 'string' ? meta.fileName : 'upload.sor';
+      const launchM = typeof meta.launchM === 'number' ? meta.launchM : undefined;
+      const { trace, sor } = this.opts.analyze(bytes, { fileName, sha256, id, launchM });
+      trace.id = id;
+      trace.sha256 = sha256;
+      const e: StoredTrace = {
+        id,
+        owner,
+        fileName,
+        sha256,
+        size: bytes.byteLength,
+        launchM,
+        trace,
+        sor,
+        bytes,
+        createdAt: typeof meta.createdAt === 'number' ? meta.createdAt : now,
+        lastAccess: now,
+        expiresAt: meta.expiresAt,
+      };
+      this.insert(e);
+      return e;
+    } catch {
+      return null;
+    }
+  }
+}
