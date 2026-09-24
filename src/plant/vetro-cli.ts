@@ -102,12 +102,15 @@ export async function runVetroCli(args: string[], io: VetroCliIo): Promise<numbe
         out(JSON.stringify({ layers, roles: Object.fromEntries(Object.entries(classifyLayers(layers, p.cfg?.layers ?? {})).map(([k, v]) => [k, v.map((l) => l.id)])), missing: await p.missingRoles(), attributes: picks }, null, 2));
         return 0;
       }
-      out(table([['id', 'label', 'feature_type', 'geom_type', 'attributes'], ...layers.map((l) => [String(l.id), l.label, l.featureType, l.geomType ?? 'null', Object.keys(l.attributes).join(', ')])]));
+      out(table([['id', 'label', 'feature_type', 'geom_type', 'attributes'], ...layers.map((l) => [String(l.id), l.label, l.featureType || '(null)', l.geomType ?? 'null', Object.keys(l.attributes).join(', ')])]));
       out('');
       const roles = await p.roles();
       out('Layers used for (by feature_type, or VETRO_LAYERS):');
       for (const r of ROLES) if (r !== 'bridge' && r !== 'service') out(`  ${r.padEnd(8)} ${roles[r].length ? roles[r].map((l) => `${l.id} ${l.label}`).join(', ') : '(none)'}`);
       for (const m of await p.missingRoles()) out(`  - ${m}`);
+      // feature_type is nullable (API Reference, layer model): such layers are never matched by type
+      const untyped = layers.filter((l) => !l.featureType);
+      if (untyped.length) out(`  - ${untyped.length} layer${untyped.length > 1 ? 's have' : ' has'} no feature_type (${untyped.slice(0, 8).map((l) => `${l.id} ${l.label}`).join(', ')}${untyped.length > 8 ? ', ...' : ''}); if one holds poles, slack loops, closures or ducts, assign it with VETRO_LAYERS.`);
       out('');
       out('Attribute picks (override any with VETRO_ATTRS, e.g. {"slackLength":"Slack Length"}):');
       for (const a of picks) out(`  ${a.key}: ${a.name ? `"${a.name}"` : '(none)'}  ${a.how}${a.candidates.length > 1 || (!a.name && a.candidates.length) ? `  [${a.candidates.join(', ')}]` : ''}`);
@@ -135,7 +138,8 @@ export async function runVetroCli(args: string[], io: VetroCliIo): Promise<numbe
       if (sub === 'paths') {
         const r = await p.fiberpathsThrough(c.vetroId);
         const endText = (e: (typeof r.fiberpaths)[number]['start']) =>
-          !e ? '?' : `${e.type}${e.id ? ` ${e.id}` : ''}${e.port !== undefined ? ` port ${e.port}${e.side ? e.side : ''}` : ''}${e.fiber !== undefined ? ` fiber ${e.fiber}` : ''}${e.point ? ` at ${e.point}` : ''}`;
+          // equipment ends have a port and side a / b; cable ends a fiber number and side start / end (API Reference models)
+          !e ? '?' : `${e.type}${e.id ? ` ${e.id}` : ''}${e.port !== undefined ? ` port ${e.port}${e.side ? e.side : ''}` : ''}${e.fiber !== undefined ? ` fiber ${e.fiber}${e.side ? ` (${e.side})` : ''}` : ''}${e.point ? ` at ${e.point}` : ''}`;
         out(json ? JSON.stringify(r, null, 2) : [
           `Fiberpaths through ${c.id} (${c.vetroId}): ${r.fiberpaths.length}`,
           ...r.fiberpaths.map((f) => `  ${f.id}${f.label ? ` ${f.label}` : ''}${f.type ? ` (${f.type})` : ''}: ${endText(f.start)} to ${endText(f.end)}`),

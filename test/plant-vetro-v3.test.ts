@@ -61,12 +61,17 @@ before(async () => {
   fake = await startFakeVetro(FEATURES);
   // the documented shapes (API reference): circuit_details per requested feature, circuit_data per fiberpath
   fake.circuits = {
-    details: (ids) => ids.map((v) => ({ vetro_id: v, fiberpaths: v === F12 ? [{ fiberpath_id: 501, type: 'Fiberpath', ID: 'FP-HRG-KB-001', attributes: {} }] : [] })),
-    data: (ids) => ids.filter((x) => x === 501).map(() => ({
-      fiberpath_id: 501, type: 'Fiberpath', attributes: {},
+    details: (ids) => ids.map((v) => ({ vetro_id: v, fiberpaths: v === F12 ? [{ fiberpath_id: 501, type: 'circuit', ID: 'FP-HRG-KB-001', attributes: {} }, { fiberpath_id: 502, type: 'reserved', ID: 'FP-HRG-KB-002', attributes: {} }] : [] })),
+    data: (ids) => [...ids.filter((x) => x === 501).map(() => ({
+      fiberpath_id: 501, type: 'circuit', attributes: {},
       start_data: { type: 'equipment', vetro_id: '0000fake-0000-4000-8000-00000000f001', ID: 'FDP-2', port_number: 1, side: 'a', mappable_point_vetro_id: byStruct.get('HRG-HUT'), mappable_point_ID: 'HRG-HUT' },
       end_data: { type: 'equipment', vetro_id: '0000fake-0000-4000-8000-00000000f002', ID: 'SPL-KB-1', port_number: 3, side: 'a', mappable_point_vetro_id: byStruct.get('FDH-KB'), mappable_point_ID: 'FDH-KB' },
-    })),
+    })), ...ids.filter((x) => x === 502).map(() => ({
+      // CircuitEndpointDataCable: a fiber number and side start / end
+      fiberpath_id: 502, type: 'reserved', attributes: {},
+      start_data: { type: 'equipment', vetro_id: '0000fake-0000-4000-8000-00000000f001', ID: 'FDP-2', port_number: 2, side: 'a', mappable_point_vetro_id: byStruct.get('HRG-HUT'), mappable_point_ID: 'HRG-HUT' },
+      end_data: { type: 'cable', vetro_id: F12, ID: 'F12', fiber_number: 2, side: 'end', mappable_point_vetro_id: byStruct.get('FDH-KB'), mappable_point_ID: 'FDH-KB' },
+    }))],
   };
   fake.materials = [{ id: 13, label: 'Fictional 48F G.657.A1 loose tube', description: null, unit_cost: 0.4, unit_cost_metric: 'foot', layer_id: L.cable, manufacturer_id: null, manufacturer: 'Fictional Cable Co', vendor_id: null, vendor: null, part_number: 'FC-48-A1', default_collection_ids: [], collection_ids: [], attribute_value: null, created_time: null, updated_time: null }];
 });
@@ -299,7 +304,13 @@ test('v3: list, find and the fiberpath helper', async () => {
   assert.equal(rev[0].suggestDirection, 'B');
   assert.match(rev[0].matchWhy as string, /:rev/);
   const fp = await p.fiberpathsThrough(F12);
-  assert.equal(fp.fiberpaths.length, 1);
+  assert.equal(fp.fiberpaths.length, 2);
+  assert.deepEqual(fp.fiberpaths[1].end, { type: 'cable', vetroId: F12, id: 'F12', side: 'end', fiber: 2, pointVetroId: byStruct.get('FDH-KB'), point: 'FDH-KB' });
+  assert.equal(fp.fiberpaths[1].type, 'reserved');
+  const cli: string[] = [];
+  await runVetroCli(['paths', 'F12'], { provider: p, out: (x) => cli.push(x) });
+  assert.match(cli.join('\n'), /501 FP-HRG-KB-001 \(circuit\): equipment FDP-2 port 1a at HRG-HUT to equipment SPL-KB-1 port 3a at FDH-KB/);
+  assert.match(cli.join('\n'), /502 FP-HRG-KB-002 \(reserved\): .* to cable F12 fiber 2 \(end\) at FDH-KB/);
   assert.equal(fp.fiberpaths[0].id, 501);
   assert.equal(fp.fiberpaths[0].label, 'FP-HRG-KB-001');
   assert.deepEqual(fp.fiberpaths[0].end, { type: 'equipment', vetroId: '0000fake-0000-4000-8000-00000000f002', id: 'SPL-KB-1', port: 3, side: 'a', pointVetroId: byStruct.get('FDH-KB'), point: 'FDH-KB' });
