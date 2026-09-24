@@ -31,12 +31,16 @@ import {
   publicTrace,
   safePick,
   ServiceError,
+  clearLabels,
+  setEventLabel,
 } from '../tools/service.js';
+import { addManualEvent, cable, cableFile, compareTraces, fiberFile, gradeTrace, listProfiles, measure, removeManualEvent, traceQuality, type FileOut } from '../tools/workbench.js';
+import { DEFAULT_PROFILE_ID } from '../span/profiles.js';
 import type { AuditEvent, Deps, ServiceCtx } from '../tools/types.js';
 import { openAudit } from './audit.js';
 import { loadPage } from '../web/page.js';
 import { buildOpenApi } from './openapi.js';
-import { AskJsonBody, DriveFilesQuery, DriveImportBody, FindRouteBody, LocateBody, LocateFaultBody, RouteIdParam, RoutesQuery, SamplesQuery, TraceIdParam, UploadQuery } from './schemas.js';
+import { AskJsonBody, CableBody, CableReportBody, CompareBody, DriveFilesQuery, DriveImportBody, EventAddBody, EventParam, FindRouteBody, GradeBody, LabelBody, LocateBody, LocateFaultBody, MeasureBody, QualityQuery, ReportQuery, RouteIdParam, RoutesQuery, SamplesQuery, TraceIdParam, UploadQuery } from './schemas.js';
 import { driveList, driveReady, driveStatus, importDriveTrace } from '../drive/index.js';
 import { corsHeaders, crossSiteWrite, hostAllowed, JSON_CSP, peerIsLocal, presentedKey, RateLimiter, securityHeaders } from './security.js';
 import { Gate, looksLikeJwt, type FetchText } from './gate.js';
@@ -71,6 +75,8 @@ export function scopeFor(method: string, path: string): Scope {
   if (path === '/v1/ask') return 'ask';
   if (path === '/mcp') return 'locate';
   if (method === 'DELETE') return 'locate';
+  // Labels and hand-added events change what the fault answer rests on.
+  if (method === 'POST' && /^\/v1\/traces\/[a-f0-9]{16}\/(labels|events)$/.test(path)) return 'locate';
   if (method === 'POST' && (path === '/v1/traces' || path === '/v1/locate' || path === '/v1/locate-fault' || path === '/v1/drive/import')) return 'locate';
   return 'read';
 }
@@ -261,7 +267,10 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     if (!auth.scopes.includes(need)) {
       return reply.code(403).send(errBody('forbidden', req.via === 'gate' ? `Signed-in users do not have the "${need}" scope here (AUTH_USER_SCOPES).` : `This API key does not have the "${need}" scope.`, req.id));
     }
-    const cost = route.startsWith('POST /v1/ask') ? 5 : route.startsWith('POST /v1/traces') || route.startsWith('POST /v1/drive/import') ? 2 : 1;
+    const cost = route.startsWith('POST /v1/ask') ? 5
+      : route.startsWith('POST /v1/cable') ? 4
+      : route === 'POST /v1/traces' || route.startsWith('POST /v1/drive/import') || route.startsWith('POST /v1/compare') || /\/report\.pdf$/.test(route) ? 2
+      : 1;
     const rl = limiter.take(req.via === 'none' ? 'ip:' + ip : auth.keyId, cost);
     if (!rl.ok) {
       reply.header('retry-after', String(rl.retryAfterS));
@@ -427,6 +436,93 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     auditFor(req)({ action: 'delete', trace_id: id });
     return reply.code(204).send();
   });
+
+  // ── the OTDR workbench ──
+  const traceOut = (s: ReturnType<typeof getStored>) => ({ id: s.id, trace: publicTrace(s.trace), fault: safePick(deps, s.trace), labels: s.trace.labels ?? [] });
+  const sendFile = (reply: FastifyReply, f: FileOut) =>
+    reply
+      .header('content-type', f.contentType)
+      .header('content-disposition', `attachment; filename="${f.fileName}"`)
+      .header('cache-control', 'no-store')
+      .send(Buffer.from(f.bytes));
+
+  app.post('/v1/traces/:id/labels', async (req) => {
+    const { id } = parse(TraceIdParam, req.params);
+    const b = parse(LabelBody, req.body);
+    const s = setEventLabel(ctxFor(req), id, b.event_id, b.role);
+    auditFor(req)({ action: 'label', trace_id: s.id, trace_sha: s.sha256, event_id: b.event_id, role: b.role ?? 'cleared' });
+    return traceOut(s);
+  });
+  app.delete('/v1/traces/:id/labels', async (req) => {
+    const { id } = parse(TraceIdParam, req.params);
+    const s = clearLabels(ctxFor(req), id);
+    auditFor(req)({ action: 'label', trace_id: s.id, trace_sha: s.sha256, role: 'cleared-all' });
+    return traceOut(s);
+  });
+  app.post('/v1/traces/:id/events', async (req, reply) => {
+    const { id } = parse(TraceIdParam, req.params);
+    const b = parse(EventAddBody, req.body);
+    const r = addManualEvent(ctxFor(req), id, b.x_m);
+    auditFor(req)({ action: 'event_add', trace_id: r.stored.id, trace_sha: r.stored.sha256, event_id: r.event.id });
+    return reply.code(201).send({ ...traceOut(r.stored), event: r.event, steps: r.steps, warnings: r.warnings });
+  });
+  app.delete('/v1/traces/:id/events/:eventId', async (req) => {
+    const { id, eventId } = parse(EventParam, req.params);
+    const s = removeManualEvent(ctxFor(req), id, eventId);
+    auditFor(req)({ action: 'event_remove', trace_id: s.id, trace_sha: s.sha256, event_id: eventId });
+    return traceOut(s);
+  });
+  app.post('/v1/traces/:id/measure', async (req) => {
+    const { id } = parse(TraceIdParam, req.params);
+    return measure(ctxFor(req), id, parse(MeasureBody, req.body));
+  });
+  app.post('/v1/traces/:id/grade', async (req) => {
+    const { id } = parse(TraceIdParam, req.params);
+    const g = await gradeTrace(ctxFor(req), id, parse(GradeBody, req.body ?? {}));
+    return { trace_id: g.stored.id, profile: g.grade.profile, span: g.span, grade: g.grade, quality: g.quality };
+  });
+  app.get('/v1/traces/:id/quality', async (req) => {
+    const { id } = parse(TraceIdParam, req.params);
+    const q = parse(QualityQuery, req.query);
+    const r = await traceQuality(ctxFor(req), id, { route_id: q.route_id, expected_length_m: q.expected_length_m, other_wavelengths_nm: q.other_wavelengths_nm?.split(',').map(Number) });
+    return { trace_id: r.stored.id, worst: r.worst, findings: r.findings };
+  });
+  app.get('/v1/profiles', async () => ({ default: DEFAULT_PROFILE_ID, profiles: listProfiles() }));
+  app.post('/v1/compare', async (req) => {
+    const b = parse(CompareBody, req.body);
+    return compareTraces(ctxFor(req), b.kind, b.a, b.b, { locate: b.locate, route_id: b.route_id });
+  });
+  app.post('/v1/cable', async (req) => {
+    const b = parse(CableBody, req.body);
+    const c = await cable(ctxFor(req), b);
+    return { summary: c.summary, grades: c.grades, ...(c.locate ? { locate: c.locate } : {}) };
+  });
+
+  const reportArgsOf = (req: FastifyRequest) => {
+    const q = parse(ReportQuery, req.query);
+    const end = (v: string | undefined) => (v === undefined ? undefined : /^\d+(\.\d+)?$/.test(v) ? Number(v) : v);
+    return {
+      profile: q.profile, route_id: q.route_id, launch_end: end(q.launch_end), receive_start: end(q.receive_start), receive_cable_m: q.receive_cable_m,
+      connector_kind: q.connector_kind, fault: q.fault === '1', bom: q.bom === '1',
+      job: { title: q.title, company: q.company, tech: q.tech ?? req.user?.name ?? req.user?.email ?? undefined, date: new Date().toISOString().slice(0, 10) },
+    };
+  };
+  for (const [suffix, format] of [['report.pdf', 'pdf'], ['events.csv', 'csv'], ['labeled.sor', 'sor']] as const) {
+    app.get(`/v1/traces/:id/${suffix}`, async (req, reply) => {
+      const { id } = parse(TraceIdParam, req.params);
+      const f = await fiberFile(ctxFor(req), id, format, reportArgsOf(req));
+      auditFor(req)({ action: 'export', trace_id: id, format });
+      return sendFile(reply, f);
+    });
+  }
+  for (const format of ['pdf', 'csv'] as const) {
+    app.post(`/v1/cable/report.${format}`, async (req, reply) => {
+      const b = parse(CableReportBody, req.body);
+      const f = await cableFile(ctxFor(req), { ...b, format, job: { ...(b.job ?? {}), tech: b.job?.tech ?? req.user?.name ?? req.user?.email ?? undefined, date: b.job?.date ?? new Date().toISOString().slice(0, 10) } });
+      auditFor(req)({ action: 'export', format: `cable-${format}` });
+      return sendFile(reply, f);
+    });
+  }
 
   // ── routes ──
   app.get('/v1/routes', async (req) => {

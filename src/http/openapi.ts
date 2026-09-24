@@ -1,7 +1,7 @@
 /** OpenAPI 3.1 document generated from the zod request schemas. */
 import { z } from 'zod';
 import type { Config } from '../config.js';
-import { AskJsonBody, DriveFilesQuery, DriveImportBody, ErrorBody, FindRouteBody, LocateBody, LocateFaultBody, RouteIdParam, RoutesQuery, SamplesQuery, TraceIdParam, UploadQuery } from './schemas.js';
+import { AskJsonBody, CableBody, CableReportBody, CompareBody, DriveFilesQuery, DriveImportBody, ErrorBody, EventAddBody, EventParam, FindRouteBody, GradeBody, LabelBody, LocateBody, LocateFaultBody, MeasureBody, QualityQuery, ReportQuery, RouteIdParam, RoutesQuery, SamplesQuery, TraceIdParam, UploadQuery } from './schemas.js';
 
 interface Op {
   method: 'get' | 'post' | 'delete';
@@ -23,6 +23,21 @@ const OPS: Op[] = [
   { method: 'get', path: '/v1/traces/{id}', summary: 'An analyzed trace and its fault pick', auth: true, params: TraceIdParam, ok: { status: 200, description: '{ id, trace, fault, expires_at }' } },
   { method: 'get', path: '/v1/traces/{id}/samples', summary: 'Min/max-decimated display samples for plotting', auth: true, params: TraceIdParam, query: SamplesQuery, ok: { status: 200, description: '{ n, spacing_m, bin_samples, bin_m, min[], max[] }' } },
   { method: 'delete', path: '/v1/traces/{id}', summary: 'Delete a trace now (memory and disk)', auth: true, params: TraceIdParam, ok: { status: 204, description: 'Deleted' } },
+  { method: 'post', path: '/v1/traces/{id}/labels', summary: 'Say what an event is (launch, patch, splice, splitter, bend, fault, end, ghost) or clear it (role null); the analysis uses it', auth: true, params: TraceIdParam, json: LabelBody, ok: { status: 200, description: '{ id, trace, fault, labels }' } },
+  { method: 'delete', path: '/v1/traces/{id}/labels', summary: 'Clear every label on a trace', auth: true, params: TraceIdParam, ok: { status: 200, description: '{ id, trace, fault, labels }' } },
+  { method: 'post', path: '/v1/traces/{id}/events', summary: 'Add an event at a cursor, measured from the samples (5-point loss, reflectance, dB/km before it)', auth: true, params: TraceIdParam, json: EventAddBody, ok: { status: 201, description: '{ id, trace, fault, labels, event, steps, warnings }' } },
+  { method: 'delete', path: '/v1/traces/{id}/events/{eventId}', summary: 'Remove a hand-added event (man-N)', auth: true, params: EventParam, ok: { status: 200, description: '{ id, trace, fault, labels }' } },
+  { method: 'post', path: '/v1/traces/{id}/measure', summary: 'Cursor measurement: level, two_point, section (LSA dB/km), splice (5-point), reflectance, orl, event', auth: true, params: TraceIdParam, json: MeasureBody, ok: { status: 200, description: 'The value(s), steps and warnings' } },
+  { method: 'post', path: '/v1/traces/{id}/grade', summary: 'Span (launch / receive cables) and pass / fail against a limit profile, with shot-quality findings', auth: true, params: TraceIdParam, json: GradeBody, ok: { status: 200, description: '{ profile, span, grade, quality }' } },
+  { method: 'get', path: '/v1/traces/{id}/quality', summary: 'Shot-quality findings: pulse, launch cable, range, averaging, far-end signal, IOR, wavelength vs fiber type', auth: true, params: TraceIdParam, query: QualityQuery, ok: { status: 200, description: '{ worst, findings }' } },
+  { method: 'get', path: '/v1/profiles', summary: 'The pass / fail limit profiles and their sources', auth: true, ok: { status: 200, description: '{ default, profiles }' } },
+  { method: 'post', path: '/v1/compare', summary: 'Two traces of one fiber: bidirectional average, two-wavelength bend check, or baseline comparison', auth: true, json: CompareBody, ok: { status: 200, description: '{ kind, a, b, result, locate? }' } },
+  { method: 'post', path: '/v1/cable', summary: 'Many fibers of one cable: rows with pass / fail, clusters (cable cut or damage), outliers', auth: true, json: CableBody, ok: { status: 200, description: '{ summary, grades, locate? }' } },
+  { method: 'get', path: '/v1/traces/{id}/report.pdf', summary: 'Fiber report (PDF)', auth: true, params: TraceIdParam, query: ReportQuery, ok: { status: 200, description: 'application/pdf attachment', contentType: 'application/pdf' } },
+  { method: 'get', path: '/v1/traces/{id}/events.csv', summary: 'The event table with pass / fail (CSV)', auth: true, params: TraceIdParam, query: ReportQuery, ok: { status: 200, description: 'text/csv attachment', contentType: 'text/csv' } },
+  { method: 'get', path: '/v1/traces/{id}/labeled.sor', summary: 'The .sor with the labeled and hand-added event table (same samples and settings)', auth: true, params: TraceIdParam, ok: { status: 200, description: 'application/octet-stream attachment', contentType: 'application/octet-stream' } },
+  { method: 'post', path: '/v1/cable/report.pdf', summary: 'Cable report (PDF)', auth: true, json: CableReportBody, ok: { status: 200, description: 'application/pdf attachment', contentType: 'application/pdf' } },
+  { method: 'post', path: '/v1/cable/report.csv', summary: 'Cable summary (CSV)', auth: true, json: CableReportBody, ok: { status: 200, description: 'text/csv attachment', contentType: 'text/csv' } },
   { method: 'get', path: '/v1/drive', summary: 'Google Drive status: mode, account, the configured folders and shared drives', auth: true, ok: { status: 200, description: '{ ready, status, mode, account, roots }' } },
   { method: 'get', path: '/v1/drive/files', summary: 'List a Drive folder (folders and .sor files) or search by name, inside the configured folders only', auth: true, query: DriveFilesQuery, ok: { status: 200, description: '{ folder, items, other_files, next_page }' } },
   { method: 'post', path: '/v1/drive/import', summary: 'Load a .sor file from Google Drive and analyze it like an upload', auth: true, json: DriveImportBody, ok: { status: 201, description: '{ id, trace, fault, expires_at, drive }' } },
