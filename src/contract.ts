@@ -97,7 +97,14 @@ export interface TraceEvent {
   saturated: boolean;
   attBeforeDbPerKm: number | null;
   flags: string[];                  // e.g. 'confirmed-by-engine', 'engine-only', 'possible-ghost', 'in-noise'
+  role?: EventRole;                 // (optional, labels) what a person says this event is; overrides the engine's reading where it matters
 }
+
+/**
+ * What a person can say an event is (src/trace/labels.ts): the launch cable end, a connector / patch, a
+ * splice, a splitter, a bend, the fault, the far end, or a ghost (not a real event).
+ */
+export type EventRole = 'launch' | 'patch' | 'splice' | 'splitter' | 'bend' | 'fault' | 'end' | 'ghost';
 
 export interface AnalyzedTrace {
   id: string;                       // assigned by the store (sha256 prefix of the file)
@@ -117,6 +124,8 @@ export interface AnalyzedTrace {
   launch: { detected: boolean; xM: number | null; note: string };
   noiseFloorDb: number | null;
   warnings: string[];
+  /** (optional, labels) events a person labeled, with what the engine had called them */
+  labels?: Array<{ eventId: string; role: EventRole; engineType: TraceEventType; xM: number }>;
   /** Backscatter engine Result shape (trace Float32Array, dx, n, settings...), for plotting and measure.* tools. Not serialized to clients by default. */
   result?: unknown;
 }

@@ -541,10 +541,16 @@ const CONNECTOR_MAX_DB = 0.75;
 const SPLICE_MAX_DB = 0.3;
 function limitFor(e: TraceEvent, thr?: number): number {
   if (thr !== undefined) return thr;
+  // A person's label decides the limit: an APC connector reads non-reflective but is still a connector.
+  if (e.role === 'patch' || e.role === 'launch') return CONNECTOR_MAX_DB;
+  if (e.role === 'splice' || e.role === 'bend') return SPLICE_MAX_DB;
   return e.type === 'launch' || e.type === 'reflective' || e.reflDb !== null ? CONNECTOR_MAX_DB : SPLICE_MAX_DB;
 }
 function lossWhy(e: TraceEvent, thr?: number): string {
-  const what = e.type === 'launch' ? 'loss at the first connector (the end of the launch cable, usually the FDP / patch panel: inspect and clean it)'
+  const what = e.role === 'patch' ? 'connector / patch loss (marked by hand; inspect and clean both ends)'
+    : e.role === 'splice' ? 'splice loss (marked by hand)'
+    : e.role === 'bend' ? 'loss marked by hand as a bend (look for a tight radius, a crush or ice)'
+    : e.type === 'launch' ? 'loss at the first connector (the end of the launch cable, usually the FDP / patch panel: inspect and clean it)'
     : e.type === 'splitter' ? 'splitter-size step (if the as-built has no splitter there, this is the fault)'
     : e.flags.includes('light-continues') ? 'drop where the OTDR stopped its event table (light continues past it)'
     : e.reflDb !== null ? 'reflective loss (connector or mechanical splice)' : 'non-reflective loss (splice, bend or crush)';
@@ -564,13 +570,13 @@ export function pickFaultEvent(t: AnalyzedTrace, opts: PickOptions = {}): FaultP
   const tolEnd = exp !== null ? Math.max(0.02 * exp, 50, 2 * tol) : 0;
   // the front, ghosts, and anything inside the launch cable are never the fault; the launch end
   // itself is (the first connector of the fiber under test)
-  const usable = t.events.filter((e) => !e.flags.includes('possible-ghost') && e.type !== 'front' && !e.flags.includes('not-reproduced')
+  const usable = t.events.filter((e) => !e.flags.includes('possible-ghost') && !e.flags.includes('ignored') && e.type !== 'front' && !e.flags.includes('not-reproduced')
     && !(launchX !== null && e.xM < launchX - tol));
   const ends = usable.filter((e) => e.type === 'end' && !e.flags.includes('beyond-end'));
   const endEv = ends.find((e) => e.source === 'sor') ?? ends[0] ?? null;
   const atFarEnd = (e: TraceEvent) => exp !== null && Math.abs(e.xM - exp) <= tolEnd;
   const ratio = (e: TraceEvent) => (e.lossDb ?? 0) / limitFor(e, thr);
-  const lossAll = usable.filter((e) => e.type !== 'end' && e.type !== 'gain' && e.lossDb !== null && e.lossDb > 0 && (endEv === null || e.xM < endEv.xM - 0.5 * tol) && !e.flags.includes('beyond-end'))
+  const lossAll = usable.filter((e) => e.type !== 'end' && e.type !== 'gain' && e.role !== 'splitter' && e.lossDb !== null && e.lossDb > 0 && (endEv === null || e.xM < endEv.xM - 0.5 * tol) && !e.flags.includes('beyond-end'))
     .sort((a, b) => (ratio(b) - ratio(a)) || ((a.source === 'sor' ? 0 : 1) - (b.source === 'sor' ? 0 : 1)));
   const farEnd = lossAll.filter(atFarEnd);
   const lossy = lossAll.filter((e) => ratio(e) > 1 && !atFarEnd(e));
@@ -589,6 +595,18 @@ export function pickFaultEvent(t: AnalyzedTrace, opts: PickOptions = {}): FaultP
     ? ' Bends and crushes show far more at 1550 / 1625 nm than at 1310 nm: shoot the longer wavelength before calling this fiber clean.' : '';
 
   const prefer = opts.prefer ?? 'auto';
+  // A person marked the fault: that is the answer; what the analysis would have picked becomes the first alternative.
+  const marked = typeof prefer !== 'number' ? usable.find((e) => e.role === 'fault') : undefined;
+  if (marked) {
+    let auto: TraceEvent | null = null;
+    try {
+      auto = pickFaultEvent({ ...t, events: t.events.map((e) => (e.role === 'fault' ? { ...e, role: undefined } : e)) }, opts).event;
+    } catch {
+      auto = null;
+    }
+    const why = `Marked by hand as the fault: ${describe(marked)}.` + (auto && auto.id !== marked.id ? ` The automatic pick was ${describe(auto)}.` : '');
+    return pick(marked, why, (auto && auto.id !== marked.id ? [auto] : []).concat(lossy, endEv ? [endEv] : []));
+  }
   if (typeof prefer === 'number' && Number.isFinite(prefer)) {
     const cands = usable.length ? usable : t.events;
     if (!cands.length) throw new Error('This trace has no events to choose from.');

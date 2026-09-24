@@ -20,7 +20,7 @@
  * it and the cables before it held at their (already fitted or as-built) values. A cable with no solid
  * match keeps its as-built helix.
  */
-import type { LocateResult, PlantRoute, TraceEvent, TraceEventType } from '../contract.js';
+import type { EventRole, LocateResult, PlantRoute, TraceEvent, TraceEventType } from '../contract.js';
 import { buildCableModel, fiberAtCable, type CableModel } from '../plant/model.js';
 import { fmt, round } from '../plant/fiber.js';
 import { displayForFiberA } from './forward.js';
@@ -65,6 +65,20 @@ export interface CalibrationDetail {
 }
 
 const SPLICE_TYPES: TraceEventType[] = ['nonreflective', 'gain', 'unknown'];
+/**
+ * A labeled event (src/trace/labels.ts) matches only the known points its label names, whatever it measured
+ * as: a non-reflective APC connector labeled "patch" can anchor a patch point; a bend or the fault never anchors.
+ */
+const ROLE_KINDS: Partial<Record<EventRole, KnownKind[]>> = {
+  patch: ['patch', 'fdp'],
+  splice: ['splice', 'entrance-splice'],
+  launch: ['fdp'],
+  end: ['far-end'],
+};
+function fits(k: { kind: KnownKind; accepts: TraceEventType[] }, ev: TraceEvent): boolean {
+  if (ev.role) return !!ROLE_KINDS[ev.role]?.includes(k.kind);
+  return k.accepts.includes(ev.type);
+}
 const PATCH_TYPES: TraceEventType[] = ['reflective', 'nonreflective', 'unknown'];
 const H1 = 0.04;
 
@@ -151,7 +165,7 @@ function matchAt(h: number, known: KnownPoint[], evs: TraceEvent[], tol: number)
   for (const k of known) {
     const e = k.a + k.b * h;
     for (const ev of evs) {
-      if (!k.accepts.includes(ev.type)) continue;
+      if (!fits(k, ev)) continue;
       const r = ev.xM - e;
       if (Math.abs(r) <= tol) cands.push({ k, ev, r });
     }
@@ -253,8 +267,8 @@ function fitAuto(known: KnownPoint[], evs: TraceEvent[], f: FitCtx): Fit {
   const solid = pairs.filter((p, i) => {
     if (!p.k.sensitive || Math.abs(resid[i]) > tol / 2) return false;
     const e = p.k.a + p.k.b * h;
-    const rivals = evs.filter((ev) => p.k.accepts.includes(ev.type) && Math.abs(ev.xM - e) <= tol).length;
-    const strong = p.ev.type === 'reflective' || Math.abs(p.ev.lossDb ?? 0) >= 0.02;
+    const rivals = evs.filter((ev) => fits(p.k, ev) && Math.abs(ev.xM - e) <= tol).length;
+    const strong = p.ev.type === 'reflective' || Math.abs(p.ev.lossDb ?? 0) >= 0.02 || p.ev.role === 'patch' || p.ev.role === 'splice';
     return rivals === 1 && strong;
   });
   const matched = pairs.map((p, i) => ({ structureId: p.k.structureId, displayM: round(p.ev.xM, 2), expectedDisplayM: round(p.k.a + p.k.b * h, 2), residualM: round(resid[i], 2) }));
@@ -312,7 +326,7 @@ export function calibrateHelixDetailed(route: PlantRoute, events: TraceEvent[], 
   const evs = (events ?? []).filter((e) =>
     Number.isFinite(e.xM) && e.xM > launch + 1 &&
     !['front', 'launch', 'end', 'splitter'].includes(e.type) &&
-    !e.flags?.includes('possible-ghost') && !e.flags?.includes('in-noise') &&
+    !e.flags?.includes('possible-ghost') && !e.flags?.includes('in-noise') && !e.flags?.includes('ignored') &&
     !excl.some((x) => Math.abs(x - e.xM) <= tol));
 
   for (const k of order) {

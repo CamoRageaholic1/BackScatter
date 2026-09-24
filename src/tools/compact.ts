@@ -15,6 +15,7 @@ export function compactEvent(e: TraceEvent): Record<string, unknown> {
   if (e.lossDb !== null && e.lossDb !== undefined) o.loss_db = round(e.lossDb, 2);
   if (e.reflDb !== null && e.reflDb !== undefined) o.refl_db = round(e.reflDb, 1);
   if (e.saturated) o.saturated = true;
+  if (e.role) o.marked_by_hand_as = e.role;
   const flags = cleanList(e.flags, 4, 40);
   if (flags.length) o.flags = flags;
   return o;
@@ -45,6 +46,12 @@ export function compactTrace(s: StoredTrace, fault: FaultPick | null): { summary
     events: shown,
   };
   if (events.length > shown.length) data.events_omitted = events.length - shown.length;
+  if (t.labels?.length) {
+    data.marked_by_hand = {
+      note: 'A person labeled these events; the analysis uses the labels (loss limits, launch, far end, fault, calibration). Do not second-guess them.',
+      events: t.labels.map((l) => ({ event_id: l.eventId, as: l.role, engine_type: l.engineType, x_m: round(l.xM, 1) })),
+    };
+  }
   if (fault) {
     data.preliminary_fault_pick = {
       note: 'Picked from the trace alone, without the as-built. locate_fault refines it against the route (far-end equipment, dissimilar-fiber splices, launch).',
@@ -220,6 +227,7 @@ export function compactLocate(o: LocateOutcome | LocateFaultOutcome): { summary:
     };
   }
   data.math = mathLines(r);
+  if (o.labeled) data.marked_by_hand = cleanText(o.labeled, 400);
   const fo = o as LocateFaultOutcome;
   if (fo.fault) {
     data.why_this_event = cleanText(fo.fault.why, 200);
