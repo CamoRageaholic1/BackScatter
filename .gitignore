@@ -11,3 +11,4 @@ secrets/
 deploy/eks/*.env
 !deploy/eks/*.env.example
 deploy/eks/.build/
+.claude/
