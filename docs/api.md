@@ -5,8 +5,8 @@ Base URL: wherever the service listens (default `http://127.0.0.1:8080`). The Op
 ## Conventions
 
 - **Auth**: `Authorization: Bearer <key>` or `X-API-Key: <key>` on every route except `GET /healthz` and `GET /` (the page shell). Missing or wrong key: `401 unauthorized`. Behind a sign-in gate (`AUTH_MODE=proxy`) the gate's signed token is the credential, and API keys, when configured, still work for scripts; with `AUTH_MODE=local` no key is needed from this computer. See [auth.md](auth.md).
-- **Scopes**: `API_KEYS=key:read+locate` limits a key. `read`: status, routes, own traces and samples, OpenAPI, `POST /v1/routes/find`, Drive listing. `locate`: `POST /v1/traces`, `/v1/drive/import`, `/v1/locate`, `/v1/locate-fault`, `DELETE /v1/traces/:id`, `/mcp`. `ask`: `/v1/ask`. A key without a suffix has all three; a missing scope is `403 forbidden`. `/v1/status` shows the scopes of the calling key.
-- **Audit**: uploads, locates, asks, deletes and MCP locate calls are recorded as JSON lines (`AUDIT_LOG`): key id, trace sha256, route, span, deterministic or model. No file text.
+- **Scopes**: `API_KEYS=key:read+locate` limits a key. `read`: status, routes, own traces and samples, OpenAPI, `POST /v1/routes/find`, Drive listing, and the workbench reads (cursor measurements, grading, shot quality, profiles, comparisons, the cable batch, reports and exports). `locate`: `POST /v1/traces`, `/v1/drive/import`, `/v1/locate`, `/v1/locate-fault`, labels and hand-added events (`POST` and `DELETE` on `/v1/traces/:id/labels` and `/v1/traces/:id/events`), `DELETE /v1/traces/:id`, `/mcp`. `ask`: `/v1/ask`. A key without a suffix has all three; a missing scope is `403 forbidden`. `/v1/status` shows the scopes of the calling key.
+- **Audit**: uploads, locates, asks, deletes, MCP locate calls, label changes (`label`), hand-added events (`event_add`, `event_remove`) and downloads (`export`) are recorded as JSON lines (`AUDIT_LOG`): key id, trace sha256, route, span, deterministic or model, the event id and role, the export format. No file text.
 - **Errors**: always JSON, always this shape, with the request id to quote:
 
   ```json
@@ -15,11 +15,11 @@ Base URL: wherever the service listens (default `http://127.0.0.1:8080`). The Op
 
   Validation errors add `issues: [{ path, message }]`.
 - **Request ids**: every response has `X-Request-Id`. Send your own (`X-Request-Id`, 8 to 64 of `A-Za-z0-9._:-`) to correlate logs.
-- **Rate limit**: per key token bucket (`RATE_LIMIT_PER_MIN`, `RATE_LIMIT_BURST`); `429 rate_limited` with `Retry-After`. Uploads cost 2 tokens, `/v1/ask` costs 5.
+- **Rate limit**: per key token bucket (`RATE_LIMIT_PER_MIN`, `RATE_LIMIT_BURST`); `429 rate_limited` with `Retry-After`. Uploads, `/v1/compare` and the fiber PDF cost 2 tokens, `/v1/cable` and the cable reports 4, `/v1/ask` 5.
 - **Units**: meters for OTDR distances (display distance with the IOR set on the unit), feet for plant distances, dB for loss, negative dB for reflectance.
-- **Traces** are scoped to the API key that uploaded them and expire `TRACE_TTL_MIN` minutes after upload.
+- **Traces** are scoped to the API key (or signed-in account) that uploaded them and expire `TRACE_TTL_MIN` minutes after upload. Another key's trace id is `404 trace_not_found`, on every route that takes one.
 
-Common error codes: `invalid_request`, `invalid_json`, `too_many_files` / `too_many_parts` (400), `unauthorized` (401), `signin_required` (401, behind a gate: no valid sign-in, the message says why), `forbidden` (403, missing scope), `account_not_allowed` (403, not in `AUTH_ALLOWED_DOMAINS` / `AUTH_ALLOWED_EMAILS`), `cross_site` (403, a state-changing request from another site's page), `not_local` (403, `AUTH_MODE=local` reached from outside this computer), `host_not_allowed` (421), `auth_unavailable` (503, the gate's signing keys cannot be fetched), `rate_limited` / `too_many_asks` / `too_many_analyses` (429), `payload_too_large` (413), `unsupported_media_type` / `not_sor` (415), `unreadable_sor` / `analysis_failed` / `analysis_timeout` (422), `trace_not_found`, `route_not_found`, `event_not_found` (404), `no_route_match` / `no_route_hint` (422, pass `route_id`), `locate_failed` (422), `analyzer_busy` / `busy` (503, retry shortly), `internal_error` (500).
+Common error codes: `invalid_request`, `invalid_json`, `too_many_files` / `too_many_parts`, `invalid_label`, `invalid_profile`, `too_many_events` (400), `unauthorized` (401), `signin_required` (401, behind a gate: no valid sign-in, the message says why), `forbidden` (403, missing scope), `account_not_allowed` (403, not in `AUTH_ALLOWED_DOMAINS` / `AUTH_ALLOWED_EMAILS`), `cross_site` (403, a state-changing request from another site's page), `not_local` (403, `AUTH_MODE=local` reached from outside this computer), `host_not_allowed` (421), `auth_unavailable` (503, the gate's signing keys cannot be fetched), `rate_limited` / `too_many_asks` / `too_many_analyses` (429), `payload_too_large` (413), `unsupported_media_type` / `not_sor` (415), `unreadable_sor` / `analysis_failed` / `analysis_timeout` (422), `trace_not_found`, `route_not_found`, `event_not_found` (404), `no_route_match` / `no_route_hint` (422, pass `route_id`), `locate_failed`, `span_invalid` (422), `analyzer_busy` / `busy` (503, retry shortly), `internal_error` (500).
 
 ## Endpoints
 
@@ -90,7 +90,7 @@ Scope `locate` (costs 2 rate-limit tokens, like an upload). Body `{ "file": "<id
 
 ### GET /v1/traces/:id
 
-`{ id, trace, fault, expires_at }`.
+`{ id, trace, fault, expires_at }`. `trace` is the labeled view: hand-added events are in `trace.events`, labels are applied, and `trace.labels` lists them ([labels.md](labels.md)). `fault` is picked from that view.
 
 ### GET /v1/traces/:id/samples?max=4000
 
@@ -177,12 +177,253 @@ Off unless `VETRO_WEBHOOK_SECRET` is set. For VETRO's webhook deliveries (create
 
 ### GET /openapi.json
 
-OpenAPI 3.1 for all of the above.
+OpenAPI 3.1 for every route on this page, the workbench included.
 
 ### POST /mcp
 
-MCP Streamable HTTP, stateless, JSON responses (`GET` and `DELETE` return 405). Same API keys (scope `locate`). One JSON-RPC message per request: batches are refused (400). Tools: `locate_fault`, `locate_event`, `analyze_trace`, `find_route`, `get_route`, and with Google Drive configured `drive_list` and `drive_import`. `analyze_trace.file_path` is offered only over stdio, never here.
+MCP Streamable HTTP, stateless, JSON responses (`GET` and `DELETE` return 405). Same API keys (scope `locate`). One JSON-RPC message per request: batches are refused (400). Tools: `locate_fault`, `locate_event`, `analyze_trace`, `find_route`, `get_route`, the read-only workbench tools `grade_trace`, `trace_quality`, `measure_trace`, `compare_traces` and `cable_summary`, and with Google Drive configured `drive_list` and `drive_import`. `analyze_trace.file_path` is offered only over stdio, never here. No tool changes labels or hand-added events.
 
 ```sh
 claude mcp add --transport http backscatter https://bsx.example.net/mcp --header "Authorization: Bearer $KEY"
 ```
+
+## The OTDR workbench
+
+What a tech does with a trace beyond "where is the fault": say what events are, add the ones the table missed, measure at cursors, grade the fiber, compare shots, summarize a cable, and hand over the files. Every route works on the caller's own stored traces, through the labeled view (the engine's analysis, the hand-added events, the labels). All of it is deterministic: no route here calls a model. Distances are display meters at the IOR set on the unit.
+
+In the examples, `$ID` is a trace id from `POST /v1/traces`.
+
+### POST /v1/traces/:id/labels
+
+Scope `locate`, audited as `label`. Say what one event is, or clear its label ([labels.md](labels.md)).
+
+```json
+{ "event_id": "sor-3", "role": "patch" }
+```
+
+`role`: `launch`, `patch`, `splice`, `splitter`, `bend`, `fault`, `end`, `ghost`, or `null` to clear it. `event_id` is any event id on the trace, including hand-added ones (`man-1`). One launch, one far end and one fault per trace: setting one moves it from the event that had it.
+
+`200`: `{ id, trace, fault, labels }`, with `labels: [{ eventId, role, engineType, xM }]` (`engineType` is what the engine had called it). The measured values never change.
+
+Errors: `invalid_label` (400) when the event is not on the trace, is the OTDR front panel, or the labels contradict each other (the launch after the far end, the fault before the launch or past the far end); the message says which. A role outside the list is `invalid_request` (400).
+
+```sh
+curl -s -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -d '{"event_id":"sor-3","role":"patch"}' http://127.0.0.1:8080/v1/traces/$ID/labels | jq .labels
+curl -s -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -d '{"event_id":"sor-3","role":null}' http://127.0.0.1:8080/v1/traces/$ID/labels | jq .labels
+```
+
+### DELETE /v1/traces/:id/labels
+
+Scope `locate`, audited as `label` with role `cleared-all`. Clears every label: the engine's reading applies again. `200`: `{ id, trace, fault, labels: [] }`.
+
+### POST /v1/traces/:id/events
+
+Scope `locate`, audited as `event_add`. Add an event at a cursor. It is measured from the samples (5-point LSA loss, reflectance, attenuation before it; [measurements.md](measurements.md#a-hand-added-event)) and stored with the trace.
+
+```json
+{ "x_m": 5000 }
+```
+
+`201`:
+
+```json
+{
+  "id": "1789da07bf0b7cdb", "trace": { "...": "the labeled view, with the new event" }, "fault": { "...": "..." }, "labels": [],
+  "event": { "id": "man-1", "source": "manual", "index": 1, "xM": 5000.3, "type": "nonreflective", "lossDb": 0.081, "reflDb": null, "saturated": false, "attBeforeDbPerKm": 0.19, "flags": ["user-marked", "manual"] },
+  "steps": [ { "step": "loss: left window n..N", "value": 40, "unit": "samples", "note": "..." } ],
+  "warnings": []
+}
+```
+
+Ids are `man-1`, `man-2`, ... The type is `reflective` or `nonreflective`; label the event for anything else. A warning says when an event is already at about that distance (label that one instead).
+
+Errors: `invalid_request` (400) for a cursor off the trace; `too_many_events` (400) past 100 hand-added events on one trace.
+
+```sh
+curl -s -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -d '{"x_m":5000}' http://127.0.0.1:8080/v1/traces/$ID/events | jq .event
+```
+
+### DELETE /v1/traces/:id/events/:eventId
+
+Scope `locate`, audited as `event_remove`. Removes a hand-added event (`man-N`) and its label. `200`: `{ id, trace, fault, labels }`.
+
+Errors: an id that is not `man-N` is `invalid_request` (400): events from the file or the engine are not removed, label them `ghost` instead. `event_not_found` (404) when the trace has no such hand-added event.
+
+```sh
+curl -s -X DELETE -H "Authorization: Bearer $KEY" http://127.0.0.1:8080/v1/traces/$ID/events/man-1 | jq .labels
+```
+
+### POST /v1/traces/:id/measure
+
+Scope `read`. One cursor measurement on the trace samples. Nothing is stored. Methods and their sources: [measurements.md](measurements.md).
+
+| `tool` | Needs | Returns (besides `steps`, `warnings`) |
+|---|---|---|
+| `level` | `x_m` | `levelDb`, `lsaLevelDb`, `lsaSeDb`, `inNoise` |
+| `two_point` | `a_m`, `b_m` | `lossDb`, `lossLsaDb`, `lossSeDb`, `distanceM`, `dbPerKm`, `eventsBetween` |
+| `section` | `a_m`, `b_m`, optional `allow_events` | `attenuationDbPerKm` (LSA), `lossDb`, `seDbPerKm`, `refused`, `spike`, `step` |
+| `splice` | `x_m`, optional `left: [n, N]`, `right: [F, f]` | `lossDb` (5-point LSA), `lossSeDb`, `left`, `right`, `fourPointLossDb`, `twoPointLossDb`, `reason` |
+| `reflectance` | `x_m`, optional `left`, `right` | `reflDb`, `reflSeDb`, `saturated`, `bound`, `heightDb`, `reason` |
+| `orl` | `a_m`, `b_m` | `orlDb`, `bound`, `reason` |
+| `event` | `x_m`, optional `left`, `right` | what adding an event there would measure: `type`, `lossDb`, `reflDb`, `attBeforeDbPerKm`, `flags`, and its three parts (`splice`, `reflectance`, `section`) |
+
+`200`: `{ trace_id, tool, ...result }`. A value that cannot be measured is `null` with the reason (`reason` or `refused`). Errors: `invalid_request` (400) for a missing cursor or one off the trace.
+
+```sh
+curl -s -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -d '{"tool":"section","a_m":1200,"b_m":2800}' http://127.0.0.1:8080/v1/traces/$ID/measure | jq '{attenuationDbPerKm, seDbPerKm}'
+curl -s -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -d '{"tool":"splice","x_m":3000}' http://127.0.0.1:8080/v1/traces/$ID/measure | jq '{lossDb, lossSeDb}'
+```
+
+### POST /v1/traces/:id/grade
+
+Scope `read`. Define the span (launch and receive cables) and grade the fiber against a limit profile, with the shot-quality findings ([pass-fail.md](pass-fail.md)). All fields optional; an empty body grades against the default profile with the labeled or detected launch.
+
+```json
+{
+  "profile": "tia-568.3-e-osp",
+  "launch_end": "sor-2", "receive_start": 9300, "receive_cable_m": 300,
+  "wavelength_nm": 1550, "connector_kind": "upc", "connector_kind_by_event": { "sor-3": "apc" },
+  "reference_grade_cords": false, "budget_counts": { "connectors": 4, "splices": 12, "splitters": 0 },
+  "route_id": "bs:plowed-under"
+}
+```
+
+`launch_end` and `receive_start` are an event id or a display distance. `profile` is an id from `GET /v1/profiles` or a job profile object ([pass-fail.md](pass-fail.md#a-jobs-own-profile)). `route_id` supplies the cable's group index (fiber length) and the route checks for shot quality.
+
+`200`, for the APC connector example in [labels.md](labels.md#example-an-apc-connector) before it is labeled (an empty body):
+
+```json
+{
+  "trace_id": "1789da07bf0b7cdb",
+  "profile": { "id": "tia-568.3-e-osp", "name": "TIA-568.3-E, outside plant (OS2) single-mode and multimode" },
+  "span": { "start": { "xM": 1000.2, "eventId": "sor-2", "source": "engine", "cable": true, "note": "..." }, "end": { "...": "..." }, "lengthM": 7000.1, "loss": { "levelDb": 2.16, "sumDb": 2.17, "...": "..." }, "sections": [], "steps": [], "warnings": [] },
+  "grade": {
+    "pass": false, "summary": "FAIL: 1 of 9 checks fail against ... at 1550 nm: event loss at 3,000 m 0.45 dB (limit 0.30).",
+    "reasons": ["..."], "notes": ["..."], "checks": [ { "name": "event loss", "value": 0.45, "limit": 0.3, "unit": "dB", "pass": false, "why": "...", "eventId": "sor-3", "xM": 3000.1 } ],
+    "events": [ { "eventId": "sor-3", "xM": 3000.1, "role": null, "type": "nonreflective", "position": "inside", "gradedAs": "splice", "checks": [] } ],
+    "budget": { "limitDb": 4.15, "lossDb": 2.16, "connectors": 1, "splices": 2, "splitters": 0, "steps": [] }
+  },
+  "quality": { "worst": "info", "findings": [ { "code": "single-wavelength", "severity": "info", "message": "...", "suggestion": "..." } ] }
+}
+```
+
+`pass` on a check is `true`, `false`, or `null` (not graded, `why` says why). Errors: `invalid_profile` (400, one line per problem in the profile), `span_invalid` (422: a span end not on the trace, the end before the start, an implausible group index), `route_not_found` (404).
+
+```sh
+curl -s -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -d '{}' http://127.0.0.1:8080/v1/traces/$ID/grade | jq '.grade.summary'
+curl -s -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -d '{"profile":"iso-iec-14763-3-os2","connector_kind":"apc"}' http://127.0.0.1:8080/v1/traces/$ID/grade | jq '.grade.reasons'
+```
+
+### GET /v1/traces/:id/quality?route_id=&expected_length_m=&other_wavelengths_nm=
+
+Scope `read`. Shot-quality findings alone: pulse vs event spacing, launch and receive cables vs dead zones, range, averaging, signal at the far end, IOR vs the cable, wavelength vs fiber type ([pass-fail.md](pass-fail.md#shot-quality)). `other_wavelengths_nm`: the other wavelengths shot on this fiber, comma separated (`1550,1625`).
+
+`200`: `{ trace_id, worst, findings: [{ code, severity, message, value?, unit?, suggestion, source?, eventIds? }] }`, worst first. `worst` is `fail`, `warn`, `info` or `ok`.
+
+```sh
+curl -s -H "Authorization: Bearer $KEY" "http://127.0.0.1:8080/v1/traces/$ID/quality?other_wavelengths_nm=1550" | jq '.findings[] | {code, severity}'
+```
+
+### GET /v1/profiles
+
+Scope `read`. `{ "default": "tia-568.3-e-osp", "profiles": [{ id, name, description }] }`. The values and their citations are in `src/span/profiles.ts` and [pass-fail.md](pass-fail.md#limit-profiles).
+
+### POST /v1/compare
+
+Scope `read`, 2 rate-limit tokens. Two traces of the same fiber ([multi-trace.md](multi-trace.md)).
+
+```json
+{ "kind": "bidirectional", "a": "1789da07bf0b7cdb", "b": "2a41c0e9d3b7f615", "locate": true, "route_id": "bs:plowed-under" }
+```
+
+| `kind` | `a` | `b` | `result` |
+|---|---|---|---|
+| `bidirectional` | the shot from the A end | the shot from the B end | the two-way average per event, both lengths (`bidirectional`) |
+| `wavelengths` | either wavelength | the other | the bend check (`bendCheck`); the response also names `short` and `long` |
+| `baseline` | the baseline (acceptance or last good shot) | today's shot | what changed, ranked; `topChange` is the likely fault (`compareBaseline`) |
+
+`200`: `{ kind, a, b, result, locate? }`. With `locate: true`:
+
+- `bidirectional`: `locate_fault` on each shot, `locate: { from_a: { route_id, direction, ground_ft, summary, event_id }, from_b: { ... }, agreement_ft, note }`. Close agreement confirms the distance; a large gap points at the as-built (slack, helix) or at two faults.
+- `baseline`: today's shot placed at the top change, `locate: { route_id, display_m, ground_ft, summary, where }`. The route is `route_id`, else the one today's file matches.
+- `wavelengths`: `locate` is ignored.
+
+A side that cannot be located carries `{ error }` in its place. These locates run with the `read` scope of the comparison and are not written to the audit log (the same holds for the clusters `POST /v1/cable` places, and for `fault=1` on a report, which is recorded as its export). Errors: `invalid_request` (400) for the same trace twice, or two traces at the same wavelength for `wavelengths`; `trace_not_found` (404).
+
+```sh
+curl -s -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -d "{\"kind\":\"wavelengths\",\"a\":\"$ID1310\",\"b\":\"$ID1550\"}" http://127.0.0.1:8080/v1/compare | jq '.result.likely'
+curl -s -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -d "{\"kind\":\"baseline\",\"a\":\"$BASE\",\"b\":\"$ID\",\"locate\":true}" http://127.0.0.1:8080/v1/compare | jq '{top: .result.topChange, locate}'
+```
+
+### POST /v1/cable
+
+Scope `read`, 4 rate-limit tokens. Many fibers of one cable: a row per fiber graded against the profile, clusters where several fibers break or lose light at the same distance (a cut or damage), and outliers ([multi-trace.md](multi-trace.md#whole-cable-batch-cablets)).
+
+```json
+{ "trace_ids": ["1789da07bf0b7cdb", "2a41c0e9d3b7f615", "..."], "expected_length_m": 8000, "profile": "tia-568.3-e-osp", "route_id": "bs:plowed-under" }
+```
+
+`trace_ids`: 2 to 432, duplicates dropped. `expected_length_m`: the fiber length from the fiber start (launch cable excluded). `profile`: an id or a job profile object.
+
+`200`:
+
+```json
+{
+  "summary": { "traces": 24, "fibers": 24, "cableIds": ["F2"], "wavelengthsNm": [1550], "expected": { "lengthM": 8000, "how": "given", "toleranceM": 160 },
+               "rows": [ { "traceId": "...", "fiberId": "001", "lengthM": 7998.4, "totalLossDb": 2.21, "status": "reaches-end", "worstEvent": { "...": "..." } } ],
+               "clusters": [ { "kind": "cut", "fiberM": 5230.5, "fiberCount": 6, "fibers": [], "note": "..." } ], "outliers": [], "warnings": [], "steps": [] },
+  "grades": { "1789da07bf0b7cdb": { "pass": true, "summary": "PASS: ...", "reasons": ["..."] }, "2a41c0e9d3b7f615": { "error": "..." } },
+  "locate": [ { "fiber_m": 5230.5, "kind": "cut", "fibers": 6, "route_id": "bs:plowed-under", "ground_ft": 17410, "summary": "...", "where": { "...": "..." } } ]
+}
+```
+
+`locate` is present when there are clusters and a route: `route_id`, else the one the first trace's file matches. The first 5 clusters are placed, each through its first fiber. A fiber that cannot be graded carries `{ error }` in `grades`; this includes a bad profile, which is reported per fiber here rather than as a 400.
+
+```sh
+curl -s -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -d "{\"trace_ids\":[\"$ID1\",\"$ID2\",\"$ID3\"],\"expected_length_m\":8000}" http://127.0.0.1:8080/v1/cable | jq '.summary.clusters, .locate'
+```
+
+### Reports and exports
+
+Scope `read`, audited as `export` (with the format). Formats, contents, file names and the `.sor` export: [reports.md](reports.md).
+
+| Method | Path | File |
+|---|---|---|
+| GET | `/v1/traces/:id/report.pdf` | fiber report (2 rate-limit tokens) |
+| GET | `/v1/traces/:id/events.csv` | the event table with pass / fail |
+| GET | `/v1/traces/:id/labeled.sor` | the `.sor` with the labeled and hand-added event table, same samples and settings |
+| POST | `/v1/cable/report.pdf` | cable report (4 tokens) |
+| POST | `/v1/cable/report.csv` | the cable summary table (4 tokens) |
+
+Fiber files take query parameters, all optional: `profile` (an id), `route_id`, `launch_end`, `receive_start`, `receive_cable_m`, `connector_kind`, `fault=1` (locate the fault and print it), `title`, `company`, `tech` (default: the signed-in user), and `bom=1` (CSV: a UTF-8 byte order mark for Excel). The cable files take the `POST /v1/cable` body plus `job: { title, company, tech, date }` and `bom`. Responses are attachments (`Content-Disposition: attachment`, `Cache-Control: no-store`). An unknown profile on a fiber file is `invalid_profile` (400).
+
+```sh
+curl -s -OJ -H "Authorization: Bearer $KEY" "http://127.0.0.1:8080/v1/traces/$ID/report.pdf?fault=1&tech=A.%20Tech"
+curl -s -OJ -H "Authorization: Bearer $KEY" "http://127.0.0.1:8080/v1/traces/$ID/labeled.sor"
+curl -s -OJ -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -d "{\"trace_ids\":[\"$ID1\",\"$ID2\"]}" http://127.0.0.1:8080/v1/cable/report.csv
+```
+
+### Workbench tools on MCP
+
+The same functions, read-only, for MCP clients (not the agent). They grade and read what is stored; none of them changes labels or hand-added events.
+
+| Tool | Arguments | REST equivalent |
+|---|---|---|
+| `grade_trace` | `trace_id`, `profile?` (id), `launch_end?`, `receive_start?`, `connector_kind?`, `route_id?` | `POST /v1/traces/:id/grade` |
+| `trace_quality` | `trace_id`, `route_id?`, `expected_length_m?` | `GET /v1/traces/:id/quality` |
+| `measure_trace` | `trace_id`, `tool`, `x_m?`, `a_m?`, `b_m?` (default windows only) | `POST /v1/traces/:id/measure` |
+| `compare_traces` | `kind`, `a`, `b`, `locate?`, `route_id?` | `POST /v1/compare` |
+| `cable_summary` | `trace_ids`, `expected_length_m?`, `profile?` (id), `route_id?` | `POST /v1/cable` |
+
+Outputs are compact, with a one-line `summary` built from numbers and ids. File text stays in `untrusted_file_text` (`cable_summary` puts the fiber ids there).

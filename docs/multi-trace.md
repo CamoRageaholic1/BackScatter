@@ -137,17 +137,18 @@ Ranked by score; the top change is `likelyFault: true`. Baseline events past a c
 
 ## Integration notes
 
-Suggested REST shapes (not wired here; the service owns routes): each takes stored trace ids, applies the stored labels (`applyLabels`), and passes the parsed files when the store has them.
+Wired in `src/tools/workbench.ts` (`compareTraces`, `cable`). Each route takes stored trace ids of the caller, uses the labeled views, and passes the parsed files, so the functions can measure on the samples ([api.md](api.md#the-otdr-workbench)):
 
-- `POST /v1/multi/bidirectional` `{ ab_trace_id, ba_trace_id, receive_m?: { a?, b? } }`: `ab` is the shot taken at the route's A end.
-- `POST /v1/multi/bend` `{ short_trace_id, long_trace_id }` (order is fixed up if swapped).
-- `POST /v1/multi/baseline` `{ baseline_trace_id, current_trace_id, loss_change_db?, refl_change_db? }`.
-- `POST /v1/multi/cable` `{ trace_ids: [...], expected_length_m? }` (fiber length from the fiber start; from the route: the service's expected end minus the launch).
+- `POST /v1/compare` `{ kind: "bidirectional", a, b }`: `a` is the shot taken at the route's A end. With `locate: true`, `locate_fault` runs on each shot and the two answers are compared (`agreement_ft`).
+- `POST /v1/compare` `{ kind: "wavelengths", a, b }`: either order; the response names `short` and `long`.
+- `POST /v1/compare` `{ kind: "baseline", a, b }`: `a` the baseline, `b` today. With `locate: true`, today's shot is placed on the route at `topChange.xM`.
+- `POST /v1/cable` `{ trace_ids, expected_length_m?, profile?, route_id? }`: also grades each fiber against the profile, and places the first 5 clusters on the route (each through its first fiber's `displayM`) when a route matches.
+- The same through MCP: `compare_traces`, `cable_summary`.
 
-For the fault locator: a bidirectional result replaces the one-way dissimilar-fiber correction in `refinePick` with measured averages (`lossDb` per event, in the A->B frame, so `displayM = event.xM` with the A->B trace's IOR and launch); a baseline result's `topChange.xM` is a display distance on the current trace, ready for `locate_fault` / `locate` on that trace; a cable cluster's `fibers[].displayM` locates the cut on any of the fibers involved; a bend result's `likely[0].xM` is on the shorter-wavelength trace.
+Not wired yet: the options (`receive_m`, `loss_change_db`, `refl_change_db`, ...), and feeding a bidirectional result into the fault locator in place of the one-way dissimilar-fiber correction in `refinePick` (measured averages, `lossDb` per event in the A->B frame). A bend result's `likely[0].xM` is on the shorter-wavelength trace and can be placed with `POST /v1/locate` on that trace.
 
 ## Limits
 
-- The multimode rules are named defaults; the engine simulates singlemode only, so the multimode paths are tested on hand-built traces.
+- The multimode rules are named defaults, tested on hand-built traces. The engine simulates 850 / 1300 nm only with the multimode fiber data passed per element and with its single-mode receiver model ([multimode.md](multimode.md)).
 - Section attenuation comes from the event table's slopes; a file without slopes gets no section check.
 - The vendored engine's event detection does not list some non-reflective steps near 0.9 dB (seed dependent; 0.7 and 1.2 dB are always found). Pass the `.sor` files: the bend check and the bidirectional average then measure at the mapped position, and the baseline comparison finds the step in the samples.

@@ -337,7 +337,10 @@ above that name them are the vendors'.
   `spliceLoss(sor, E, { left: [n, N], right: [F, f] })`.
 - Pass the analysis's merged events as `neighbors` (`t.events.map((e) => e.xM)`) so the default windows
   also avoid events the OTDR's table missed.
-- `measureEventAt` returns `id`-less events; the caller assigns `id`, `source` and `index` (the contract
-  has no `'manual'` source; the `user-marked` flag says it).
+- `measureEventAt` returns `id`-less events; the caller assigns `id`, `source` and `index`. The service
+  (`addManualEvent` in `src/tools/workbench.ts`) stores them as `man-1`, `man-2`, ... with source
+  `'manual'` and the `user-marked` flag ([labels.md](labels.md#hand-added-events)).
+- Wired: `POST /v1/traces/:id/measure` runs one tool, `POST /v1/traces/:id/events` adds an event, and
+  the MCP tool `measure_trace` runs the tools with the default windows ([api.md](api.md#the-otdr-workbench)).
 - `steps` and `warnings` are built from numbers and fixed text only (no text from the file), so they are
   safe to show; they contain no em dashes.
