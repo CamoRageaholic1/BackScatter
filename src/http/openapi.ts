@@ -1,0 +1,95 @@
+/** OpenAPI 3.1 document generated from the zod request schemas. */
+import { z } from 'zod';
+import type { Config } from '../config.js';
+import { AskJsonBody, ErrorBody, FindRouteBody, LocateBody, LocateFaultBody, RouteIdParam, RoutesQuery, SamplesQuery, TraceIdParam, UploadQuery } from './schemas.js';
+
+interface Op {
+  method: 'get' | 'post' | 'delete';
+  path: string;
+  summary: string;
+  auth: boolean;
+  params?: z.ZodObject<z.ZodRawShape>;
+  query?: z.ZodObject<z.ZodRawShape>;
+  json?: z.ZodTypeAny;
+  upload?: 'trace' | 'ask';
+  ok: { status: number; description: string; contentType?: string };
+}
+
+const OPS: Op[] = [
+  { method: 'get', path: '/healthz', summary: 'Liveness check', auth: false, ok: { status: 200, description: '{ ok: true }' } },
+  { method: 'get', path: '/', summary: 'Web page (drop a .sor file)', auth: false, ok: { status: 200, description: 'HTML page', contentType: 'text/html' } },
+  { method: 'get', path: '/v1/status', summary: 'Service, plant provider and AI status', auth: true, ok: { status: 200, description: 'Status' } },
+  { method: 'post', path: '/v1/traces', summary: 'Upload and analyze a .sor file (multipart field "file", or application/octet-stream)', auth: true, query: UploadQuery, upload: 'trace', ok: { status: 201, description: '{ id, trace, fault }' } },
+  { method: 'get', path: '/v1/traces/{id}', summary: 'An analyzed trace and its fault pick', auth: true, params: TraceIdParam, ok: { status: 200, description: '{ id, trace, fault, expires_at }' } },
+  { method: 'get', path: '/v1/traces/{id}/samples', summary: 'Min/max-decimated display samples for plotting', auth: true, params: TraceIdParam, query: SamplesQuery, ok: { status: 200, description: '{ n, spacing_m, bin_samples, bin_m, min[], max[] }' } },
+  { method: 'delete', path: '/v1/traces/{id}', summary: 'Delete a trace now (memory and disk)', auth: true, params: TraceIdParam, ok: { status: 204, description: 'Deleted' } },
+  { method: 'get', path: '/v1/routes', summary: 'List routes from the ready plant providers', auth: true, query: RoutesQuery, ok: { status: 200, description: '{ routes: RouteSummary[] }' } },
+  { method: 'get', path: '/v1/routes/{id}', summary: 'One as-built route', auth: true, params: RouteIdParam, ok: { status: 200, description: '{ route: PlantRoute }' } },
+  { method: 'post', path: '/v1/routes/find', summary: 'Rank routes against cable ID, fiber ID, locations or free text', auth: true, json: FindRouteBody, ok: { status: 200, description: '{ candidates: RouteSummary[] }' } },
+  { method: 'post', path: '/v1/locate', summary: 'Place one event or display distance on a route', auth: true, json: LocateBody, ok: { status: 200, description: '{ result: LocateResult, ... }' } },
+  { method: 'post', path: '/v1/locate-fault', summary: 'One shot: pick the fault, match the route, calibrate, locate', auth: true, json: LocateFaultBody, ok: { status: 200, description: '{ result: LocateResult, fault, route_choice, alternatives, answer, ... }' } },
+  { method: 'post', path: '/v1/ask', summary: 'Ask for the location: AI agent when enabled, otherwise deterministic. multipart (file, note, route_id) or JSON', auth: true, json: AskJsonBody, upload: 'ask', ok: { status: 200, description: '{ answer, location, toolTrace, model, usage, deterministic, fallback, ... }' } },
+  { method: 'get', path: '/openapi.json', summary: 'This document', auth: true, ok: { status: 200, description: 'OpenAPI 3.1' } },
+  { method: 'post', path: '/mcp', summary: 'MCP Streamable HTTP endpoint (JSON-RPC, stateless)', auth: true, ok: { status: 200, description: 'JSON-RPC response' } },
+];
+
+function schema(s: z.ZodTypeAny): Record<string, unknown> {
+  const js = z.toJSONSchema(s, { target: 'draft-2020-12', io: 'input' }) as Record<string, unknown>;
+  delete js.$schema;
+  return js;
+}
+
+function paramsOf(obj: z.ZodObject<z.ZodRawShape>, where: 'path' | 'query'): Array<Record<string, unknown>> {
+  const js = schema(obj) as { properties?: Record<string, Record<string, unknown>>; required?: string[] };
+  return Object.entries(js.properties ?? {}).map(([name, s]) => ({
+    name,
+    in: where,
+    required: where === 'path' ? true : (js.required ?? []).includes(name),
+    ...(s.description ? { description: s.description } : {}),
+    schema: s,
+  }));
+}
+
+export function buildOpenApi(config: Config): Record<string, unknown> {
+  const paths: Record<string, Record<string, unknown>> = {};
+  const error = { description: 'Error', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } };
+  for (const op of OPS) {
+    const o: Record<string, unknown> = { summary: op.summary, operationId: op.method + op.path.replace(/[^a-zA-Z0-9]+/g, '_') };
+    const parameters = [...(op.params ? paramsOf(op.params, 'path') : []), ...(op.query ? paramsOf(op.query, 'query') : [])];
+    if (parameters.length) o.parameters = parameters;
+    const content: Record<string, unknown> = {};
+    if (op.json) content['application/json'] = { schema: schema(op.json) };
+    if (op.upload === 'trace') {
+      content['multipart/form-data'] = { schema: { type: 'object', required: ['file'], properties: { file: { type: 'string', format: 'binary' }, launch_m: { type: 'number' } } } };
+      content['application/octet-stream'] = { schema: { type: 'string', format: 'binary' } };
+    }
+    if (op.upload === 'ask') {
+      content['multipart/form-data'] = { schema: { type: 'object', required: ['file'], properties: { file: { type: 'string', format: 'binary' }, note: { type: 'string', maxLength: 4000 }, route_id: { type: 'string' } } } };
+    }
+    if (Object.keys(content).length) o.requestBody = { required: true, content };
+    o.responses = {
+      [String(op.ok.status)]: { description: op.ok.description, ...(op.ok.status !== 204 ? { content: { [op.ok.contentType ?? 'application/json']: { schema: {} } } } : {}) },
+      '4XX': error,
+      '5XX': error,
+    };
+    o.security = op.auth ? [{ bearer: [] }, { apiKey: [] }] : [];
+    (paths[op.path] ??= {})[op.method] = o;
+  }
+  return {
+    openapi: '3.1.0',
+    info: {
+      title: 'backscatter-api',
+      version: config.version,
+      description: 'Upload an OTDR .sor file, get the pole and span of the break. Deterministic math; the AI is optional and non-authoritative.',
+    },
+    servers: [{ url: '/' }],
+    components: {
+      securitySchemes: {
+        bearer: { type: 'http', scheme: 'bearer', description: 'An API key from API_KEYS' },
+        apiKey: { type: 'apiKey', in: 'header', name: 'X-API-Key' },
+      },
+      schemas: { Error: schema(ErrorBody) },
+    },
+    paths,
+  };
+}

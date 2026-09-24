@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="referrer" content="no-referrer">
+<title>Backscatter: trace to pole</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>/*__CSS__*/</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="brand">
+    <h1>Back<span>scatter</span></h1>
+    <span class="sub">Trace to pole</span>
+  </div>
+  <div class="chips" id="chips" aria-live="polite"><span class="chip">connecting</span></div>
+  <form class="key" id="keyform" autocomplete="off">
+    <label for="apikey">API key</label>
+    <input id="apikey" type="password" autocomplete="off" spellcheck="false" placeholder="held in this tab only" aria-describedby="keynote">
+    <button class="btn" type="submit">Use</button>
+    <span id="keynote" class="sr-only">The key is kept in memory for this tab and is never saved.</span>
+  </form>
+</header>
+
+<main id="main">
+ <div class="col col-left">
+  <section class="scope" aria-labelledby="scope-h">
+    <div class="bezel">
+      <div class="bezel-top">
+        <h2 class="title" id="scope-h">Trace</h2>
+        <div class="legend" aria-hidden="true">
+          <span class="lg-trace" id="lg-trace">Backscatter</span>
+          <span class="lg-otdr">OTDR event</span>
+          <span class="lg-eng">Engine event</span>
+          <span class="lg-fault">Fault</span>
+        </div>
+      </div>
+      <div class="screen" id="screen" tabindex="0" role="img" aria-label="OTDR trace plot. Load a .sor file to see it." aria-describedby="scope-help">
+        <canvas id="plot"></canvas>
+        <div class="empty" id="plot-empty">No trace loaded.<br>Drop a .sor file anywhere on the page.</div>
+        <div class="readout" id="readout" hidden></div>
+      </div>
+      <div class="keys" role="toolbar" aria-label="Trace view">
+        <button class="btn" type="button" id="zin" aria-label="Zoom in">Zoom +</button>
+        <button class="btn" type="button" id="zout" aria-label="Zoom out">Zoom -</button>
+        <button class="btn" type="button" id="zfit">Full</button>
+        <button class="btn" type="button" id="zfault">Fault</button>
+        <button class="btn" type="button" id="t-sor" aria-pressed="true">OTDR events</button>
+        <button class="btn" type="button" id="t-eng" aria-pressed="true">Engine events</button>
+        <span class="help" id="scope-help">Wheel or +/- to zoom, drag or arrows to pan, 0 for full view</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="events card" aria-labelledby="ev-h">
+    <header><h2 id="ev-h">Events</h2><span class="hint" id="ev-hint">Select a row to locate that event</span></header>
+    <div class="tablewrap">
+      <table>
+        <caption class="sr-only">Trace events. Press Enter on a row to place that event on the route.</caption>
+        <thead><tr><th class="l" scope="col">Event</th><th class="l" scope="col">Source</th><th class="l" scope="col">Type</th><th scope="col">Distance m</th><th scope="col">Loss dB</th><th scope="col">Refl dB</th><th class="l" scope="col">Flags</th></tr></thead>
+        <tbody id="ev-body"><tr><td class="l muted" colspan="7">No trace loaded.</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="math card" aria-labelledby="math-h">
+    <header><h2 id="math-h">Math trail</h2><span class="hint" id="math-hint"></span></header>
+    <div class="body" id="math"><p class="muted">Every correction from the OTDR display distance to the ground offset, in order.</p></div>
+  </section>
+ </div>
+
+  <div class="col col-right side">
+    <section class="card file" aria-labelledby="file-h">
+      <header><h2 id="file-h">File</h2><span class="hint" id="file-hint"></span></header>
+      <label class="drop" id="drop">
+        <input type="file" id="file" accept=".sor,application/octet-stream">
+        <strong>Drop a .sor file</strong>
+        <span class="muted" id="drop-sub">or press to choose one. The trace stays in memory on the server and expires.</span>
+      </label>
+      <div class="body" id="file-meta" hidden></div>
+    </section>
+
+    <section class="card located" aria-labelledby="loc-h" aria-live="polite">
+      <header><h2 id="loc-h">Located</h2><span class="hint" id="loc-hint"></span></header>
+      <div class="answer" id="located"><p class="muted">Load a trace. The span, offset, uncertainty and expected jacket mark show here, with the math.</p></div>
+    </section>
+
+    <section class="card route-card" aria-labelledby="rt-h">
+      <header><h2 id="rt-h">Route</h2><span class="hint" id="rt-hint"></span></header>
+      <div class="body">
+        <ul class="routes" id="routes"><li class="muted">Matched from the file's cable ID and locations.</li></ul>
+        <form class="search" id="route-search">
+          <label for="rq" class="sr-only">Search routes</label>
+          <input id="rq" type="search" placeholder="Search routes: cable, town, cabinet" maxlength="120">
+          <button class="btn" type="submit">Search</button>
+        </form>
+      </div>
+    </section>
+
+    <section class="card ask" aria-labelledby="ask-h">
+      <header><h2 id="ask-h">Ask the AI</h2><span class="hint" id="ai-hint"></span></header>
+      <div class="body">
+        <label for="note" class="sr-only">Tech note</label>
+        <textarea id="note" maxlength="4000" placeholder="What you know: ticket, strand, where you shot from, launch cable. e.g. Customers down on Rt 186 past Prospect Harbor. Shot strand 1 from the Gouldsboro hut, 1 km launch."></textarea>
+        <div class="row">
+          <button class="btn primary" type="button" id="ask" disabled>Ask</button>
+          <span class="muted" id="ask-note">The AI only calls the same tools; the numbers come from the locator.</span>
+        </div>
+        <div id="ai-out" aria-live="polite"></div>
+      </div>
+    </section>
+  </div>
+</main>
+<footer>backscatter-api <span id="ver"></span>. The locator is deterministic; the AI is advisory. Verify before dispatching.</footer>
+<script>/*__JS__*/</script>
+</body>
+</html>

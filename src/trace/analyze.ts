@@ -1,0 +1,676 @@
+/**
+ * Real-trace analysis: a parsed .sor file -> Backscatter engine Result -> BSEngine.analyze, merged
+ * with the OTDR's own key events (first-class), plus launch / end / ghost / sanity logic, the fault
+ * pick for a trouble call, and the reverse path (engine Result -> .sor).
+ *
+ * Frames: TraceEvent.xM and AnalyzedTrace distances are display metres in the key-event frame (what
+ * the OTDR screen shows, with the file IOR and the unit's user offset). The engine sees the trace
+ * from the front panel on (engine x = 0 at the front panel); result.x0M is the display distance of
+ * engine sample 0, so display = engine x + result.x0M.
+ */
+import type { AnalyzedTrace, FaultPick, SorFile, SorKeyEvent, SorWriteInput, TraceEvent, TraceEventType } from '../contract.js';
+import { BSEngine } from '../engine.js';
+import { timeToM } from '../sor/parse.js';
+import { writeSor } from '../sor/write.js';
+import { estimateBackscatterStart, estimateDetectionNoise, estimateEndTail, estimateFloor, estimateSaturation, floorClip, median, paddingAtEnd, type DetectionNoise, type TailEstimate } from './levels.js';
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+export interface AnalyzeOptions { fileName?: string; sha256?: string; launchM?: number; keepResult?: boolean }
+export interface PickOptions {
+  prefer?: 'auto' | 'end' | 'largest-loss' | number;
+  /** expected fiber end (display m), e.g. from the as-built; lets 'auto' tell a break from the far end */
+  expectedEndM?: number;
+  /** loss (dB) over which any event counts as a fault; default: TIA-568 limits, 0.75 dB per connector, 0.3 dB per splice */
+  thresholdDb?: number;
+}
+
+const f1 = (v: number) => (Math.round(v * 10) / 10).toFixed(1);
+const f2 = (v: number) => v.toFixed(2);
+const fm = (v: number) => (Math.abs(v) >= 100 ? Math.round(v).toLocaleString('en-US') : f1(v)) + ' m';
+
+function engineRx(pulseNs: number, ior: number): any {
+  if (typeof BSEngine.rxModel === 'function') return BSEngine.rxModel(pulseNs, ior);
+  // (older vendored engine) same model as createAcquisition
+  const RX = BSEngine.RX, W1 = 0.299792458 / 2;
+  const boxNs = Math.sqrt((RX.kBox * pulseNs) ** 2 + RX.box0Ns ** 2);
+  return { tauLpM: (W1 * boxNs) / ior, boxM: (W1 * boxNs) / ior, nBox: RX.nBox, sigmaGM: (W1 * RX.sigGaussNs) / ior, tauRecM: (W1 * (RX.kRec * pulseNs + RX.rec0Ns)) / ior, peakFactor: 1, kTail: RX.kTail };
+}
+
+export interface SorEngineResult {
+  trace: Float32Array; dx: number; n: number; rangeM: number;
+  settings: { lambda: number; pulseNs: number; avgSec: number; ior: number; bsc: number; rangeM: number; frontRefl: number; frontLoss: number; seed: number; points: number };
+  bsLevelDb: number; noiseRmsDb: number; floorDb: number; misfitDb?: number; satLevelDb: number; pulseWidthM: number; liveDetected: false; warnings: string[];
+  rx: any;
+  /** display metres (key-event frame) of sample 0 */
+  x0M: number;
+  /** index of sample 0 in sor.data.samplesDb */
+  iStart: number;
+  levels: {
+    clipped: boolean; tailIsNoise: boolean; floorClipDb: number | null; bscAssumed: boolean; padSamples: number;
+    detection: DetectionNoise | null; tail: TailEstimate | null; satFrom: 'clip' | 'sor-saturated' | 'none';
+    /** block-average factor applied before analysis (1 = full resolution) */
+    decim: number;
+  };
+}
+
+/**
+ * Build a Backscatter engine Result from a parsed .sor file (engine x = 0 at the front panel).
+ * The receiver model starts from the engine's own for this pulse; the clip level, the recovery tail
+ * (rx.tauRecM, rx.kTail), the noise floor and the detection noise are measured on the trace.
+ */
+/** Most samples the engine analyses; longer records are block-averaged (real units store up to about 256 k points). */
+export const MAX_ENGINE_SAMPLES = 262144;
+
+export function sorToResult(sor: SorFile): SorEngineResult {
+  const y = sor.data.samplesDb;
+  let dx = sor.data.spacingM;
+  const ior = sor.fixed.groupIndex >= 1.3 && sor.fixed.groupIndex <= 1.7 ? sor.fixed.groupIndex : 1.4682;
+  const offsetM = (sor.data as any).offsetM ?? 0;
+  const uoM = timeToM(sor.general.userOffset, ior);
+  let i0 = Math.round((-uoM - offsetM) / dx);
+  if (!(i0 >= 0)) i0 = 0;
+  if (i0 > y.length - 64) i0 = 0;
+  let trace = Float32Array.from(y.subarray(i0));
+  let x0M = offsetM + i0 * dx;
+  let decim = 1;
+  if (trace.length > MAX_ENGINE_SAMPLES) {
+    // block average in linear power; each output sample sits at the centre of its block
+    decim = Math.ceil(trace.length / MAX_ENGINE_SAMPLES);
+    const n2 = Math.floor(trace.length / decim), t2 = new Float32Array(n2), K = Math.LN10 / 5;
+    for (let i = 0; i < n2; i++) {
+      let acc = 0;
+      for (let j = i * decim; j < (i + 1) * decim; j++) acc += Math.exp(K * trace[j]);
+      t2[i] = Math.log(acc / decim) / K;
+    }
+    trace = t2;
+    x0M += 0.5 * (decim - 1) * dx;
+    dx *= decim;
+  }
+  const n = trace.length;
+  const pulseNs = sor.fixed.pulseWidthsNs[0] || 100;
+  const lambda = sor.general.wavelengthNm || Math.round(sor.fixed.actualWavelengthNm) || 1550;
+  const W = BSEngine.pulseWidthM(pulseNs, ior);
+  const wS = W / dx;
+  const rx = Object.assign({}, engineRx(pulseNs, ior));
+  const tauS = rx.tauLpM / dx;
+  const pad = paddingAtEnd(trace);
+  const kOf = (xM: number) => (xM - x0M) / dx;
+
+  // the OTDR's own end (and saturated events) guide where the noise and the tail are
+  const sorEnd = sor.events.find((e) => e.isEnd) ?? null;
+  const kEnd = sorEnd ? kOf(sorEnd.distanceM) : null;
+  const postFrom = kEnd !== null && kEnd < n - pad - 64 ? Math.ceil(kEnd + 2 * wS + 10) : Math.floor(0.8 * (n - pad));
+  const floor = estimateFloor(trace, postFrom, wS, pad);
+  const det = estimateDetectionNoise(trace, wS, floor.floorDb, n - pad, BSEngine.dbSpread, sor.events.map((e) => kOf(e.distanceM)));
+  const noiseRmsDb = det ? det.noiseRmsDb : floor.floorDb;
+
+  // clip level: a flat top, else the lowest peak the OTDR itself calls saturated, else the end
+  // reflection when it overloads the receiver into a recovery tail
+  const clip = estimateSaturation(trace, wS);
+  let satLevelDb = clip.satLevelDb;
+  let satFrom: SorEngineResult['levels']['satFrom'] = clip.clipped ? 'clip' : 'none';
+  const peakNear = (xM: number) => {
+    const k = kOf(xM), a = Math.max(0, Math.floor(k) - 3), b = Math.min(n - 1, Math.ceil(k + 2 * wS + 6));
+    let m = -Infinity;
+    for (let j = a; j <= b; j++) if (trace[j] > m) m = trace[j];
+    return m;
+  };
+  const bsLevelDb = estimateBackscatterStart(trace, wS, tauS);
+  // (a clip level must sit well above the backscatter: a misplaced marker must not clip the fiber)
+  const minSat = Math.max(bsLevelDb, floor.floorDb) + 6;
+  for (const e of sor.events) {
+    if (e.kind !== 'saturated') continue;
+    const pk = peakNear(e.distanceM);
+    if (Number.isFinite(pk) && pk < satLevelDb && pk >= minSat) { satLevelDb = pk; satFrom = 'sor-saturated'; }
+  }
+  // recovery tail after the last reflector with no backscatter behind it: the OTDR's end if it is
+  // reflective, else the reflective events before it, last first (a marker can sit on the tail)
+  const refl = sor.events.filter((e) => e.kind === 'reflective' || e.kind === 'saturated').sort((a, b) => b.distanceM - a.distanceM);
+  const tailCands = (sorEnd && (sorEnd.kind === 'reflective' || sorEnd.kind === 'saturated') ? [sorEnd] : []).concat(refl.filter((e) => e !== sorEnd).slice(0, 4));
+  const tail = findTail(trace, dx, wS, tauS, tailCands.map((e) => kOf(e.distanceM)), floor.floorDb, pad);
+  if (tail) applyTail(rx, tail, satLevelDb, tail.peakDb >= satLevelDb - 0.5);
+  let bsc = sor.fixed.backscatterCoefDb;
+  let bscAssumed = false;
+  if (!(bsc <= -70 && bsc >= -90)) { bsc = BSEngine.atLambda(BSEngine.DEFAULT_BSC, lambda); bscAssumed = true; }
+  const avg = sor.fixed.averagingTimeS;
+  return {
+    trace, dx, n, rangeM: n * dx,
+    settings: { lambda, pulseNs, avgSec: avg && avg > 0.25 ? avg : 30, ior, bsc, rangeM: n * dx, frontRefl: -50, frontLoss: 0, seed: 0, points: n },
+    bsLevelDb, noiseRmsDb, floorDb: floor.floorDb, misfitDb: det ? det.misfitDb : undefined, satLevelDb, pulseWidthM: W, liveDetected: false, warnings: [],
+    rx, x0M, iStart: i0,
+    levels: { clipped: clip.clipped, tailIsNoise: floor.tailIsNoise, floorClipDb: floorClip(trace), bscAssumed, padSamples: pad, detection: det, tail, satFrom, decim },
+  };
+}
+
+function findTail(trace: Float32Array, dx: number, wS: number, tauS: number, ks: number[], floorDb: number, pad: number): TailEstimate | null {
+  const n = trace.length;
+  for (const k of ks) {
+    if (!(k > 0 && k < n - pad - 16)) continue;
+    const t = estimateEndTail(trace, dx, wS, tauS, k, floorDb);
+    if (t) return t;
+  }
+  return null;
+}
+/**
+ * Hand the measured recovery tail to the engine's receiver model: every strong reflection leaves a
+ * tail of tailRel x its peak power, decaying with tauRecM (the engine decides which ones matter).
+ * When the measured reflection is the clipped one, the engine's saturated-peak amplitude
+ * (kTail x 10 x clip level) is set to match it too.
+ */
+function applyTail(rx: any, tail: TailEstimate, satLevelDb: number, tailPeakIsClipped: boolean): void {
+  const K5 = Math.LN10 / 5;
+  rx.tauRecM = Math.max(rx.tauRecM, tail.tauM);
+  rx.tailRel = Math.exp(K5 * (tail.ampDb - tail.peakDb));
+  if (tailPeakIsClipped) rx.kTail = Math.exp(K5 * tail.ampDb) / (10 * Math.exp(K5 * satLevelDb));
+}
+
+function engType(t: string, i: number): TraceEventType {
+  if (i === 0) return 'front';
+  switch (t) {
+    case 'reflective': case 'nonreflective': case 'gain': case 'splitter': case 'end': case 'launch': return t;
+    default: return 'unknown';
+  }
+}
+
+/** Engine analysis output -> TraceEvents (display frame = engine x + x0M). */
+export function engineEvents(an: any, x0M: number): TraceEvent[] {
+  return (an?.events ?? []).map((e: any, i: number) => ({
+    id: `eng-${i + 1}`,
+    source: 'engine' as const,
+    index: i + 1,
+    xM: e.x + x0M,
+    type: engType(e.type, i),
+    lossDb: e.type === 'end' || i === 0 ? null : (Number.isFinite(e.loss) ? e.loss : null),
+    reflDb: Number.isFinite(e.refl) ? e.refl : null,
+    saturated: !!e.saturated,
+    attBeforeDbPerKm: i > 0 && Number.isFinite(e.sectionAttBefore) ? e.sectionAttBefore : null,
+    flags: (e.flags ?? []).filter((f: string) => f !== 'front'),
+  }));
+}
+
+/**
+ * The OTDR's own events. bscShiftDb corrects stored reflectances when the unit's backscatter
+ * coefficient setting is implausible (reflectance = BC + 10 log(pulse) + 10 log(peak excess), so a
+ * BC set 19 dB high makes every reflectance read 19 dB high).
+ */
+function sorEvents(sor: SorFile, uoM: number, W: number, dx: number, bscShiftDb: number): TraceEvent[] {
+  const tol0 = Math.max(W, 5, 2 * dx);
+  return sor.events.map((e: SorKeyEvent, j: number) => {
+    let type: TraceEventType;
+    if (e.isEnd) type = 'end';
+    else if (j === 0 && Math.abs(e.distanceM) <= tol0) type = uoM > 1 ? 'launch' : 'front';
+    else if (e.kind === 'reflective' || e.kind === 'saturated') type = 'reflective';
+    else if (e.kind === 'nonreflective') type = (e.spliceLossDb ?? 0) < 0 ? 'gain' : 'nonreflective';
+    else type = 'unknown';
+    const flags: string[] = [];
+    if (e.kind === 'saturated') flags.push('saturated');
+    if (e.origin === 'manual' || e.origin === 'added') flags.push('user-marked');
+    if (e.origin === 'out-of-range') flags.push('out-of-range');
+    let reflDb = e.reflectanceDb;
+    if (reflDb !== null && bscShiftDb !== 0) { reflDb += bscShiftDb; flags.push('reflectance-corrected-for-bc'); }
+    if (reflDb !== null && reflDb > -8) { flags.push('reflectance-not-physical'); reflDb = null; }
+    return {
+      id: `sor-${j + 1}`,
+      source: 'sor' as const,
+      index: j + 1,
+      xM: e.distanceM,
+      type,
+      lossDb: e.isEnd || type === 'front' ? null : e.spliceLossDb,
+      reflDb,
+      saturated: e.kind === 'saturated',
+      attBeforeDbPerKm: j > 0 && e.slopeDbPerKm !== null && e.slopeDbPerKm !== 0 ? e.slopeDbPerKm : null,
+      flags,
+    };
+  });
+}
+
+function addFlag(e: TraceEvent, f: string) { if (e.flags.indexOf(f) < 0) e.flags.push(f); }
+
+/** One-to-one nearest matching of SOR and engine events within tol (display m). */
+function matchEvents(se: TraceEvent[], ee: TraceEvent[], tol: number): Array<[TraceEvent, TraceEvent]> {
+  const pairs: Array<{ d: number; s: TraceEvent; e: TraceEvent }> = [];
+  const es = ee.slice().sort((a, b) => a.xM - b.xM);
+  for (const s of se) {
+    let lo = 0, hi = es.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (es[mid].xM < s.xM - tol) lo = mid + 1; else hi = mid; }
+    for (let i = lo; i < es.length && es[i].xM <= s.xM + tol; i++) pairs.push({ d: Math.abs(s.xM - es[i].xM), s, e: es[i] });
+  }
+  pairs.sort((a, b) => a.d - b.d);
+  const us = new Set<TraceEvent>(), ue = new Set<TraceEvent>();
+  const out: Array<[TraceEvent, TraceEvent]> = [];
+  for (const p of pairs) {
+    if (us.has(p.s) || ue.has(p.e)) continue;
+    us.add(p.s); ue.add(p.e); out.push([p.s, p.e]);
+  }
+  return out;
+}
+
+const isRefl = (e: TraceEvent) => e.reflDb !== null || e.saturated || e.type === 'reflective' || e.type === 'front';
+
+const MAX_SECOND_OPINIONS = 200;
+
+/** Most reflectors a ghost search uses: ghosts need strong reflections, and there are few of those. */
+const GHOST_SOURCES = 12;
+
+/**
+ * Flag reflective, near-lossless events where a ghost falls: a double bounce between reflections
+ * a, b and c (c before a and b) shows at z_a + z_b - z_c (2 z_j - z_i when a = b; 2 z_j off the
+ * front). Sources are the strongest reflections (front, saturated, >= -45 dB); in the noise past
+ * the end, where a real event is implausible, weaker reflections count too. At most GHOST_SOURCES
+ * of each, so the ghost positions are computed once (a few hundred) and each event is a binary
+ * search: linear in the number of events.
+ */
+function flagGhosts(events: TraceEvent[], frontX: number, tol: number): void {
+  const strength = (e: TraceEvent) => (e.type === 'front' ? 100 : e.saturated ? 50 : e.reflDb ?? -99);
+  const sources = (list: TraceEvent[]) => {
+    const top = list.slice().sort((p, q) => strength(q) - strength(p)).slice(0, GHOST_SOURCES).map((e) => e.xM).concat([frontX]).sort((p, q) => p - q);
+    const xs: number[] = [];
+    for (const x of top) if (xs.every((v) => Math.abs(v - x) > tol)) xs.push(x);
+    return xs;
+  };
+  const table = (xs: number[]) => {
+    const g: Array<{ z: number; last: number; label: string }> = [];
+    for (let c = 0; c < xs.length; c++) for (let a = c + 1; a < xs.length; a++) for (let b = a; b < xs.length; b++) {
+      g.push({ z: xs[a] + xs[b] - xs[c], last: xs[b], label: a === b ? `2 x ${fm(xs[b])} - ${fm(xs[c])}` : `${fm(xs[a])} + ${fm(xs[b])} - ${fm(xs[c])}` });
+    }
+    return g.sort((p, q) => p.z - q.z);
+  };
+  const strong = table(sources(events.filter((e) => e.type === 'front' || e.saturated || (e.reflDb !== null && e.reflDb >= -45))));
+  const all = table(sources(events.filter((e) => isRefl(e))));
+  const find = (g: Array<{ z: number; last: number; label: string }>, x: number): string | null => {
+    let lo = 0, hi = g.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (g[mid].z < x - tol) lo = mid + 1; else hi = mid; }
+    for (let i = lo; i < g.length && g[i].z <= x + tol; i++) if (g[i].last < x - tol) return g[i].label;
+    return null;
+  };
+  for (const g of events) {
+    if (g.type === 'front' || g.type === 'launch' || !isRefl(g)) continue;
+    const past = g.flags.includes('beyond-end');
+    if (g.lossDb !== null && Math.abs(g.lossDb) > 0.15 && !past) continue;
+    const hit = find(past ? all : strong, g.xM);
+    if (hit) { addFlag(g, 'possible-ghost'); addFlag(g, 'ghost-at ' + hit); }
+  }
+}
+
+const K5 = Math.LN10 / 5;
+/** Median level (display dB) of res.trace over display metres [a, b). */
+function levelBetween(res: SorEngineResult, a: number, b: number, linear: boolean): number | null {
+  const i0 = Math.max(0, Math.floor((a - res.x0M) / res.dx)), i1 = Math.min(res.n, Math.ceil((b - res.x0M) / res.dx));
+  if (i1 - i0 < 8) return null;
+  if (linear) {
+    let acc = 0;
+    for (let i = i0; i < i1; i++) acc += Math.exp(K5 * res.trace[i]);
+    return Math.log(acc / (i1 - i0)) / K5;
+  }
+  return median(res.trace, i0, i1);
+}
+
+/** Analyze a parsed .sor file. */
+export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedTrace & { agreement?: Agreement } {
+  const res = sorToResult(sor);
+  const W = res.pulseWidthM, dx = res.dx, ior = res.settings.ior;
+  const uoM = timeToM(sor.general.userOffset, ior);
+  const warnings: string[] = [];
+  const warn = (m: string) => { if (warnings.indexOf(m) < 0) warnings.push(m); };
+  const tol = Math.max(2 * W, 5, 2 * dx);
+
+  // ── the OTDR's own events
+  const bscShift = res.levels.bscAssumed ? res.settings.bsc - sor.fixed.backscatterCoefDb : 0;
+  const sEv = sorEvents(sor, uoM, W, dx, bscShift);
+  let sorEnd = sEv.find((e) => e.type === 'end') ?? null;
+  if (sorEnd) for (const e of sEv) if (e.xM > sorEnd.xM + tol) addFlag(e, 'beyond-end');
+
+  // ── launch cable
+  const LAUNCH_MIN = 90, LAUNCH_MAX = 2100; // typical 100 m to 2 km boxes, with tolerance
+  let launch: AnalyzedTrace['launch'] = { detected: false, xM: null, note: 'No launch cable detected: distances are measured from the OTDR front panel.' };
+  if (opts.launchM !== undefined && opts.launchM > 0) {
+    launch = { detected: true, xM: opts.launchM, note: `Launch cable length given: ${fm(opts.launchM)}. Subtract it from display distances.` };
+  } else if (uoM > 1) {
+    launch = { detected: true, xM: 0, note: `The OTDR was set with a ${fm(uoM)} user offset (launch cable compensation): display 0 m is the far end of the launch cable, so distances already start at the first connector of the fiber under test.` };
+  } else {
+    const fs = sor.eventSummary.fiberStartM;
+    if (fs !== null && fs > Math.max(2 * W, 5) && fs < 5000) {
+      launch = { detected: true, xM: fs, note: `The OTDR's loss measurement starts at ${fm(fs)} (fiber start marker in the file); taken as the end of the launch cable.` };
+    } else {
+      const cand = sEv.find((e) => e.type === 'reflective' && !e.flags.includes('beyond-end') && e.xM >= LAUNCH_MIN && e.xM <= LAUNCH_MAX && (!sorEnd || e.xM < sorEnd.xM - tol));
+      if (cand) launch = { detected: true, xM: cand.xM, note: `Assumed: the first reflective event, at ${fm(cand.xM)}, is at a typical launch-cable length (100 m to 2 km) and is taken as the end of the launch cable. If no launch cable was used, it is the first connector; give the launch length to be sure.` };
+    }
+  }
+
+  // ── independent analysis (a second pass when the recovery tail can only be found on its events)
+  let an: any = null;
+  const spliceThreshold = Math.min(0.3, Math.max(0.05, sor.fixed.lossThresholdDb || 0.05));
+  const launchEng = launch.xM !== null && launch.detected ? launch.xM - res.x0M : 0;
+  const runEngine = () => BSEngine.analyze(res, { launchM: launchEng > 0 ? launchEng : 0, spliceThreshold });
+  try {
+    an = runEngine();
+    if (!res.levels.tail) {
+      const evs = (an.events ?? []).filter((e: any, i: number) => i > 0 && (e.type === 'reflective' || (e.type === 'end' && e.refl !== null)));
+      const ks = evs.map((e: any) => e.x / dx).sort((p: number, q: number) => q - p).slice(0, 3);
+      const t = findTail(res.trace, dx, W / dx, res.rx.tauLpM / dx, ks, res.floorDb, res.levels.padSamples);
+      if (t) { res.levels.tail = t; applyTail(res.rx, t, res.satLevelDb, t.peakDb >= res.satLevelDb - 0.5); an = runEngine(); }
+    }
+  } catch (err) {
+    warn('The independent trace analysis failed on this file (' + String((err as Error)?.message ?? err).slice(0, 120) + '); showing the OTDR\'s own events only.');
+  }
+  const eEv = an ? engineEvents(an, res.x0M) : [];
+  const engEnd = eEv.find((e) => e.type === 'end') ?? null;
+
+  // second opinion on engine-only losses: the engine's own adaptive two-window LSA at the cursor
+  // must reproduce them (slow undulations of heavily smoothed traces can pass the scan)
+  const secondOpinion = (e: TraceEvent, i: number): boolean => {
+    if (e.type === 'front' || e.type === 'end' || e.type === 'reflective' || e.lossDb === null) return true;
+    if (Math.abs(e.lossDb) < spliceThreshold) return false;
+    const raw = an.events[i];
+    try {
+      const o = raw && raw.lengthM ? { gapM: raw.lengthM + 2 * W } : undefined;
+      const m = BSEngine.measure.spliceLoss(res, e.xM - res.x0M, o);
+      if (!Number.isFinite(m)) return true;
+      return Math.sign(m) === Math.sign(e.lossDb) && Math.abs(m) >= 0.5 * Math.abs(e.lossDb) && Math.abs(m) >= 0.5 * spliceThreshold;
+    } catch { return true; }
+  };
+
+  // ── merge
+  const pairs = matchEvents(sEv, eEv, tol);
+  const matchedE = new Set<TraceEvent>();
+  for (const [s, e] of pairs) {
+    addFlag(s, 'confirmed-by-engine'); addFlag(e, 'matches ' + s.id); matchedE.add(e);
+    if (e === engEnd && s.type !== 'end') addFlag(s, 'matches-engine-end');
+  }
+  const shown: TraceEvent[] = [];
+  let checked = 0;
+  eEv.forEach((e, i) => {
+    if (matchedE.has(e)) return;
+    if (e.type === 'front') { addFlag(e, 'front-panel'); shown.push(e); return; }
+    addFlag(e, 'engine-only');
+    if (sorEnd && e.xM > sorEnd.xM + tol && e.type !== 'end') addFlag(e, 'beyond-end');
+    // (a second opinion per event is bounded: past MAX_SECOND_OPINIONS they are not shown)
+    if (e.type !== 'end' && e.lossDb !== null && ++checked > MAX_SECOND_OPINIONS) { addFlag(e, 'not-checked'); return; }
+    if (secondOpinion(e, i)) shown.push(e); else addFlag(e, 'not-reproduced');
+  });
+  if (checked > MAX_SECOND_OPINIONS) warn(`The independent analysis found ${checked} events the OTDR did not list; only the first ${MAX_SECOND_OPINIONS} were checked and shown. A trace this busy is usually noise or a damaged file.`);
+  if (!sEv.length) warn('The file has no key events (event table not saved): events shown come from the independent analysis only.');
+
+  // the OTDR's end marker is not the end when light demonstrably continues past it: reflections
+  // beyond it (not ghosts) and backscatter out to a later end in the independent analysis
+  let endM: number | null = null;
+  const pastRefl = () => sEv.filter((e) => e.flags.includes('beyond-end') && isRefl(e) && !e.flags.includes('possible-ghost'));
+  const merged0 = sEv.concat(shown).sort((a, b) => a.xM - b.xM || (a.source === 'sor' ? -1 : 1));
+  flagGhosts(merged0, eEv.length ? eEv[0].xM : res.x0M, tol);
+  if (sorEnd && engEnd && engEnd.xM > sorEnd.xM + Math.max(10 * W, 50)) {
+    const past = pastRefl().filter((e) => e.xM <= engEnd.xM + tol);
+    if (past.length) {
+      const before = levelBetween(res, sorEnd.xM - 2 * W - Math.max(16 * dx, 4 * W), sorEnd.xM - W, false);
+      const after = levelBetween(res, sorEnd.xM + 3 * W + 4 * dx, past[0].xM - W, true);
+      const drop = before !== null && after !== null ? before - after : null;
+      addFlag(sorEnd, 'otdr-end-marker');
+      addFlag(sorEnd, 'light-continues');
+      if (drop !== null && drop > 0) { sorEnd.lossDb = drop; sorEnd.type = drop >= 5 ? 'splitter' : 'nonreflective'; addFlag(sorEnd, 'loss-measured-on-trace'); }
+      else sorEnd.type = 'nonreflective';
+      for (const e of sEv) e.flags = e.flags.filter((f) => f !== 'beyond-end');
+      for (const e of shown) e.flags = e.flags.filter((f) => f !== 'beyond-end');
+      warn(`The OTDR's end-of-fiber marker at ${fm(sorEnd.xM)} is not the end of the fiber: the trace ${drop !== null && drop > 0 ? `drops about ${f1(drop)} dB there and ` : ''}continues at a lower level, with a reflection at ${past.map((e) => fm(e.xM) + (e.reflDb !== null ? ' (' + f1(e.reflDb) + ' dB)' : '')).join(', ')}, to an end at ${fm(engEnd.xM)}. A drop like that is a splitter or coupler, a tight bend or a partial break; the end threshold on the unit stopped the event table there.`);
+      sorEnd = null;
+      endM = engEnd.xM;
+      // the fiber's real end: the OTDR's own event there (e.g. a reflective demarcation), else the engine's
+      const atEnd = sEv.find((e) => e.flags.includes('matches-engine-end'));
+      if (atEnd) { atEnd.type = 'end'; atEnd.lossDb = null; addFlag(atEnd, 'end-of-fiber-per-trace'); }
+    }
+  }
+  const merged = merged0;
+  // mark the launch end on the merged list
+  if (launch.detected && launch.xM !== null && launch.xM > 0) {
+    const le = merged.filter((e) => Math.abs(e.xM - launch.xM!) <= tol && e.type !== 'end').sort((a, b) => (a.source === 'sor' ? 0 : 1) - (b.source === 'sor' ? 0 : 1) || Math.abs(a.xM - launch.xM!) - Math.abs(b.xM - launch.xM!))[0];
+    if (le) le.type = 'launch';
+  }
+
+  // ── end
+  if (endM === null) {
+    if (sorEnd) endM = sorEnd.xM;
+    else if (engEnd && !(an?.warnings ?? []).some((w: string) => /End not found/.test(w))) endM = engEnd.xM;
+  }
+  if (sorEnd && engEnd) {
+    const d = engEnd.xM - sorEnd.xM;
+    if (Math.abs(d) > Math.max(2 * W, 10, 3 * dx)) warn(`The OTDR marked the end at ${fm(sorEnd.xM)}; the independent analysis puts it at ${fm(engEnd.xM)} (${d > 0 ? '+' : ''}${f1(d)} m). ${d > 0 ? 'Backscatter continues past the OTDR\'s end marker: check the end threshold used on the unit.' : 'The trace falls before the OTDR\'s end marker.'}`);
+  }
+  if (sorEnd) {
+    const past = pastRefl();
+    if (past.length) warn(`Reflection(s) in the noise past the end at ${fm(sorEnd.xM)} (${past.map((e) => fm(e.xM) + (e.reflDb !== null ? ', ' + f1(e.reflDb) + ' dB' : '')).join('; ')}) that are not ghosts of the reflections before it: a patch cord or pigtail beyond the end connector, or light getting past a heavy loss.`);
+  }
+  const ghosts = merged.filter((e) => e.flags.includes('possible-ghost'));
+  if (ghosts.length) warn(`Possible ghost(s) (double bounce between strong reflections): ${ghosts.map((e) => fm(e.xM) + ' = ' + (e.flags.find((f) => f.startsWith('ghost-at '))?.slice(9) ?? '')).join('; ')}. Not a real event: clean or cap the strong reflections and re-shoot if it matters.`);
+
+  // ── total loss
+  let totalLossDb: number | null = sor.eventSummary.totalLossDb;
+  const anyLoss = sEv.some((e) => e.lossDb !== null && e.lossDb !== 0);
+  if (totalLossDb === null || (totalLossDb === 0 && anyLoss)) totalLossDb = an && Number.isFinite(an.totalLoss) ? an.totalLoss : totalLossDb;
+
+  // ── warnings for anything odd
+  for (const w of sor.warnings) {
+    if (/^checksum/.test(w)) continue;
+    if (/text is not terminated|listed but not decoded/.test(w)) continue;
+    warn(w);
+  }
+  if (sor.checksum.ok === false) {
+    if ((sor.checksum as any).variant === 'crc16-xmodem') warn('The checksum uses CRC-16/XMODEM instead of the Telcordia CRC (seen on Anritsu units); the data read normally.');
+    else warn('The file checksum does not match (normal for files from EXFO units and some PC software; also what a damaged copy looks like). The trace read normally; if it came through a converter or email, re-export it from the OTDR.');
+  } else if (sor.checksum.ok === null) warn('The file has no checksum block, so its integrity cannot be confirmed.');
+  const gi = sor.fixed.groupIndex;
+  if (!(gi >= 1.44 && gi <= 1.5)) warn(`The IOR set on the unit is ${gi.toFixed(4)}, outside the usual 1.44 to 1.50 for singlemode fiber. Every distance scales with it: check it against the cable spec.`);
+  if (res.levels.bscAssumed) {
+    warn(`The backscatter coefficient set on the unit (${f1(sor.fixed.backscatterCoefDb)} dB) is outside the usual -70 to -90 dB (about ${f1(res.settings.bsc)} dB for this fiber at ${res.settings.lambda} nm), so every reflectance in the OTDR's table reads about ${f1(Math.abs(bscShift))} dB ${bscShift < 0 ? 'high' : 'low'}. Reflectances shown are corrected to ${f1(res.settings.bsc)} dB.`);
+  }
+  if (sEv.some((e) => e.flags.includes('reflectance-not-physical'))) warn('A reflectance in the OTDR\'s table is above -8 dB, which no fiber event can produce; it is not shown.');
+  if (res.levels.decim > 1) warn(`The trace has ${sor.data.n.toLocaleString('en-US')} points; it was averaged ${res.levels.decim} to 1 (to ${f2(res.dx)} m per point) for the independent analysis. The OTDR's own events are unchanged.`);
+  const at = sor.fixed.averagingTimeS;
+  if (at !== null && at < 10) warn(`Averaging time ${at < 1 ? at.toFixed(1) : Math.round(at)} s is short (under 10 s): small events and the far end can be lost in the noise.`);
+  const recEnd = res.x0M + res.rangeM;
+  if (endM === null && (an?.warnings ?? []).some((w: string) => /End not found/.test(w))) {
+    warn(`The trace does not reach the end of the fiber within the ${f1(res.rangeM / 1000)} km record: the fiber (or the break) is past the range, or the dynamic range ran out. Shoot again with a longer range and a wider pulse.`);
+  } else if (!res.levels.tailIsNoise && endM === null) {
+    warn('The record ends before the trace reaches the noise floor: the range may be shorter than the fiber.');
+  }
+  if (endM !== null && endM > 0 && recEnd - res.x0M < 1.5 * (endM - res.x0M) && recEnd > endM) {
+    warn(`The range (${f1((recEnd - res.x0M) / 1000)} km) is less than 1.5 times the fiber length (${f1((endM - res.x0M) / 1000)} km): ghosts from the previous pulse can fold into the trace. Use the next range up.`);
+  }
+  if (endM !== null && endM > recEnd) warn(`The OTDR's end-of-fiber event (${fm(endM)}) is beyond the end of the stored trace (${fm(recEnd)}).`);
+  for (const w of an?.warnings ?? []) if (!/End not found/.test(w)) warn('Analysis: ' + w);
+
+  const matchedSor = pairs.length;
+  const sorComparable = sEv.filter((e) => !e.flags.includes('beyond-end') && (engEnd === null || e.xM <= engEnd.xM + tol)).length;
+
+  const meta: AnalyzedTrace['meta'] = {
+    wavelengthNm: sor.general.wavelengthNm, pulseNs: res.settings.pulseNs, ior: gi, bscDb: sor.fixed.backscatterCoefDb,
+    rangeM: sor.data.n * dx, spacingM: dx, n: sor.data.n, averages: sor.fixed.averages, averagingTimeS: sor.fixed.averagingTimeS,
+    dateIso: sor.fixed.dateIso, cableId: sor.general.cableId, fiberId: sor.general.fiberId, locationA: sor.general.locationA,
+    locationB: sor.general.locationB, operator: sor.general.operator, comment: sor.general.comment,
+    supplier: sor.supplier.name, mainframe: [sor.supplier.mainframeId, sor.supplier.moduleId].filter(Boolean).join(' / '), softwareRev: sor.supplier.softwareRev,
+  };
+  const out: AnalyzedTrace & { agreement?: Agreement } = {
+    id: (opts.sha256 ?? '').slice(0, 16),
+    fileName: opts.fileName ?? '',
+    sha256: opts.sha256 ?? '',
+    meta,
+    events: merged,
+    sorEvents: sEv,
+    engineEvents: eEv,
+    endM,
+    totalLossDb,
+    launch,
+    noiseFloorDb: Number.isFinite(res.floorDb) ? res.floorDb : null,
+    warnings,
+    agreement: {
+      sorEvents: sEv.length, comparable: sorComparable, confirmed: matchedSor,
+      engineOnly: eEv.filter((e) => e.flags.includes('engine-only') && !e.flags.includes('not-reproduced')).length,
+      rate: sorComparable ? Math.min(1, matchedSor / sorComparable) : null,
+    },
+  };
+  if (opts.keepResult) out.result = Object.assign(res, { analysis: an });
+  return out;
+}
+
+/** Optional field on AnalyzedTrace: how the OTDR's event table and the independent analysis agree. */
+export interface Agreement { sorEvents: number; comparable: number; confirmed: number; engineOnly: number; rate: number | null }
+
+// ───────────────────────────── fault pick
+
+function describe(e: TraceEvent): string {
+  const r = e.reflDb !== null ? `, reflectance ${f1(e.reflDb)} dB${e.saturated ? ' (saturated)' : ''}` : e.saturated ? ', saturated reflection' : '';
+  const l = e.lossDb !== null ? `, ${f2(e.lossDb)} dB loss` : '';
+  return `${fm(e.xM)}${l}${r}`;
+}
+function trust(e: TraceEvent): string {
+  if (e.source === 'sor') return e.flags.includes('confirmed-by-engine') ? 'The OTDR\'s event table and an independent analysis of the trace agree on it.' : 'It is in the OTDR\'s event table (the independent analysis did not confirm it).';
+  return 'Found by the independent analysis only: the OTDR\'s event table does not list it, so treat it with more caution.';
+}
+function endWhy(e: TraceEvent): string {
+  const refl = e.reflDb !== null || e.saturated;
+  const r = e.reflDb;
+  const kind = !refl ? 'no spike there means a shattered or stretched break (or a bend tight enough to kill the light)'
+    : e.saturated || (r !== null && r > -25) ? 'a strong reflection there is a clean, square break, an open connector or a reflective demarcation'
+    : r !== null && r > -45 ? 'a moderate reflection there is a break with a partly square face, or a connector left open or dirty'
+    : 'a weak reflection there is a mostly shattered break, or a well-terminated (APC) connector';
+  return `The fiber ends at ${describe(e)}: ${kind}.`;
+}
+/**
+ * Loss limits a fault is judged against (TIA-568 maxima): 0.75 dB per mated connector pair, 0.3 dB
+ * per splice; anything else non-reflective (bend, crush) is held to the splice limit.
+ */
+const CONNECTOR_MAX_DB = 0.75;
+const SPLICE_MAX_DB = 0.3;
+function limitFor(e: TraceEvent, thr?: number): number {
+  if (thr !== undefined) return thr;
+  return e.type === 'launch' || e.type === 'reflective' || e.reflDb !== null ? CONNECTOR_MAX_DB : SPLICE_MAX_DB;
+}
+function lossWhy(e: TraceEvent, thr?: number): string {
+  const what = e.type === 'launch' ? 'loss at the first connector (the end of the launch cable, usually the FDP / patch panel: inspect and clean it)'
+    : e.type === 'splitter' ? 'splitter-size step (if the as-built has no splitter there, this is the fault)'
+    : e.flags.includes('light-continues') ? 'drop where the OTDR stopped its event table (light continues past it)'
+    : e.reflDb !== null ? 'reflective loss (connector or mechanical splice)' : 'non-reflective loss (splice, bend or crush)';
+  const lim = limitFor(e, thr);
+  const kind = thr !== undefined ? 'the fault threshold' : lim === CONNECTOR_MAX_DB ? 'the 0.75 dB connector limit' : 'the 0.3 dB splice limit';
+  const vs = e.lossDb !== null ? (e.lossDb > lim ? ` Over ${kind}.` : ` Under ${kind}, but the largest on the fiber.`) : '';
+  return `${f2(e.lossDb ?? 0)} dB ${what} at ${fm(e.xM)}. ${trust(e)}${vs}`;
+}
+
+/** Choose the most likely fault event for a trouble call. */
+export function pickFaultEvent(t: AnalyzedTrace, opts: PickOptions = {}): FaultPick {
+  const thr = opts.thresholdDb;
+  const W = BSEngine.pulseWidthM(t.meta.pulseNs, t.meta.ior);
+  const tol = Math.max(2 * W, 5, 2 * t.meta.spacingM);
+  const launchX = t.launch.detected && t.launch.xM !== null ? t.launch.xM : null;
+  const exp = opts.expectedEndM !== undefined && Number.isFinite(opts.expectedEndM) ? opts.expectedEndM : null;
+  const tolEnd = exp !== null ? Math.max(0.02 * exp, 50, 2 * tol) : 0;
+  // the front, ghosts, and anything inside the launch cable are never the fault; the launch end
+  // itself is (the first connector of the fiber under test)
+  const usable = t.events.filter((e) => !e.flags.includes('possible-ghost') && e.type !== 'front' && !e.flags.includes('not-reproduced')
+    && !(launchX !== null && e.xM < launchX - tol));
+  const ends = usable.filter((e) => e.type === 'end' && !e.flags.includes('beyond-end'));
+  const endEv = ends.find((e) => e.source === 'sor') ?? ends[0] ?? null;
+  const atFarEnd = (e: TraceEvent) => exp !== null && Math.abs(e.xM - exp) <= tolEnd;
+  const ratio = (e: TraceEvent) => (e.lossDb ?? 0) / limitFor(e, thr);
+  const lossAll = usable.filter((e) => e.type !== 'end' && e.type !== 'gain' && e.lossDb !== null && e.lossDb > 0 && (endEv === null || e.xM < endEv.xM - 0.5 * tol) && !e.flags.includes('beyond-end'))
+    .sort((a, b) => (ratio(b) - ratio(a)) || ((a.source === 'sor' ? 0 : 1) - (b.source === 'sor' ? 0 : 1)));
+  const farEnd = lossAll.filter(atFarEnd);
+  const lossy = lossAll.filter((e) => ratio(e) > 1 && !atFarEnd(e));
+  const small = lossAll.filter((e) => ratio(e) >= 0.5 && ratio(e) <= 1 && !atFarEnd(e));
+  const pick = (event: TraceEvent, why: string, alts: TraceEvent[]): FaultPick => ({
+    event, why,
+    alternatives: alts.filter((a, i) => a !== event && alts.indexOf(a) === i).slice(0, 4).map((e) => ({
+      event: e,
+      why: e.type === 'end' ? `The trace ends at ${fm(e.xM)}; if the fiber should go further, this is the break.`
+        : atFarEnd(e) ? `${f2(e.lossDb ?? 0)} dB at ${fm(e.xM)}, at the expected far end (${fm(exp!)}): the far-end termination (patch panel, splitter cabinet), expected plant rather than a fault.`
+        : lossWhy(e, thr),
+    })),
+  });
+  const LW = (e: TraceEvent) => lossWhy(e, thr);
+  const longer = t.meta.wavelengthNm > 0 && t.meta.wavelengthNm < 1400
+    ? ' Bends and crushes show far more at 1550 / 1625 nm than at 1310 nm: shoot the longer wavelength before calling this fiber clean.' : '';
+
+  const prefer = opts.prefer ?? 'auto';
+  if (typeof prefer === 'number' && Number.isFinite(prefer)) {
+    const cands = usable.length ? usable : t.events;
+    if (!cands.length) throw new Error('This trace has no events to choose from.');
+    const e = cands.slice().sort((a, b) => Math.abs(a.xM - prefer) - Math.abs(b.xM - prefer))[0];
+    return pick(e, `Closest event to ${fm(prefer)}: ${describe(e)} (${f1(Math.abs(e.xM - prefer))} m away). ${trust(e)}`, lossy.concat(endEv ? [endEv] : []));
+  }
+  if (prefer === 'largest-loss' && (lossy.length || small.length)) {
+    const e = lossy[0] ?? small[0];
+    return pick(e, `Largest loss on the fiber: ${LW(e)}`, lossy.concat(small, endEv ? [endEv] : []));
+  }
+  if (prefer === 'end' && endEv) return pick(endEv, endWhy(endEv) + ' ' + trust(endEv), lossy);
+
+  // auto
+  if (exp !== null) {
+    if (endEv && endEv.xM < exp - tolEnd) {
+      return pick(endEv, `${endWhy(endEv)} That is ${fm(exp - endEv.xM)} short of where this fiber should end (${fm(exp)}), so the light stops early: the most likely break. ${trust(endEv)}`, lossy.concat(small));
+    }
+    const note = endEv ? (endEv.xM > exp + tolEnd ? `The trace runs ${fm(endEv.xM - exp)} past the expected end (${fm(endEv.xM)} vs ${fm(exp)}): check the fiber and route. ` : `The fiber reaches its expected end (${fm(endEv.xM)} vs ${fm(exp)} expected), so the fault is a loss, not a break. `) : '';
+    if (lossy.length) return pick(lossy[0], `${note}Largest loss: ${LW(lossy[0])}`, lossy.concat(small, farEnd, endEv ? [endEv] : []));
+    if (small.length) return pick(small[0], `${note}Nothing is over the connector / splice limits; the largest event: ${LW(small[0])} A loss this size can still take a marginal link down.${longer}`, small.concat(farEnd, endEv ? [endEv] : []));
+    if (endEv) return pick(endEv, `${note}No event before the far end comes near the connector / splice limits. No clear fault on this trace: check the far-end connection, the other wavelength, and the connectors at both ends.${longer}`, farEnd);
+  }
+  if (endEv) {
+    return pick(endEv, `${endWhy(endEv)} On an outage call that is where the light stops, the most likely break. ${trust(endEv)} If ${fm(endEv.xM)} is the known length of this fiber, look at the loss events instead.`, lossy.concat(small));
+  }
+  if (lossy.length) return pick(lossy[0], `No end of fiber on this trace (it runs past the range). Largest loss: ${LW(lossy[0])}`, lossy.concat(small));
+  if (small.length) return pick(small[0], `No end of fiber and nothing over the connector / splice limits. Largest event: ${LW(small[0])}${longer}`, small);
+  const any = usable.filter((e) => e.lossDb !== null).sort((a, b) => Math.abs(b.lossDb!) - Math.abs(a.lossDb!))[0] ?? usable[usable.length - 1] ?? t.events[t.events.length - 1];
+  if (!any) throw new Error('This trace has no events to choose from.');
+  return pick(any, `No clear fault: no end of fiber and no loss event of note. Closest thing to a fault: ${describe(any)}. ${trust(any)}${longer}`, []);
+}
+
+// ───────────────────────────── Backscatter Result -> .sor
+
+/**
+ * Backscatter engine Result (from BSEngine.simulate) plus events -> .sor bytes. Without events the
+ * engine's own analysis is used, so the file carries an OTDR-style event table (front, splices,
+ * connectors, end). Event positions are display metres from the front panel (result frame; a
+ * result from sorToResult carries x0M and is shifted back). Pass result.timestamp (unix s) for a
+ * reproducible file; otherwise the current time is written.
+ */
+export function traceToSor(result: unknown, events?: TraceEvent[], general?: Partial<SorFile['general']>): Uint8Array {
+  const res = result as any;
+  if (!res || !(res.trace instanceof Float32Array || Array.isArray(res.trace)) || !(res.dx > 0)) throw new TypeError('traceToSor: expected a Backscatter engine Result (trace, dx, settings)');
+  const st = res.settings ?? {};
+  const lambda = st.lambda ?? 1550;
+  const ior = st.ior ?? BSEngine.atLambda(BSEngine.DEFAULT_IOR, lambda);
+  const pulseNs = st.pulseNs ?? 100;
+  let an: any = null;
+  let evs = events;
+  if (!evs) {
+    an = BSEngine.analyze(res);
+    evs = engineEvents(an, 0);
+  }
+  const x0 = Number.isFinite(res.x0M) && events ? res.x0M : 0;
+  const sorted = evs.filter((e) => Number.isFinite(e.xM)).slice().sort((a, b) => a.xM - b.xM);
+  const out: SorWriteInput['events'] = sorted.map((e, i) => ({
+    distanceM: Math.max(0, e.xM - x0),
+    spliceLossDb: e.type === 'end' || e.type === 'front' || i === 0 ? 0 : (e.lossDb ?? 0),
+    reflectanceDb: e.reflDb,
+    slopeDbPerKm: e.attBeforeDbPerKm ?? 0,
+    isEnd: e.type === 'end',
+    kind: e.saturated ? 'saturated' : e.reflDb !== null ? 'reflective' : 'nonreflective',
+    comment: e.type === 'launch' ? 'launch' : '',
+  }));
+  const end = sorted.find((e) => e.type === 'end');
+  let orl: number | null = null;
+  try { const v = BSEngine.measure.orl(res); if (Number.isFinite(v)) orl = v; } catch { /* no ORL */ }
+  const totalLoss = an && Number.isFinite(an.totalLoss) ? an.totalLoss : (end ? sorted.filter((e) => e.xM < end.xM && e.lossDb !== null && e.type !== 'front').reduce((a, e) => a + (e.lossDb ?? 0), 0) : 0);
+  return writeSor({
+    general: Object.assign({ cableId: '', fiberId: '', buildCondition: 'CC', comment: 'Backscatter simulated trace' }, general ?? {}),
+    supplier: { name: 'Backscatter', mainframeId: 'Backscatter OTDR simulator', softwareRev: 'engine ' + (BSEngine.VERSION ?? ''), other: 'simulated trace' },
+    wavelengthNm: lambda,
+    pulseNs,
+    groupIndex: Math.round(ior * 1e5) / 1e5,
+    backscatterCoefDb: st.bsc ?? BSEngine.atLambda(BSEngine.DEFAULT_BSC, lambda),
+    averagingTimeS: st.avgSec ?? 30,
+    timestamp: Number.isFinite(res.timestamp) ? res.timestamp : undefined,
+    spacingM: res.dx,
+    samplesDb: res.trace,
+    events: out,
+    eventSummary: { totalLossDb: totalLoss, fiberStartM: 0, fiberLengthM: end ? end.xM - x0 : undefined, orlDb: orl, orlStartM: 0, orlEndM: end ? end.xM - x0 : undefined },
+    thresholds: { lossDb: 0.05, reflDb: -65, eofDb: 3 },
+  });
+}

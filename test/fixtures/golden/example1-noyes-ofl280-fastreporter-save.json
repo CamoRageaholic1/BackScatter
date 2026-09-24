@@ -1,0 +1,331 @@
+{
+ "Cksum": {
+  "computed": 50002,
+  "match": false,
+  "stored": 51176
+ },
+ "DataPts": {
+  "first": -22.232,
+  "last": -65.535,
+  "max": -1.7659999999999982,
+  "max before offset": 65.535,
+  "min": -65.535,
+  "min before offset": 1.766,
+  "n": 30000,
+  "num data points": 30000,
+  "num traces": 1,
+  "probes": [
+   [
+    0,
+    -22.232
+   ],
+   [
+    997,
+    -22.351999999999997
+   ],
+   [
+    1994,
+    -22.437999999999995
+   ],
+   [
+    2991,
+    -22.54
+   ],
+   [
+    3988,
+    -22.587999999999994
+   ],
+   [
+    4985,
+    -22.654999999999994
+   ],
+   [
+    5982,
+    -22.687999999999995
+   ],
+   [
+    6979,
+    -22.645999999999994
+   ],
+   [
+    7500,
+    -22.665999999999997
+   ],
+   [
+    7976,
+    -22.756999999999998
+   ],
+   [
+    8973,
+    -22.796
+   ],
+   [
+    9970,
+    -22.785999999999994
+   ],
+   [
+    10967,
+    -22.870999999999995
+   ],
+   [
+    11964,
+    -22.833999999999996
+   ],
+   [
+    12961,
+    -22.869999999999997
+   ],
+   [
+    13958,
+    -22.945999999999998
+   ],
+   [
+    14955,
+    -23.001999999999995
+   ],
+   [
+    15000,
+    -22.964999999999996
+   ],
+   [
+    15952,
+    -22.992999999999995
+   ],
+   [
+    16949,
+    -23.084999999999994
+   ],
+   [
+    17946,
+    -23.089999999999996
+   ],
+   [
+    18943,
+    -23.120999999999995
+   ],
+   [
+    19940,
+    -23.162
+   ],
+   [
+    20937,
+    -23.912999999999997
+   ],
+   [
+    21934,
+    -28.577999999999996
+   ],
+   [
+    22500,
+    -30.739999999999995
+   ],
+   [
+    22931,
+    -30.753999999999998
+   ],
+   [
+    23928,
+    -31.430999999999997
+   ],
+   [
+    24925,
+    -33.223
+   ],
+   [
+    25922,
+    -32.43
+   ],
+   [
+    26919,
+    -32.967999999999996
+   ],
+   [
+    27916,
+    -31.256999999999998
+   ],
+   [
+    28913,
+    -65.535
+   ],
+   [
+    29910,
+    -65.535
+   ],
+   [
+    29999,
+    -65.535
+   ]
+  ],
+  "scaling factor": 1.0,
+  "sum": -819313.7780000502,
+  "x_last_km": 6.128432
+ },
+ "FxdParams": {
+  "BC": -80.2,
+  "EOT thr": 3.0,
+  "acquisition offset": -2139,
+  "acquisition offset distance": -4369,
+  "acquisition range distance": 558134,
+  "averaging time s": 300.0,
+  "front panel offset": 2150,
+  "index": 1.4675,
+  "loss thr": 0.05,
+  "noise floor level": 30342,
+  "noise floor scaling factor": 1000,
+  "num averages": 2704,
+  "num data points": 30000,
+  "power offset first point": 0,
+  "pulse width ns": 30.0,
+  "range km": 6.128636279386711,
+  "refl thr": -65.0,
+  "resolution m": 0.20428787597955703,
+  "sample spacing us": 0.001,
+  "timestamp": 1569835674,
+  "trace type": "ST",
+  "unit": "mt",
+  "wavelength_nm": 1550.0,
+  "window": [
+   0,
+   0,
+   0,
+   0
+  ]
+ },
+ "GenParams": {
+  "build condition": "BC (as-built)",
+  "cable ID": "C001 ",
+  "cable code/fiber type": " ",
+  "comments": " ",
+  "fiber ID": "009",
+  "fiber type": "G.652 (standard SMF)",
+  "language": "EN",
+  "location A": "CAB000 ",
+  "location B": "CLS007 ",
+  "operator": " ",
+  "user offset": 24640,
+  "user offset distance": 5033,
+  "wavelength_nm": 1550.0
+ },
+ "KeyEvents": {
+  "Summary": {
+   "ORL": 17.841,
+   "ORL finish": 3.822226,
+   "ORL start": -0.503365,
+   "loss end": 3.822226,
+   "loss start": -0.503365,
+   "total loss": 2.078
+  },
+  "events": [
+   {
+    "comments": " ",
+    "distance_km": 0.044,
+    "end of curr_km": 0.044,
+    "end of prev_km": 0.044,
+    "peak_km": 0.044,
+    "refl loss": -46.671,
+    "slope": 0.0,
+    "splice loss": -0.215,
+    "start of curr_km": 0.044,
+    "start of next_km": 0.044,
+    "type": "1F9999LS"
+   },
+   {
+    "comments": " ",
+    "distance_km": 0.055,
+    "end of curr_km": 0.055,
+    "end of prev_km": 0.044,
+    "peak_km": 0.055,
+    "refl loss": 0.0,
+    "slope": 0.0,
+    "splice loss": 0.374,
+    "start of curr_km": 0.055,
+    "start of next_km": 0.055,
+    "type": "0F9999LS"
+   },
+   {
+    "comments": " ",
+    "distance_km": 3.778,
+    "end of curr_km": 3.778,
+    "end of prev_km": 0.055,
+    "peak_km": 3.778,
+    "refl loss": 0.0,
+    "slope": 0.185,
+    "splice loss": 1.238,
+    "start of curr_km": 3.778,
+    "start of next_km": 3.822,
+    "type": "1F9999LS"
+   },
+   {
+    "comments": " ",
+    "distance_km": 3.822,
+    "end of curr_km": 3.822,
+    "end of prev_km": 3.778,
+    "peak_km": 3.822,
+    "refl loss": -76.053,
+    "slope": 0.0,
+    "splice loss": 0.0,
+    "start of curr_km": 3.822,
+    "start of next_km": 5.625,
+    "type": "1E9999LS"
+   }
+  ],
+  "num events": 4
+ },
+ "SupParams": {
+  "OTDR": " ",
+  "OTDR S/N": " ",
+  "module": " ",
+  "module S/N": " ",
+  "other": " ",
+  "software": "1.2.04b1011F ",
+  "supplier": "Noyes"
+ },
+ "blocks": [
+  {
+   "name": "GenParams",
+   "pos": 135,
+   "size": 58,
+   "version": "2.00"
+  },
+  {
+   "name": "SupParams",
+   "pos": 193,
+   "size": 40,
+   "version": "2.00"
+  },
+  {
+   "name": "FxdParams",
+   "pos": 233,
+   "size": 92,
+   "version": "2.00"
+  },
+  {
+   "name": "KeyEvents",
+   "pos": 325,
+   "size": 210,
+   "version": "2.00"
+  },
+  {
+   "name": "DataPts",
+   "pos": 535,
+   "size": 60020,
+   "version": "2.00"
+  },
+  {
+   "name": "ExfoNewProprietaryBlock 01",
+   "pos": 60555,
+   "size": 50629,
+   "version": "2.00"
+  },
+  {
+   "name": "Cksum",
+   "pos": 111184,
+   "size": 8,
+   "version": "2.00"
+  }
+ ],
+ "file": "example1-noyes-ofl280-fastreporter-save.sor",
+ "format": 2,
+ "pyotdr_status": "ok",
+ "version": "2.00"
+}

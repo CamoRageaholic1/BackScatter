@@ -1,0 +1,36 @@
+# Local or single-host deployment. Put a TLS reverse proxy in front for anything beyond localhost.
+#   cp .env.example .env   (set API_KEYS; set AI_PROVIDER / BEDROCK_* only if you use the agent)
+#   docker compose up --build
+services:
+  backscatter-api:
+    build: .
+    image: backscatter-api:local
+    env_file: .env
+    environment:
+      ENVIRONMENT: production
+      HOST: 0.0.0.0
+      PORT: "8080"
+    ports:
+      - "127.0.0.1:8080:8080"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 1g
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+    # Optional: keep uploaded traces on disk (0600 files, deleted at TRACE_TTL_MIN).
+    # volumes:
+    #   - traces:/data/traces
+    # and set PERSIST_DIR=/data/traces in .env
+    # Optional: your own as-built routes (*.route.json) for the file provider.
+    #   - ./routes:/routes:ro      and ROUTES_DIR=/routes
+# volumes:
+#   traces: {}

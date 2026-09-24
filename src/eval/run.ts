@@ -1,0 +1,287 @@
+/**
+ * Run eval cases through the service and score them with BSRoute.judge.
+ *   mode 'baseline': deterministic locate_fault, no LLM (must hit every case, or the report says why)
+ *   mode 'mock':     a scripted fake model over a local OpenAI-compatible server (exercises the loop, CI)
+ *   mode 'agent':    real models on Bedrock Mantle (needs BEDROCK_API_KEY; the user runs this)
+ * Reports hit rate, mean |error| ft, steps, invalid tool calls, fallbacks, latency and tokens, as JSON
+ * and a markdown table in eval/out/.
+ */
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import type OpenAI from 'openai';
+import { deterministicAsk } from '../agent/deterministic.js';
+import { runAgent } from '../agent/loop.js';
+import type { AskResult } from '../agent/types.js';
+import { createModelClient } from '../agent/client.js';
+import { startMockModelServer } from '../agent/mockServer.js';
+import { loadConfig, type Config } from '../config.js';
+import { BSRoute, BS_SCENARIOS } from '../engine.js';
+import { TraceStore } from '../store.js';
+import { defaultDeps } from '../tools/deps.js';
+import { analyzeBytes, makeAnalyzer } from '../tools/service.js';
+import type { Deps, ServiceCtx } from '../tools/types.js';
+import { DEFAULT_CASES_DIR, makeCases, type EvalCase } from './make-cases.js';
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+export interface CaseResult {
+  case: string;
+  scenario: string;
+  variant: string;
+  model: string;
+  hit: boolean;
+  routeOk: boolean;
+  errorFt: number | null;
+  judgeErrorFt: number | null;
+  verdict: string;
+  where: string;
+  expected: string;
+  steps: number;
+  invalidToolCalls: number;
+  fallback: boolean;
+  fallbackReason?: string;
+  disagreement: boolean;
+  latencyMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  error?: string;
+  trap?: string;
+}
+
+export interface ModelSummary {
+  model: string;
+  cases: number;
+  hits: number;
+  hitRate: number;
+  meanAbsErrorFt: number | null;
+  meanSteps: number;
+  invalidToolCalls: number;
+  fallbacks: number;
+  disagreements: number;
+  wrongRoute: number;
+  errors: number;
+  meanLatencyMs: number;
+  p95LatencyMs: number;
+  meanInputTokens: number;
+  meanOutputTokens: number;
+}
+
+export interface EvalReport {
+  mode: 'baseline' | 'mock' | 'agent';
+  api: 'chat' | 'responses' | null;
+  generated: string;
+  summaries: ModelSummary[];
+  results: CaseResult[];
+  markdown: string;
+  files: string[];
+}
+
+export interface RunOptions {
+  mode: 'baseline' | 'mock' | 'agent';
+  models?: string[];
+  casesDir?: string;
+  outDir?: string;
+  api?: 'chat' | 'responses';
+  limit?: number;
+  filter?: string;
+  env?: Record<string, string | undefined>;
+  deps?: Deps;
+  write?: boolean;
+  log?: (s: string) => void;
+}
+
+/** Map a reported location to a BSRoute.judge pick. */
+export function pickFor(loc: AskResult['location']): Record<string, unknown> | null {
+  if (!loc) return null;
+  if (loc.structure && (loc.span_from === loc.span_to || !loc.span_to)) return { structure: loc.structure };
+  if (loc.ground_ft !== null && loc.ground_ft !== undefined) return { groundFt: loc.ground_ft };
+  return { span: [loc.span_from, loc.span_to] };
+}
+
+function whereText(loc: AskResult['location']): string {
+  if (!loc) return '-';
+  if (loc.structure && loc.span_from === loc.span_to) return `at ${loc.structure}`;
+  return `${loc.span_from} to ${loc.span_to} +${loc.offset_ft} ft`;
+}
+
+function loadCases(dir: string): EvalCase[] {
+  const f = join(dir, 'cases.json');
+  if (!existsSync(f)) return makeCases({ outDir: dir }).cases;
+  return (JSON.parse(readFileSync(f, 'utf8')).cases ?? []) as EvalCase[];
+}
+
+const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
+const p95 = (xs: number[]) => {
+  if (!xs.length) return 0;
+  const s = [...xs].sort((a, b) => a - b);
+  return s[Math.min(s.length - 1, Math.floor(0.95 * (s.length - 1) + 0.5))];
+};
+const r0 = (v: number | null) => (v === null ? null : Math.round(v));
+
+function summarize(model: string, rs: CaseResult[]): ModelSummary {
+  const errs = rs.map((r) => r.errorFt).filter((v): v is number => v !== null);
+  return {
+    model,
+    cases: rs.length,
+    hits: rs.filter((r) => r.hit).length,
+    hitRate: rs.length ? rs.filter((r) => r.hit).length / rs.length : 0,
+    meanAbsErrorFt: errs.length ? Math.round(mean(errs)) : null,
+    meanSteps: Math.round(mean(rs.map((r) => r.steps)) * 10) / 10,
+    invalidToolCalls: rs.reduce((a, r) => a + r.invalidToolCalls, 0),
+    fallbacks: rs.filter((r) => r.fallback).length,
+    disagreements: rs.filter((r) => r.disagreement).length,
+    wrongRoute: rs.filter((r) => !r.routeOk).length,
+    errors: rs.filter((r) => r.error).length,
+    meanLatencyMs: Math.round(mean(rs.map((r) => r.latencyMs))),
+    p95LatencyMs: Math.round(p95(rs.map((r) => r.latencyMs))),
+    meanInputTokens: Math.round(mean(rs.map((r) => r.inputTokens))),
+    meanOutputTokens: Math.round(mean(rs.map((r) => r.outputTokens))),
+  };
+}
+
+export function toMarkdown(rep: Omit<EvalReport, 'markdown' | 'files'>): string {
+  const lines: string[] = [];
+  lines.push(`# Eval: ${rep.mode}${rep.api ? ` (${rep.api} API)` : ''}`);
+  lines.push('');
+  lines.push(`Generated ${rep.generated}. Scored with BSRoute.judge (hit = the crew finds it: within the walk radius or at the right structure).`);
+  lines.push('');
+  lines.push('Fallbacks: the returned answer is the deterministic one (the model did not finish, or disagreed). Disagreements: the model finished with a different pick, shown only as an alternative.');
+  lines.push('');
+  lines.push('| model | cases | hit rate | mean abs error ft | mean steps | invalid tool calls | fallbacks | disagreements | wrong route | mean latency s | p95 latency s | tokens in / out (mean) |');
+  lines.push('|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|');
+  for (const s of rep.summaries) {
+    lines.push(
+      `| ${s.model} | ${s.cases} | ${(s.hitRate * 100).toFixed(1)}% (${s.hits}/${s.cases}) | ${s.meanAbsErrorFt ?? '-'} | ${s.meanSteps} | ${s.invalidToolCalls} | ${s.fallbacks} | ${s.disagreements} | ${s.wrongRoute} | ${(s.meanLatencyMs / 1000).toFixed(2)} | ${(s.p95LatencyMs / 1000).toFixed(2)} | ${s.meanInputTokens} / ${s.meanOutputTokens} |`,
+    );
+  }
+  lines.push('');
+  lines.push('| case | model | hit | error ft | reported | truth | steps | fallback | note |');
+  lines.push('|---|---|:-:|---:|---|---|---:|:-:|---|');
+  for (const r of rep.results) {
+    const note = [r.trap ? 'trap: ' + r.trap : '', r.error ? 'error: ' + r.error : '', !r.hit ? r.verdict : '', r.fallbackReason ?? ''].filter(Boolean).join('; ').replace(/\|/g, '/');
+    lines.push(`| ${r.case} | ${r.model} | ${r.hit ? 'yes' : 'NO'} | ${r.errorFt ?? '-'} | ${r.where} | ${r.expected} | ${r.steps} | ${r.fallback ? 'yes' : ''} | ${note} |`);
+  }
+  const misses = rep.results.filter((r) => !r.hit);
+  if (rep.mode === 'baseline') {
+    lines.push('');
+    lines.push(misses.length ? `**${misses.length} baseline miss(es).** Each is listed above with the judge's verdict; see docs/models.md for what they mean.` : 'Baseline hit every case.');
+  }
+  return lines.join('\n') + '\n';
+}
+
+export async function runEval(o: RunOptions): Promise<EvalReport> {
+  const log = o.log ?? (() => undefined);
+  const casesDir = resolve(o.casesDir ?? DEFAULT_CASES_DIR);
+  const outDir = resolve(o.outDir ?? join(casesDir, '..'));
+  let cases = loadCases(casesDir);
+  if (o.filter) cases = cases.filter((c) => c.id.includes(o.filter!) || c.scenario.includes(o.filter!));
+  if (o.limit && o.limit > 0) cases = cases.slice(0, o.limit);
+
+  const env = { ...(o.env ?? process.env) };
+  let mock: Awaited<ReturnType<typeof startMockModelServer>> | null = null;
+  let models = o.models && o.models.length ? o.models : ['openai.gpt-oss-20b'];
+  if (o.mode === 'mock') {
+    mock = await startMockModelServer({ apiKey: 'mock-key' });
+    Object.assign(env, { AI_PROVIDER: 'bedrock_mantle', BEDROCK_MANTLE_BASE_URL: mock.url, AGENT_ALLOW_NON_AWS: 'true', BEDROCK_API_KEY: 'mock-key', ENVIRONMENT: 'development' });
+    models = o.models && o.models.length ? o.models : ['mock-good', 'mock-explorer'];
+  }
+  if (o.mode === 'agent') {
+    env.AI_PROVIDER = 'bedrock_mantle';
+    if (!env.BEDROCK_API_KEY) {
+      throw new Error('eval run needs BEDROCK_API_KEY (a Bedrock API key). Example:\n  BEDROCK_API_KEY=... npx tsx src/cli.ts eval run openai.gpt-oss-20b openai.gpt-oss-120b');
+    }
+  }
+  const config: Config = loadConfig(env, { local: true });
+  const api = o.api ?? config.ai.api;
+  const deps = o.deps ?? defaultDeps(config);
+  const store = new TraceStore({ ttlMs: 6 * 3600_000, maxEntries: 10000, maxBytes: 4 * 1024 * 1024 * 1024, persistDir: null, analyze: makeAnalyzer(deps), sweepIntervalMs: 0 });
+  const ctx: ServiceCtx = { config, store, deps, owner: 'eval' };
+  let client: OpenAI | undefined;
+  if (o.mode !== 'baseline') client = createModelClient(config);
+
+  const results: CaseResult[] = [];
+  const runModels = o.mode === 'baseline' ? ['deterministic'] : models;
+  try {
+    for (const model of runModels) {
+      for (const c of cases) {
+        const scn = BS_SCENARIOS.find((s: any) => s.id === c.scenario);
+        const expected = c.expected.atStructure || c.expected.inSlack ? `at ${c.expected.spanFrom}` : `${c.expected.spanFrom} to ${c.expected.spanTo} +${c.expected.offsetFt} ft`;
+        const row: CaseResult = {
+          case: c.id,
+          scenario: c.scenario,
+          variant: c.variant,
+          model,
+          hit: false,
+          routeOk: false,
+          errorFt: null,
+          judgeErrorFt: null,
+          verdict: '',
+          where: '-',
+          expected,
+          steps: 0,
+          invalidToolCalls: 0,
+          fallback: false,
+          disagreement: false,
+          latencyMs: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          ...(c.trap ? { trap: c.trap } : {}),
+        };
+        const t0 = Date.now();
+        try {
+          const bytes = new Uint8Array(readFileSync(join(casesDir, c.file)));
+          const { stored } = await analyzeBytes(ctx, bytes, c.file);
+          const r: AskResult =
+            o.mode === 'baseline'
+              ? await deterministicAsk(ctx, { traceId: stored.id })
+              : await runAgent(ctx, { traceId: stored.id, note: c.note }, { client, model, api });
+          row.latencyMs = r.latencyMs;
+          row.steps = r.steps;
+          row.invalidToolCalls = r.invalidToolCalls;
+          row.fallback = r.fallback;
+          row.disagreement = !!r.disagreement;
+          if (r.fallbackReason) row.fallbackReason = r.fallbackReason;
+          row.inputTokens = r.usage?.input_tokens ?? 0;
+          row.outputTokens = r.usage?.output_tokens ?? 0;
+          row.where = whereText(r.location);
+          row.routeOk = !!r.location && r.location.route_id === c.routeId;
+          if (r.location && row.routeOk) {
+            const j = BSRoute.judge(scn, pickFor(r.location));
+            row.hit = !!j.hit;
+            row.judgeErrorFt = j.errorFt ?? null;
+            row.verdict = String(j.verdict ?? '');
+            row.errorFt = r.location.ground_ft !== null ? r0(Math.abs(r.location.ground_ft - c.expected.groundFt)) : null;
+          } else {
+            row.verdict = r.location ? `wrong route ${r.location.route_id}` : 'no location';
+          }
+        } catch (err) {
+          row.error = String((err as Error)?.message ?? err).slice(0, 200);
+          row.latencyMs = Date.now() - t0;
+        }
+        results.push(row);
+        log(`${model} ${c.id}: ${row.hit ? 'hit' : 'MISS'} ${row.errorFt ?? '-'} ft ${row.error ?? ''}`);
+      }
+    }
+  } finally {
+    store.close();
+    if (mock) await mock.close();
+    if (!o.deps) await deps.close?.().catch(() => undefined);
+  }
+
+  const summaries = runModels.map((m) => summarize(m, results.filter((r) => r.model === m)));
+  const base = { mode: o.mode, api: o.mode === 'baseline' ? null : api, generated: new Date().toISOString(), summaries, results };
+  const markdown = toMarkdown(base);
+  const files: string[] = [];
+  if (o.write !== false) {
+    mkdirSync(outDir, { recursive: true });
+    const stamp = base.generated.replace(/[:.]/g, '-');
+    const j = join(outDir, `eval-${o.mode}-${stamp}.json`);
+    const md = join(outDir, `eval-${o.mode}-${stamp}.md`);
+    writeFileSync(j, JSON.stringify({ ...base }, null, 2));
+    writeFileSync(md, markdown);
+    writeFileSync(join(outDir, `latest-${o.mode}.md`), markdown);
+    writeFileSync(join(outDir, `latest-${o.mode}.json`), JSON.stringify({ ...base }, null, 2));
+    files.push(j, md);
+  }
+  return { ...base, markdown, files };
+}

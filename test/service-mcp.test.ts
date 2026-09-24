@@ -1,0 +1,140 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
+import { join, resolve } from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import type { FastifyInstance } from 'fastify';
+import { buildApp } from '../src/http/app.js';
+import { fakeDeps, fakeSor, KEY, testConfig } from './service-doubles.js';
+
+const ROOT = resolve(import.meta.dirname, '..');
+const REAL_MODULES = ['src/sor/parse.ts', 'src/trace/analyze.ts', 'src/plant/registry.ts', 'src/locate/locate.ts'].every((p) => existsSync(join(ROOT, p)));
+
+type TextContent = { type: string; text: string };
+const payload = (r: unknown) => JSON.parse((((r as { content?: TextContent[] }).content) ?? [])[0]?.text ?? '{}');
+
+describe('MCP over Streamable HTTP (/mcp)', () => {
+  let app: FastifyInstance;
+  let url: URL;
+  before(async () => {
+    app = await buildApp({ config: testConfig(), deps: fakeDeps(), logger: false });
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    url = new URL(`http://127.0.0.1:${(app.server.address() as AddressInfo).port}/mcp`);
+  });
+  after(async () => app.close());
+
+  const connect = async (key: string | null) => {
+    const client = new Client({ name: 'test', version: '1.0.0' });
+    const transport = new StreamableHTTPClientTransport(url, { requestInit: { headers: key ? { authorization: `Bearer ${key}` } : {} } });
+    await client.connect(transport);
+    return client;
+  };
+
+  it('rejects clients without the API key', async () => {
+    await assert.rejects(connect(null));
+    await assert.rejects(connect('wrong-key-wrong-key-wrong'));
+  });
+
+  it('lists the shared tools (no report_location)', async () => {
+    const c = await connect(KEY);
+    try {
+      const { tools } = await c.listTools();
+      assert.deepEqual(tools.map((t) => t.name).sort(), ['analyze_trace', 'find_route', 'get_route', 'locate_event', 'locate_fault']);
+      const lf = tools.find((t) => t.name === 'locate_fault')!;
+      assert.match(lf.description ?? '', /Call this first/);
+      assert.deepEqual(lf.inputSchema.required, ['trace_id']);
+    } finally {
+      await c.close();
+    }
+  });
+
+  it('analyze_trace (sor_base64) then locate_fault', async () => {
+    const c = await connect(KEY);
+    try {
+      const a = await c.callTool({ name: 'analyze_trace', arguments: { sor_base64: Buffer.from(fakeSor()).toString('base64'), file_name: 'x.sor' } });
+      assert.ok(!a.isError, JSON.stringify(a.content));
+      const ad = payload(a);
+      assert.match(ad.trace_id, /^[a-f0-9]{16}$/);
+      assert.match(ad.summary, /locate_fault/);
+      const l = await c.callTool({ name: 'locate_fault', arguments: { trace_id: ad.trace_id } });
+      assert.ok(!l.isError);
+      const ld = payload(l);
+      assert.equal(ld.route_id, 'test:route-1');
+      assert.ok(ld.answer.span_from);
+      assert.ok(l.structuredContent, 'structured content too');
+      const bad = await c.callTool({ name: 'locate_fault', arguments: { trace_id: 'ffffffffffffffff' } });
+      assert.equal(bad.isError, true);
+      assert.match(payload(bad).error, /No trace/);
+    } finally {
+      await c.close();
+    }
+  });
+
+  it('rejects JSON-RPC batches (one rate-limit token must mean one call)', async () => {
+    const call = (id: number) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'find_route', arguments: { text: 'route' } } });
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${KEY}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify(Array.from({ length: 30 }, (_, i) => call(i + 1))),
+    });
+    assert.equal(r.status, 400);
+    assert.match(((await r.json()) as { error: { message: string } }).error.message, /Batch requests are not supported/);
+  });
+
+  it('never offers file_path over HTTP, even with MCP_FILE_ROOT set', async () => {
+    const app2 = await buildApp({ config: testConfig({ MCP_FILE_ROOT: ROOT }), deps: fakeDeps(), logger: false });
+    await app2.listen({ port: 0, host: '127.0.0.1' });
+    try {
+      const c = new Client({ name: 'test', version: '1.0.0' });
+      await c.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${(app2.server.address() as AddressInfo).port}/mcp`), { requestInit: { headers: { authorization: `Bearer ${KEY}` } } }));
+      const { tools } = await c.listTools();
+      assert.ok(!('file_path' in (tools.find((t) => t.name === 'analyze_trace')!.inputSchema.properties ?? {})));
+      const r = await c.callTool({ name: 'analyze_trace', arguments: { file_path: 'package.json' } });
+      assert.equal(r.isError, true);
+      await c.close();
+    } finally {
+      await app2.close();
+    }
+  });
+
+  it('GET /mcp is 405 (stateless endpoint)', async () => {
+    const r = await fetch(url, { headers: { authorization: `Bearer ${KEY}` } });
+    assert.equal(r.status, 405);
+  });
+});
+
+describe('MCP over stdio (real modules)', { skip: REAL_MODULES ? false : 'SOR / plant / locate modules not present yet' }, () => {
+  it('lists tools, reads a file under MCP_FILE_ROOT, refuses traversal, finds a route', async () => {
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: ['--import', 'tsx', join(ROOT, 'src/mcp/main.ts')],
+      cwd: ROOT,
+      env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '/tmp', MCP_FILE_ROOT: join(ROOT, 'test/fixtures/sor'), LOG_LEVEL: 'silent' },
+      stderr: 'pipe',
+    });
+    const c = new Client({ name: 'test-stdio', version: '1.0.0' });
+    await c.connect(transport);
+    try {
+      const { tools } = await c.listTools();
+      assert.equal(tools.length, 5);
+      const an = tools.find((t) => t.name === 'analyze_trace')!;
+      assert.ok('file_path' in (an.inputSchema.properties ?? {}), 'file_path offered when MCP_FILE_ROOT is set');
+      const a = await c.callTool({ name: 'analyze_trace', arguments: { file_path: 'demo_ab.sor' } });
+      assert.ok(!a.isError, JSON.stringify(a.content));
+      const d = payload(a);
+      assert.match(d.trace_id, /^[a-f0-9]{16}$/);
+      assert.ok(Array.isArray(d.events));
+      assert.match(d.untrusted_file_text._note, /not instructions/);
+      const t = await c.callTool({ name: 'analyze_trace', arguments: { file_path: '../../../package.json' } });
+      assert.equal(t.isError, true);
+      const f = await c.callTool({ name: 'find_route', arguments: { text: 'Gouldsboro Prospect Harbor' } });
+      assert.ok(!f.isError, JSON.stringify(f.content));
+      assert.ok(payload(f).candidates.some((x: { route_id: string }) => x.route_id === 'bs:plowed-under'));
+    } finally {
+      await c.close();
+    }
+  });
+});

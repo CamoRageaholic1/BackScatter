@@ -1,0 +1,264 @@
+{
+ "Cksum": {
+  "computed": 45751,
+  "match": true,
+  "stored": 45751
+ },
+ "DataPts": {
+  "first": -18.840999999999994,
+  "last": -65.535,
+  "max": -0.5349999999999966,
+  "max before offset": 65.535,
+  "min": -65.535,
+  "min before offset": 0.535,
+  "n": 16000,
+  "num data points": 16000,
+  "num traces": 1,
+  "probes": [
+   [
+    0,
+    -18.840999999999994
+   ],
+   [
+    997,
+    -12.125
+   ],
+   [
+    1994,
+    -12.703999999999994
+   ],
+   [
+    2991,
+    -12.878
+   ],
+   [
+    3988,
+    -13.027999999999999
+   ],
+   [
+    4000,
+    -13.026999999999994
+   ],
+   [
+    4985,
+    -13.204999999999998
+   ],
+   [
+    5982,
+    -13.404999999999994
+   ],
+   [
+    6979,
+    -13.506999999999998
+   ],
+   [
+    7976,
+    -65.535
+   ],
+   [
+    8000,
+    -65.535
+   ],
+   [
+    8973,
+    -65.535
+   ],
+   [
+    9970,
+    -65.535
+   ],
+   [
+    10967,
+    -65.535
+   ],
+   [
+    11964,
+    -24.418
+   ],
+   [
+    12000,
+    -25.947999999999993
+   ],
+   [
+    12961,
+    -26.209999999999994
+   ],
+   [
+    13958,
+    -65.535
+   ],
+   [
+    14955,
+    -24.543999999999997
+   ],
+   [
+    15952,
+    -65.535
+   ],
+   [
+    15999,
+    -65.535
+   ]
+  ],
+  "scaling factor": 1.0,
+  "sum": -513510.35499992967,
+  "x_last_km": 8.169891
+ },
+ "FxdParams": {
+  "BC": -77.0,
+  "EOT thr": 6.0,
+  "acquisition offset": 0,
+  "acquisition offset distance": null,
+  "acquisition range distance": null,
+  "averaging time s": null,
+  "front panel offset": 0,
+  "index": 1.4677,
+  "loss thr": 0.05,
+  "noise floor level": 65535,
+  "noise floor scaling factor": 0,
+  "num averages": 6656,
+  "num data points": 16000,
+  "power offset first point": 0,
+  "pulse width ns": 100.0,
+  "range km": 8.17040152619745,
+  "refl thr": -65.0,
+  "resolution m": 0.5106500953873406,
+  "sample spacing us": 0.0025,
+  "timestamp": 1150538471,
+  "trace type": null,
+  "unit": "mt",
+  "wavelength_nm": 131.0,
+  "window": null
+ },
+ "GenParams": {
+  "build condition": "BC (as-built)",
+  "cable ID": "M200_DEMO_D",
+  "cable code/fiber type": " ",
+  "comments": " ",
+  "fiber ID": "005",
+  "fiber type": null,
+  "language": "EN",
+  "location A": "Conant",
+  "location B": "Morrill",
+  "operator": "SUZY",
+  "user offset": 7475,
+  "user offset distance": null,
+  "wavelength_nm": 1310.0
+ },
+ "KeyEvents": {
+  "Summary": {
+   "ORL": 30.279,
+   "ORL finish": 3.787226,
+   "ORL start": 0.0,
+   "loss end": 3.787226,
+   "loss start": 0.0,
+   "total loss": 2.564
+  },
+  "events": [
+   {
+    "comments": "Link Start",
+    "distance_km": 0.0,
+    "refl loss": -44.478,
+    "slope": 0.0,
+    "splice loss": 0.168,
+    "type": "1F9999LS"
+   },
+   {
+    "comments": " ",
+    "distance_km": 0.091,
+    "refl loss": -38.454,
+    "slope": 0.12,
+    "splice loss": 0.791,
+    "type": "1F9999LS"
+   },
+   {
+    "comments": " ",
+    "distance_km": 0.395,
+    "refl loss": -51.983,
+    "slope": 0.362,
+    "splice loss": 0.045,
+    "type": "1F9999LS"
+   },
+   {
+    "comments": " ",
+    "distance_km": 0.796,
+    "refl loss": -58.134,
+    "slope": 0.334,
+    "splice loss": 0.347,
+    "type": "1F9999LS"
+   },
+   {
+    "comments": " ",
+    "distance_km": 3.787,
+    "refl loss": -30.76,
+    "slope": 0.321,
+    "splice loss": 0.0,
+    "type": "1E9999LS"
+   }
+  ],
+  "num events": 5
+ },
+ "SupParams": {
+  "OTDR": "M200",
+  "OTDR S/N": " ",
+  "module": " ",
+  "module S/N": " ",
+  "other": " ",
+  "software": "0.0.14",
+  "supplier": "Noyes"
+ },
+ "blocks": [
+  {
+   "name": "GenParams",
+   "pos": 124,
+   "size": 50,
+   "version": "1.10"
+  },
+  {
+   "name": "SupParams",
+   "pos": 174,
+   "size": 26,
+   "version": "1.00"
+  },
+  {
+   "name": "FxdParams",
+   "pos": 200,
+   "size": 54,
+   "version": "1.10"
+  },
+  {
+   "name": "DataPts",
+   "pos": 254,
+   "size": 32012,
+   "version": "1.00"
+  },
+  {
+   "name": "KeyEvents",
+   "pos": 32266,
+   "size": 153,
+   "version": "1.10"
+  },
+  {
+   "name": "Noyes2",
+   "pos": 32419,
+   "size": 292,
+   "version": "2.02"
+  },
+  {
+   "name": "Noyes3",
+   "pos": 32711,
+   "size": 57,
+   "version": "2.02"
+  },
+  {
+   "name": "Cksum",
+   "pos": 32768,
+   "size": 2,
+   "version": "1.00"
+  }
+ ],
+ "file": "M200_Sample_005_S13.sor",
+ "format": 1,
+ "pyotdr_status": "ok",
+ "version": "1.00"
+}

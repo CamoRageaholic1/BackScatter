@@ -1,0 +1,270 @@
+{
+ "Cksum": {
+  "computed": 62998,
+  "match": false,
+  "stored": 59892
+ },
+ "DataPts": {
+  "first": -22.964,
+  "last": -51.025,
+  "max": -6.565999999999995,
+  "max before offset": 63.611,
+  "min": -63.611,
+  "min before offset": 6.566,
+  "n": 15736,
+  "num data points": 15736,
+  "num traces": 1,
+  "probes": [
+   [
+    0,
+    -22.964
+   ],
+   [
+    997,
+    -13.047999999999995
+   ],
+   [
+    1994,
+    -14.790999999999997
+   ],
+   [
+    2991,
+    -16.520999999999994
+   ],
+   [
+    3934,
+    -52.53
+   ],
+   [
+    3988,
+    -27.001999999999995
+   ],
+   [
+    4985,
+    -28.506999999999998
+   ],
+   [
+    5982,
+    -55.336
+   ],
+   [
+    6979,
+    -55.440999999999995
+   ],
+   [
+    7868,
+    -50.748
+   ],
+   [
+    7976,
+    -51.693
+   ],
+   [
+    8973,
+    -28.242999999999995
+   ],
+   [
+    9970,
+    -53.757999999999996
+   ],
+   [
+    10967,
+    -51.56099999999999
+   ],
+   [
+    11802,
+    -52.202999999999996
+   ],
+   [
+    11964,
+    -53.495999999999995
+   ],
+   [
+    12961,
+    -51.492
+   ],
+   [
+    13958,
+    -54.687
+   ],
+   [
+    14955,
+    -26.074999999999996
+   ],
+   [
+    15735,
+    -51.025
+   ]
+  ],
+  "scaling factor": 1.0,
+  "sum": -540691.4009999855,
+  "x_last_km": 79.953092
+ },
+ "FxdParams": {
+  "BC": -80.0,
+  "EOT thr": 3.0,
+  "acquisition offset": -367,
+  "acquisition offset distance": 0,
+  "acquisition range distance": 0,
+  "averaging time s": 15.0,
+  "front panel offset": 0,
+  "index": 1.475,
+  "loss thr": 0.2,
+  "noise floor level": 2340,
+  "noise floor scaling factor": 100,
+  "num averages": 16380,
+  "num data points": 15736,
+  "power offset first point": 0,
+  "pulse width ns": 1000.0,
+  "range km": 79.958173424989,
+  "refl thr": -40.0,
+  "resolution m": 5.081226069203674,
+  "sample spacing us": 0.02499999,
+  "timestamp": 1321951763,
+  "trace type": "ST",
+  "unit": "km",
+  "wavelength_nm": 1310.0,
+  "window": [
+   0,
+   0,
+   0,
+   0
+  ]
+ },
+ "GenParams": {
+  "build condition": "BC (as-built)",
+  "cable ID": " ",
+  "cable code/fiber type": " ",
+  "comments": " ",
+  "fiber ID": " ",
+  "fiber type": "G.652 (standard SMF)",
+  "language": "EN",
+  "location A": " ",
+  "location B": " ",
+  "operator": " ",
+  "user offset": 0,
+  "user offset distance": 0,
+  "wavelength_nm": 1310.0
+ },
+ "KeyEvents": {
+  "Summary": {
+   "ORL": 32.392,
+   "ORL finish": 17.065447,
+   "ORL start": -0.007459,
+   "loss end": 17.065447,
+   "loss start": -0.007459,
+   "total loss": 6.39
+  },
+  "events": [
+   {
+    "comments": "",
+    "distance_km": 0.0,
+    "end of curr_km": 0.308,
+    "end of prev_km": 0.0,
+    "peak_km": 0.038,
+    "refl loss": -44.177,
+    "slope": 0.0,
+    "splice loss": 0.0,
+    "start of curr_km": 0.0,
+    "start of next_km": 2.02,
+    "type": "0F9999LS"
+   },
+   {
+    "comments": "",
+    "distance_km": 2.02,
+    "end of curr_km": 2.655,
+    "end of prev_km": 0.308,
+    "peak_km": 2.04,
+    "refl loss": -40.574,
+    "slope": 0.334,
+    "splice loss": 0.557,
+    "start of curr_km": 2.02,
+    "start of next_km": 17.065,
+    "type": "0F9999LS"
+   },
+   {
+    "comments": "",
+    "distance_km": 17.065,
+    "end of curr_km": 79.945,
+    "end of prev_km": 2.655,
+    "peak_km": 17.081,
+    "refl loss": -38.395,
+    "slope": 0.343,
+    "splice loss": 22.82,
+    "start of curr_km": 17.065,
+    "start of next_km": 79.945,
+    "type": "1E9999LS"
+   }
+  ],
+  "num events": 3
+ },
+ "SupParams": {
+  "OTDR": "OPXOTDR  ",
+  "OTDR S/N": "000",
+  "module": "SM/1310/1550",
+  "module S/N": "09811",
+  "other": "v1.1[670]",
+  "software": "v9.09  VA=110105",
+  "supplier": "OptixS"
+ },
+ "blocks": [
+  {
+   "name": "GenParams",
+   "pos": 148,
+   "size": 40,
+   "version": "2.00"
+  },
+  {
+   "name": "SupParams",
+   "pos": 188,
+   "size": 77,
+   "version": "2.00"
+  },
+  {
+   "name": "FxdParams",
+   "pos": 265,
+   "size": 92,
+   "version": "2.00"
+  },
+  {
+   "name": "KeyEvents",
+   "pos": 357,
+   "size": 163,
+   "version": "2.00"
+  },
+  {
+   "name": "DataPts",
+   "pos": 520,
+   "size": 31492,
+   "version": "2.00"
+  },
+  {
+   "name": "IITEvents",
+   "pos": 32012,
+   "size": 12,
+   "version": "2.01"
+  },
+  {
+   "name": "IITParams",
+   "pos": 32024,
+   "size": 91,
+   "version": "2.10"
+  },
+  {
+   "name": "EmbData",
+   "pos": 32115,
+   "size": 10,
+   "version": "2.00"
+  },
+  {
+   "name": "Cksum",
+   "pos": 32125,
+   "size": 8,
+   "version": "2.00"
+  }
+ ],
+ "file": "sample1310_lowDR.sor",
+ "format": 2,
+ "pyotdr_status": "ok",
+ "version": "2.00"
+}

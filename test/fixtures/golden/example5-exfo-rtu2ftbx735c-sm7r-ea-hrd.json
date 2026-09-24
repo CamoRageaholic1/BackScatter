@@ -1,0 +1,258 @@
+{
+ "Cksum": {
+  "computed": 28028,
+  "match": false,
+  "stored": 36864
+ },
+ "DataPts": {
+  "first": -49.808,
+  "last": -63.999,
+  "max": -34.453,
+  "max before offset": 63.999,
+  "min": -63.999,
+  "min before offset": 34.453,
+  "n": 15692,
+  "num data points": 15692,
+  "num traces": 1,
+  "probes": [
+   [
+    0,
+    -49.808
+   ],
+   [
+    997,
+    -59.417
+   ],
+   [
+    1994,
+    -59.794000000000004
+   ],
+   [
+    2991,
+    -59.574000000000005
+   ],
+   [
+    3923,
+    -59.458
+   ],
+   [
+    3988,
+    -60.214
+   ],
+   [
+    4985,
+    -59.865
+   ],
+   [
+    5982,
+    -60.109
+   ],
+   [
+    6979,
+    -56.077000000000005
+   ],
+   [
+    7846,
+    -58.838
+   ],
+   [
+    7976,
+    -59.161
+   ],
+   [
+    8973,
+    -63.799
+   ],
+   [
+    9970,
+    -63.999
+   ],
+   [
+    10967,
+    -63.999
+   ],
+   [
+    11769,
+    -63.999
+   ],
+   [
+    11964,
+    -63.815000000000005
+   ],
+   [
+    12961,
+    -63.999
+   ],
+   [
+    13958,
+    -63.203
+   ],
+   [
+    14955,
+    -63.999
+   ],
+   [
+    15691,
+    -63.999
+   ]
+  ],
+  "scaling factor": 1.0,
+  "sum": -960194.2139997656,
+  "x_last_km": 1.250964
+ },
+ "FxdParams": {
+  "BC": -82.8,
+  "EOT thr": 4.0,
+  "acquisition offset": 0,
+  "acquisition offset distance": 0,
+  "acquisition range distance": 48827,
+  "averaging time s": 12.0,
+  "front panel offset": 0,
+  "index": 1.4689,
+  "loss thr": 0.02,
+  "noise floor level": 49063,
+  "noise floor scaling factor": 1000,
+  "num averages": 703,
+  "num data points": 15692,
+  "power offset first point": 0,
+  "pulse width ns": 10.0,
+  "range km": 1.2510433685840625,
+  "refl thr": -65.535,
+  "resolution m": 0.07972491515320307,
+  "sample spacing us": 0.00039063,
+  "timestamp": 1625828274,
+  "trace type": "ST",
+  "unit": "mt",
+  "wavelength_nm": 1651.3,
+  "window": [
+   0,
+   0,
+   0,
+   0
+  ]
+ },
+ "GenParams": {
+  "build condition": "BC (as-built)",
+  "cable ID": " ",
+  "cable code/fiber type": " ",
+  "comments": " ",
+  "fiber ID": " ",
+  "fiber type": "0 (unknown)",
+  "language": "EN",
+  "location A": " ",
+  "location B": " ",
+  "operator": " ",
+  "user offset": 0,
+  "user offset distance": 0,
+  "wavelength_nm": 1650.0
+ },
+ "KeyEvents": {
+  "Summary": {
+   "ORL": 59.956,
+   "ORL finish": 0.015307,
+   "ORL start": 0.0,
+   "loss end": 0.015307,
+   "loss start": 0.0,
+   "total loss": 1.457
+  },
+  "events": [
+   {
+    "comments": " ",
+    "distance_km": 0.0,
+    "end of curr_km": 0.002,
+    "end of prev_km": 0.0,
+    "peak_km": 0.001,
+    "refl loss": -77.061,
+    "slope": 0.0,
+    "splice loss": 0.0,
+    "start of curr_km": 0.0,
+    "start of next_km": 0.015,
+    "type": "1F9999LS"
+   },
+   {
+    "comments": " ",
+    "distance_km": 0.015,
+    "end of curr_km": 0.022,
+    "end of prev_km": 0.002,
+    "peak_km": 0.017,
+    "refl loss": -69.299,
+    "slope": 29.65,
+    "splice loss": 0.0,
+    "start of curr_km": 0.015,
+    "start of next_km": 0.537,
+    "type": "1E9999LS"
+   },
+   {
+    "comments": " ",
+    "distance_km": 0.537,
+    "end of curr_km": 0.63,
+    "end of prev_km": 0.022,
+    "peak_km": 0.538,
+    "refl loss": -20.784,
+    "slope": 0.0,
+    "splice loss": 0.0,
+    "start of curr_km": 0.537,
+    "start of next_km": 1.251,
+    "type": "1F9999LS"
+   }
+  ],
+  "num events": 3
+ },
+ "SupParams": {
+  "OTDR": " ",
+  "OTDR S/N": " ",
+  "module": "FTBx-735C-SM7R-EA",
+  "module S/N": "1427392",
+  "other": " ",
+  "software": " ",
+  "supplier": " "
+ },
+ "blocks": [
+  {
+   "name": "GenParams",
+   "pos": 135,
+   "size": 40,
+   "version": "2.00"
+  },
+  {
+   "name": "SupParams",
+   "pos": 175,
+   "size": 46,
+   "version": "2.00"
+  },
+  {
+   "name": "FxdParams",
+   "pos": 221,
+   "size": 92,
+   "version": "2.00"
+  },
+  {
+   "name": "KeyEvents",
+   "pos": 313,
+   "size": 166,
+   "version": "2.00"
+  },
+  {
+   "name": "DataPts",
+   "pos": 479,
+   "size": 31404,
+   "version": "2.00"
+  },
+  {
+   "name": "ExfoNewProprietaryBlock 01",
+   "pos": 31883,
+   "size": 210040,
+   "version": "2.00"
+  },
+  {
+   "name": "Cksum",
+   "pos": 241923,
+   "size": 8,
+   "version": "2.00"
+  }
+ ],
+ "file": "example5-exfo-rtu2ftbx735c-sm7r-ea-hrd.sor",
+ "format": 2,
+ "pyotdr_status": "ok",
+ "version": "2.00"
+}

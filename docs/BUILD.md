@@ -1,0 +1,28 @@
+# backscatter-api build plan (internal)
+
+Goal, in the user's words: "We could upload a file, the AI could analyze the data and then bounce the data off of VETRO and tell you where the break is." Plus: an API for AI (tools) and for people, and a small model (Bedrock Mantle gpt-oss-20b class) should be able to drive it.
+
+Design rule: **deterministic first.** Parsing, event detection, distance math, calibration and plant lookup are code. The model only (1) reads the tech's note and the file metadata, (2) calls tools, (3) chooses between candidates the tools return, and (4) explains the answer with the numbers the tools produced. A small model must never be asked to do arithmetic or read raw tables.
+
+Decisions already made by the user:
+- Standalone service (this repo), built on the Backscatter engine (vendored from ../backscatter/src by `npm run vendor`).
+- AI runs on **Amazon Bedrock Mantle** (OpenAI-compatible, `https://bedrock-mantle.<region>.api.aws/v1`, Bedrock API key as Bearer). Default model `openai.gpt-oss-20b`; `openai.gpt-oss-120b` as the big comparison. Non-AWS base URLs are rejected unless `AGENT_ALLOW_NON_AWS=true` (for local test doubles only).
+- VETRO via the **tenant API docs**, which the user will supply later. Until then the VETRO provider is implemented as a declarative, mapping-driven adapter that ships with NO endpoints and reports `ready=false`. Never invent VETRO endpoints, fields, auth schemes or splice semantics.
+
+Layout and ownership (do not edit files you do not own):
+
+| path | owner |
+|---|---|
+| package.json, tsconfig.json, src/contract.ts, src/engine.ts, scripts/vendor.mjs, docs/BUILD.md | lead |
+| src/sor/**, src/trace/**, test/sor*.test.ts, test/trace*.test.ts, test/fixtures/sor/**, test/fixtures/golden/**, scripts/make-goldens.py, and backward-compatible edits to ../backscatter/src/engine.js | SOR agent |
+| src/plant/**, src/locate/**, test/plant*.test.ts, test/locate*.test.ts, docs/vetro-adapter.md, examples/routes/** | locate agent |
+| src/config.ts, src/store.ts, src/tools/**, src/http/**, src/mcp/**, src/agent/**, src/eval/**, src/cli.ts, src/web/**, test/service*.test.ts, test/agent*.test.ts, test/eval*.test.ts, Dockerfile, docker-compose.yml, .env.example, README.md, CLAUDE.md, SECURITY.md, docs/api.md, docs/models.md | service agent |
+
+Conventions:
+- TypeScript, ESM (`"type": "module"`), NodeNext resolution: relative imports end in `.js` (e.g. `import { parseSor } from '../sor/parse.js'`).
+- Tests: `node:test` + `node:assert/strict`, run with `node --import tsx --test test/<yours>*.test.ts`. The full suite is `npm test`.
+- Types come from `src/contract.ts`. Add optional fields only; report additions.
+- No new npm dependencies without need. Installed: fastify 5, @fastify/multipart 9, @modelcontextprotocol/sdk 1.30, zod 4, openai 7, tsx, typescript 5.9.
+- The Backscatter engine is `import { BSEngine, BSRoute, BS_SCENARIOS } from '../engine.js'` (CommonJS globals, typed any).
+- Completion flags: SOR agent `touch .done-sor`, locate agent `touch .done-locate`, service agent `touch .done-service` when finished and green.
+- No em dashes (U+2014) in any user-facing text. No real customer data anywhere in the repo.

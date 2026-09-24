@@ -1,0 +1,188 @@
+# backscatter-api
+
+A tech uploads an OTDR `.sor` file. The service reads it, finds the fault event, matches the as-built route from the file's cable ID and locations, does the distance math (launch cable, IOR, helix factor, slack, risers, splice coils, calibration against known splice cases), and says which pole and span the break is in, with the uncertainty, a search window and the jacket footage mark to look for.
+
+It has three front doors onto the same deterministic core:
+
+- a **REST API** and a small **web page** for people (drop a file, see the trace and the answer);
+- an **MCP server** (stdio and Streamable HTTP) for AI clients such as Claude Desktop, Claude Code and Open WebUI;
+- an optional **AI agent** on Amazon Bedrock Mantle (`openai.gpt-oss-20b` by default) that reads the tech's note and drives the same tools.
+
+**The math is code, not the model.** Parsing, event detection, route matching, distance conversion and calibration are deterministic. The model only reads the note, calls tools, chooses between candidates the tools return, and explains the answer. Its final report must equal a tool result, and is then checked against the deterministic answer; if it does not match, disagrees, or the model does not finish, the service returns the deterministic answer first and says so (`fallback: true`, and `disagreement: true` with the model's pick as `alternative`). The answer text always comes from the tools; the model's own words are a separate, labelled `modelNote`.
+
+All plant data in this repo is fictional (the eight Backscatter training routes on a made-up Maine network, Northline Fiber). VETRO is supported only as a gated adapter: it stays `ready=false` until its mapping is written from the tenant's API docs.
+
+## 60-second quickstart
+
+Needs Node 22.
+
+```sh
+npm ci
+npx tsx src/cli.ts eval make          # writes 44 simulated .sor files to eval/out/cases/
+AUTH_MODE=disabled npm run dev        # http://127.0.0.1:8080 (auth off is allowed on loopback only)
+```
+
+Open http://127.0.0.1:8080 and drop `eval/out/cases/plowed-under-s1-1550-ideal.sor` on the page. You get the trace, the event table, the matched route, and "P-96 to P-97, 21 ft past P-96" with the math.
+
+Or from the command line:
+
+```sh
+npx tsx src/cli.ts locate eval/out/cases/plowed-under-s1-1550-ideal.sor
+npx tsx src/cli.ts analyze test/fixtures/sor/demo_ab.sor
+npx tsx src/cli.ts routes gouldsboro
+```
+
+For anything other than your own laptop, use keys:
+
+```sh
+cp .env.example .env
+# set API_KEYS=$(openssl rand -hex 24) in .env
+npm run dev
+curl -s -H "Authorization: Bearer $KEY" http://127.0.0.1:8080/v1/status
+```
+
+## REST API
+
+Auth: `Authorization: Bearer <key>` or `X-API-Key: <key>` on everything except `GET /healthz` and the page shell `GET /`. Errors are always `{"error": {"code", "message", "request_id"}}`. Full reference: [docs/api.md](docs/api.md); machine-readable: `GET /openapi.json`.
+
+| Method | Path | What it does |
+|---|---|---|
+| GET | `/healthz` | liveness (no auth) |
+| GET | `/` | the web page (no auth for the shell; its API calls need a key) |
+| GET | `/v1/status` | version, plant providers (ready / status), AI provider and model, limits |
+| POST | `/v1/traces` | upload a `.sor` (multipart field `file`, or `application/octet-stream`); returns the analyzed trace and the fault pick |
+| GET | `/v1/traces/:id` | the analyzed trace |
+| GET | `/v1/traces/:id/samples?max=4000` | min/max-decimated samples for plotting |
+| DELETE | `/v1/traces/:id` | delete now (memory and disk) |
+| GET | `/v1/routes?q=` | list routes |
+| GET | `/v1/routes/:id` | one as-built route |
+| POST | `/v1/routes/find` | rank routes against `cable_id`, `fiber_id`, `location_a`, `location_b`, `text` |
+| POST | `/v1/locate` | place one event (`event_id` or `display_m`) on a route |
+| POST | `/v1/locate-fault` | one shot: pick the fault, match the route, calibrate, locate |
+| POST | `/v1/ask` | multipart (`file`, `note`, `route_id`) or JSON (`trace_id`, `note`, `route_id`): the agent when AI is on, otherwise the deterministic answer |
+| GET | `/openapi.json` | OpenAPI 3.1, generated from the zod schemas |
+| POST | `/mcp` | MCP Streamable HTTP (stateless, same API keys) |
+
+```sh
+ID=$(curl -s -H "Authorization: Bearer $KEY" -F file=@shot.sor http://127.0.0.1:8080/v1/traces | jq -r .id)
+curl -s -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -d "{\"trace_id\":\"$ID\"}" http://127.0.0.1:8080/v1/locate-fault | jq .answer
+```
+
+## Tools (MCP and agent)
+
+One set of tool definitions (`src/tools/defs.ts`), shared by MCP and the agent. Outputs are compact JSON with a one-paragraph `summary`; text from the file is always inside `untrusted_file_text`, marked as data.
+
+| Tool | Use |
+|---|---|
+| `locate_fault {trace_id, route_id?}` | one-shot answer: fault pick, route match, calibration, span / offset / uncertainty / jacket mark, math, alternatives, `report_location_args` |
+| `locate_event {trace_id, route_id, event_id \| display_m, direction?, launch_m?, helix_factor_pct?, calibrate?}` | place a specific event or distance (the agent gets `event_id` only) |
+| `analyze_trace {trace_id \| sor_base64 \| file_path}` | events, fiber end, preliminary fault pick (`file_path` only over stdio MCP and only inside `MCP_FILE_ROOT`) |
+| `find_route {cable_id?, fiber_id?, location_a?, location_b?, text?}` | ranked route candidates |
+| `get_route {route_id}` | compact as-built: cable spec, helix factor, key structures |
+| `report_location {...}` | agent only: the required final answer, checked against the tool results |
+
+## MCP setup
+
+Build once (`npm run build`), or point at `src/mcp/main.ts` through `tsx`.
+
+**Claude Code** (stdio, reads `.sor` files from one folder):
+
+```sh
+claude mcp add backscatter -e MCP_FILE_ROOT=$HOME/OTDR -- npx --prefix /path/to/backscatter-api tsx /path/to/backscatter-api/src/mcp/main.ts
+```
+
+Or over HTTP against a running service:
+
+```sh
+claude mcp add --transport http backscatter https://bsx.example.net/mcp --header "Authorization: Bearer $KEY"
+```
+
+**Claude Desktop** (`claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "backscatter": {
+      "command": "npx",
+      "args": ["--prefix", "/path/to/backscatter-api", "tsx", "/path/to/backscatter-api/src/mcp/main.ts"],
+      "env": { "MCP_FILE_ROOT": "/Users/you/OTDR" }
+    }
+  }
+}
+```
+
+Then ask: "Analyze break-shot.sor and tell me which span the break is in."
+
+**Open WebUI via mcpo** (exposes the stdio server as an OpenAPI tool server):
+
+```sh
+MCP_FILE_ROOT=/srv/otdr uvx mcpo --port 8000 --api-key "$MCPO_KEY" -- \
+  npx --prefix /opt/backscatter-api tsx /opt/backscatter-api/src/mcp/main.ts
+```
+
+In Open WebUI: Settings, Tools, add `http://<host>:8000` with the mcpo key. Keep mcpo on a private network; its key is the only gate in front of the tools.
+
+## AI on Amazon Bedrock Mantle (optional)
+
+1. In the Bedrock console for your region, enable access to `openai.gpt-oss-20b` (and `openai.gpt-oss-120b` if you want the comparison).
+2. Create a Bedrock API key (short-term keys expire; long-term keys should be scoped to Bedrock and rotated).
+3. Set in `.env`:
+
+```sh
+AI_PROVIDER=bedrock_mantle
+BEDROCK_MANTLE_BASE_URL=https://bedrock-mantle.us-east-1.api.aws/v1
+BEDROCK_API_KEY=...
+BEDROCK_MODEL=openai.gpt-oss-20b
+AGENT_API=chat            # or responses (store:false, transcript re-sent each turn)
+```
+
+The base URL must be `https://bedrock-mantle.<region>.api.aws/v1`; anything else is refused unless `AGENT_ALLOW_NON_AWS=true` (local test doubles only, refused in production). With `AI_PROVIDER=off` (the default) `/v1/ask` answers deterministically. Why a 20B model is enough, and what it costs per call: [docs/models.md](docs/models.md).
+
+## Eval
+
+```sh
+npx tsx src/cli.ts eval make        # 44 cases from the 8 Backscatter scenarios (ideal + variants + traps)
+npx tsx src/cli.ts eval baseline    # deterministic locate_fault, no LLM
+npx tsx src/cli.ts eval mock        # scripted fake model through the real tool loop (CI)
+BEDROCK_API_KEY=... npx tsx src/cli.ts eval run openai.gpt-oss-20b openai.gpt-oss-120b
+```
+
+Reports land in `eval/out/` (JSON and a markdown table). Each case is scored with `BSRoute.judge`: a hit means the crew finds it (within the walk radius, or the right structure). The baseline currently hits 44 of 44.
+
+## VETRO
+
+Status: **gated until the tenant API docs are supplied.** The VETRO provider is a declarative, mapping-driven adapter with no endpoints, field names or auth scheme of its own; it reports `ready=false` and says what is missing (`GET /v1/status`). See `docs/vetro-adapter.md`.
+
+## Docker
+
+```sh
+docker build -t backscatter-api .
+docker run --rm -p 127.0.0.1:8080:8080 --read-only --tmpfs /tmp -e API_KEYS=$(openssl rand -hex 24) backscatter-api
+# or
+docker compose up --build
+```
+
+The image runs as `node` (non-root), works with a read-only root filesystem, and writes nothing unless `PERSIST_DIR` points at a volume. Put TLS in front of it.
+
+## Configuration
+
+Everything is an environment variable, validated at startup (the service refuses to start on a bad value and says which). See [.env.example](.env.example). Highlights: `AUTH_MODE=disabled` is refused in production and off loopback; `API_KEYS` are compared as sha256 digests in constant time and can carry scopes (`key:read+locate`; scopes `read`, `locate`, `ask`); `CORS_ORIGINS` takes exact origins only; traces live in memory for `TRACE_TTL_MIN` unless `PERSIST_DIR` is set; `AUDIT_LOG` writes an append-only JSON-lines record of who located what (no file text).
+
+## Layout
+
+```
+src/config.ts        env validation, key checks
+src/store.ts         TTL/LRU trace store (per API key)
+src/tools/           tool definitions, service layer, sanitizing, compact views, real wiring (deps.ts)
+src/http/            Fastify app (app.ts), entry (main.ts), OpenAPI, security helpers
+src/mcp/             MCP server (stdio main.ts; HTTP mounted at /mcp)
+src/agent/           Bedrock Mantle client, tool loop (chat + responses), prompt, deterministic answer, mock server
+src/eval/            case builder and runner
+src/web/             the page (static/ is inlined at startup)
+src/cli.ts           bsx
+src/sor, src/trace   .sor parsing and trace analysis (SOR module)
+src/plant, src/locate  plant providers, route model, locate and calibration (locate module)
+```
+
+Security model and data retention: [SECURITY.md](SECURITY.md). Maintainer notes: [CLAUDE.md](CLAUDE.md).

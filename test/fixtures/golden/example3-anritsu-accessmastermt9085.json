@@ -1,0 +1,296 @@
+{
+ "Cksum": {
+  "computed": 41919,
+  "match": false,
+  "stored": 44074
+ },
+ "DataPts": {
+  "first": -65.535,
+  "last": -53.413999999999994,
+  "max": -14.857999999999997,
+  "max before offset": 65.535,
+  "min": -65.535,
+  "min before offset": 14.858,
+  "n": 20001,
+  "num data points": 20001,
+  "num traces": 1,
+  "probes": [
+   [
+    0,
+    -65.535
+   ],
+   [
+    997,
+    -34.215999999999994
+   ],
+   [
+    1994,
+    -34.385
+   ],
+   [
+    2991,
+    -34.952999999999996
+   ],
+   [
+    3988,
+    -35.141999999999996
+   ],
+   [
+    4985,
+    -35.303
+   ],
+   [
+    5000,
+    -35.306
+   ],
+   [
+    5982,
+    -35.43899999999999
+   ],
+   [
+    6979,
+    -35.617
+   ],
+   [
+    7976,
+    -35.78
+   ],
+   [
+    8973,
+    -35.94199999999999
+   ],
+   [
+    9970,
+    -36.093999999999994
+   ],
+   [
+    10000,
+    -36.093999999999994
+   ],
+   [
+    10967,
+    -36.268
+   ],
+   [
+    11964,
+    -36.423
+   ],
+   [
+    12961,
+    -36.583999999999996
+   ],
+   [
+    13958,
+    -36.809999999999995
+   ],
+   [
+    14955,
+    -36.968999999999994
+   ],
+   [
+    15000,
+    -36.979
+   ],
+   [
+    15952,
+    -42.711999999999996
+   ],
+   [
+    16949,
+    -48.581999999999994
+   ],
+   [
+    17946,
+    -52.715999999999994
+   ],
+   [
+    18943,
+    -58.803
+   ],
+   [
+    19940,
+    -55.527
+   ],
+   [
+    20000,
+    -53.413999999999994
+   ]
+  ],
+  "scaling factor": 1.0,
+  "sum": -784018.8070000062,
+  "x_last_km": 10.224249
+ },
+ "FxdParams": {
+  "BC": -60.0,
+  "EOT thr": 14.464,
+  "acquisition offset": 0,
+  "acquisition offset distance": 0,
+  "acquisition range distance": 0,
+  "averaging time s": 3.0,
+  "front panel offset": 500,
+  "index": 1.4671,
+  "loss thr": 0.05,
+  "noise floor level": 51999,
+  "noise floor scaling factor": 1000,
+  "num averages": 15360,
+  "num data points": 20001,
+  "power offset first point": 0,
+  "pulse width ns": 100.0,
+  "range km": 10.224760220048225,
+  "refl thr": -40.0,
+  "resolution m": 0.5112124503798923,
+  "sample spacing us": 0.00250173,
+  "timestamp": 1592094230,
+  "trace type": "ST",
+  "unit": "mt",
+  "wavelength_nm": 1310.0,
+  "window": [
+   0,
+   0,
+   0,
+   0
+  ]
+ },
+ "GenParams": {
+  "build condition": "OT (other)",
+  "cable ID": "Unit_M ",
+  "cable code/fiber type": " ",
+  "comments": " ",
+  "fiber ID": "MO183",
+  "fiber type": "G.652 (standard SMF)",
+  "language": "EN",
+  "location A": "SE-FAWER ",
+  "location B": "SE-FAWER-CLS26 ",
+  "operator": "Rob",
+  "user offset": 0,
+  "user offset distance": 0,
+  "wavelength_nm": 1310.0
+ },
+ "KeyEvents": {
+  "Summary": {
+   "ORL": 0.0,
+   "ORL finish": 0.0,
+   "ORL start": 0.0,
+   "loss end": 7.984623,
+   "loss start": 0.0,
+   "total loss": 3.034
+  },
+  "events": [
+   {
+    "comments": " ",
+    "distance_km": 1.011,
+    "end of curr_km": 1.059,
+    "end of prev_km": 1.011,
+    "peak_km": 1.011,
+    "refl loss": -34.156,
+    "slope": 0.321,
+    "splice loss": 0.434,
+    "start of curr_km": 1.011,
+    "start of next_km": 1.062,
+    "type": "1F99992P"
+   },
+   {
+    "comments": " ",
+    "distance_km": 6.951,
+    "end of curr_km": 7.022,
+    "end of prev_km": 6.951,
+    "peak_km": 6.951,
+    "refl loss": -33.268,
+    "slope": 0.303,
+    "splice loss": 0.087,
+    "start of curr_km": 6.951,
+    "start of next_km": 7.025,
+    "type": "1F99992P"
+   },
+   {
+    "comments": " ",
+    "distance_km": 7.985,
+    "end of curr_km": 8.821,
+    "end of prev_km": 7.985,
+    "peak_km": 7.985,
+    "refl loss": 4.014,
+    "slope": 0.378,
+    "splice loss": 13.684,
+    "start of curr_km": 7.985,
+    "start of next_km": 8.824,
+    "type": "1E99992P"
+   }
+  ],
+  "num events": 3
+ },
+ "SupParams": {
+  "OTDR": "MT9090A",
+  "OTDR S/N": "6262098797 ",
+  "module": "MU909014B-056",
+  "module S/N": "6262117825 ",
+  "other": " ",
+  "software": "3.02 ",
+  "supplier": "ANRITSU"
+ },
+ "blocks": [
+  {
+   "name": "GenParams",
+   "pos": 170,
+   "size": 74,
+   "version": "2.00"
+  },
+  {
+   "name": "SupParams",
+   "pos": 244,
+   "size": 72,
+   "version": "2.00"
+  },
+  {
+   "name": "FxdParams",
+   "pos": 316,
+   "size": 92,
+   "version": "2.00"
+  },
+  {
+   "name": "KeyEvents",
+   "pos": 408,
+   "size": 166,
+   "version": "2.00"
+  },
+  {
+   "name": "NetTestTSI ",
+   "pos": 574,
+   "size": 2286,
+   "version": "2.00"
+  },
+  {
+   "name": "DataPts",
+   "pos": 2860,
+   "size": 40022,
+   "version": "2.00"
+  },
+  {
+   "name": "ARSpecial",
+   "pos": 42882,
+   "size": 232,
+   "version": "2.10"
+  },
+  {
+   "name": "AREvent",
+   "pos": 43114,
+   "size": 114,
+   "version": "2.00"
+  },
+  {
+   "name": "WaveMTSParams",
+   "pos": 43228,
+   "size": 656,
+   "version": "2.00"
+  },
+  {
+   "name": "Cksum",
+   "pos": 43884,
+   "size": 8,
+   "version": "2.00"
+  }
+ ],
+ "file": "example3-anritsu-accessmastermt9085.sor",
+ "format": 2,
+ "pyotdr_status": "ok",
+ "version": "2.00"
+}
