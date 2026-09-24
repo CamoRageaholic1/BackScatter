@@ -4,6 +4,7 @@
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { parseIdList } from './drive/refs.js';
+import { albKeysBase, cloudflareIssuer, cloudflareJwks, ENTRA_JWKS, ENTRA_JWKS_V1, GATE_HEADERS, GOOGLE_JWKS, IAP_JWKS, type GatePreset, type GateSettings } from './http/gate.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,7 +25,13 @@ export interface Config {
   trustProxy: boolean;
   logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
   auth: {
-    mode: 'apikey' | 'disabled';
+    /**
+     * apikey: API_KEYS. proxy: signed in by a gate (Entra ID / Google via ALB, Cloudflare Access, IAP,
+     * oauth2-proxy, App Service), API_KEYS optional for scripts and MCP. local: no key, this machine only.
+     * disabled: no key, loopback only (development).
+     */
+    mode: 'apikey' | 'disabled' | 'proxy' | 'local';
+    gate: GateSettings | null;
     /** sha256 digests of the configured keys (the plain keys are not kept). */
     keyHashes: Buffer[];
     keyIds: string[];
@@ -124,7 +131,22 @@ const EnvSchema = z.object({
   PORT: intStr(8080, 1, 65535),
   HOST: z.string().trim().optional().transform((v) => v || '127.0.0.1'),
   ENVIRONMENT: z.enum(['development', 'production']).optional().default('development'),
-  AUTH_MODE: z.enum(['apikey', 'disabled']).optional().default('apikey'),
+  AUTH_MODE: z.enum(['apikey', 'disabled', 'proxy', 'local']).optional().default('apikey'),
+  AUTH_PROXY: z.enum(['alb', 'cloudflare', 'iap', 'oidc']).optional(),
+  AUTH_PROXY_HEADER: listStr,
+  AUTH_ALLOWED_DOMAINS: listStr,
+  AUTH_ALLOWED_EMAILS: listStr,
+  AUTH_USER_SCOPES: optStr,
+  AUTH_ALB_ARN: optStr,
+  AUTH_ALB_ISSUER: optStr,
+  AUTH_CF_TEAM: optStr,
+  AUTH_CF_AUD: optStr,
+  AUTH_IAP_AUDIENCE: optStr,
+  AUTH_ENTRA_TENANT_ID: optStr,
+  AUTH_ENTRA_CLIENT_ID: optStr,
+  AUTH_GOOGLE_CLIENT_ID: optStr,
+  AUTH_ALLOW_TEST_ENDPOINTS: boolStr(false),
+  AUTH_KEYS_URL: optStr,
   ALLOW_INSECURE: boolStr(false),
   TRUST_PROXY: boolStr(false),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).optional().default('info'),
@@ -265,15 +287,30 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     e.AUTH_MODE = 'disabled';
     e.API_KEYS = [];
   } else if (e.AUTH_MODE === 'disabled') {
-    if (prod && !e.ALLOW_INSECURE) issues.push('AUTH_MODE=disabled is refused in production (set ALLOW_INSECURE=true only for an isolated test deployment)');
-    if (!isLoopbackHost(e.HOST) && !e.ALLOW_INSECURE) issues.push(`AUTH_MODE=disabled with HOST=${e.HOST} would expose an open API; bind to 127.0.0.1 or set API_KEYS`);
-  } else {
-    if (e.API_KEYS.length === 0) issues.push('AUTH_MODE=apikey needs at least one key in API_KEYS (comma separated), e.g. from `openssl rand -hex 24`');
+    if (prod && !e.ALLOW_INSECURE) issues.push('AUTH_MODE=disabled is refused in production (set ALLOW_INSECURE=true only for an isolated test deployment; for Docker on your own machine use AUTH_MODE=local)');
+    if (!isLoopbackHost(e.HOST) && !e.ALLOW_INSECURE) issues.push(`AUTH_MODE=disabled with HOST=${e.HOST} would expose an open API; bind to 127.0.0.1, or use AUTH_MODE=local in Docker`);
+  } else if (e.AUTH_MODE === 'local') {
+    // No key: requests must name localhost in Host, come from this machine (loopback or the container
+    // runtime's private address) and not be cross-site. For Docker published on 127.0.0.1 only.
+    if (e.TRUST_PROXY) issues.push('AUTH_MODE=local cannot be used with TRUST_PROXY=true: a reverse proxy in front means this is not a local service; use AUTH_MODE=proxy or apikey');
+    for (const o of e.CORS_ORIGINS) {
+      try {
+        if (!isLoopbackHost(new URL(o).hostname.replace(/^\[|\]$/g, ''))) issues.push(`AUTH_MODE=local allows only localhost CORS_ORIGINS, not "${o}"`);
+      } catch {
+        /* reported below */
+      }
+    }
+  } else if (e.AUTH_MODE === 'apikey' && e.API_KEYS.length === 0) {
+    issues.push('AUTH_MODE=apikey needs at least one key in API_KEYS (comma separated), e.g. from `openssl rand -hex 24`');
+  }
+  if (e.AUTH_MODE === 'apikey' || e.AUTH_MODE === 'proxy') {
     for (const [i, k] of e.API_KEYS.map((x) => parseKeyEntry(x).key).entries()) {
       if (k.length < 16) issues.push(`API_KEYS entry ${i + 1} is shorter than 16 characters`);
       if (/\s/.test(k)) issues.push(`API_KEYS entry ${i + 1} contains whitespace`);
+      if (k.startsWith('eyJ')) issues.push(`API_KEYS entry ${i + 1} looks like a JWT; use a random key (openssl rand -hex 24)`);
     }
   }
+  const gate = e.AUTH_MODE === 'proxy' && !opts.local ? gateSettings(e, prod, issues) : null;
 
   // AI
   if (e.AGENT_ALLOW_NON_AWS && prod && !e.ALLOW_INSECURE) issues.push('AGENT_ALLOW_NON_AWS=true is for local test doubles and is refused in production');
@@ -321,6 +358,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   for (const p of e.PLANT_PROVIDERS) if (!/^[a-z0-9_-]{1,32}$/.test(p)) issues.push(`PLANT_PROVIDERS entry "${p}" is not a provider name`);
 
   const keys = e.API_KEYS.map(parseKeyEntry);
+  const withKeys = e.AUTH_MODE === 'apikey' || e.AUTH_MODE === 'proxy';
   if (new Set(keys.map((k) => k.key)).size !== keys.length) issues.push('API_KEYS has a duplicate key');
   const auditLog = absOrNull(e.AUDIT_LOG);
 
@@ -345,9 +383,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     logLevel: e.LOG_LEVEL,
     auth: {
       mode: e.AUTH_MODE,
-      keyHashes: e.AUTH_MODE === 'apikey' ? keys.map((k) => hashKey(k.key)) : [],
-      keyIds: e.AUTH_MODE === 'apikey' ? keys.map((k) => keyIdOf(k.key)) : [],
-      keyScopes: e.AUTH_MODE === 'apikey' ? keys.map((k) => k.scopes) : [],
+      gate,
+      keyHashes: withKeys ? keys.map((k) => hashKey(k.key)) : [],
+      keyIds: withKeys ? keys.map((k) => keyIdOf(k.key)) : [],
+      keyScopes: withKeys ? keys.map((k) => k.scopes) : [],
     },
     maxUploadMb: e.MAX_UPLOAD_MB,
     maxUploadBytes: e.MAX_UPLOAD_MB * 1024 * 1024,
@@ -422,6 +461,91 @@ function driveSettings(e: z.infer<typeof EnvSchema>, prod: boolean, abs: (p: str
   };
 }
 
+const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ALB_ARN_RE = /^arn:(aws|aws-us-gov|aws-cn):elasticloadbalancing:([a-z]{2}(?:-gov)?-[a-z]+-\d):(\d{12}):loadbalancer\/app\/[A-Za-z0-9-]{1,32}\/[0-9a-f]{16}$/;
+const HEADER_NAME_RE = /^[a-z0-9-]{1,64}$/;
+/** Headers a gate token may never be read from: unsigned identity headers any client could send. */
+const UNSIGNED_IDENTITY_HEADERS = ['x-forwarded-email', 'x-forwarded-user', 'x-forwarded-preferred-username', 'x-auth-request-email', 'x-auth-request-user', 'x-goog-authenticated-user-email', 'x-goog-authenticated-user-id', 'x-amzn-oidc-identity', 'x-amzn-oidc-accesstoken', 'x-ms-client-principal', 'x-ms-client-principal-name', 'x-ms-client-principal-id', 'x-ms-token-aad-access-token', 'x-ms-token-google-access-token', 'x-forwarded-access-token', 'cookie', 'x-api-key'];
+
+/** AUTH_MODE=proxy settings, validated. See src/http/gate.ts and docs/auth.md. */
+function gateSettings(e: z.infer<typeof EnvSchema>, prod: boolean, issues: string[]): GateSettings | null {
+  const n = issues.length;
+  const preset = e.AUTH_PROXY as GatePreset | undefined;
+  if (!preset) {
+    issues.push('AUTH_MODE=proxy needs AUTH_PROXY: alb (AWS load balancer), cloudflare (Cloudflare Access), iap (Google IAP) or oidc (an Entra ID / Google ID token from oauth2-proxy or App Service); see docs/auth.md');
+    return null;
+  }
+  const lower = (xs: string[]) => xs.map((x) => x.toLowerCase());
+  const headers = e.AUTH_PROXY_HEADER.length ? lower(e.AUTH_PROXY_HEADER) : GATE_HEADERS[preset];
+  for (const h of headers) {
+    if (!HEADER_NAME_RE.test(h)) issues.push(`AUTH_PROXY_HEADER "${h}" is not a header name`);
+    if (UNSIGNED_IDENTITY_HEADERS.includes(h)) issues.push(`AUTH_PROXY_HEADER "${h}" is not a signed token header and cannot be trusted`);
+  }
+  let testKeys: string | null = null;
+  if (e.AUTH_KEYS_URL) {
+    if (!e.AUTH_ALLOW_TEST_ENDPOINTS) issues.push('AUTH_KEYS_URL is for test doubles: it needs AUTH_ALLOW_TEST_ENDPOINTS=true');
+    else if (prod) issues.push('AUTH_ALLOW_TEST_ENDPOINTS / AUTH_KEYS_URL are refused in production');
+    else {
+      try {
+        const u = new URL(e.AUTH_KEYS_URL);
+        if (!(u.protocol === 'https:' || (u.protocol === 'http:' && isLoopbackHost(u.hostname.replace(/^\[|\]$/g, ''))))) issues.push('AUTH_KEYS_URL must be https, or http on a loopback address');
+        testKeys = e.AUTH_KEYS_URL.replace(/\/$/, '');
+      } catch {
+        issues.push('AUTH_KEYS_URL is not a URL');
+      }
+    }
+  }
+  const allowedDomains = lower(e.AUTH_ALLOWED_DOMAINS);
+  const allowedEmails = lower(e.AUTH_ALLOWED_EMAILS);
+  for (const d of allowedDomains) if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(d) || d.includes('@')) issues.push(`AUTH_ALLOWED_DOMAINS entry "${d}" is not a domain (e.g. example.com)`);
+  for (const m of allowedEmails) if (!/^[^@\s]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(m)) issues.push(`AUTH_ALLOWED_EMAILS entry "${m}" is not an email address`);
+  let scopes: Scope[] = [...SCOPES];
+  if (e.AUTH_USER_SCOPES) {
+    const parts = e.AUTH_USER_SCOPES.split('+').map((x) => x.trim().toLowerCase());
+    if (!parts.every((x) => (SCOPES as readonly string[]).includes(x))) issues.push('AUTH_USER_SCOPES must be scopes joined by +, e.g. read+locate (read | locate | ask)');
+    else scopes = [...new Set(parts)] as Scope[];
+  }
+  const s: GateSettings = { preset, headers, alb: null, cloudflare: null, iap: null, entra: null, google: null, allowedDomains, allowedEmails, scopes, skewS: 60 };
+
+  if (preset === 'alb') {
+    const m = e.AUTH_ALB_ARN ? ALB_ARN_RE.exec(e.AUTH_ALB_ARN) : null;
+    if (!m) issues.push('AUTH_PROXY=alb needs AUTH_ALB_ARN, the load balancer ARN (arn:aws:elasticloadbalancing:<region>:<account>:loadbalancer/app/<name>/<id>); the token must be signed by it');
+    else if (m[1] === 'aws-cn') issues.push('AUTH_PROXY=alb: the China partition is not supported (its key endpoint is not documented here)');
+    if (e.AUTH_ALB_ISSUER && !/^https:\/\/\S+$/.test(e.AUTH_ALB_ISSUER)) issues.push('AUTH_ALB_ISSUER must be the identity provider issuer URL, e.g. https://login.microsoftonline.com/<tenant id>/v2.0');
+    if (m) s.alb = { arn: e.AUTH_ALB_ARN!, region: m[2], issuer: e.AUTH_ALB_ISSUER, keysBase: testKeys ?? albKeysBase(m[2]) };
+  } else if (preset === 'cloudflare') {
+    const team = (e.AUTH_CF_TEAM ?? '').replace(/^https:\/\//, '').replace(/\/.*$/, '').toLowerCase();
+    const host = team.includes('.') ? team : team ? `${team}.cloudflareaccess.com` : '';
+    if (!/^[a-z0-9-]{1,63}\.cloudflareaccess\.com$/.test(host)) issues.push('AUTH_PROXY=cloudflare needs AUTH_CF_TEAM, your Zero Trust team name or <team>.cloudflareaccess.com');
+    if (!e.AUTH_CF_AUD || !/^[A-Za-z0-9]{16,128}$/.test(e.AUTH_CF_AUD)) issues.push('AUTH_PROXY=cloudflare needs AUTH_CF_AUD, the Access application\'s Application Audience (AUD) tag');
+    if (host && e.AUTH_CF_AUD) s.cloudflare = { issuer: cloudflareIssuer(host), aud: e.AUTH_CF_AUD, jwks: testKeys ?? cloudflareJwks(host) };
+  } else if (preset === 'iap') {
+    const aud = e.AUTH_IAP_AUDIENCE ?? '';
+    if (!/^\/projects\/\d+\/(apps\/[a-z0-9-]+|global\/backendServices\/\d+|locations\/[a-z0-9-]+\/services\/[a-z0-9-]+)$/.test(aud)) {
+      issues.push('AUTH_PROXY=iap needs AUTH_IAP_AUDIENCE: /projects/<number>/global/backendServices/<id>, /projects/<number>/apps/<project id> or /projects/<number>/locations/<region>/services/<name>');
+    } else s.iap = { aud, jwks: testKeys ?? IAP_JWKS };
+  } else {
+    const t = e.AUTH_ENTRA_TENANT_ID;
+    const c = e.AUTH_ENTRA_CLIENT_ID;
+    if (t || c) {
+      if (!t || !GUID_RE.test(t)) issues.push('AUTH_ENTRA_TENANT_ID must be your tenant ID (a GUID). "common", "organizations" and "consumers" are refused: any Microsoft account could sign in');
+      if (!c || !GUID_RE.test(c)) issues.push('AUTH_ENTRA_CLIENT_ID must be the app registration\'s Application (client) ID (a GUID)');
+      if (t && c && GUID_RE.test(t) && GUID_RE.test(c)) {
+        const tl = t.toLowerCase();
+        s.entra = { tenant: tl, clientId: c.toLowerCase(), jwks: testKeys ?? ENTRA_JWKS(tl), jwksV1: testKeys ?? ENTRA_JWKS_V1(tl) };
+      }
+    }
+    const g = e.AUTH_GOOGLE_CLIENT_ID;
+    if (g) {
+      if (!/^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/.test(g)) issues.push('AUTH_GOOGLE_CLIENT_ID must be an OAuth client ID (<number>-<id>.apps.googleusercontent.com)');
+      else s.google = { clientId: g, jwks: testKeys ?? GOOGLE_JWKS };
+      if (!allowedDomains.length) issues.push('AUTH_GOOGLE_CLIENT_ID needs AUTH_ALLOWED_DOMAINS, your Google Workspace domain(s): the token\'s hd claim must be one of them, or any Google account could sign in');
+    }
+    if (!t && !c && !g) issues.push('AUTH_PROXY=oidc needs AUTH_ENTRA_TENANT_ID + AUTH_ENTRA_CLIENT_ID, and/or AUTH_GOOGLE_CLIENT_ID + AUTH_ALLOWED_DOMAINS');
+  }
+  return issues.length > n ? null : s;
+}
+
 export type AuthResult = { ok: true; keyId: string; scopes: Scope[] } | { ok: false };
 
 /**
@@ -429,7 +553,7 @@ export type AuthResult = { ok: true; keyId: string; scopes: Scope[] } | { ok: fa
  * timingSafeEqual, no early exit, so timing does not reveal which key or how many keys matched).
  */
 export function verifyApiKey(config: Config, presented: string | null | undefined): AuthResult {
-  if (config.auth.mode === 'disabled') return { ok: true, keyId: 'anon', scopes: [...SCOPES] };
+  if (config.auth.mode === 'disabled' || config.auth.mode === 'local') return { ok: true, keyId: 'anon', scopes: [...SCOPES] };
   if (typeof presented !== 'string' || presented.length === 0 || presented.length > 512) return { ok: false };
   const h = hashKey(presented);
   let match = -1;
@@ -446,7 +570,19 @@ export function redactedConfig(c: Config): Record<string, unknown> {
     environment: c.environment,
     host: c.host,
     port: c.port,
-    auth: { mode: c.auth.mode, keys: c.auth.keyIds.length },
+    auth: {
+      mode: c.auth.mode,
+      keys: c.auth.keyIds.length,
+      ...(c.auth.gate
+        ? {
+            gate: c.auth.gate.preset,
+            issuers: [c.auth.gate.entra ? 'entra' : null, c.auth.gate.google ? 'google' : null].filter(Boolean),
+            allowedDomains: c.auth.gate.allowedDomains,
+            allowedEmails: c.auth.gate.allowedEmails.length,
+            userScopes: c.auth.gate.scopes,
+          }
+        : {}),
+    },
     audit: c.auditLog ? 'file' : 'log',
     maxUploadMb: c.maxUploadMb,
     traceTtlMin: Math.round(c.traceTtlMs / 60000),

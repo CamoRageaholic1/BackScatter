@@ -78,6 +78,10 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .chip.ok { border-color: #2E6B4A; color: var(--good); background: var(--good-soft); }
 .chip.warn { border-color: #6B5320; color: var(--warn); background: var(--warn-soft); }
 .chip.bad { border-color: #6E2A26; color: var(--crit); background: var(--crit-soft); }
+button.chip { cursor: pointer; appearance: none; }
+.chip.user { text-transform: none; letter-spacing: 0; }
+button.chip:hover { filter: brightness(1.15); }
+.chip { max-width: 28ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .key { display: flex; align-items: center; gap: 6px; }
 .key label { font: 600 11px/1 var(--f-mono); color: var(--dev-label); text-transform: uppercase; letter-spacing: .05em; }
 .key input {

@@ -4,7 +4,7 @@ Base URL: wherever the service listens (default `http://127.0.0.1:8080`). The Op
 
 ## Conventions
 
-- **Auth**: `Authorization: Bearer <key>` or `X-API-Key: <key>` on every route except `GET /healthz` and `GET /` (the page shell). Missing or wrong key: `401 unauthorized`.
+- **Auth**: `Authorization: Bearer <key>` or `X-API-Key: <key>` on every route except `GET /healthz` and `GET /` (the page shell). Missing or wrong key: `401 unauthorized`. Behind a sign-in gate (`AUTH_MODE=proxy`) the gate's signed token is the credential, and API keys, when configured, still work for scripts; with `AUTH_MODE=local` no key is needed from this computer. See [auth.md](auth.md).
 - **Scopes**: `API_KEYS=key:read+locate` limits a key. `read`: status, routes, own traces and samples, OpenAPI, `POST /v1/routes/find`, Drive listing. `locate`: `POST /v1/traces`, `/v1/drive/import`, `/v1/locate`, `/v1/locate-fault`, `DELETE /v1/traces/:id`, `/mcp`. `ask`: `/v1/ask`. A key without a suffix has all three; a missing scope is `403 forbidden`. `/v1/status` shows the scopes of the calling key.
 - **Audit**: uploads, locates, asks, deletes and MCP locate calls are recorded as JSON lines (`AUDIT_LOG`): key id, trace sha256, route, span, deterministic or model. No file text.
 - **Errors**: always JSON, always this shape, with the request id to quote:
@@ -19,7 +19,7 @@ Base URL: wherever the service listens (default `http://127.0.0.1:8080`). The Op
 - **Units**: meters for OTDR distances (display distance with the IOR set on the unit), feet for plant distances, dB for loss, negative dB for reflectance.
 - **Traces** are scoped to the API key that uploaded them and expire `TRACE_TTL_MIN` minutes after upload.
 
-Common error codes: `invalid_request`, `invalid_json`, `too_many_files` / `too_many_parts` (400), `unauthorized` (401), `forbidden` (403, missing scope), `rate_limited` / `too_many_asks` / `too_many_analyses` (429), `payload_too_large` (413), `unsupported_media_type` / `not_sor` (415), `unreadable_sor` / `analysis_failed` / `analysis_timeout` (422), `trace_not_found`, `route_not_found`, `event_not_found` (404), `no_route_match` / `no_route_hint` (422, pass `route_id`), `locate_failed` (422), `analyzer_busy` / `busy` (503, retry shortly), `internal_error` (500).
+Common error codes: `invalid_request`, `invalid_json`, `too_many_files` / `too_many_parts` (400), `unauthorized` (401), `signin_required` (401, behind a gate: no valid sign-in, the message says why), `forbidden` (403, missing scope), `account_not_allowed` (403, not in `AUTH_ALLOWED_DOMAINS` / `AUTH_ALLOWED_EMAILS`), `cross_site` (403, a state-changing request from another site's page), `not_local` (403, `AUTH_MODE=local` reached from outside this computer), `host_not_allowed` (421), `auth_unavailable` (503, the gate's signing keys cannot be fetched), `rate_limited` / `too_many_asks` / `too_many_analyses` (429), `payload_too_large` (413), `unsupported_media_type` / `not_sor` (415), `unreadable_sor` / `analysis_failed` / `analysis_timeout` (422), `trace_not_found`, `route_not_found`, `event_not_found` (404), `no_route_match` / `no_route_hint` (422, pass `route_id`), `locate_failed` (422), `analyzer_busy` / `busy` (503, retry shortly), `internal_error` (500).
 
 ## Endpoints
 
@@ -32,7 +32,7 @@ Common error codes: `invalid_request`, `invalid_json`, `too_many_files` / `too_m
 ```json
 {
   "service": "backscatter-api", "version": "0.1.0", "environment": "production",
-  "auth": { "mode": "apikey", "key_id": "k1a2b3c4d5e" },
+  "auth": { "mode": "proxy", "via": "gate", "key_id": "u1a2b3c4d5e6f7a8", "scopes": ["read", "locate", "ask"], "user": "tech@example.com", "name": "A. Tech", "gate": "cloudflare" },
   "providers": [
     { "name": "backscatter", "ready": true, "status": "8 Backscatter training routes (fictional Maine plant, Northline Fiber)." },
     { "name": "file", "ready": true, "status": "..." },

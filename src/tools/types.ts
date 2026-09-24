@@ -72,6 +72,8 @@ export interface ServiceCtx {
 export interface AuditEvent {
   action: 'upload' | 'locate' | 'locate_fault' | 'ask' | 'delete' | 'mcp_tool' | 'vetro_webhook';
   key_id?: string;
+  /** AUTH_MODE=proxy: the signed-in account (email or sign-in name from the gate's signed token) */
+  user?: string;
   request_id?: string;
   trace_id?: string;
   trace_sha?: string;

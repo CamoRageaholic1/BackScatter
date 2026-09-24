@@ -2,7 +2,7 @@
 #   cp .env.example .env        set API_KEYS (and the optional VETRO / Drive / AI settings)
 #   mkdir -p secrets config routes   secrets: token and key files (never committed); config: overrides
 #   docker compose up -d --build
-#   open http://127.0.0.1:8080  (paste a key from API_KEYS)
+#   open http://127.0.0.1:8080  (no key: AUTH_MODE defaults to local, which answers this computer only)
 # The CLI in the same image:
 #   docker compose run --rm backscatter-api bsx vetro status
 # Google Drive login (writes secrets/gdrive-token.json):
@@ -27,6 +27,9 @@ services:
       ENVIRONMENT: production
       HOST: 0.0.0.0
       PORT: "8080"
+      # local: no key, and only this computer is served (keep the port on 127.0.0.1 below).
+      # Online behind Entra ID / Google: AUTH_MODE=proxy in .env (docs/auth.md).
+      AUTH_MODE: ${AUTH_MODE:-local}
     ports:
       - "127.0.0.1:8080:8080"
     volumes:

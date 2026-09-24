@@ -17,7 +17,7 @@
     <span class="sub">Trace to pole</span>
   </div>
   <div class="chips" id="chips" aria-live="polite"><span class="chip">connecting</span></div>
-  <form class="key" id="keyform" autocomplete="off">
+  <form class="key" id="keyform" autocomplete="off" hidden>
     <label for="apikey">API key</label>
     <input id="apikey" type="password" autocomplete="off" spellcheck="false" placeholder="held in this tab only" aria-describedby="keynote">
     <button class="btn" type="submit">Use</button>
@@ -82,7 +82,7 @@
       </label>
       <div class="drive" id="drive">
         <div class="drive-head"><strong>Google Drive</strong><span class="muted" id="drive-hint"></span></div>
-        <div class="drive-note" id="drive-note" role="status"><p>Enter the API key at the top right to load files from Google Drive.</p></div>
+        <div class="drive-note" id="drive-note" role="status"><p>Checking the server...</p></div>
         <div id="drive-ui" hidden>
         <form class="search" id="drive-link" autocomplete="off">
           <label for="dlink" class="sr-only">Google Drive link or file id of a .sor file</label>

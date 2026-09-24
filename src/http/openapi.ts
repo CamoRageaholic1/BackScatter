@@ -94,7 +94,7 @@ export function buildOpenApi(config: Config): Record<string, unknown> {
     servers: [{ url: '/' }],
     components: {
       securitySchemes: {
-        bearer: { type: 'http', scheme: 'bearer', description: 'An API key from API_KEYS' },
+        bearer: { type: 'http', scheme: 'bearer', description: 'An API key from API_KEYS. Behind a sign-in gate (AUTH_MODE=proxy) the gate adds its own signed token instead; with AUTH_MODE=local no key is needed from this computer. See docs/auth.md.' },
         apiKey: { type: 'apiKey', in: 'header', name: 'X-API-Key' },
       },
       schemas: { Error: schema(ErrorBody) },

@@ -38,7 +38,8 @@ import { loadPage } from '../web/page.js';
 import { buildOpenApi } from './openapi.js';
 import { AskJsonBody, DriveFilesQuery, DriveImportBody, FindRouteBody, LocateBody, LocateFaultBody, RouteIdParam, RoutesQuery, SamplesQuery, TraceIdParam, UploadQuery } from './schemas.js';
 import { driveList, driveReady, driveStatus, importDriveTrace } from '../drive/index.js';
-import { corsHeaders, hostAllowed, JSON_CSP, presentedKey, RateLimiter, securityHeaders } from './security.js';
+import { corsHeaders, crossSiteWrite, hostAllowed, JSON_CSP, peerIsLocal, presentedKey, RateLimiter, securityHeaders } from './security.js';
+import { Gate, looksLikeJwt, type FetchText } from './gate.js';
 
 export interface AppOptions {
   config: Config;
@@ -50,12 +51,18 @@ export interface AppOptions {
   modelClient?: OpenAI;
   /** Where the default logger writes (default stdout). */
   logStream?: { write(s: string): void };
+  /** Test hook: how the gate fetches signing keys (AUTH_MODE=proxy). */
+  gateFetch?: FetchText;
 }
 
 declare module 'fastify' {
   interface FastifyRequest {
     keyId: string;
     scopes: Scope[];
+    /** How the request was authenticated: an API key, the sign-in gate, or no key needed (local / disabled). */
+    via: 'key' | 'gate' | 'none' | 'public';
+    /** The signed-in account (AUTH_MODE=proxy through the gate). */
+    user: { email: string | null; name: string | null } | null;
   }
 }
 
@@ -115,13 +122,17 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   let asksTotal = 0;
   const limiter = new RateLimiter(config.rateLimit.perMin, config.rateLimit.burst);
   const authFails = new RateLimiter(20, 10);
+  const gate = config.auth.gate ? new Gate(config.auth.gate, opts.gateFetch ? { fetchText: opts.gateFetch } : {}) : null;
   const secHeaders = securityHeaders(config);
 
   const logger =
     opts.logger ??
     ({
       level: config.logLevel,
-      redact: { paths: ['req.headers.authorization', 'req.headers["x-api-key"]', 'req.headers.cookie'], censor: '[redacted]' },
+      redact: {
+        paths: ['req.headers.authorization', 'req.headers["x-api-key"]', 'req.headers.cookie', 'req.headers["x-amzn-oidc-data"]', 'req.headers["cf-access-jwt-assertion"]', 'req.headers["x-goog-iap-jwt-assertion"]', 'req.headers["x-ms-token-aad-id-token"]', 'req.headers["x-ms-token-google-id-token"]'],
+        censor: '[redacted]',
+      },
       ...(opts.logStream ? { stream: opts.logStream } : {}),
       serializers: {
         req(req: { method: string; url: string; id: string }) {
@@ -144,7 +155,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   });
 
   const audit = openAudit(config.auditLog, (obj) => app.log.info(obj, 'audit'));
-  const auditFor = (req: FastifyRequest) => (e: AuditEvent) => audit.write({ key_id: req.keyId, request_id: req.id, ...e });
+  const auditFor = (req: FastifyRequest) => (e: AuditEvent) => audit.write({ key_id: req.keyId, ...(req.user?.email ? { user: req.user.email } : {}), request_id: req.id, ...e });
   const ctxFor = (req: FastifyRequest): ServiceCtx => ({ config, store, deps, owner: req.keyId, audit: auditFor(req) });
   const spanOf = (a: { span_from?: string; span_to?: string | null; offset_ft?: number | null; structure?: string } | null | undefined): AuditEvent['span'] =>
     a ? { from: a.span_from ?? '', to: a.span_to ?? null, offset_ft: a.offset_ft ?? null, ...(a.structure ? { structure: a.structure } : {}) } : null;
@@ -162,8 +173,14 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   // ── request pipeline: ids, host check, CORS, auth, rate limit ──
   app.addHook('onRequest', async (req, reply) => {
     reply.header('x-request-id', req.id);
+    req.user = null;
+    req.via = 'public';
+    const mode = config.auth.mode;
+    if (mode === 'local' && !peerIsLocal(req.socket?.remoteAddress)) {
+      return reply.code(403).send(errBody('not_local', 'AUTH_MODE=local only serves this machine. Publish the port on 127.0.0.1 only, or use AUTH_MODE=proxy or apikey.', req.id));
+    }
     if (!hostAllowed(config, req.headers.host)) {
-      return reply.code(421).send(errBody('host_not_allowed', 'This server only answers to localhost when authentication is disabled.', req.id));
+      return reply.code(421).send(errBody('host_not_allowed', 'Without an API key this server only answers to localhost (open http://127.0.0.1:<port>).', req.id));
     }
     const cors = corsHeaders(config, req.headers.origin);
     if (cors) for (const [k, v] of Object.entries(cors)) reply.header(k, v);
@@ -196,24 +213,56 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       }
       return;
     }
-    const auth = verifyApiKey(config, presentedKey(req.headers));
-    if (!auth.ok) {
-      const t = authFails.take('ip:' + ip);
-      if (!t.ok) {
-        reply.header('retry-after', String(t.retryAfterS));
-        return reply.code(429).send(errBody('rate_limited', 'Too many failed authentication attempts. Try again later.', req.id));
+    const fail = (status: 401 | 403 | 503, code: string, message: string) => {
+      if (status === 401) {
+        const t = authFails.take('ip:' + ip);
+        if (!t.ok) {
+          reply.header('retry-after', String(t.retryAfterS));
+          return reply.code(429).send(errBody('rate_limited', 'Too many failed authentication attempts. Try again later.', req.id));
+        }
+        if (code === 'unauthorized') reply.header('www-authenticate', 'Bearer realm="backscatter"');
       }
-      reply.header('www-authenticate', 'Bearer realm="backscatter"');
-      return reply.code(401).send(errBody('unauthorized', 'Missing or invalid API key. Send Authorization: Bearer <key> or X-API-Key.', req.id));
+      return reply.code(status).send(errBody(code, message, req.id));
+    };
+    let auth: { keyId: string; scopes: Scope[] };
+    if (mode === 'proxy') {
+      // An API key (scripts, MCP clients) if one is presented; otherwise the gate's signed token.
+      const k = presentedKey(req.headers);
+      if (k && !looksLikeJwt(k)) {
+        const a = verifyApiKey(config, k);
+        if (!a.ok) return fail(401, 'unauthorized', 'Invalid API key.');
+        auth = a;
+        req.via = 'key';
+      } else {
+        const g = await gate!.verify(req.headers);
+        if (!g.ok) {
+          req.log.warn({ reason: g.reason, present: g.present }, 'gate sign-in rejected');
+          if (g.status === 503) return fail(503, 'auth_unavailable', `Sign-in cannot be checked right now: ${g.reason}. Try again shortly.`);
+          if (g.status === 403) return fail(403, 'account_not_allowed', 'This account is signed in but not allowed to use this service. Ask the administrator to add it.');
+          return fail(401, 'signin_required', g.present ? `Your sign-in could not be verified (${g.reason}). Reload the page to sign in again.` : 'Not signed in. Open this service through its sign-in page.');
+        }
+        auth = { keyId: g.user.id, scopes: config.auth.gate!.scopes };
+        req.user = { email: g.user.email, name: g.user.name };
+        req.via = 'gate';
+      }
+    } else {
+      const a = verifyApiKey(config, presentedKey(req.headers));
+      if (!a.ok) return fail(401, 'unauthorized', 'Missing or invalid API key. Send Authorization: Bearer <key> or X-API-Key.');
+      auth = a;
+      req.via = mode === 'apikey' ? 'key' : 'none';
+    }
+    // The browser sends these credentials by itself (no key, or the gate's cookie): refuse other sites' pages.
+    if ((req.via === 'gate' || req.via === 'none') && crossSiteWrite(config, req.method, req.headers)) {
+      return reply.code(403).send(errBody('cross_site', 'Requests from another site are refused.', req.id));
     }
     req.keyId = auth.keyId;
     req.scopes = auth.scopes;
     const need = scopeFor(req.method, (req.url ?? '').split('?')[0]);
     if (!auth.scopes.includes(need)) {
-      return reply.code(403).send(errBody('forbidden', `This API key does not have the "${need}" scope.`, req.id));
+      return reply.code(403).send(errBody('forbidden', req.via === 'gate' ? `Signed-in users do not have the "${need}" scope here (AUTH_USER_SCOPES).` : `This API key does not have the "${need}" scope.`, req.id));
     }
     const cost = route.startsWith('POST /v1/ask') ? 5 : route.startsWith('POST /v1/traces') || route.startsWith('POST /v1/drive/import') ? 2 : 1;
-    const rl = limiter.take(config.auth.mode === 'disabled' ? 'ip:' + ip : auth.keyId, cost);
+    const rl = limiter.take(req.via === 'none' ? 'ip:' + ip : auth.keyId, cost);
     if (!rl.ok) {
       reply.header('retry-after', String(rl.retryAfterS));
       return reply.code(429).send(errBody('rate_limited', `Rate limit exceeded (${config.rateLimit.perMin} requests per minute). Retry after ${rl.retryAfterS} s.`, req.id));
@@ -276,7 +325,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       service: 'backscatter-api',
       version: config.version,
       environment: config.environment,
-      auth: { mode: config.auth.mode, key_id: req.keyId, scopes: req.scopes },
+      auth: { mode: config.auth.mode, via: req.via, key_id: req.keyId, scopes: req.scopes, user: req.user?.email ?? null, name: req.user?.name ?? null, gate: config.auth.gate?.preset ?? null },
       providers: providerStatus(ctx),
       ai: { provider: config.ai.provider, model: config.ai.provider === 'off' ? null : config.ai.model, api: config.ai.api, max_steps: config.ai.maxSteps },
       store: { entries: s.entries, persist: s.persist ? 'disk' : 'memory', ttl_min: Math.round(s.ttlMs / 60000) },
@@ -336,7 +385,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     const up = await readUpload(req, ['launch_m']);
     const { stored, fault, reused } = await analyzeBytes(ctxFor(req), up.bytes, up.fileName, { launchM: launchFrom(req.query, up.fields.launch_m) });
     req.log.info({ trace: stored.id, size: stored.size, reused }, 'trace analyzed');
-    audit.write({ action: 'upload', key_id: req.keyId, request_id: req.id, trace_id: stored.id, trace_sha: stored.sha256 });
+    auditFor(req)({ action: 'upload', trace_id: stored.id, trace_sha: stored.sha256 });
     return reply.code(201).send({ id: stored.id, trace: publicTrace(stored.trace), fault, expires_at: new Date(stored.expiresAt).toISOString() });
   });
 
@@ -352,7 +401,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     const b = parse(DriveImportBody, req.body);
     const { stored, fault, reused, drive } = await importDriveTrace(ctxFor(req), b.file, { launchM: b.launch_m });
     req.log.info({ trace: stored.id, size: stored.size, reused, drive_file: drive.file_id }, 'trace analyzed from Google Drive');
-    audit.write({ action: 'upload', key_id: req.keyId, request_id: req.id, trace_id: stored.id, trace_sha: stored.sha256, drive_file_id: drive.file_id });
+    auditFor(req)({ action: 'upload', trace_id: stored.id, trace_sha: stored.sha256, drive_file_id: drive.file_id });
     return reply.code(201).send({ id: stored.id, trace: publicTrace(stored.trace), fault, expires_at: new Date(stored.expiresAt).toISOString(), drive });
   });
 
@@ -375,7 +424,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   app.delete('/v1/traces/:id', async (req, reply) => {
     const { id } = parse(TraceIdParam, req.params);
     if (!store.delete(req.keyId, id)) throw new ServiceError(404, 'trace_not_found', `No trace ${id}.`);
-    audit.write({ action: 'delete', key_id: req.keyId, request_id: req.id, trace_id: id });
+    auditFor(req)({ action: 'delete', trace_id: id });
     return reply.code(204).send();
   });
 
@@ -409,7 +458,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       helixFactorPct: b.helix_factor_pct,
       calibrate: b.calibrate,
     });
-    audit.write({ action: 'locate', key_id: req.keyId, request_id: req.id, trace_id: o.stored.id, trace_sha: o.stored.sha256, route_id: o.route.id, span: spanOf(reportArgs(o.route, o.result) as never), source: 'deterministic' });
+    auditFor(req)({ action: 'locate', trace_id: o.stored.id, trace_sha: o.stored.sha256, route_id: o.route.id, span: spanOf(reportArgs(o.route, o.result) as never), source: 'deterministic' });
     return {
       trace_id: o.stored.id,
       route_id: o.route.id,
@@ -426,7 +475,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   app.post('/v1/locate-fault', async (req) => {
     const b = parse(LocateFaultBody, req.body);
     const o = await locateFault(ctxFor(req), { traceId: b.trace_id, routeId: b.route_id });
-    audit.write({ action: 'locate_fault', key_id: req.keyId, request_id: req.id, trace_id: o.stored.id, trace_sha: o.stored.sha256, route_id: o.route.id, span: spanOf(reportArgs(o.route, o.result) as never), source: 'deterministic' });
+    auditFor(req)({ action: 'locate_fault', trace_id: o.stored.id, trace_sha: o.stored.sha256, route_id: o.route.id, span: spanOf(reportArgs(o.route, o.result) as never), source: 'deterministic' });
     return {
       trace_id: o.stored.id,
       route_id: o.route.id,
@@ -483,10 +532,8 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       const result = await ask(ctx, { traceId, note, routeId }, { ...(opts.modelClient ? { client: opts.modelClient } : {}), signal: ac.signal });
       req.log.info({ trace: traceId, deterministic: result.deterministic, fallback: result.fallback, disagreement: !!result.disagreement, steps: result.steps, ms: result.latencyMs }, 'ask answered');
       const st = store.get(req.keyId, traceId);
-      audit.write({
+      auditFor(req)({
         action: 'ask',
-        key_id: req.keyId,
-        request_id: req.id,
         trace_id: traceId,
         trace_sha: st?.sha256,
         route_id: result.location?.route_id ?? null,
