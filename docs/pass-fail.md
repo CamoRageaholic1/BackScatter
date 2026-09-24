@@ -10,6 +10,8 @@ Three pure, deterministic pieces that sit on top of the trace analysis (`analyze
 
 Limit profiles, their values and their sources are in `src/span/profiles.ts`. No model computes anything here; every number comes with its worked steps.
 
+Wired as `POST /v1/traces/:id/grade`, `GET /v1/traces/:id/quality` and `GET /v1/profiles` ([api.md](api.md#the-otdr-workbench)), and on MCP as `grade_trace` and `trace_quality`. A person's labels ([labels.md](labels.md)) decide what each event is graded as.
+
 ## Why launch and receive cables
 
 An OTDR measures a connector by comparing the backscatter just before it with the backscatter just after it. That needs clean fiber on both sides:
@@ -232,4 +234,4 @@ Dead zones come from the Backscatter engine's receiver model for the pulse and w
 - One-way traces: splice losses between dissimilar fibers read high or low (a gainer); grade those from the bidirectional average (the multi-trace module).
 - The TIA and ISO values come from vendor and test-lab summaries of the standards, not the standards' own text; the APC reflectance under TIA and the 1625 nm inside-plant attenuation are defaults.
 - The SNR thresholds (2 dB fail), the averaging tiers, the IOR thresholds and the shortest graded section are rules of this service, marked `default` in the findings and checks.
-- Multimode is graded with the same code; the engine cannot simulate 850 / 1300 nm yet, so it is tested with synthetic traces.
+- Multimode is graded with the same code and tested with synthetic traces (`test/span.test.ts`). The engine simulates 850 / 1300 nm only with the multimode fiber data passed per element, and with single-mode dead zones and dynamic range ([multimode.md](multimode.md)).
