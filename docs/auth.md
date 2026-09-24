@@ -1,0 +1,114 @@
+# Signing in
+
+Four modes, set with `AUTH_MODE`:
+
+| mode | who gets in | use it for |
+|---|---|---|
+| `proxy` | people signed in by your gate (Microsoft Entra ID and/or Google), plus any `API_KEYS` for scripts and MCP clients | the service online |
+| `local` | anyone on this computer, no key | Docker on your own machine (the Compose default) |
+| `apikey` | holders of a key in `API_KEYS` | a server without a sign-in gate, scripts only |
+| `disabled` | anyone who can reach `127.0.0.1` | `npm run dev` |
+
+The page shows an API key box only in `apikey` mode. Behind a gate it shows who is signed in; in `local` mode it shows "this computer".
+
+## Online: behind Entra ID or Google (`AUTH_MODE=proxy`)
+
+The service does not run a login page of its own. A gate in front of it (a load balancer, Cloudflare Access, Google IAP or oauth2-proxy) signs people in with Entra ID or Google and adds a **signed** token to every request. The service checks that token's signature against the vendor's published keys, then its issuer, audience and expiry, and only then lets the request in. It never trusts plain identity headers such as `X-Forwarded-Email`, which anyone who reaches the service directly could send.
+
+Pick the gate that matches where it runs:
+
+| where it runs | gate | Entra ID | Google | `AUTH_PROXY` |
+|---|---|---|---|---|
+| AWS (ECS, EC2) behind an Application Load Balancer | ALB `authenticate-oidc` | yes | yes | `alb` |
+| Anywhere, through Cloudflare (a tunnel is fine) | Cloudflare Access | yes | yes, both on one login page | `cloudflare` |
+| Google Cloud (Cloud Run, GKE, Compute Engine) | Identity-Aware Proxy | via Google Workspace / Identity Platform | yes | `iap` |
+| Your own server or Kubernetes, or Azure App Service / Container Apps | oauth2-proxy, or the platform's built-in authentication | yes | yes | `oidc` |
+
+For all of them:
+
+- Make the service reachable **only** through the gate (security group, private network, Cloudflare Tunnel, IAP-only ingress). The token check stops forged identities, but there is no reason to expose the port.
+- Let these paths through the gate without sign-in: `/healthz` (health checks) and, if you use it, `/v1/vetro/webhook/*` (VETRO cannot sign in; the path secret is its credential). `/mcp` too if MCP clients connect with an API key.
+- `TRUST_PROXY=true`, so rate limits see client addresses.
+- Optional: `AUTH_ALLOWED_DOMAINS=yourcompany.com` and/or `AUTH_ALLOWED_EMAILS=a@yourcompany.com,...` as a second check after the gate's own policy (required for Google ID tokens, see below). `AUTH_USER_SCOPES=read+locate` to take `ask` (the AI) away from signed-in users.
+- `API_KEYS` stays optional: a request with an API key (`X-API-Key`, or `Authorization: Bearer <key>`) is checked as a key, everything else must carry the gate's token.
+
+What the service checks, per gate (from each vendor's documentation):
+
+### AWS Application Load Balancer (`alb`)
+
+The listener rule authenticates with OIDC against Entra ID (issuer `https://login.microsoftonline.com/<tenant id>/v2.0`) or Google (`https://accounts.google.com`), then forwards. The ALB adds `x-amzn-oidc-data`, a JWT signed with ES256 by the load balancer (base64url with padding), whose header names the signing ALB (`signer`) and the IdP (`iss`).
+
+```sh
+AUTH_MODE=proxy
+AUTH_PROXY=alb
+AUTH_ALB_ARN=arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/backscatter/0123456789abcdef
+AUTH_ALB_ISSUER=https://login.microsoftonline.com/<tenant id>/v2.0     # recommended: only this IdP
+TRUST_PROXY=true
+```
+
+Checked: ES256 signature with the key for `kid` from `https://public-keys.auth.elb.<region>.amazonaws.com/<kid>` (GovCloud: the regional S3 bucket), `signer` equals `AUTH_ALB_ARN` (any ALB in the region signs with the same keys, so this is what makes it yours), `iss` equals `AUTH_ALB_ISSUER` when set, `exp`. The account is `sub` from the IdP; the email shown is the IdP's `email` claim. With Entra, set the app registration to "Assignment required" so only assigned people get through. Set the rule's unauthenticated behavior to `authenticate` for the page; the ALB's session cookie is `SameSite=None`, which is why the service also refuses state-changing requests from other sites.
+
+### Cloudflare Access (`cloudflare`)
+
+Add Entra ID and/or Google as login methods in Zero Trust, create a self-hosted Access application for the hostname with a policy (for example, emails ending in your domain), and copy its Application Audience (AUD) tag.
+
+```sh
+AUTH_MODE=proxy
+AUTH_PROXY=cloudflare
+AUTH_CF_TEAM=<team name>            # or <team>.cloudflareaccess.com
+AUTH_CF_AUD=<AUD tag>
+```
+
+Checked: `Cf-Access-Jwt-Assertion`, RS256 against `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs` (fetched, not hard-coded), `iss` is your team domain, `aud` contains the AUD tag, `exp`. Add a Bypass policy for `/healthz` and the webhook path if you use them.
+
+### Google Cloud IAP (`iap`)
+
+```sh
+AUTH_MODE=proxy
+AUTH_PROXY=iap
+AUTH_IAP_AUDIENCE=/projects/<number>/global/backendServices/<id>     # or /projects/<number>/locations/<region>/services/<name> (Cloud Run)
+AUTH_ALLOWED_DOMAINS=yourcompany.com                                  # optional: checked against the token's hd
+```
+
+Checked: `x-goog-iap-jwt-assertion`, ES256 against `https://www.gstatic.com/iap/verify/public_key-jwk`, `iss` is `https://cloud.google.com/iap`, `aud`, `exp` and `iat` (lifetime at most 10 minutes). IAP's IAM policy decides who gets in; the unsigned `x-goog-authenticated-user-*` headers are ignored.
+
+### oauth2-proxy, App Service or Container Apps (`oidc`)
+
+Here the gate passes the identity provider's own ID token, and the service checks it against Microsoft's or Google's keys.
+
+```sh
+AUTH_MODE=proxy
+AUTH_PROXY=oidc
+# Entra ID
+AUTH_ENTRA_TENANT_ID=<tenant id GUID>
+AUTH_ENTRA_CLIENT_ID=<app registration's Application (client) ID>
+# and/or Google
+AUTH_GOOGLE_CLIENT_ID=<number>-<id>.apps.googleusercontent.com
+AUTH_ALLOWED_DOMAINS=yourcompany.com
+# App Service / Container Apps built-in authentication (token store on):
+# AUTH_PROXY_HEADER=x-ms-token-aad-id-token,x-ms-token-google-id-token
+```
+
+- oauth2-proxy: `--pass-authorization-header` (passes the ID token as `Authorization: Bearer`), `--pass-host-header`, `--skip-auth-route` for `/healthz` (and the webhook), `--api-route=^/v1/` so API calls get a 401 instead of a login redirect. One provider per instance; for Entra and Google on one login page, Cloudflare Access is simpler.
+- Entra ID: checked RS256 against `https://login.microsoftonline.com/<tenant>/discovery/v2.0/keys`, `iss` is your tenant (`.../<tenant>/v2.0`, or the v1 `https://sts.windows.net/<tenant>/`), `tid` is your tenant, `aud` is your app, `exp` / `nbf`. The account is `oid`. `common`, `organizations` and `consumers` are refused. Microsoft's guidance is that `email` and `preferred_username` must not be used for authorization, so the control is your tenant plus **Assignment required** on the enterprise app; `AUTH_ALLOWED_DOMAINS` on top only narrows it.
+- Google: checked RS256 against `https://www.googleapis.com/oauth2/v3/certs`, `iss` `https://accounts.google.com`, `aud` your client, `email_verified`, and `hd` (the Workspace domain) must be in `AUTH_ALLOWED_DOMAINS`, which is required: without it any Google account could sign in. Make the OAuth consent screen **Internal** as well.
+
+ID tokens last about an hour; when the gate lets one expire, the page shows "Signed out: reload".
+
+## Troubleshooting
+
+`/v1/status` answers `401 signin_required` with the reason in the message (for example "token is for another Access application", "sign-in expired", "token was not signed by this load balancer"), and the service logs the same reason at warn level (never the token). `403 account_not_allowed`: signed in, but not in `AUTH_ALLOWED_DOMAINS` / `AUTH_ALLOWED_EMAILS` (for Google and IAP, by the `hd` claim). `503 auth_unavailable`: the vendor's key endpoint could not be reached and no key is cached yet. `403 cross_site`: a page on another site tried to post to the service.
+
+## On your computer (`AUTH_MODE=local`)
+
+No key. The service answers only when all of these hold:
+
+- the `Host` is `localhost`, `127.x.y.z` or `::1` (a page on another site cannot reach it through DNS rebinding);
+- the connection comes from this machine: loopback, or the private address Docker uses to forward a port published on `127.0.0.1`. A public address gets `403 not_local`;
+- it is not a state-changing request from another site's page (`Sec-Fetch-Site` / `Origin`); scripts and the CLI, which send neither, are fine.
+
+It cannot be combined with `TRUST_PROXY=true` or non-localhost `CORS_ORIGINS`. Keep the Compose port as `127.0.0.1:8080:8080`. Programs running as you on the same computer can use it, as they could read `.env` anyway.
+
+## Keys (`AUTH_MODE=apikey`)
+
+`API_KEYS=key1,key2:read+locate`, 16+ characters each (`openssl rand -hex 24`), compared as sha256 digests in constant time. The page asks for one and keeps it in memory for the tab only.

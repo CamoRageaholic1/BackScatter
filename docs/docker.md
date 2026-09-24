@@ -7,12 +7,17 @@ hardened (read-only root filesystem, no capabilities, non-root user, published o
 
 ```sh
 cd backscatter-api
-cp .env.example .env            # or write a short .env; the one thing it needs is API_KEYS
-openssl rand -hex 24            # paste as API_KEYS=... in .env
+cp .env.example .env            # optional settings (VETRO, Drive, AI); nothing is required to start
 mkdir -p secrets config routes  # secrets: token and key files (gitignored); config: override files; routes: your own routes
 docker compose up -d --build
-open http://127.0.0.1:8080      # paste the key from API_KEYS into the page
+open http://127.0.0.1:8080      # no key: Compose runs AUTH_MODE=local, which answers this computer only
 ```
+
+`AUTH_MODE=local` needs no key because it only serves this computer: the page must be opened as
+`127.0.0.1` or `localhost`, the connection must come from this machine (the port is published on
+`127.0.0.1` only), and pages on other sites cannot post to it. To require a key instead, set
+`AUTH_MODE=apikey` and `API_KEYS=...` in `.env`. Online, behind Entra ID or Google sign-in, use
+`AUTH_MODE=proxy`: see [auth.md](auth.md).
 
 `docker compose ps` should show the service healthy. Logs: `docker compose logs -f`. Stop: `docker compose down`.
 

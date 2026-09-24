@@ -1,6 +1,6 @@
 /**
  * Append-only audit log: one JSON line per upload, locate, ask, delete and MCP locate tool call.
- * Records who (key id, never the key), what (trace sha256, route, located span, deterministic or model)
+ * Records who (key id, never the key; the signed-in account's email behind a sign-in gate), what (trace sha256, route, located span, deterministic or model)
  * and when. Never file text, notes, comments or file names. With AUDIT_LOG the lines are appended to
  * that file (opened O_APPEND, 0600); without it they go to the service log as `audit` records.
  */
@@ -13,7 +13,7 @@ export interface AuditSink {
   close(): void;
 }
 
-const ALLOWED = ['action', 'key_id', 'request_id', 'trace_id', 'trace_sha', 'route_id', 'span', 'source', 'fallback', 'tool', 'ok', 'drive_file_id', 'events', 'invalidated'] as const;
+const ALLOWED = ['action', 'key_id', 'user', 'request_id', 'trace_id', 'trace_sha', 'route_id', 'span', 'source', 'fallback', 'tool', 'ok', 'drive_file_id', 'events', 'invalidated'] as const;
 
 function clean(e: AuditEvent): Record<string, unknown> {
   const out: Record<string, unknown> = { ts: new Date().toISOString() };

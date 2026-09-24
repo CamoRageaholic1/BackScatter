@@ -1,0 +1,394 @@
+/**
+ * Sign-in through a gate (AUTH_MODE=proxy). The service runs behind an identity-aware proxy that signs
+ * people in with Microsoft Entra ID or Google, and it trusts one thing only: the signed token that gate
+ * adds to every request. Unsigned identity headers (x-forwarded-email, x-forwarded-user,
+ * x-goog-authenticated-user-email, x-amzn-oidc-identity, x-ms-client-principal) are never read.
+ *
+ * Presets, each from the vendor's documentation:
+ *   alb         AWS Application Load Balancer, authenticate-oidc (Entra ID or Google as the IdP).
+ *               Header x-amzn-oidc-data, ES256, base64url WITH padding. Key per kid, PEM, from
+ *               https://public-keys.auth.elb.<region>.amazonaws.com/<kid> (GovCloud: the S3 bucket per region).
+ *               The JWT header's `signer` must be this ALB's ARN, and its `iss` (the IdP) may be pinned.
+ *   cloudflare  Cloudflare Access (any IdP, including Entra ID and Google together). Header
+ *               cf-access-jwt-assertion, RS256, keys from https://<team>.cloudflareaccess.com/cdn-cgi/access/certs,
+ *               iss https://<team>.cloudflareaccess.com, aud contains the application's AUD tag.
+ *   iap         Google Cloud Identity-Aware Proxy. Header x-goog-iap-jwt-assertion, ES256, keys from
+ *               https://www.gstatic.com/iap/verify/public_key-jwk, iss https://cloud.google.com/iap, aud as configured.
+ *   oidc        The Entra ID and/or Google ID token itself, passed by oauth2-proxy (--pass-authorization-header:
+ *               Authorization: Bearer <id token>) or by App Service / Container Apps authentication
+ *               (x-ms-token-aad-id-token, x-ms-token-google-id-token). RS256.
+ *               Entra: iss https://login.microsoftonline.com/<tenant>/v2.0 (or https://sts.windows.net/<tenant>/),
+ *               tid must be the tenant, aud the app's client id. Entra's own guidance is that email and
+ *               preferred_username must not be used for authorization, so the control is the pinned tenant plus
+ *               "Assignment required" on the app; the account is identified by oid.
+ *               Google: iss https://accounts.google.com, aud the client id, email_verified, and hd (the Workspace
+ *               domain) in AUTH_ALLOWED_DOMAINS.
+ *
+ * Every token: exactly the preset's algorithm (never "none", never HMAC), a known kid, the signature, exp
+ * (60 s skew), nbf and iat when present. Keys are fetched from the fixed vendor URLs only (never from jku, x5u
+ * or jwk in a token), cached, and refetched at most every 30 s for an unknown kid.
+ */
+import { createHash, createPublicKey, verify as cryptoVerify, type KeyObject } from 'node:crypto';
+import type { Scope } from '../config.js';
+
+export type GatePreset = 'alb' | 'cloudflare' | 'iap' | 'oidc';
+
+export interface GateSettings {
+  preset: GatePreset;
+  /** Lowercase request header names the token may arrive in, in order. */
+  headers: string[];
+  alb: { arn: string; region: string; issuer: string | null; keysBase: string } | null;
+  cloudflare: { issuer: string; aud: string; jwks: string } | null;
+  iap: { aud: string; jwks: string } | null;
+  entra: { tenant: string; clientId: string; jwks: string; jwksV1: string } | null;
+  google: { clientId: string; jwks: string } | null;
+  /** Extra check on the signed account: Workspace domain (hd) for Google, email domain otherwise. */
+  allowedDomains: string[];
+  allowedEmails: string[];
+  scopes: Scope[];
+  skewS: number;
+}
+
+export interface GateUser {
+  /** Stable, non-reversible id for this account (owner of its traces, rate limit bucket). */
+  id: string;
+  /** The account's email or sign-in name as the signed token states it, for display and the audit log. */
+  email: string | null;
+  name: string | null;
+}
+
+export type GateResult =
+  | { ok: true; user: GateUser }
+  | { ok: false; present: boolean; reason: string; status: 401 | 403 | 503 };
+
+export const GATE_HEADERS: Record<GatePreset, string[]> = {
+  alb: ['x-amzn-oidc-data'],
+  cloudflare: ['cf-access-jwt-assertion'],
+  iap: ['x-goog-iap-jwt-assertion'],
+  oidc: ['authorization'],
+};
+
+export const ENTRA_ISSUER = (tenant: string) => `https://login.microsoftonline.com/${tenant}/v2.0`;
+export const ENTRA_ISSUER_V1 = (tenant: string) => `https://sts.windows.net/${tenant}/`;
+export const ENTRA_JWKS = (tenant: string) => `https://login.microsoftonline.com/${tenant}/discovery/v2.0/keys`;
+export const ENTRA_JWKS_V1 = (tenant: string) => `https://login.microsoftonline.com/${tenant}/discovery/keys`;
+export const GOOGLE_ISSUERS = ['https://accounts.google.com', 'accounts.google.com'];
+export const GOOGLE_JWKS = 'https://www.googleapis.com/oauth2/v3/certs';
+export const IAP_ISSUER = 'https://cloud.google.com/iap';
+export const IAP_JWKS = 'https://www.gstatic.com/iap/verify/public_key-jwk';
+export const cloudflareIssuer = (teamHost: string) => `https://${teamHost}`;
+export const cloudflareJwks = (teamHost: string) => `https://${teamHost}/cdn-cgi/access/certs`;
+export function albKeysBase(region: string): string {
+  if (region.startsWith('us-gov-')) return `https://s3-${region}.amazonaws.com/aws-elb-public-keys-prod-${region}`;
+  return `https://public-keys.auth.elb.${region}.amazonaws.com`;
+}
+
+type Alg = 'ES256' | 'RS256';
+const MAX_TOKEN = 16 * 1024;
+const KID_RE = /^[A-Za-z0-9._-]{1,200}$/;
+const SEG = /^[A-Za-z0-9_-]+$/;
+const SEG_PADDED = /^[A-Za-z0-9_\-+/]+={0,2}$/;
+
+class Reject extends Error {
+  constructor(
+    readonly reason: string,
+    readonly status: 401 | 403 | 503 = 401,
+  ) {
+    super(reason);
+  }
+}
+
+function decodeSeg(s: string, padded: boolean): Buffer {
+  if (!(padded ? SEG_PADDED : SEG).test(s)) throw new Reject('malformed token');
+  return Buffer.from(s.replace(/=+$/, ''), 'base64url');
+}
+
+function json(b: Buffer): Record<string, unknown> {
+  try {
+    const v = JSON.parse(b.toString('utf8'));
+    if (v && typeof v === 'object' && !Array.isArray(v)) return v as Record<string, unknown>;
+  } catch {
+    /* fall through */
+  }
+  throw new Reject('malformed token');
+}
+
+const str = (v: unknown): string | null => (typeof v === 'string' && v.length > 0 && v.length <= 512 ? v : null);
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && /^\d{9,11}$/.test(v) ? Number(v) : null);
+
+function keyFits(key: KeyObject, alg: Alg): boolean {
+  if (alg === 'ES256') return key.asymmetricKeyType === 'ec' && key.asymmetricKeyDetails?.namedCurve === 'prime256v1';
+  return key.asymmetricKeyType === 'rsa' && (key.asymmetricKeyDetails?.modulusLength ?? 0) >= 2048;
+}
+
+export type FetchText = (url: string) => Promise<string>;
+
+/** GET with a 5 s timeout, no redirects and a 256 KB cap. */
+export const fetchText: FetchText = async (url) => {
+  const res = await fetch(url, { signal: AbortSignal.timeout(5000), redirect: 'error', headers: { accept: 'application/json, application/x-pem-file, text/plain' } });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const reader = res.body?.getReader();
+  if (!reader) return '';
+  const chunks: Uint8Array[] = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.byteLength;
+    if (n > 256 * 1024) {
+      await reader.cancel();
+      throw new Error('response too large');
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+};
+
+/** A JWKS document, cached for an hour; an unknown kid refetches it at most every 30 s. */
+class JwksSource {
+  private keys = new Map<string, KeyObject>();
+  private fetchedAt = 0;
+  private tryAt = 0;
+  private inflight: Promise<void> | null = null;
+  constructor(
+    private url: string,
+    private get: FetchText,
+    private now: () => number,
+  ) {}
+
+  async key(kid: string): Promise<KeyObject | null> {
+    const t = this.now();
+    const fresh = this.fetchedAt > 0 && t - this.fetchedAt < 3600_000;
+    if (fresh && this.keys.has(kid)) return this.keys.get(kid)!;
+    if (t - this.tryAt >= 30_000 || !this.fetchedAt) await this.refresh();
+    return this.keys.get(kid) ?? null;
+  }
+
+  private refresh(): Promise<void> {
+    this.inflight ??= (async () => {
+      this.tryAt = this.now();
+      try {
+        const doc = JSON.parse(await this.get(this.url)) as { keys?: Array<Record<string, unknown>> };
+        const next = new Map<string, KeyObject>();
+        for (const k of Array.isArray(doc.keys) ? doc.keys : []) {
+          const kid = str(k.kid);
+          if (!kid || k.use === 'enc') continue;
+          const pub =
+            k.kty === 'RSA' ? { kty: 'RSA', n: k.n, e: k.e } : k.kty === 'EC' ? { kty: 'EC', crv: k.crv, x: k.x, y: k.y } : null;
+          if (!pub) continue;
+          try {
+            next.set(kid, createPublicKey({ key: pub as never, format: 'jwk' }));
+          } catch {
+            /* skip a key we cannot import */
+          }
+        }
+        if (!next.size) throw new Error('no usable keys');
+        this.keys = next;
+        this.fetchedAt = this.now();
+      } catch (e) {
+        if (!this.fetchedAt) throw new Reject(`signing keys unavailable (${(e as Error).message.slice(0, 60)})`, 503);
+        // keep serving the keys we have
+      } finally {
+        this.inflight = null;
+      }
+    })();
+    return this.inflight;
+  }
+}
+
+/** ALB: one PEM per kid. Found keys are kept for a day, missing ones remembered for 30 s. */
+class AlbKeySource {
+  private keys = new Map<string, { key: KeyObject | null; at: number }>();
+  constructor(
+    private base: string,
+    private get: FetchText,
+    private now: () => number,
+  ) {}
+
+  async key(kid: string): Promise<KeyObject | null> {
+    if (!/^[A-Za-z0-9-]{1,128}$/.test(kid)) return null;
+    const t = this.now();
+    const c = this.keys.get(kid);
+    if (c && (c.key ? t - c.at < 86400_000 : t - c.at < 30_000)) return c.key;
+    let key: KeyObject | null = null;
+    try {
+      const pem = await this.get(`${this.base}/${kid}`);
+      if (!pem.includes('-----BEGIN PUBLIC KEY-----')) throw new Error('not a PEM public key');
+      key = createPublicKey(pem);
+    } catch (e) {
+      if (!c?.key) {
+        this.keys.set(kid, { key: null, at: t });
+        throw new Reject(`signing key unavailable (${(e as Error).message.slice(0, 60)})`, 503);
+      }
+      return c.key;
+    }
+    if (this.keys.size > 64) this.keys.clear();
+    this.keys.set(kid, { key, at: t });
+    return key;
+  }
+}
+
+const idOf = (...parts: string[]) => 'u' + createHash('sha256').update('backscatter-user:' + parts.join('|'), 'utf8').digest('hex').slice(0, 15);
+const lc = (s: string | null) => (s ? s.toLowerCase() : null);
+const domainOf = (email: string | null) => (email && email.includes('@') ? email.slice(email.lastIndexOf('@') + 1).toLowerCase() : null);
+
+export class Gate {
+  private sources = new Map<string, JwksSource>();
+  private alb: AlbKeySource | null = null;
+  constructor(
+    readonly s: GateSettings,
+    private opts: { fetchText?: FetchText; now?: () => number } = {},
+  ) {
+    if (s.alb) this.alb = new AlbKeySource(s.alb.keysBase, this.fetch, this.now);
+  }
+
+  private get fetch(): FetchText {
+    return this.opts.fetchText ?? fetchText;
+  }
+  private now = () => (this.opts.now ?? Date.now)();
+
+  private jwks(url: string): JwksSource {
+    let j = this.sources.get(url);
+    if (!j) this.sources.set(url, (j = new JwksSource(url, this.fetch, this.now)));
+    return j;
+  }
+
+  /** The gate's token from the request headers, or null. */
+  tokenOf(headers: Record<string, string | string[] | undefined>): string | null {
+    for (const name of this.s.headers) {
+      const v = headers[name];
+      if (typeof v !== 'string' || !v.trim()) continue;
+      if (name === 'authorization') {
+        const m = /^Bearer\s+(\S+)\s*$/i.exec(v);
+        if (m && looksLikeJwt(m[1])) return m[1];
+        continue;
+      }
+      return v.trim();
+    }
+    return null;
+  }
+
+  async verify(headers: Record<string, string | string[] | undefined>): Promise<GateResult> {
+    const token = this.tokenOf(headers);
+    if (!token) return { ok: false, present: false, reason: 'no sign-in token from the gate', status: 401 };
+    try {
+      return { ok: true, user: await this.check(token) };
+    } catch (e) {
+      if (e instanceof Reject) return { ok: false, present: true, reason: e.reason, status: e.status };
+      return { ok: false, present: true, reason: 'token could not be verified', status: 401 };
+    }
+  }
+
+  private async check(token: string): Promise<GateUser> {
+    const s = this.s;
+    if (token.length > MAX_TOKEN) throw new Reject('token too large');
+    const parts = token.split('.');
+    if (parts.length !== 3) throw new Reject('malformed token');
+    const padded = s.preset === 'alb';
+    const header = json(decodeSeg(parts[0], padded));
+    const payload = json(decodeSeg(parts[1], padded));
+    const sig = decodeSeg(parts[2], padded);
+    if (header.crit !== undefined) throw new Reject('unsupported token header');
+
+    const alg: Alg = s.preset === 'alb' || s.preset === 'iap' ? 'ES256' : 'RS256';
+    if (header.alg !== alg) throw new Reject(`algorithm must be ${alg}`);
+    const kid = str(header.kid);
+    if (!kid || !KID_RE.test(kid)) throw new Reject('token has no usable key id');
+
+    // Which issuer's keys: fixed per preset; for oidc chosen by the (not yet trusted) iss, then enforced.
+    let key: KeyObject | null;
+    let google = false;
+    if (s.preset === 'alb') key = await this.alb!.key(kid);
+    else if (s.preset === 'cloudflare') key = await this.jwks(s.cloudflare!.jwks).key(kid);
+    else if (s.preset === 'iap') key = await this.jwks(s.iap!.jwks).key(kid);
+    else {
+      const iss = str(payload.iss);
+      if (iss && s.entra && (iss === ENTRA_ISSUER(s.entra.tenant) || iss === ENTRA_ISSUER_V1(s.entra.tenant))) {
+        key = await this.jwks(iss.startsWith('https://sts.windows.net/') ? s.entra.jwksV1 : s.entra.jwks).key(kid);
+      } else if (iss && s.google && GOOGLE_ISSUERS.includes(iss)) {
+        google = true;
+        key = await this.jwks(s.google.jwks).key(kid);
+      } else throw new Reject('token is from an issuer this service does not trust');
+    }
+    if (!key) throw new Reject('token is signed with an unknown key');
+    if (!keyFits(key, alg)) throw new Reject('signing key does not match the algorithm');
+    if (alg === 'ES256' && sig.length !== 64) throw new Reject('bad signature');
+    const data = Buffer.from(`${parts[0]}.${parts[1]}`, 'ascii');
+    const good = alg === 'ES256' ? cryptoVerify('sha256', data, { key, dsaEncoding: 'ieee-p1363' }, sig) : cryptoVerify('sha256', data, key, sig);
+    if (!good) throw new Reject('bad signature');
+
+    // Time
+    const now = this.now() / 1000;
+    const skew = s.skewS;
+    const exp = num(payload.exp) ?? (s.preset === 'alb' ? num(header.exp) : null);
+    if (exp === null) throw new Reject('token has no expiry');
+    if (now > exp + skew) throw new Reject('sign-in expired');
+    if (s.preset === 'alb' && num(header.exp) !== null && now > num(header.exp)! + skew) throw new Reject('sign-in expired');
+    const nbf = num(payload.nbf);
+    if (nbf !== null && now + skew < nbf) throw new Reject('token not valid yet');
+    const iat = num(payload.iat);
+    if (iat !== null && iat > now + skew) throw new Reject('token issued in the future');
+    if (s.preset === 'iap') {
+      if (iat === null) throw new Reject('token has no issue time');
+      if (exp - iat > 600 + 2 * skew) throw new Reject('token lifetime too long');
+    }
+
+    const auds = Array.isArray(payload.aud) ? payload.aud.filter((a): a is string => typeof a === 'string') : typeof payload.aud === 'string' ? [payload.aud] : [];
+    let user: GateUser;
+    let hd: string | null = null;
+    if (s.preset === 'alb') {
+      const a = s.alb!;
+      if (header.signer !== a.arn) throw new Reject('token was not signed by this load balancer');
+      const iss = str(header.iss);
+      if (a.issuer && iss !== a.issuer) throw new Reject('token is from an identity provider this service does not trust');
+      const sub = str(payload.sub);
+      if (!sub) throw new Reject('token has no subject');
+      user = { id: idOf('alb', iss ?? '', sub), email: lc(str(payload.email)), name: str(payload.name) };
+    } else if (s.preset === 'cloudflare') {
+      const c = s.cloudflare!;
+      if (payload.iss !== c.issuer) throw new Reject('token is from another Cloudflare team');
+      if (!auds.includes(c.aud)) throw new Reject('token is for another Access application');
+      const sub = str(payload.sub) ?? str(payload.common_name);
+      if (!sub) throw new Reject('token has no subject');
+      user = { id: idOf('cf', c.issuer, sub), email: lc(str(payload.email)), name: str(payload.common_name) };
+    } else if (s.preset === 'iap') {
+      const g = s.iap!;
+      if (payload.iss !== IAP_ISSUER) throw new Reject('token is not from IAP');
+      if (!auds.includes(g.aud)) throw new Reject('token is for another IAP resource');
+      const sub = str(payload.sub);
+      if (!sub) throw new Reject('token has no subject');
+      hd = lc(str(payload.hd));
+      user = { id: idOf('iap', sub), email: lc(str(payload.email)), name: null };
+    } else if (google) {
+      const g = s.google!;
+      if (!auds.includes(g.clientId)) throw new Reject('token is for another Google client');
+      if (payload.email_verified !== true && payload.email_verified !== 'true') throw new Reject('Google account email is not verified');
+      const sub = str(payload.sub);
+      if (!sub) throw new Reject('token has no subject');
+      hd = lc(str(payload.hd));
+      if (!hd) throw new Reject('not a Google Workspace account');
+      user = { id: idOf('google', sub), email: lc(str(payload.email)), name: str(payload.name) };
+    } else {
+      const e = s.entra!;
+      if (!auds.includes(e.clientId)) throw new Reject('token is for another Entra app');
+      if (payload.tid !== e.tenant) throw new Reject('token is from another Entra tenant');
+      const oid = str(payload.oid);
+      if (!oid) throw new Reject('token has no object id (oid)');
+      user = { id: idOf('entra', e.tenant, oid), email: lc(str(payload.preferred_username) ?? str(payload.email) ?? str(payload.upn)), name: str(payload.name) };
+    }
+
+    // Optional (Google: required) allowlist on top of the gate's own policy.
+    if (s.allowedDomains.length || s.allowedEmails.length) {
+      const byEmail = !!user.email && s.allowedEmails.includes(user.email);
+      const domainClaim = google || (s.preset === 'iap' && hd) ? hd : domainOf(user.email);
+      const byDomain = !!domainClaim && s.allowedDomains.includes(domainClaim);
+      if (!byEmail && !byDomain) throw new Reject('this account is not allowed to use the service', 403);
+    }
+    return user;
+  }
+}
+
+/** Three base64url segments starting with a JSON header: a JWT, not an API key. */
+export function looksLikeJwt(s: string): boolean {
+  return s.length > 20 && s.startsWith('eyJ') && /^[A-Za-z0-9_\-+/]+={0,2}\.[A-Za-z0-9_\-+/]+={0,2}\.[A-Za-z0-9_\-+/]*={0,2}$/.test(s);
+}

@@ -58,8 +58,16 @@
     var body;
     if (opts.form) body = opts.form;
     else if (opts.json !== undefined) { headers['content-type'] = 'application/json'; body = JSON.stringify(opts.json); }
-    return fetch(path, { method: opts.method || (body ? 'POST' : 'GET'), headers: headers, body: body, credentials: 'omit', cache: 'no-store' })
+    // same-origin credentials: behind a sign-in gate the gate's session cookie must reach it. A redirect
+    // here means the gate's session ended and it is sending the browser to the sign-in page.
+    return fetch(path, { method: opts.method || (body ? 'POST' : 'GET'), headers: headers, body: body, credentials: 'same-origin', redirect: 'manual', cache: 'no-store' })
       .then(function (res) {
+        if (res.type === 'opaqueredirect' || res.status === 0) {
+          var r = new Error('Your sign-in has ended. Reload the page to sign in again.');
+          r.status = 401;
+          r.code = 'signin_required';
+          throw r;
+        }
         if (res.status === 204) return null;
         return res.json().catch(function () { return {}; }).then(function (data) {
           if (!res.ok) {
@@ -73,13 +81,28 @@
       });
   }
 
+  // A 401 means an API key is needed (AUTH_MODE=apikey), or, behind a sign-in gate, that the sign-in ended.
   function needKey(err) {
-    if (err && err.status === 401) {
-      $('apikey').classList.add('need');
-      $('apikey').focus();
+    if (!err || err.status !== 401) return false;
+    if (err.code === 'signin_required') {
+      signedOut(err.message);
       return true;
     }
-    return false;
+    $('keyform').hidden = false;
+    $('apikey').classList.add('need');
+    $('apikey').focus();
+    return true;
+  }
+  function signedOut(msg) {
+    var chips = $('chips');
+    if (chips.querySelector('.signout')) return;
+    chips.insertBefore(h('button', { class: 'chip bad signout', type: 'button', text: 'Signed out: reload', title: msg || 'Reload the page to sign in again.', onclick: function () { location.reload(); } }), chips.firstChild);
+  }
+  function authChip(a) {
+    if (a.mode === 'proxy' && a.via === 'gate') return h('span', { class: 'chip ok user', text: a.user || 'signed in', title: 'Signed in' + (a.name ? ' as ' + a.name : '') + ' through ' + ({ alb: 'the AWS load balancer', cloudflare: 'Cloudflare Access', iap: 'Google IAP', oidc: 'the sign-in proxy' }[a.gate] || 'the sign-in gate') });
+    if (a.mode === 'local') return h('span', { class: 'chip', text: 'this computer', title: 'No sign-in: this server only answers to this computer (AUTH_MODE=local)' });
+    if (a.mode === 'disabled') return h('span', { class: 'chip warn', text: 'auth off' });
+    return h('span', { class: 'chip ok', text: 'key ok', title: 'API key ' + a.key_id });
   }
 
   // ───────────────────────── status ─────────────────────────
@@ -88,8 +111,10 @@
     return api('/v1/status').then(function (s) {
       state.status = s;
       $('apikey').classList.remove('need');
+      // The key box only where a key is how you get in.
+      $('keyform').hidden = !(s.auth.mode === 'apikey' || s.auth.via === 'key');
       $('ver').textContent = 'v' + s.version;
-      chips.appendChild(h('span', { class: 'chip ' + (s.auth.mode === 'apikey' ? 'ok' : 'warn'), text: s.auth.mode === 'apikey' ? 'key ok' : 'auth off' }));
+      chips.appendChild(authChip(s.auth));
       var ai = s.ai.provider === 'off' ? 'AI off' : 'AI ' + String(s.ai.model || '').replace(/^openai\./, '');
       chips.appendChild(h('span', { class: 'chip ' + (s.ai.provider === 'off' ? '' : 'ok'), text: ai, title: s.ai.provider === 'off' ? 'Answers are deterministic' : 'Model: ' + s.ai.model }));
       (s.providers || []).forEach(function (p) {
@@ -100,8 +125,9 @@
       if (s.drive && s.drive.mode !== 'off') chips.appendChild(h('span', { class: 'chip ' + (s.drive.ready ? 'ok' : ''), text: s.drive.ready ? 'drive' : 'drive off', title: s.drive.status }));
       driveInit(s);
     }).catch(function (err) {
-      chips.appendChild(h('span', { class: 'chip bad', text: err.status === 401 ? 'API key needed' : 'offline' }));
-      driveInit(null);
+      var t = err.code === 'signin_required' ? 'signed out' : err.status === 401 ? 'API key needed' : err.code === 'account_not_allowed' ? 'not allowed' : err.status === 503 ? 'sign-in unavailable' : 'offline';
+      if (err.code !== 'signin_required') chips.appendChild(h('span', { class: 'chip bad', text: t, title: err.message }));
+      driveInit(null, err);
       needKey(err);
     });
   }
@@ -162,10 +188,14 @@
     $('drive-hint').textContent = '';
     nodes.forEach(function (x) { n.appendChild(x); });
   }
-  function driveInit(s) {
+  function driveInit(s, err) {
     var d = s && s.drive;
     if (!s) {
-      driveNote([h('p', { text: 'Enter the API key at the top right to load files from Google Drive.' })]);
+      var why = !err ? 'The server is not reachable.'
+        : err.code === 'signin_required' ? 'Your sign-in has ended. Reload the page to sign in again.'
+        : err.status === 401 ? 'Enter the API key at the top right to load files from Google Drive.'
+        : err.message || 'The server is not reachable.';
+      driveNote([h('p', { text: why })]);
       return;
     }
     if (!d || !d.ready) {

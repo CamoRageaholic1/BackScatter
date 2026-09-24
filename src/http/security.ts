@@ -81,14 +81,65 @@ export function corsHeaders(config: Config, origin: string | undefined): Record<
 }
 
 /**
- * With auth disabled the service must only answer to loopback Host names, so a web page on another
- * site cannot reach it through DNS rebinding.
+ * Without a key (AUTH_MODE=disabled or local) the service must only answer to loopback Host names, so a
+ * web page on another site cannot reach it through DNS rebinding. ALLOW_INSECURE relaxes this for
+ * `disabled` only; `local` always enforces it.
  */
 export function hostAllowed(config: Config, hostHeader: string | undefined): boolean {
-  if (config.auth.mode !== 'disabled' || config.allowInsecure) return true;
+  const mode = config.auth.mode;
+  if (mode !== 'disabled' && mode !== 'local') return true;
+  if (mode === 'disabled' && config.allowInsecure) return true;
   if (!hostHeader) return false;
   let host = hostHeader.trim().toLowerCase();
   if (host.startsWith('[')) host = host.slice(1, host.indexOf(']'));
   else host = host.replace(/:\d+$/, '');
   return isLoopbackHost(host);
+}
+
+/**
+ * AUTH_MODE=local: the TCP peer must be this machine: loopback, or the private address a container
+ * runtime uses to forward a port published on the host (Docker Desktop, a Linux bridge). A public address
+ * means the port is reachable from outside, which local mode must never serve.
+ */
+export function peerIsLocal(addr: string | undefined): boolean {
+  if (!addr) return false;
+  let a = addr.toLowerCase();
+  if (a.startsWith('::ffff:') && a.includes('.')) a = a.slice(7);
+  if (a === '::1') return true;
+  if (a.includes(':')) return /^f[cd][0-9a-f]{2}:/.test(a) || /^fe[89ab][0-9a-f]:/.test(a);
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(a);
+  if (!m) return false;
+  const [o1, o2] = [Number(m[1]), Number(m[2])];
+  return o1 === 127 || o1 === 10 || (o1 === 172 && o2 >= 16 && o2 <= 31) || (o1 === 192 && o2 === 168) || (o1 === 169 && o2 === 254);
+}
+
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+/**
+ * True when a state-changing request comes from another site's page. Used wherever the browser sends the
+ * credential by itself (no key: local / disabled; a gate's session cookie: proxy), so a page on another
+ * site cannot upload, locate or ask on the user's behalf. Sec-Fetch-Site decides when the browser sends it;
+ * otherwise Origin must match the Host (or an allowed CORS origin). Requests with neither header come from
+ * scripts and the CLI, not from a browser page, and pass.
+ */
+export function crossSiteWrite(config: Config, method: string, headers: Record<string, string | string[] | undefined>): boolean {
+  if (SAFE_METHODS.has(method.toUpperCase())) return false;
+  const sfs = typeof headers['sec-fetch-site'] === 'string' ? headers['sec-fetch-site'].toLowerCase() : null;
+  const origin = typeof headers['origin'] === 'string' ? headers['origin'] : null;
+  if (sfs === 'same-origin' || sfs === 'none') return false;
+  if (origin && origin !== 'null' && config.corsOrigins.includes(origin)) return false;
+  if (sfs) return true;
+  if (origin === null) return false;
+  if (origin === 'null') return true;
+  let host: string;
+  try {
+    host = new URL(origin).host.toLowerCase();
+  } catch {
+    return true;
+  }
+  const hosts = [headers['host'], config.trustProxy ? headers['x-forwarded-host'] : undefined]
+    .filter((h): h is string => typeof h === 'string')
+    .flatMap((h) => h.split(','))
+    .map((h) => h.trim().toLowerCase());
+  return !hosts.includes(host);
 }
