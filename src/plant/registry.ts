@@ -32,9 +32,10 @@ export function providerNames(env: NodeJS.ProcessEnv = process.env): string[] {
 function build(name: string, env: NodeJS.ProcessEnv): PlantProvider {
   if (name === 'backscatter') return new BackscatterProvider();
   if (name === 'file') return new FileProvider({ env });
-  // VETRO: the v3 Integrations API when a token is set and no declarative mapping is; else the declarative adapter
-  if ((env.VETRO_TOKEN || env.VETRO_TOKEN_FILE) && !env.VETRO_MAPPING) return new VetroV3Provider({ env });
-  return new VetroProvider({ env });
+  // VETRO: the declarative adapter only when a mapping is configured; otherwise the v3 Integrations API
+  // (which, without a token, reports "set VETRO_TOKEN" rather than the declarative adapter's settings)
+  if (env.VETRO_MAPPING) return new VetroProvider({ env });
+  return new VetroV3Provider({ env });
 }
 
 /** The configured providers (ready or not), in PLANT_PROVIDERS order. */

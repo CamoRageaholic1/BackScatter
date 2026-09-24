@@ -190,7 +190,7 @@ test('registry: PLANT_PROVIDERS, provider status, ranking across providers, id r
   const r: PlantRoute = await getRouteAcross('bs:first-light', env);
   assert.equal(r.provider, 'backscatter');
   assert.equal((await getRouteAcross('file:harrow-ridge-to-kettle-brook', env)).provider, 'file');
-  await assert.rejects(getRouteAcross('vetro:abc', env), /VETRO unavailable/);
+  await assert.rejects(getRouteAcross('vetro:abc', env), /VETRO (v3 )?unavailable: not configured: set VETRO_TOKEN/);
   await assert.rejects(getRouteAcross('nothing-like-this', env), /No route/);
   resetProviders();
 });
