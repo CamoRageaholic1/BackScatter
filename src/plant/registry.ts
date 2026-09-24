@@ -12,6 +12,7 @@ import type { PlantProvider, PlantRoute, RouteHint, RouteSummary } from '../cont
 import { BackscatterProvider } from './providers/backscatter.js';
 import { FileProvider } from './providers/file.js';
 import { VetroProvider } from './providers/vetro.js';
+import { VetroV3Provider } from './providers/vetro-v3.js';
 
 export const KNOWN_PROVIDERS = ['backscatter', 'file', 'vetro'] as const;
 export type ProviderName = (typeof KNOWN_PROVIDERS)[number];
@@ -31,6 +32,8 @@ export function providerNames(env: NodeJS.ProcessEnv = process.env): string[] {
 function build(name: string, env: NodeJS.ProcessEnv): PlantProvider {
   if (name === 'backscatter') return new BackscatterProvider();
   if (name === 'file') return new FileProvider({ env });
+  // VETRO: the v3 Integrations API when a token is set and no declarative mapping is; else the declarative adapter
+  if ((env.VETRO_TOKEN || env.VETRO_TOKEN_FILE) && !env.VETRO_MAPPING) return new VetroV3Provider({ env });
   return new VetroProvider({ env });
 }
 
@@ -38,7 +41,8 @@ function build(name: string, env: NodeJS.ProcessEnv): PlantProvider {
 export function getProviders(env: NodeJS.ProcessEnv = process.env): PlantProvider[] {
   // a changed token rebuilds the VETRO provider; only a short one-way hash of it is kept in the key
   const tok = env.VETRO_TOKEN ? createHash('sha256').update(env.VETRO_TOKEN).digest('hex').slice(0, 12) : '';
-  const key = [env.PLANT_PROVIDERS, env.ROUTES_DIR, env.VETRO_BASE_URL, env.VETRO_MAPPING, tok, env.VETRO_TOKEN_FILE].join('|');
+  const key = [env.PLANT_PROVIDERS, env.ROUTES_DIR, env.VETRO_BASE_URL, env.VETRO_MAPPING, tok, env.VETRO_TOKEN_FILE, env.VETRO_TOKEN_CLASS, env.VETRO_ATTRS,
+    env.VETRO_DEFAULTS, env.VETRO_ROUTE_OVERRIDES, env.VETRO_SNAP_FT, env.VETRO_PLAN_IDS, env.VETRO_PAGE_LIMIT].join('|');
   if (!cached || cached.key !== key) cached = { key, list: providerNames(env).map((n) => build(n, env)) };
   return cached.list;
 }

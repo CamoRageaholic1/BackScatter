@@ -17,7 +17,8 @@ backscatter-api takes files from the field, reads as-built plant data, and can p
 1. **HTTP and MCP clients**: authenticated by API key, rate limited, never trusted for paths or sizes.
 2. **The `.sor` file**: an untrusted binary and untrusted text, from a field unit or from anyone with a key.
 3. **The model**: an untrusted planner. Its tool calls are validated and its final answer is checked against what the tools produced.
-4. **Plant providers**: trusted configuration, but provider errors never crash the service, and VETRO is locked until its mapping is written from tenant docs.
+4. **Plant providers**: trusted configuration, but provider errors never crash the service. VETRO is read-only: the v3 client can call only the documented read endpoints (an allowlist checked before any request is built), and the declarative adapter stays locked until a mapping is written from a tenant's docs.
+5. **VETRO webhook deliveries**: unauthenticated callers by design (VETRO sends no key or signature), admitted only with the path secret.
 
 ## Threats and controls
 
@@ -53,6 +54,14 @@ The GenParams comment, operator, cable ID, locations, supplier strings and event
 - Failed authentication is throttled per client address (429 after about 10 quick failures).
 - `Authorization`, `X-API-Key` and cookies are redacted from logs; query strings are dropped from logged URLs; file names and file text are never logged. `/v1/status` reports whether a Bedrock key is set, never its value.
 - The Bedrock key lives in the environment. Use a short-term Bedrock API key where you can; rotate long-term keys. It is sent only to the configured Mantle base URL.
+
+### VETRO
+
+- The token is sent only in the `token` header to `VETRO_BASE_URL` (https, no credentials or query in it; http only for localhost or with `VETRO_ALLOW_HTTP=true`), never in a URL; redirects are not followed. It is redacted, plain and URL-encoded, from every error, status line, CLI output and log line, including server bodies that echo it. Prefer `VETRO_TOKEN_FILE` (a mounted secret) and a token labelled for this one service, as VETRO asks.
+- Read-only by construction: `V3_ALLOWED` lists the read endpoints from `docs/vetro-api-notes.md`; any other method or path throws before a request exists. No writes, exports, provisioning or webhook registration. vetro_ids placed in queries must be letters, digits, `_` and `-`.
+- A client-side budget per token class keeps the service under VETRO's limits (10 or 200 per 10 s), `Retry-After` is honoured, and responses are size-limited while streaming.
+- Plant text from VETRO (cable and structure names and labels, attribute names quoted in warnings) is organization-entered, so it gets the same cleaning as file text (control, bidi and zero-width characters removed, length capped) before it reaches a tool output, and it is never put in a system prompt. Like anything else the model reads, it cannot become a location without passing the `report_location` checks.
+- The webhook receiver (`POST /v1/vetro/webhook/<secret>`, off unless `VETRO_WEBHOOK_SECRET` is set): the secret must be 32+ URL-safe characters, is kept only as a sha256 digest and compared in constant time, is replaced by `[redacted]` in every logged URL and error message, and is never shown in `/v1/status` or `/openapi.json`. A wrong secret, a wrong method or a bare prefix gets the same 404 as any unknown path, and guesses are throttled with the failed-auth limiter. A delivery can only drop cached feature pages; it fetches nothing and changes nothing. Serve it over HTTPS only.
 
 ### Model endpoint (SSRF and data egress)
 

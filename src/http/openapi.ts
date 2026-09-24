@@ -33,6 +33,12 @@ const OPS: Op[] = [
   { method: 'post', path: '/mcp', summary: 'MCP Streamable HTTP endpoint (JSON-RPC, stateless)', auth: true, ok: { status: 200, description: 'JSON-RPC response' } },
 ];
 
+/** Listed only when VETRO_WEBHOOK_SECRET is set; the secret is a path segment, never shown here. */
+const WEBHOOK_OP: Op = {
+  method: 'post', path: '/v1/vetro/webhook/{secret}', summary: 'VETRO webhook receiver: an array of events; drops cached VETRO features. No API key: the secret in the path (VETRO_WEBHOOK_SECRET) is the credential', auth: false,
+  ok: { status: 200, description: '{ ok, received, events: {type: count}, invalidated }' },
+};
+
 function schema(s: z.ZodTypeAny): Record<string, unknown> {
   const js = z.toJSONSchema(s, { target: 'draft-2020-12', io: 'input' }) as Record<string, unknown>;
   delete js.$schema;
@@ -53,7 +59,7 @@ function paramsOf(obj: z.ZodObject<z.ZodRawShape>, where: 'path' | 'query'): Arr
 export function buildOpenApi(config: Config): Record<string, unknown> {
   const paths: Record<string, Record<string, unknown>> = {};
   const error = { description: 'Error', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } };
-  for (const op of OPS) {
+  for (const op of config.vetroWebhook.secretHash ? [...OPS, WEBHOOK_OP] : OPS) {
     const o: Record<string, unknown> = { summary: op.summary, operationId: op.method + op.path.replace(/[^a-zA-Z0-9]+/g, '_') };
     const parameters = [...(op.params ? paramsOf(op.params, 'path') : []), ...(op.query ? paramsOf(op.query, 'query') : [])];
     if (parameters.length) o.parameters = parameters;

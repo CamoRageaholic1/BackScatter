@@ -42,6 +42,8 @@ const USAGE = `bsx: OTDR .sor in, pole and span out.
   bsx geojson inspect <file.geojson>               list the fields a GIS export (e.g. VETRO) actually has
   bsx geojson import <file.geojson> --mapping <map.json> [--out <ROUTES_DIR>] [--json]
                                                    turn an export into a validated route file
+  bsx vetro status|layers|cables [q]|route <cable> [--rev] [--json]|paths <cable>
+                                                   VETRO v3 (read-only): check the token, build a route from the live plant
 `;
 
 interface Args {
@@ -274,6 +276,12 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         return await cmdEval(a);
       case 'geojson':
         return await cmdGeojson(a);
+      case 'vetro': {
+        const { runVetroCli } = await import('./plant/vetro-cli.js');
+        const code = await runVetroCli(argv.slice(argv.indexOf('vetro') + 1), { out });
+        if (code) process.exitCode = code;
+        return;
+      }
       case undefined:
       case 'help':
         out(USAGE);

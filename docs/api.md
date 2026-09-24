@@ -36,7 +36,7 @@ Common error codes: `invalid_request`, `invalid_json`, `too_many_files` / `too_m
   "providers": [
     { "name": "backscatter", "ready": true, "status": "8 Backscatter training routes (fictional Maine plant, Northline Fiber)." },
     { "name": "file", "ready": true, "status": "..." },
-    { "name": "vetro", "ready": false, "status": "VETRO is not configured: ..." }
+    { "name": "vetro", "ready": true, "status": "VETRO v3 (Integrations API) at https://api.vetro.io: token set (personal class, budget 10 requests per 10 s), read-only endpoints only. ..." }
   ],
   "ai": { "provider": "bedrock_mantle", "model": "openai.gpt-oss-20b", "api": "chat", "max_steps": 8 },
   "store": { "entries": 3, "persist": "memory", "ttl_min": 60 },
@@ -150,6 +150,14 @@ With `AI_PROVIDER=bedrock_mantle` the agent runs (tools, then `report_location`)
 - `disagreement: true` means the model finished with a different pick; it is returned only as `alternative`, behind the deterministic answer (confidence `low`).
 - `location.source` says which one you are reading.
 - Concurrency: at most `ASK_MAX_PER_KEY` asks per key (429 `too_many_asks`) and `ASK_MAX_CONCURRENT` in total (503 `busy`). An ask stops when the client disconnects.
+
+### POST /v1/vetro/webhook/:secret
+
+Off unless `VETRO_WEBHOOK_SECRET` is set. For VETRO's webhook deliveries (create the webhook in the VETRO portal's Webhooks tab with this URL). No API key: the secret in the path is the credential; a wrong one gets a plain 404. Body: the JSON array of events VETRO sends (`[{ "meta": { "eventType": "feature.updated" }, "data": { "vetro_id": "..." } }]`, at most 10,000). Feature and change set events drop the cached VETRO feature pages so the next route build reads VETRO again; nothing is fetched while VETRO waits.
+
+```json
+{ "ok": true, "received": 2, "events": { "feature.updated": 1, "feature.created": 1 }, "invalidated": 1 }
+```
 
 ### GET /openapi.json
 

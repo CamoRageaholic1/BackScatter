@@ -10,7 +10,7 @@ It has three front doors onto the same deterministic core:
 
 **The math is code, not the model.** Parsing, event detection, route matching, distance conversion and calibration are deterministic. The model only reads the note, calls tools, chooses between candidates the tools return, and explains the answer. Its final report must equal a tool result, and is then checked against the deterministic answer; if it does not match, disagrees, or the model does not finish, the service returns the deterministic answer first and says so (`fallback: true`, and `disagreement: true` with the model's pick as `alternative`). The answer text always comes from the tools; the model's own words are a separate, labelled `modelNote`.
 
-All plant data in this repo is fictional (the eight Backscatter training routes on a made-up Maine network, Northline Fiber). VETRO is supported only as a gated adapter: it stays `ready=false` until its mapping is written from the tenant's API docs.
+All plant data in this repo is fictional (the eight Backscatter training routes on a made-up Maine network, Northline Fiber). VETRO is read live through its Integrations API v3 (read endpoints only) once you give it a token; the tests run against a fake VETRO server with fictional features.
 
 ## 60-second quickstart
 
@@ -152,10 +152,21 @@ Reports land in `eval/out/` (JSON and a markdown table). Each case is scored wit
 
 ## VETRO
 
-Two ways in, same route model:
+Upload a `.sor`, and the service matches it to a VETRO cable by the file's cable ID and A / B locations, builds the route live from VETRO (poles, network points, slack loops, splice closures, ducts), and puts the break on a pole and span. Three ways in, same route model:
 
-1. **Live API (gated until the tenant API docs are supplied).** The VETRO provider is a declarative, mapping-driven adapter with no endpoints, field names or auth scheme of its own; it reports `ready=false` and says what is missing (`GET /v1/status`). See `docs/vetro-adapter.md`.
-2. **Exports (works today, no token).** Export a project from the VETRO UI as GeoJSON, then:
+1. **Live, VETRO Integrations API v3.** Read-only: only the documented read endpoints (`settings`, `layers`, `plans`, `features/query`, and the `network` circuit reads), refused in code for anything else. Built from the tenant Developer Portal ([`docs/vetro-api-notes.md`](docs/vetro-api-notes.md)).
+
+   ```sh
+   export VETRO_TOKEN_FILE=~/.vetro-token VETRO_TOKEN_CLASS=personal   # a token labelled for this service
+   npx tsx src/cli.ts vetro status          # token check
+   npx tsx src/cli.ts vetro layers          # what your tenant has, and which attribute is used for what
+   npx tsx src/cli.ts vetro route F12       # the route from VETRO, with every default and warning listed
+   PLANT_PROVIDERS=vetro npm run dev        # then drop a .sor on the page
+   ```
+
+   VETRO does not store helix factor, group index, IFC or riser lengths: give them once in `VETRO_DEFAULTS` or per cable in `VETRO_ROUTE_OVERRIDES`. Until you do, each answer says its as-built rests on defaults. Optional: point a VETRO webhook at `/v1/vetro/webhook/<VETRO_WEBHOOK_SECRET>` so edits in VETRO show up at once. Everything, including the rules for attribute picks and the known gaps: [`docs/vetro-adapter.md`](docs/vetro-adapter.md).
+2. **Declarative mapping adapter** for another tenant or API (`VETRO_MAPPING`); ships with no endpoints of its own.
+3. **Exports (no token).** Export a project from the VETRO UI as GeoJSON, then:
 
    ```sh
    npx tsx src/cli.ts geojson inspect export.geojson        # the fields your tenant actually uses

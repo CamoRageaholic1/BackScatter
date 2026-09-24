@@ -58,6 +58,8 @@ export interface Config {
   mcpFileRoot: string | null;
   corsOrigins: string[];
   rateLimit: { perMin: number; burst: number };
+  /** POST /v1/vetro/webhook/<secret>: sha256 of the secret, or null when the receiver is off. */
+  vetroWebhook: { secretHash: Buffer | null };
 }
 
 export class ConfigError extends Error {
@@ -159,6 +161,7 @@ const EnvSchema = z.object({
   CORS_ORIGINS: listStr,
   RATE_LIMIT_PER_MIN: intStr(120, 1, 100000),
   RATE_LIMIT_BURST: intStr(60, 1, 100000),
+  VETRO_WEBHOOK_SECRET: optStr,
 });
 
 /** Exactly localhost, ::1 or a dotted 127.x.y.z address (no "127.evil.example"). */
@@ -288,6 +291,12 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   if (new Set(keys.map((k) => k.key)).size !== keys.length) issues.push('API_KEYS has a duplicate key');
   const auditLog = absOrNull(e.AUDIT_LOG);
 
+  // VETRO webhook receiver: the secret is the only thing protecting it (the Guides describe no signature)
+  if (e.VETRO_WEBHOOK_SECRET !== null) {
+    if (e.VETRO_WEBHOOK_SECRET.length < 32) issues.push('VETRO_WEBHOOK_SECRET must be at least 32 characters (e.g. `openssl rand -hex 24`)');
+    if (!/^[A-Za-z0-9_-]+$/.test(e.VETRO_WEBHOOK_SECRET)) issues.push('VETRO_WEBHOOK_SECRET must be URL safe: letters, digits, _ and - only (it is a path segment)');
+  }
+
   if (issues.length) throw new ConfigError(issues);
 
   return {
@@ -332,6 +341,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     mcpFileRoot,
     corsOrigins: cors,
     rateLimit: { perMin: e.RATE_LIMIT_PER_MIN, burst: e.RATE_LIMIT_BURST },
+    vetroWebhook: { secretHash: e.VETRO_WEBHOOK_SECRET ? hashKey(e.VETRO_WEBHOOK_SECRET) : null },
   };
 }
 
@@ -368,6 +378,7 @@ export function redactedConfig(c: Config): Record<string, unknown> {
     ai: { provider: c.ai.provider, model: c.ai.model, api: c.ai.api, maxSteps: c.ai.maxSteps, keySet: !!c.ai.apiKey },
     mcpFileRoot: c.mcpFileRoot ? 'set' : 'unset',
     corsOrigins: c.corsOrigins,
+    vetroWebhook: c.vetroWebhook.secretHash ? 'on' : 'off',
   };
 }
 

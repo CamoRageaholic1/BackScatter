@@ -413,7 +413,7 @@ export class VetroProvider implements PlantProvider {
       const parts: string[] = [];
       if (missing.length) parts.push(`not configured: set ${missing.join(', ')}`);
       if (allProblems.length) parts.push(allProblems.join('; '));
-      this.status = `VETRO unavailable: ${parts.join('; ')}. The adapter ships with no VETRO endpoints; the mapping is written from the tenant API docs (see docs/vetro-adapter.md).`;
+      this.status = `VETRO unavailable: ${parts.join('; ')}. For the VETRO v3 Integrations API set only VETRO_TOKEN (or VETRO_TOKEN_FILE) and VETRO_TOKEN_CLASS; the declarative mapping adapter (VETRO_BASE_URL + VETRO_TOKEN + VETRO_MAPPING) is for other tenants or APIs and ships with no endpoints of its own. See docs/vetro-adapter.md.`;
     }
   }
 
