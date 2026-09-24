@@ -27,18 +27,27 @@
 
 <main id="main">
  <div class="col col-left">
+  <section class="card cable-card" id="cable-card" aria-labelledby="cable-h" hidden>
+    <header><h2 id="cable-h">Whole cable</h2><span class="hint" id="cable-hint"></span><button class="btn small" type="button" id="cable-close">Close</button></header>
+    <div class="body" id="cable-out" aria-live="polite"></div>
+  </section>
+
   <section class="scope" aria-labelledby="scope-h">
     <div class="bezel">
       <div class="bezel-top">
         <h2 class="title" id="scope-h">Trace</h2>
         <div class="legend" aria-hidden="true">
           <span class="lg-trace" id="lg-trace">Backscatter</span>
+          <span class="lg-ovl" id="lg-ovl" hidden></span>
           <span class="lg-otdr">OTDR event</span>
           <span class="lg-eng">Engine event</span>
+          <span class="lg-man" id="lg-man" hidden>Added event</span>
+          <span class="lg-cur" id="lg-cur" hidden>Cursors A / B</span>
+          <span class="lg-span" id="lg-span" hidden>Graded span</span>
           <span class="lg-fault">Fault</span>
         </div>
       </div>
-      <div class="screen" id="screen" tabindex="0" role="img" aria-label="OTDR trace plot. Load a .sor file to see it." aria-describedby="scope-help">
+      <div class="screen" id="screen" tabindex="0" role="group" aria-roledescription="trace plot" aria-label="OTDR trace plot. Load a .sor file to see it." aria-describedby="scope-help">
         <canvas id="plot"></canvas>
         <div class="empty" id="plot-empty">No trace loaded.<br>Drop a .sor file anywhere on the page.</div>
         <div class="readout" id="readout" hidden></div>
@@ -50,19 +59,64 @@
         <button class="btn" type="button" id="zfault">Fault</button>
         <button class="btn" type="button" id="t-sor" aria-pressed="true">OTDR events</button>
         <button class="btn" type="button" id="t-eng" aria-pressed="true">Engine events</button>
-        <span class="help" id="scope-help">Wheel or +/- to zoom, drag or arrows to pan, 0 for full view</span>
+        <span class="help" id="scope-help">Wheel or +/- to zoom, drag or arrows to pan, 0 for full view. Click to place cursor A then B, drag a cursor to move it; A / B picks one, [ ] or Shift+arrows nudge it, Esc clears.</span>
+      </div>
+      <div class="cursors" id="cursors" role="region" aria-labelledby="cur-h">
+        <div class="cur-bar">
+          <h3 id="cur-h">Cursors</h3>
+          <div class="cur-pick" role="group" aria-label="Cursor the next tap places">
+            <button class="btn cur-btn" type="button" id="cur-pick-a" aria-pressed="true" disabled>A</button>
+            <button class="btn cur-btn" type="button" id="cur-pick-b" aria-pressed="false" disabled>B</button>
+          </div>
+          <div class="cur-in">
+            <label for="cur-a">A m</label>
+            <button class="btn nudge" type="button" id="cur-a-dn" aria-label="Move cursor A left" disabled>&lt;</button>
+            <input class="field" id="cur-a" type="number" inputmode="decimal" step="0.1" min="0" disabled>
+            <button class="btn nudge" type="button" id="cur-a-up" aria-label="Move cursor A right" disabled>&gt;</button>
+          </div>
+          <div class="cur-in">
+            <label for="cur-b">B m</label>
+            <button class="btn nudge" type="button" id="cur-b-dn" aria-label="Move cursor B left" disabled>&lt;</button>
+            <input class="field" id="cur-b" type="number" inputmode="decimal" step="0.1" min="0" disabled>
+            <button class="btn nudge" type="button" id="cur-b-up" aria-label="Move cursor B right" disabled>&gt;</button>
+          </div>
+          <div class="cur-act">
+            <button class="btn" type="button" id="cur-clear" disabled>Clear</button>
+            <button class="btn primary" type="button" id="cur-add" disabled>Add event at A</button>
+          </div>
+        </div>
+        <p class="cur-status" id="cur-status" aria-live="polite">Load a trace to use the cursors.</p>
+        <dl class="cur-vals" id="cur-vals"></dl>
+        <div id="cur-more"></div>
       </div>
     </div>
+    <div class="quality" id="quality" aria-live="polite" hidden></div>
   </section>
 
   <section class="events card" aria-labelledby="ev-h">
-    <header><h2 id="ev-h">Events</h2><span class="hint" id="ev-hint">Select a row to locate that event</span></header>
+    <header><h2 id="ev-h">Events</h2><span class="hint" id="ev-hint">Select a row to locate that event</span><button class="btn small" type="button" id="ev-reset" disabled>Reset labels</button></header>
+    <div id="ev-msg"></div>
     <div class="tablewrap">
-      <table>
-        <caption class="sr-only">Trace events. Press Enter on a row to place that event on the route.</caption>
-        <thead><tr><th class="l" scope="col">Event</th><th class="l" scope="col">Source</th><th class="l" scope="col">Type</th><th scope="col">Distance m</th><th scope="col">Loss dB</th><th scope="col">Refl dB</th><th class="l" scope="col">Flags</th></tr></thead>
-        <tbody id="ev-body"><tr><td class="l muted" colspan="7">No trace loaded.</td></tr></tbody>
+      <table class="ev-table" role="table">
+        <caption class="sr-only">Trace events. Press Enter on a row to place that event on the route. Use the What it is list to say what an event is.</caption>
+        <thead role="rowgroup"><tr role="row"><th class="l" scope="col" role="columnheader">Event</th><th class="l c-src" scope="col" role="columnheader">Source</th><th class="l" scope="col" role="columnheader">What it is</th><th scope="col" role="columnheader">Distance m</th><th scope="col" role="columnheader">Loss dB</th><th scope="col" role="columnheader">Refl dB</th><th class="l" scope="col" role="columnheader">Grade</th><th class="l c-flags" scope="col" role="columnheader">Flags</th><th class="l" scope="col" role="columnheader"><span class="sr-only">Actions</span></th></tr></thead>
+        <tbody id="ev-body" role="rowgroup"><tr><td class="l muted" colspan="9">No trace loaded.</td></tr></tbody>
       </table>
+    </div>
+  </section>
+
+  <section class="card grade-card" aria-labelledby="gr-h">
+    <header><h2 id="gr-h">Pass / fail</h2><span class="hint" id="gr-hint"></span></header>
+    <div class="body">
+      <form class="form" id="grade-form" autocomplete="off">
+        <div class="fr"><label for="gr-profile">Limits</label><select class="field" id="gr-profile"><option value="">Loading</option></select></div>
+        <div class="fr"><label for="gr-conn">Connectors</label><select class="field" id="gr-conn"><option value="upc">UPC</option><option value="apc">APC</option><option value="multimode">Multimode</option></select></div>
+        <div class="fr"><label for="gr-launch">Launch end</label><div class="pair"><select class="field" id="gr-launch"><option value="auto">Automatic</option></select><input class="field" id="gr-launch-m" type="number" inputmode="decimal" min="0" step="0.1" placeholder="m" aria-label="Launch end distance in meters" hidden></div></div>
+        <div class="fr"><label for="gr-recv">Receive start</label><div class="pair"><select class="field" id="gr-recv"><option value="auto">Automatic</option></select><input class="field" id="gr-recv-m" type="number" inputmode="decimal" min="0" step="0.1" placeholder="m" aria-label="Receive cable start distance in meters" hidden></div></div>
+        <label class="check"><input type="checkbox" id="gr-ref"> Reference-grade launch and receive cords</label>
+        <div class="row"><button class="btn primary" type="submit" id="gr-go" disabled>Grade</button><span class="muted">Labels in the event table change what each event is graded as.</span></div>
+      </form>
+      <div id="grade-out" aria-live="polite"></div>
     </div>
   </section>
 
@@ -76,9 +130,9 @@
     <section class="card file" aria-labelledby="file-h">
       <header><h2 id="file-h">File</h2><span class="hint" id="file-hint"></span></header>
       <label class="drop" id="drop">
-        <input type="file" id="file" accept=".sor,application/octet-stream">
+        <input type="file" id="file" accept=".sor,application/octet-stream" multiple>
         <strong>Drop a .sor file</strong>
-        <span class="muted" id="drop-sub">or press to choose one. The trace stays in memory on the server and expires.</span>
+        <span class="muted" id="drop-sub">or several fibers of one cable, or press to choose. Traces stay in memory on the server and expire.</span>
       </label>
       <div class="drive" id="drive">
         <div class="drive-head"><strong>Google Drive</strong><span class="muted" id="drive-hint"></span></div>
@@ -99,11 +153,41 @@
         </div>
       </div>
       <div class="body" id="file-meta" hidden></div>
+      <div class="dl" id="downloads" hidden>
+        <span class="dl-h">Download</span>
+        <button class="btn" type="button" id="dl-pdf">PDF report</button>
+        <button class="btn" type="button" id="dl-csv">Events CSV</button>
+        <button class="btn" type="button" id="dl-sor" hidden>Labeled .sor</button>
+        <div class="dl-msg" id="dl-msg" role="status"></div>
+      </div>
+      <div class="session" id="session" hidden>
+        <div class="drive-head"><strong>This tab</strong><span class="muted" id="session-hint"></span></div>
+        <ul class="routes session-list" id="session-list"></ul>
+      </div>
     </section>
 
     <section class="card located" aria-labelledby="loc-h" aria-live="polite">
       <header><h2 id="loc-h">Located</h2><span class="hint" id="loc-hint"></span></header>
       <div class="answer" id="located"><p class="muted">Load a trace. The span, offset, uncertainty and expected jacket mark show here, with the math.</p></div>
+    </section>
+
+
+    <section class="card compare-card" aria-labelledby="cmp-h">
+      <header><h2 id="cmp-h">Compare</h2><span class="hint" id="cmp-hint"></span></header>
+      <div class="body">
+        <form class="form" id="cmp-form" autocomplete="off">
+          <div class="fr"><label for="cmp-with">Compare with</label><select class="field" id="cmp-with" disabled><option value="">Load another trace of this fiber</option></select></div>
+          <fieldset class="seg">
+            <legend>The other trace is</legend>
+            <label><input type="radio" name="cmp-kind" value="bidirectional"> <span>The other end <span class="muted">(this trace is from the A end; averages both directions)</span></span></label>
+            <label><input type="radio" name="cmp-kind" value="wavelengths" checked> <span>Another wavelength <span class="muted">(bend check)</span></span></label>
+            <label><input type="radio" name="cmp-kind" value="baseline"> <span>A baseline <span class="muted">(this trace is today's shot)</span></span></label>
+          </fieldset>
+          <label class="check"><input type="checkbox" id="cmp-locate"> Place the result on the route</label>
+          <div class="row"><button class="btn primary" type="submit" id="cmp-go" disabled>Compare</button></div>
+        </form>
+        <div id="cmp-out" aria-live="polite"></div>
+      </div>
     </section>
 
     <section class="card route-card" aria-labelledby="rt-h">
