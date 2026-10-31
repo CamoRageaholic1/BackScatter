@@ -25,7 +25,7 @@ export interface FrameScore { name: string; offsetM: number; score: number; hits
 export interface FrameResult { offsetM: number; source: 'header' | 'aligned'; warnings: string[]; scores: FrameScore[] }
 
 function median(a: number[]): number {
-  if (!a.length) return NaN;
+  if (!a.length) return Number.NaN;
   const s = a.slice().sort((u, v) => u - v);
   const m = s.length >> 1;
   return s.length % 2 ? s[m] : 0.5 * (s[m - 1] + s[m]);
@@ -63,12 +63,12 @@ function peakHeight(y: Float32Array, dx: number, wS: number, d: number, o: numbe
 
 export function chooseTraceOffset(inp: FrameInput): FrameResult {
   const { samplesDb: y, spacingM: dx, events } = inp;
-  const ao = isFinite(inp.acquisitionOffsetM) ? inp.acquisitionOffsetM : 0;
-  const uo = isFinite(inp.userOffsetM) ? inp.userOffsetM : 0;
+  const ao = Number.isFinite(inp.acquisitionOffsetM) ? inp.acquisitionOffsetM : 0;
+  const uo = Number.isFinite(inp.userOffsetM) ? inp.userOffsetM : 0;
   const header = ao - uo;
   const out: FrameResult = { offsetM: header, source: 'header', warnings: [], scores: [] };
   // the strongest reflections are the ones that show on the trace; a few dozen decide the frame
-  const refl = events.filter((e) => (e.kind === 'reflective' || e.kind === 'saturated') && e.reflectanceDb !== null && isFinite(e.distanceM))
+  const refl = events.filter((e) => (e.kind === 'reflective' || e.kind === 'saturated') && e.reflectanceDb !== null && Number.isFinite(e.distanceM))
     .sort((p, q) => (q.kind === 'saturated' ? 1 : 0) - (p.kind === 'saturated' ? 1 : 0) || (q.reflectanceDb! - p.reflectanceDb!))
     .slice(0, MAX_TESTED);
   if (!refl.length || !(dx > 0) || y.length < 16) return out;

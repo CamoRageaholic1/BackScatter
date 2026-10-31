@@ -1,20 +1,24 @@
-import { describe, it } from 'node:test';
+import { before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 // The page is plain JS in one file. Its distance formatter sits between markers so it can be tested here.
 const js = readFileSync(join(process.cwd(), 'src/web/static/app.js'), 'utf8');
-const m = /\/\/ <format>([\s\S]*?)\/\/ <\/format>/.exec(js);
-assert.ok(m, 'format markers in app.js');
-const F = new Function(`${m![1]}\nreturn { formatDistance, toDisplay, fromDisplay, inputValue };`)() as {
+type Formatter = {
   formatDistance: (m: number, unit: 'ft' | 'm', withMiles?: boolean) => string;
   toDisplay: (m: number, unit: 'ft' | 'm') => number;
   fromDisplay: (v: number, unit: 'ft' | 'm') => number;
   inputValue: (m: number, unit: 'ft' | 'm') => string;
 };
+let F: Formatter;
 
 describe('page distance formatter', () => {
+  before(() => {
+    const m = /\/\/ <format>([\s\S]*?)\/\/ <\/format>/.exec(js);
+    assert.ok(m, 'format markers in app.js');
+    F = new Function(`${m[1]}\nreturn { formatDistance, toDisplay, fromDisplay, inputValue };`)() as Formatter;
+  });
   it('feet: 0 decimals with separators, 1 decimal under 100 ft', () => {
     assert.equal(F.formatDistance(1000, 'ft'), '3,281 ft');
     assert.equal(F.formatDistance(4335.8, 'ft'), '14,225 ft');

@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AnalyzedTrace, TraceEvent } from '../src/contract.js';
-import { bendCheck } from '../src/multi/bend.js';
+import { bendCheck, nearestValue } from '../src/multi/bend.js';
 import { simShot } from '../src/multi/sim.js';
 
 const noEmDash = (x: unknown) => assert.ok(!JSON.stringify(x).includes(String.fromCharCode(0x2014)), 'no em dash in results');
@@ -174,4 +174,13 @@ test('a multimode and a singlemode wavelength are not compared', () => {
   const r = bendCheck(a, b);
   assert.equal(r.comparable, false);
   assert.ok(r.warnings.some((w) => /a multimode and a singlemode wavelength/.test(w)));
+});
+
+test('nearestValue: the closest value, the first of equal ones, undefined for an empty list', () => {
+  assert.equal(nearestValue([], 1550), undefined);
+  assert.equal(nearestValue([1310], 1550), 1310);
+  assert.equal(nearestValue([1310, 1550, 1625], 1551), 1550);
+  assert.equal(nearestValue([1310, 1550, 1625], 1600), 1625);
+  assert.equal(nearestValue([850, 1300], 1310), 1300);
+  assert.equal(nearestValue([1500, 1600], 1550), 1500, 'a tie keeps the first');
 });
