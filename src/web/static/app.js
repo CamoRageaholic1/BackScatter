@@ -130,6 +130,22 @@
   // </convert>
   function D(m) { return formatDistance(m, state.unit, false); }
   function DM(m) { return formatDistance(m, state.unit, true); }
+  // <basis>
+  // Which scale a distance is on. The chart, its axis and the cursors use the OTDR's own scale (from the OTDR port, as on the
+  // instrument). A sentence gives the distance past the launch cable, and says what the OTDR reads when it also shows that.
+  // With no detected launch cable the two are the same, so a plain number is enough.
+  function launchOffsetM(t) { return t && t.launch && t.launch.detected && typeof t.launch.xM === 'number' && t.launch.xM > 0 ? t.launch.xM : 0; }
+  function basisPos(m, launchM) {
+    if (!(launchM > 0)) return D(m);
+    return D(Math.max(0, m - launchM)) + ' past the launch cable (the OTDR reads ' + D(m) + ')';
+  }
+  // The Traces list row: the far end past the launch cable when the server's length is shorter than the end, else the end.
+  function traceRowEnds(endM, lengthM) {
+    if (typeof endM !== 'number') return '';
+    if (typeof lengthM === 'number' && endM - lengthM > 0.05) return 'ends at ' + D(lengthM) + ' past the launch cable';
+    return 'ends at ' + D(endM);
+  }
+  // </basis>
   function toDisp(m) { return toDisplay(m, state.unit); }
   function fromDisp(v) { return fromDisplay(v, state.unit); }
   function unitWord() { return state.unit === 'ft' ? 'feet' : 'meters'; }
@@ -375,7 +391,7 @@
       rows.forEach(function (t) {
         if (!last || String(t.last_used_at) > String(last.last_used_at)) last = t;
         if (sessionEntry(t.id)) return;
-        state.session.push({ id: t.id, state: 'ok', fileName: t.file_name, nm: t.wavelength_nm, n: t.points, endM: t.end_m, cableId: t.cable_id, fiberId: t.fiber_id, locationA: t.location_a, locationB: t.location_b, source: null, pf: t.graded ? !!t.graded.pass : null });
+        state.session.push({ id: t.id, state: 'ok', fileName: t.file_name, nm: t.wavelength_nm, n: t.points, endM: t.end_m, lengthM: t.length_m, cableId: t.cable_id, fiberId: t.fiber_id, locationA: t.location_a, locationB: t.location_b, source: null, pf: t.graded ? !!t.graded.pass : null });
       });
       if (!rows.length) return;
       renderSession();
@@ -808,14 +824,14 @@
     row('Fiber', m.fiberId, 'untrusted');
     row('A / B', (m.locationA || '-') + ' / ' + (m.locationB || '-'), 'untrusted');
     if (m.comment) row('Comment', m.comment, 'untrusted');
-    row('End', t.endM !== null ? D(t.endM) : 'not found');
-    row('Launch', t.launch && t.launch.detected ? D(t.launch.xM) : 'none detected');
+    row('End, from the OTDR port', t.endM !== null ? D(t.endM) : 'not found');
+    row('Launch cable ends, from the OTDR port', t.launch && t.launch.detected ? D(t.launch.xM) : 'none detected');
     var unit = m.mainframe && m.supplier && m.mainframe.indexOf(m.supplier) === 0 ? m.mainframe : [m.supplier, m.mainframe].filter(Boolean).join(' ');
     row('Unit', unit || '-');
     box.appendChild(dl);
     if (t.warnings && t.warnings.length) box.appendChild(warnList(t.warnings.slice(0, 4)));
     renderLegend();
-    $('screen').setAttribute('aria-label', 'OTDR trace at ' + m.wavelengthNm + ' nm, ' + (t.events || []).length + ' events, end at ' + (t.endM !== null ? D(t.endM) : 'unknown') + '. The event table below lists the same events. Click or press A and B to place cursors.');
+    $('screen').setAttribute('aria-label', 'OTDR trace at ' + m.wavelengthNm + ' nm, ' + (t.events || []).length + ' events, end at ' + (t.endM !== null ? D(t.endM) : 'unknown') + ' from the OTDR port. The event table below lists the same events. Click or press A and B to place cursors.');
     renderDownloads();
   }
 
@@ -824,7 +840,7 @@
   function realSession() { return state.session.filter(function (x) { return !!x.id && x.state === 'ok'; }); }
   function addSession(r, source, pending) {
     var t = r.trace, m = t.meta, old = sessionEntry(r.id);
-    var ent = { id: r.id, state: 'ok', fileName: t.fileName, nm: m.wavelengthNm, n: m.n, endM: t.endM, cableId: m.cableId, fiberId: m.fiberId, locationA: m.locationA, locationB: m.locationB, source: source || (old && old.source) || null, pf: old ? old.pf : null };
+    var ent = { id: r.id, state: 'ok', fileName: t.fileName, nm: m.wavelengthNm, n: m.n, endM: t.endM, lengthM: typeof t.endM === 'number' ? Math.max(0, t.endM - launchOffsetM(t)) : null, cableId: m.cableId, fiberId: m.fiberId, locationA: m.locationA, locationB: m.locationB, source: source || (old && old.source) || null, pf: old ? old.pf : null };
     var at = pending ? state.session.indexOf(pending) : -1;
     if (at >= 0) { if (old) state.session.splice(state.session.indexOf(old), 1); state.session[state.session.indexOf(pending)] = ent; }
     else if (old) state.session[state.session.indexOf(old)] = ent;
@@ -880,7 +896,7 @@
         if (x.pf === true) { n.pass++; badge = h('span', { class: 'badge b-ok', text: 'Pass' }); }
         else if (x.pf === false) { n.fail++; badge = h('span', { class: 'badge b-bad', text: 'Fail' }); }
         else { n.ok++; badge = h('span', { class: 'badge b-neutral', text: 'Not graded' }); }
-        sub = [x.nm + ' nm', [x.cableId, x.fiberId].filter(Boolean).join(' / '), typeof x.endM === 'number' ? 'ends at ' + D(x.endM) : ''].filter(Boolean).join(', ');
+        sub = [x.nm + ' nm', [x.cableId, x.fiberId].filter(Boolean).join(' / '), traceRowEnds(x.endM, x.lengthM)].filter(Boolean).join(', ');
       }
       var b = h('button', { type: 'button', class: 'trow', 'aria-current': cur ? 'true' : null, disabled: pending },
         h('span', { class: 'tname', text: x.fileName, title: x.fileName }), badge,
@@ -1676,7 +1692,9 @@
     var len = '-';
     if (g && g.span) len = DM(g.span.lengthM);
     else if (t && typeof t.endM === 'number') len = DM(Math.max(0, t.endM - (t.launch && t.launch.detected ? t.launch.xM : 0)));
-    $('rf-len').textContent = len;
+    var lenEl = clear($('rf-len')), lenL = launchOffsetM(t);
+    lenEl.appendChild(document.createTextNode(len));
+    if (lenL > 0 && len !== '-') lenEl.appendChild(h('span', { class: 'rf-basis', text: g && g.span && !g.span.start.cable ? 'from the OTDR port' : 'past the launch cable' }));
     $('rf-fault-k').textContent = f ? (f.outcome === 'break' ? 'Break at' : f.outcome === 'end_of_fiber' || (f.outcome === 'reaches_expected' && f.type === 'end') ? 'Light ends at' : f.outcome === 'marked_fault' ? 'Fault at' : 'Event at') : 'Fault at';
     var ff = clear($('rf-fault'));
     if (f) { ff.appendChild(document.createTextNode(DM(f.past_launch_m))); ff.appendChild(h('span', { class: 'rf-basis', text: basisWord(f) + ' (' + f.event_id + ')' })); }
@@ -1715,11 +1733,12 @@
       var loss = sp.loss || {};
       var dl = h('dl', { class: 'meta' });
       var row = function (k, v) { dl.appendChild(h('dt', { text: k })); dl.appendChild(h('dd', { text: v })); };
-      row('Start', D(sp.start.xM) + (sp.start.eventId ? ' (' + sp.start.eventId + ')' : '') + (sp.start.cable ? ', launch cable end' : ', no launch cable'));
-      row('End', D(sp.end.xM) + (sp.end.eventId ? ' (' + sp.end.eventId + ')' : '') + (sp.end.cable ? ', receive cable start' : ', far end'));
+      row('Start, from the OTDR port', D(sp.start.xM) + (sp.start.eventId ? ' (' + sp.start.eventId + ')' : '') + (sp.start.cable ? ', launch cable end' : ', no launch cable'));
+      row('End, from the OTDR port', D(sp.end.xM) + (sp.end.eventId ? ' (' + sp.end.eventId + ')' : '') + (sp.end.cable ? ', receive cable start' : ', far end'));
       row('Length', DM(sp.lengthM) + (sp.fiberLengthM ? ' display, ' + DM(sp.fiberLengthM) + ' fiber' : ' display'));
       row('Loss', (loss.levelDb !== null && loss.levelDb !== undefined ? fmt(loss.levelDb, 3) + ' dB level method' : '-') + (loss.sumDb !== null && loss.sumDb !== undefined ? ', ' + fmt(loss.sumDb, 3) + ' dB sum' : ''));
       out.appendChild(dl);
+      out.appendChild(h('p', { class: 'hint', text: 'Positions in the checks and the span are from the OTDR port. The length is the span itself.' }));
       var sn = [sp.start.note, sp.end.note].filter(Boolean);
       if (sn.length) out.appendChild(h('details', null, h('summary', { text: 'How the span was set' }), warnList(sn)));
     }
@@ -1833,6 +1852,8 @@
       : c.a === null ? 'Click or tap the trace to place cursor A, then B. Drag a cursor to move it.'
       : c.b === null ? 'Cursor A at ' + mText(c.a) + '. Tap the trace again to place cursor B.'
       : 'A at ' + mText(c.a) + ', B at ' + mText(c.b) + ', ' + mText(Math.abs(c.b - c.a)) + ' apart. The next tap moves cursor ' + c.active.toUpperCase() + '.';
+    var cb = $('cur-basis'), cl = launchOffsetM(state.trace);
+    cb.textContent = has ? 'Cursor distances are on the OTDR scale, from the OTDR port, as on the instrument.' + (cl > 0 ? ' The launch cable ends at ' + D(cl) + '.' : '') : '';
     renderMeasure();
     renderLegend();
   }
@@ -1932,7 +1953,7 @@
     if (ad && ad.event) {
       var e = ad.event;
       var box2 = h('div', { class: 'added', role: 'status' },
-        h('p', null, h('strong', { text: 'Added ' + e.id + ' at ' + mText(e.xM) }), ': ' + (e.lossDb === null ? 'no loss measured' : fmt(e.lossDb, 3) + ' dB') + ', ' + (e.reflDb === null ? 'non-reflective' : 'reflectance ' + fmt(e.reflDb, 1) + ' dB') + '. Say what it is in the event table.'));
+        h('p', null, h('strong', { text: 'Added ' + e.id + ' at ' + basisPos(e.xM, launchOffsetM(state.trace)) }), ': ' + (e.lossDb === null ? 'no loss measured' : fmt(e.lossDb, 3) + ' dB') + ', ' + (e.reflDb === null ? 'non-reflective' : 'reflectance ' + fmt(e.reflDb, 1) + ' dB') + '. Say what it is in the event table.'));
       if (ad.warnings && ad.warnings.length) box2.appendChild(warnList(ad.warnings.map(function (w) { return convertText(w, state.addedUnit, state.unit); })));
       if (ad.steps && ad.steps.length) box2.appendChild(h('details', null, h('summary', { text: 'How it was measured' }), stepList(ad.steps)));
       more.appendChild(box2);
@@ -1954,7 +1975,7 @@
       state.added = r;
       state.addedUnit = state.unit;
       renderMeasure();
-      evNote(function () { return 'Added ' + (r.event ? r.event.id : 'an event') + ' at ' + mText(r.event ? r.event.xM : x) + '. Choose what it is in its row.'; });
+      evNote(function () { return 'Added ' + (r.event ? r.event.id : 'an event') + ' at ' + basisPos(r.event ? r.event.xM : x, launchOffsetM(state.trace)) + '. Choose what it is in its row.'; });
     }).catch(function (err) {
       if (needKey(err)) return;
       clear($('cur-more')).appendChild(errBox(err.message, addEventAtA));
@@ -2113,7 +2134,7 @@
     if (likely.length) {
       var box = h('div', { class: 'callout bad', role: 'note' }, h('strong', { text: likely.length === 1 ? 'Likely bend' : 'Likely bends, most likely first' }));
       var ol = h('ol', null);
-      likely.forEach(function (l) { ol.appendChild(h('li', null, h('strong', { text: mText(l.xM) }), ' (' + mText(l.fiberM) + ' from the fiber start): ' + l.note)); });
+      likely.forEach(function (l) { ol.appendChild(h('li', null, h('strong', { text: mText(l.xM) }), ' from the OTDR port (' + mText(l.fiberM) + ' from the fiber start): ' + l.note)); });
       box.appendChild(ol);
       out.appendChild(box);
     } else out.appendChild(h('div', { class: 'callout ok', role: 'note', text: 'No bend: every event reads about the same at both wavelengths.' }));
@@ -2125,7 +2146,7 @@
       jumpRow(tr, e.xM, r.short);
       return tr;
     });
-    out.appendChild(table('cmp', [['Distance', 1], [wl.short + ' dB'], [wl.long + ' dB'], ['Diff dB'], ['Verdict', 1]], rows));
+    out.appendChild(table('cmp', [['Distance from the OTDR port', 1], [wl.short + ' dB'], [wl.long + ' dB'], ['Diff dB'], ['Verdict', 1]], rows));
     var flagged = (res.sections || []).filter(function (s) { return s.flagged; });
     if (flagged.length) out.appendChild(warnList(flagged.map(function (s) { return 'Section ' + mText(s.fromM) + ' to ' + mText(s.toM) + ': ' + fmt(s.excessDbPerKm, 3) + ' dB/km more than expected at ' + wl.long + ' nm (' + s.work + ').'; })));
     if (res.end && res.end.note) out.appendChild(h('p', { class: 'muted', text: res.end.note }));
@@ -2290,9 +2311,13 @@
   function reviewKindName(k) { return Object.prototype.hasOwnProperty.call(REVIEW_KIND, k) ? REVIEW_KIND[k] : 'Other'; }
   function reviewLevelName(v) { return Object.prototype.hasOwnProperty.call(REVIEW_LEVEL, v) ? REVIEW_LEVEL[v] : 'Unknown'; }
   // "about 13,615 ft", or "about 13,582 ft to 13,648 ft" when the server says the spot is a stretch (its own text has " to ").
-  function reviewWhere(o) {
+  // With a launch cable (launchM > 0) the place is given past it first, then what the OTDR reads.
+  function reviewWhere(o, launchM) {
     var wide = typeof o.display === 'string' && o.display.indexOf(' to ') >= 0 && typeof o.from_m === 'number' && typeof o.to_m === 'number';
-    return wide ? 'about ' + D(o.from_m) + ' to ' + D(o.to_m) : 'about ' + D(o.x_m);
+    var L = launchM > 0 ? launchM : 0;
+    function pl(m) { return Math.max(0, m - L); }
+    if (wide) return 'about ' + (L ? D(pl(o.from_m)) + ' to ' + D(pl(o.to_m)) + ' past the launch cable (the OTDR reads ' + D(o.from_m) + ' to ' + D(o.to_m) + ')' : D(o.from_m) + ' to ' + D(o.to_m));
+    return 'about ' + (L ? D(pl(o.x_m)) + ' past the launch cable (the OTDR reads ' + D(o.x_m) + ')' : D(o.x_m));
   }
   function reviewWait(sec) {
     var n = Math.max(1, Math.round(sec));
@@ -2387,7 +2412,7 @@
     var m = o.measured && typeof o.measured.loss_db === 'number' ? o.measured : null;
     return h('li', { class: 'rv-card' },
       h('h5', { class: 'rv-h' }, h('span', { class: 'rv-n', text: n }), reviewKindName(o.kind), h('span', { class: 'badge b-ai', text: 'AI' })),
-      h('p', { class: 'rv-pos', text: cap(reviewWhere(o)) + (near ? ', near event ' + near : '') }),
+      h('p', { class: 'rv-pos', text: cap(reviewWhere(o, launchOffsetM(state.trace))) + (near ? ', near event ' + near : '') }),
       h('p', { class: 'rv-badges' },
         h('span', { class: 'badge b-neutral', text: 'Severity: ' + reviewLevelName(o.severity) }),
         h('span', { class: 'badge b-neutral', text: 'Confidence: ' + reviewLevelName(o.confidence) })),
@@ -2689,7 +2714,7 @@
     g.font = FONT.title;
     g.fillStyle = PAL.axisTitle;
     g.textAlign = 'center'; g.textBaseline = 'bottom';
-    g.fillText('Distance (' + state.unit + ')', M.l + pw / 2, H - 4);
+    g.fillText('Distance from the OTDR port (' + state.unit + ')', M.l + pw / 2, H - 4);
     g.save();
     g.translate(14, M.t + ph / 2); g.rotate(-Math.PI / 2); g.textBaseline = 'middle'; g.fillText('Level (dB)', 0, 0);
     g.restore();
