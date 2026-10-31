@@ -14,7 +14,7 @@ const MISFIT_DB = 0.006;
 const lin = (db: number) => Math.exp(K * db);
 
 function quantile(arr: number[], f: number): number {
-  if (!arr.length) return NaN;
+  if (!arr.length) return Number.NaN;
   const s = arr.slice().sort((u, v) => u - v);
   return s[Math.min(s.length - 1, Math.max(0, Math.round(f * (s.length - 1))))];
 }
@@ -160,7 +160,7 @@ export function estimateDetectionNoise(y: Float32Array, wS: number, floorDb: num
   const T0 = -12, TS = 0.05, TN = Math.ceil((80 - T0) / TS) + 1;
   const tab = new Float64Array(TN);
   for (let i = 0; i < TN; i++) tab[i] = dbSpread(Math.exp(K * (T0 + i * TS)));
-  const sdAt = (d: number) => { const u = (d - T0) / TS; if (u <= 0) return tab[0]; if (u >= TN - 1) return 2.1715 * Math.exp(-K * d); const i = u | 0; return tab[i] + (u - i) * (tab[i + 1] - tab[i]); };
+  const sdAt = (d: number) => { const u = (d - T0) / TS; if (u <= 0) return tab[0]; if (u >= TN - 1) return 2.1715 * Math.exp(-K * d); const i = Math.trunc(u) || 0; return tab[i] + (u - i) * (tab[i + 1] - tab[i]); };
   let lmin = Infinity, lmax = -Infinity;
   for (const l of lv) { if (l < lmin) lmin = l; if (l > lmax) lmax = l; }
   const ms: number[] = [];
@@ -277,5 +277,5 @@ export function estimateBackscatterStart(y: Float32Array, wS: number, tauS: numb
   for (let k = 0; k < lim; k++) if (y[k] > y[p0]) p0 = k;
   const s = Math.min(n - 8, p0 + Math.ceil(1.5 * wS + 3 * tauS + 3));
   const m = median(y, s, s + Math.max(16, Math.ceil(4 * wS)));
-  return isFinite(m) ? m : y[Math.min(n - 1, s)];
+  return Number.isFinite(m) ? m : y[Math.min(n - 1, s)];
 }

@@ -90,6 +90,11 @@ export interface BendResult {
   sources: Source[];
 }
 
+/** The value closest to x (the first of equal ones); undefined for an empty list. */
+export function nearestValue(values: readonly number[], x: number): number | undefined {
+  return values.reduce<number | undefined>((p, q) => (p === undefined || Math.abs(q - x) < Math.abs(p - x) ? q : p), undefined);
+}
+
 /** Length-weighted attenuation of a trace between two of its events (a, b], from the events' "before" slopes. */
 function sectionAtt(evs: TraceEvent[], from: TraceEvent, to: TraceEvent): number | null {
   const i0 = evs.indexOf(from), i1 = evs.indexOf(to);
@@ -214,8 +219,8 @@ export function bendCheck(shortT: AnalyzedTrace, longT: AnalyzedTrace, opts: Ben
   // nearest tabulated wavelength of this mode within 15 nm (a file may say 1551 nm, or 1300 for 1310)
   const typical = (lambda: number): number | undefined => {
     const keys = mode === 'multimode' ? [850, 1300] : [1310, 1550, 1625];
-    const k = keys.reduce((p, q) => (Math.abs(q - lambda) < Math.abs(p - lambda) ? q : p));
-    return Math.abs(k - lambda) <= 15 ? TYPICAL_ATT_DB_PER_KM[k] : undefined;
+    const k = nearestValue(keys, lambda);
+    return k !== undefined && Math.abs(k - lambda) <= 15 ? TYPICAL_ATT_DB_PER_KM[k] : undefined;
   };
   const typS = typical(ls), typL = typical(ll);
   const excessThr = opts.sectionExcessDbPerKm ?? (mode === 'multimode' ? DEFAULTS.sectionExcessMmDbPerKm.value : DEFAULTS.sectionExcessSmDbPerKm.value);

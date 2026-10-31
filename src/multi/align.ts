@@ -253,7 +253,7 @@ export function alignTraces(ta: AnalyzedTrace, tb: AnalyzedTrace, direction: 'sa
     pairs.push({ a: Pa[p.i].e, b: Pb[p.j].e, xM: Pa[p.i].x, bMappedM: Pb[p.j].x, deltaM: Pa[p.i].x - Pb[p.j].x });
   }
   Pa.forEach((p, i) => { if (!ua.has(i)) pairs.push({ a: p.e, b: null, xM: p.x, bMappedM: null, deltaM: null }); });
-  Pb.forEach((p, j) => { if (!ub.has(j)) pairs.push({ a: null, b: p.e, xM: mapped ? p.x : NaN, bMappedM: mapped ? p.x : null, deltaM: null }); });
+  Pb.forEach((p, j) => { if (!ub.has(j)) pairs.push({ a: null, b: p.e, xM: mapped ? p.x : Number.NaN, bMappedM: mapped ? p.x : null, deltaM: null }); });
   pairs.sort((p, q) => (Number.isFinite(p.xM) ? p.xM : Infinity) - (Number.isFinite(q.xM) ? q.xM : Infinity) || (p.a ? 0 : 1) - (q.a ? 0 : 1));
   const rms = m.length ? Math.sqrt(m.reduce((s, p) => s + (Pa[p.i].x - Pb[p.j].x) ** 2, 0) / m.length) : null;
   addStep(steps, 'Events matched', m.length, '', `${m.length} matched, ${A.length - m.length} only on ${a.label}, ${B.length - m.length} only on ${b.label}${rms !== null ? `; rms position difference ${fm(rms)}` : ''}`);

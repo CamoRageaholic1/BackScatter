@@ -1288,7 +1288,7 @@ export function measureEventAt(sor: SorFile, xM: number, opts: EventOptions = {}
       if (seL <= D.attSeMaxDbPerKm) {
         att = rdb((-P.left.slope / c.dx) * 1000);
         flags.push('att-from-lsa-window');
-        logA.step('attenuation before, from the left LSA window', att, 'dB/km', `the section before could not be used (${s.refused ?? `standard error ${f3(s.seDbPerKm ?? NaN)} dB/km`}); standard error ${f3(seL)} dB/km`);
+        logA.step('attenuation before, from the left LSA window', att, 'dB/km', `the section before could not be used (${s.refused ?? `standard error ${f3(s.seDbPerKm ?? Number.NaN)} dB/km`}); standard error ${f3(seL)} dB/km`);
       } else {
         flags.push('att-imprecise');
         logA.warn(`The attenuation before the event is not reported: the section before it is too short or noisy (standard error over ${D.attSeMaxDbPerKm} dB/km).`);

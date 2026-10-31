@@ -129,7 +129,7 @@ export function findSpike(y: ArrayLike<number>, a: number, b: number, f: Fit, kS
   // a spike comes back down: the levels just before and just after the run agree to within half its
   // height (a step, e.g. a splice, leaves them apart by the whole step)
   const m = Math.max(4, Math.ceil(maxRun / 6));
-  const lvl = (p: number, q: number) => (q > p ? median(r, Math.max(0, p), Math.min(n, q)) : NaN);
+  const lvl = (p: number, q: number) => (q > p ? median(r, Math.max(0, p), Math.min(n, q)) : Number.NaN);
   let best: Spike | null = null;
   let i = 0;
   while (i < n) {
@@ -138,7 +138,7 @@ export function findSpike(y: ArrayLike<number>, a: number, b: number, f: Fit, kS
       while (j < n && (over(j) || isSat(a + j))) { if (r[j] > r[top]) top = j; if (isSat(a + j)) sat = true; j++; }
       const len = j - i;
       if ((len >= 2 || sat) && (len <= maxRun || sat)) {
-        const pre = i - 1 >= 0 ? lvl(i - m, i) : NaN, post = j + 2 < n ? lvl(j + 2, j + 2 + m) : NaN;
+        const pre = i - 1 >= 0 ? lvl(i - m, i) : Number.NaN, post = j + 2 < n ? lvl(j + 2, j + 2 + m) : Number.NaN;
         const base = Number.isFinite(pre) && Number.isFinite(post) ? Math.max(pre, post) : Number.isFinite(pre) ? pre : Number.isFinite(post) ? post : med[Math.floor(top / B)];
         const lowest = Number.isFinite(pre) && Number.isFinite(post) ? Math.min(pre, post) : base;
         const h = r[top] - base;

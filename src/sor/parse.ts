@@ -449,7 +449,7 @@ export function parseSor(input: Uint8Array): SorFile {
     spacingM *= 0.1; // old Noyes/AFL OFL250 firmware writes the spacing 10x too large (pyotdr does the same)
     warn('Noyes OFL250 data spacing corrected by 1/10 (known firmware quirk)');
   }
-  if (!(spacingM > 0) || !isFinite(spacingM)) throw new SorParseError(`data spacing ${dataSpacing[0]} gives no usable sample spacing`);
+  if (!(spacingM > 0) || !Number.isFinite(spacingM)) throw new SorParseError(`data spacing ${dataSpacing[0]} gives no usable sample spacing`);
   if (spacingM > 1000) warn(`sample spacing of ${spacingM.toFixed(1)} m is not plausible`);
 
   const userOffsetM = timeToM(general.userOffset, ior);

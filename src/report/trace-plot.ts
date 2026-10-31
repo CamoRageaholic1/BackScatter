@@ -97,7 +97,7 @@ export function drawTrace(p: Pdf, box: Box, trace: ReportTrace | undefined, mark
       if (Number.isFinite(a) && a < mn) mn = a;
       if (Number.isFinite(b) && b > mx) mx = b;
     }
-    if (mn > mx) { top[c] = NaN; bot[c] = NaN; continue; }
+    if (mn > mx) { top[c] = Number.NaN; bot[c] = Number.NaN; continue; }
     top[c] = mx; bot[c] = mn;
     if (mn < lo) lo = mn;
     if (mx > hi) hi = mx;
