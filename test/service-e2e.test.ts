@@ -12,7 +12,10 @@ import type { FastifyInstance } from 'fastify';
 import { loadConfig } from '../src/config.js';
 import { makeCases, type EvalCase } from '../src/eval/make-cases.js';
 import { buildApp } from '../src/http/app.js';
+import { TraceStore } from '../src/store.js';
+import { callTool } from '../src/tools/defs.js';
 import { defaultDeps } from '../src/tools/deps.js';
+import { analyzeBytes, makeAnalyzer } from '../src/tools/service.js';
 import { KEY, multipart } from './service-doubles.js';
 
 let dir = '';
@@ -76,6 +79,33 @@ describe('end to end: upload a generated .sor, ask (deterministic), score along 
     const { ask } = await uploadAndAsk(c, c.note);
     assertHit(c, ask.finding);
     assert.equal(ask.finding.type, 'nonreflective');
+  });
+
+  it('Gainer from the A end: the pick past a possible gainer is low confidence, names the gainer, and sends the tech to the other end', async () => {
+    const c = cases.find((x) => x.scenario === 'gainer' && x.variant === 'ideal')!;
+    const { ask } = await uploadAndAsk(c, c.note);
+    assert.equal(ask.finding.confidence, 'low');
+    const w = ask.warnings.find((x: string) => /^Possible gainer at /.test(x));
+    assert.ok(w, ask.warnings.join(' / '));
+    assert.match(w, /at 1,0\d\d m \(-0\.\d\d dB\)/, 'the warning names the gainer and its reading');
+    assert.ok(ask.nextSteps.includes('Shoot from the other end and use the two-way average (Compare: The other end) to confirm.'), ask.nextSteps.join(' / '));
+    assert.ok(!/G\.65\d/.test(JSON.stringify(ask)), 'no fiber types invented');
+    // The tool output the model sees lists the gainer as an alternative candidate.
+    const config = loadConfig({ AUTH_MODE: 'local', LOG_LEVEL: 'silent' }, { local: true });
+    const deps = defaultDeps(config);
+    const store = new TraceStore({ ttlMs: 3600_000, maxEntries: 10, maxBytes: 64 * 1024 * 1024, persistDir: null, analyze: makeAnalyzer(deps), sweepIntervalMs: 0 });
+    try {
+      const ctx = { config, store, deps, owner: 'e2e' };
+      const { stored } = await analyzeBytes(ctx, new Uint8Array(readFileSync(join(dir, c.file))), c.file);
+      const r = await callTool('find_fault', { trace_id: stored.id, expected_length_m: c.expectedLengthM }, ctx, 'agent');
+      assert.ok(r.ok);
+      const alts = (r.output.data.alternatives ?? []) as Array<{ event_id: string; display_m: number; why: string }>;
+      const g = alts.find((a) => /possible gainer/.test(a.why));
+      assert.ok(g && Math.abs(g.display_m - 1053) < 10, JSON.stringify(alts));
+    } finally {
+      store.close();
+      await deps.close?.();
+    }
   });
 
   it('without an expected length a break is still the answer, at medium confidence', async () => {

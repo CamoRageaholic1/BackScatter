@@ -490,3 +490,13 @@ test('public sample .sor files: ORL agrees with the value the OTDR stored, over 
     assert.ok(r.orlDb !== null && Math.abs(r.orlDb - es.orlDb!) <= tol, `${f}: ORL ${r.orlDb} vs stored ${es.orlDb}`);
   }
 });
+
+test('isGainerReading: a negative loss counts as a gainer only beyond its own noise (2 SE, at least 0.01 dB)', async () => {
+  const { isGainerReading } = await import('../src/measure/measure.js');
+  assert.equal(isGainerReading(-0.16, 0.0006), true);
+  assert.equal(isGainerReading(-0.07, 0.0006), true);
+  assert.equal(isGainerReading(-0.005, 0.0001), false, 'under 0.01 dB');
+  assert.equal(isGainerReading(-0.02, 0.02), false, 'within 2 SE of zero');
+  assert.equal(isGainerReading(0.2, 0.001), false);
+  assert.equal(isGainerReading(null, 0.001), false);
+});
