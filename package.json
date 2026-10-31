@@ -1,6 +1,6 @@
 {
   "name": "backscatter-api",
-  "version": "2.3.1",
+  "version": "2.3.2",
   "description": "OTDR trace reader, fault finder and AI tool server: .sor in, the fault along the fiber out.",
   "type": "module",
   "private": true,
