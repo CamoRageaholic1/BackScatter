@@ -127,3 +127,23 @@ describe('compare "the other end" on traces that are not the same fiber', () => 
     }
   });
 });
+
+describe('POST /v1/ask with deterministic_only', () => {
+  it('returns the deterministic answer in the asked unit with no model call, and is not counted as an ask', async () => {
+    const a = await app({ ASK_MAX_PER_KEY: '1' });
+    try {
+      const t = (await up(a, KEY, simShot(link(3000), { lambda: 1550, seed: 1 }).bytes)).json();
+      const post = (units: string) => a.inject({ method: 'POST', url: `/v1/ask?units=${units}`, headers: bearer(KEY), payload: { trace_id: t.id, deterministic_only: true } });
+      const ft = await post('ft');
+      assert.equal(ft.statusCode, 200, ft.body);
+      assert.equal(ft.json().deterministic, true);
+      assert.match(ft.json().answer, /\d ft/);
+      const m = await post('m');
+      assert.match(m.json().answer, /[\d,.]+ (m|km)\b/);
+      assert.deepEqual(ft.json().finding.event_id, m.json().finding.event_id);
+      assert.equal((await a.inject({ method: 'POST', url: '/v1/ask', headers: bearer(KEY), payload: { trace_id: t.id, deterministic_only: 'yes' } })).statusCode, 400);
+    } finally {
+      await a.close();
+    }
+  });
+});
