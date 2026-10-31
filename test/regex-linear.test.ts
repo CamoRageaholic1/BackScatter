@@ -7,6 +7,7 @@ import { loadConfig } from '../src/config.js';
 import { Gate, type GateSettings } from '../src/http/gate.js';
 import { fmtTrim, safeDownloadName } from '../src/report/text.js';
 import { fiberClassOf, fiberTypeKey } from '../src/trace/fiber.js';
+import { reunitText, withUnits } from '../src/units.js';
 import { testConfig } from './service-doubles.js';
 
 const N = 50_000;
@@ -190,5 +191,36 @@ describe('error text (src/cli.ts)', () => {
     assert.equal(r.status, 1);
     assert.match(r.stderr, /^Unknown command "/);
     assert.ok(r.stderr.endsWith('\n') && !r.stderr.endsWith('\n\n'), 'one final newline');
+  });
+});
+
+describe('distance text in meters (src/units.ts reunitText)', () => {
+  const ft = (t: string) => withUnits('ft', () => reunitText(t));
+  const m = (t: string) => withUnits('m', () => reunitText(t));
+  it('a number followed by m or km is rewritten, anything else is left alone', () => {
+    assert.equal(ft('end at 1,000.0 m (+/- 5 m)'), 'end at 3,281 ft (+/- 16.4 ft)');
+    assert.equal(ft('2 x 3,739.2 m - 100 m'), '2 x 12,268 ft - 328 ft');
+    assert.equal(ft('range 12.346 km'), 'range 40,505 ft');
+    assert.equal(ft('-5 m and 3-5 m'), '-16.4 ft and 3-16.4 ft');
+    assert.equal(ft(',5 m'), ',16.4 ft');
+    assert.equal(ft('1,,,5 m'), '49.2 ft');
+    assert.equal(ft('1.5.3 m'), '1.17.4 ft');
+    assert.equal(m('12.346 km, 500 m'), '12.346 km, 500.0 m');
+    for (const keep of ['0.19 dB/km', '10 m/s', '5 mm', '5 m-x', '5 m_x', '5 min', '1550 nm', '100 ns', '5m', '12 kmh']) assert.equal(ft(keep), keep, keep);
+  });
+  it('a long run of digits or commas with no unit after it takes linear time', () => {
+    const N = 50_000;
+    const shapes = ['1'.repeat(N), '1,'.repeat(N / 2), ','.repeat(N / 2) + '1', '1.' + '1'.repeat(N), '-1'.repeat(N / 2), '1 '.repeat(N / 2) + 'x'];
+    for (const t of shapes) {
+      const t0 = performance.now();
+      assert.equal(ft(t), t);
+      const ms = performance.now() - t0;
+      assert.ok(ms < BUDGET_MS, `took ${ms.toFixed(0)} ms for ${t.slice(0, 8)}...`);
+    }
+    // a number too large to be a distance is kept as written
+    const big = '1'.repeat(N) + ' m';
+    const t0 = performance.now();
+    assert.equal(ft(big), big);
+    assert.ok(performance.now() - t0 < BUDGET_MS);
   });
 });
