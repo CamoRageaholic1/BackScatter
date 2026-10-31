@@ -294,7 +294,7 @@
     </section>
   </aside>
 </main>
-<footer class="foot">BackScatteR <span id="ver"></span>. The fault finding is deterministic; the AI is advisory. Verify before sending a crew. &copy; 2026 David Osisek. <a href="#legal" id="legal-open">Legal</a></footer>
+<footer class="foot">BackScatteR <span id="ver"></span>. The fault finding is deterministic; the AI is advisory. Verify before sending a crew. &copy; 2026 David Osisek. <a href="#legal" id="legal-open">Legal</a> &middot; <a href="#security" id="security-open">Security</a></footer>
 <dialog class="legal" id="legal" aria-labelledby="legal-h">
   <div class="legal-head"><h2 id="legal-h">Legal</h2><button type="button" class="btn" id="legal-close">Close</button></div>
   <div class="legal-body">
@@ -327,8 +327,26 @@
       <p>To ask what is held about you, or to have it removed sooner, email <a href="mailto:security@osisekfamily.com">security@osisekfamily.com</a>. BackScatteR is a work tool and is not meant for children under 13.</p>
     </section>
 
+    <section aria-labelledby="legal-security">
+      <h3 id="legal-security">3. Security</h3>
+      <h4>Report a problem privately</h4>
+      <p>If you find a security problem, email <a href="mailto:security@osisekfamily.com">security@osisekfamily.com</a> with what you found, the steps to reproduce it, and what an attacker could do with it. Please do not post it publicly before it is fixed, and do not attach real trace files from a fiber plant: a made-up file is enough. Stay within the access you were given while you look.</p>
+      <h4>How BackScatteR is protected</h4>
+      <ul>
+        <!--legal:access-->
+        <li><b>Uploaded files are treated as untrusted.</b> They are size-limited, checked to be a real .sor file, and analyzed in a separate worker that is stopped if it runs too long. Text from a file is cleaned, is never run as code, and is never inserted into the page as markup.</li>
+        <li><b>The page loads nothing from other sites.</b> A strict content security policy (rules the server gives the browser) lets the page run only its own code and talk only to this server, and stops other sites from showing it inside a frame.</li>
+        <li><b>The AI cannot take over.</b> Text from a file reaches the AI only as data, never as instructions. The AI cannot change the fault, the verdict, labels or events, and the code checks every answer it gives.</li>
+        <li><b>Exports are safe to open.</b> CSV cells that a spreadsheet could run as a formula are marked as plain text, and PDF reports contain no links or scripts.</li>
+        <li><b>Limits against abuse.</b> Requests have a rate limit (a cap on how many can be sent per minute), and uploads, AI questions and stored traces are capped.</li>
+        <li><b>The server is locked down.</b> It runs as a non-root user (an account without administrator rights) and cannot change its own code. In production it tells browsers to use only encrypted (HTTPS) connections.</li>
+        <li><b>It is tested and scanned.</b> Automated tests include scripted AIs that try to break these rules, and the code and its container are scanned for known vulnerabilities and leaked secrets.</li>
+      </ul>
+      <p>No software is perfectly secure, so keep using your own judgment and the checks in the terms above. Operators can find the full threat model (the list of risks and the defense for each) in SECURITY.md, which comes with the source code.</p>
+    </section>
+
     <section aria-labelledby="legal-oss">
-      <h3 id="legal-oss">3. Open-source software</h3>
+      <h3 id="legal-oss">4. Open-source software</h3>
       <p>BackScatteR is built with open-source software. Thank you to its authors.</p>
       <ul class="legal-oss">
         <li><b>IBM Plex Sans and IBM Plex Mono</b> fonts, &copy; 2017 IBM Corp., under the <a href="/fonts/IBM-Plex-OFL.txt">SIL Open Font License 1.1</a>.</li>
@@ -345,8 +363,8 @@
     </section>
 
     <section aria-labelledby="legal-copy">
-      <h3 id="legal-copy">4. Copyright</h3>
-      <p>&copy; 2026 David Osisek. All rights reserved. BackScatteR, its name, its logo and its source code are private and are not licensed for copying, changing or sharing without written permission. The open-source parts in section 3 keep their own licenses.</p>
+      <h3 id="legal-copy">5. Copyright</h3>
+      <p>&copy; 2026 David Osisek. All rights reserved. BackScatteR, its name, its logo and its source code are private and are not licensed for copying, changing or sharing without written permission. The open-source parts in section 4 keep their own licenses.</p>
     </section>
   </div>
 </dialog>

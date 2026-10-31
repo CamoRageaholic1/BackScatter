@@ -10,6 +10,7 @@ import { fakeDeps, testConfig } from './service-doubles.js';
 
 const ANTHROPIC = { AI_PROVIDER: 'anthropic', ANTHROPIC_API_KEY: 'test-anthropic-key' };
 const BEDROCK = { AI_PROVIDER: 'bedrock_mantle', BEDROCK_API_KEY: 'test-bedrock-key' };
+const GATE = { AUTH_MODE: 'proxy', AUTH_PROXY: 'cloudflare', AUTH_CF_TEAM: 'team-test', AUTH_CF_AUD: 'a'.repeat(64) };
 
 async function pageWith(env: Record<string, string> = {}): Promise<string> {
   const app = await buildApp({ config: testConfig(env), deps: fakeDeps(), logger: false });
@@ -26,12 +27,14 @@ async function pageWith(env: Record<string, string> = {}): Promise<string> {
 const dialogOf = (html: string) => html.slice(html.indexOf('<dialog class="legal"'), html.indexOf('</dialog>') + 9);
 
 describe('Legal dialog', () => {
-  it('is in the public page shell, closed, behind a footer link', async () => {
+  it('is in the public page shell, closed, behind two footer links', async () => {
     const html = await pageWith();
-    assert.match(html, /<a href="#legal" id="legal-open">Legal<\/a><\/footer>/);
+    assert.match(html, /<a href="#legal" id="legal-open">Legal<\/a> &middot; <a href="#security" id="security-open">Security<\/a><\/footer>/);
     const d = dialogOf(html);
     assert.match(d, /^<dialog class="legal" id="legal" aria-labelledby="legal-h">/, 'closed: no open attribute');
-    for (const h of ['1. Terms of use', '2. Privacy', '3. Open-source software', '4. Copyright']) assert.ok(d.includes(h), h);
+    const heads = [...d.matchAll(/<h3 id="([^"]+)">([^<]+)<\/h3>/g)].map((m) => `${m[1]} ${m[2]}`);
+    assert.deepEqual(heads, ['legal-terms 1. Terms of use', 'legal-privacy 2. Privacy', 'legal-security 3. Security', 'legal-oss 4. Open-source software', 'legal-copy 5. Copyright']);
+    assert.match(d, /The open-source parts in section 4 keep their own licenses\./);
     assert.ok(!html.includes('<!--legal:'), 'every slot is filled');
   });
 
@@ -91,8 +94,33 @@ describe('Legal dialog', () => {
     assert.ok(!aws.includes('Anthropic handles'));
   });
 
+  it('tells a researcher how to report a problem, and what protects the service', async () => {
+    const d = dialogOf(await pageWith());
+    assert.match(d, /<h4>Report a problem privately<\/h4>\s*<p>If you find a security problem, email <a href="mailto:security@osisekfamily\.com">/);
+    assert.match(d, /Please do not post it publicly before it is fixed, and do not attach real trace files/);
+    for (const b of ['Uploaded files are treated as untrusted.', 'The page loads nothing from other sites.', 'The AI cannot take over.', 'Exports are safe to open.', 'Limits against abuse.', 'The server is locked down.', 'It is tested and scanned.']) {
+      assert.ok(d.includes(`<li><b>${b}</b>`), b);
+    }
+    assert.match(d, /full threat model .* in SECURITY\.md/);
+  });
+
+  it('says who can get in, for the sign-in mode this server runs', async () => {
+    const key = dialogOf(await pageWith());
+    assert.match(key, /<li><b>Who can get in\.<\/b> Everything except this page itself, its logo and fonts, and a health check needs an access key\./);
+    assert.match(key, /The page keeps your key only in the open tab; it is never saved in your browser\./);
+    const gate = dialogOf(await pageWith(GATE));
+    assert.match(gate, /needs you to sign in\. The server trusts only the sign-in service's signed token/);
+    assert.ok(!/<li><b>Who can get in\.<\/b>[^<]*access key/.test(gate), 'no key talk behind a gate');
+    const local = dialogOf(await pageWith({ AUTH_MODE: 'local' }));
+    assert.match(local, /This server runs in local mode: it answers only this computer/);
+    const open = dialogOf(await pageWith({ AUTH_MODE: 'disabled' }));
+    assert.match(open, /set up without sign-in, for testing only\. Do not upload real data to it\./);
+    for (const d of [key, gate, local, open]) assert.equal(d.match(/<b>Who can get in\.<\/b>/g)?.length, 1);
+  });
+
   it('reads the facts from the configuration', () => {
-    assert.deepEqual(legalFacts(testConfig()), { ttlMin: 60, onDisk: false, ai: 'off', review: false });
+    assert.deepEqual(legalFacts(testConfig()), { ttlMin: 60, onDisk: false, ai: 'off', review: false, auth: 'apikey' });
+    assert.equal(legalFacts(testConfig({ AUTH_MODE: 'local' })).auth, 'local');
     assert.equal(legalFacts(testConfig(ANTHROPIC)).ai, 'anthropic');
     assert.equal(legalFacts(testConfig({ ...ANTHROPIC, REVIEW_ENABLED: 'true' })).review, true);
     assert.equal(legalFacts(testConfig({ ...BEDROCK, REVIEW_ENABLED: 'true' })).review, false, 'the review is Anthropic only');
@@ -110,13 +138,15 @@ describe('Legal dialog', () => {
   });
 
   it('refuses a template that lost a slot', () => {
-    const f: LegalFacts = { ttlMin: 60, onDisk: false, ai: 'off', review: false };
+    const f: LegalFacts = { ttlMin: 60, onDisk: false, ai: 'off', review: false, auth: 'apikey' };
     assert.throws(() => fillLegal('<!--legal:retention-->', f), /missing <!--legal:ai-->/);
     assert.throws(() => fillLegal('<!--legal:ai-->', f), /missing <!--legal:retention-->/);
+    assert.throws(() => fillLegal('<!--legal:retention--><!--legal:ai-->', f), /missing <!--legal:access-->/);
   });
 
   it('has no em dashes in any version of the text', async () => {
-    for (const env of [{}, ANTHROPIC, { ...ANTHROPIC, REVIEW_ENABLED: 'true' }, BEDROCK]) {
+    const envs: Array<Record<string, string>> = [{}, ANTHROPIC, { ...ANTHROPIC, REVIEW_ENABLED: 'true' }, BEDROCK, GATE, { AUTH_MODE: 'local' }, { AUTH_MODE: 'disabled' }];
+    for (const env of envs) {
       assert.ok(!dialogOf(await pageWith(env)).includes('—'), JSON.stringify(env));
     }
   });

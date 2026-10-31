@@ -1,7 +1,8 @@
 /**
- * The Legal dialog's facts about this server. The privacy text in index.html has two slots that are
- * filled from the running configuration, so the notice says what this server actually does: how long
- * uploaded traces are kept and where, and which AI service (if any) receives data. Every slot text is
+ * The Legal dialog's facts about this server. The privacy and security text in index.html has three
+ * slots that are filled from the running configuration, so the notice says what this server actually
+ * does: how long uploaded traces are kept and where, which AI service (if any) receives data, and who
+ * can get in (access key, sign-in, this computer only, or no sign-in on a test server). Every slot text is
  * fixed here; only a whole number of minutes comes from the configuration, and nothing from a request
  * or a file reaches the page this way.
  */
@@ -16,6 +17,8 @@ export interface LegalFacts {
   ai: 'anthropic' | 'bedrock_mantle' | 'off';
   /** The AI second opinion is available (Anthropic only). */
   review: boolean;
+  /** AUTH_MODE. */
+  auth: Config['auth']['mode'];
 }
 
 export function legalFacts(config: Config): LegalFacts {
@@ -25,6 +28,7 @@ export function legalFacts(config: Config): LegalFacts {
     onDisk: !!config.persistDir,
     ai,
     review: reviewAvailable(config).available,
+    auth: config.auth.mode,
   };
 }
 
@@ -82,7 +86,27 @@ function ai(f: LegalFacts): string {
   );
 }
 
-const SLOTS: Record<string, (f: LegalFacts) => string> = { retention, ai };
+function access(f: LegalFacts): string {
+  const shell = 'Everything except this page itself, its logo and fonts, and a health check';
+  switch (f.auth) {
+    case 'apikey':
+      return (
+        `<li><b>Who can get in.</b> ${shell} needs an access key. The server keeps only a one-way fingerprint (a hash) of each key, never logs or shows a key, and slows down repeated wrong keys. ` +
+        'Each trace belongs to the key that uploaded it, and no other key can see it. The page keeps your key only in the open tab; it is never saved in your browser.</li>'
+      );
+    case 'proxy':
+      return (
+        `<li><b>Who can get in.</b> ${shell} needs you to sign in. The server trusts only the sign-in service's signed token, checks it on every request, and never trusts unsigned identity headers. ` +
+        'Each trace belongs to the account that uploaded it, and no other account can see it.</li>'
+      );
+    case 'local':
+      return '<li><b>Who can get in.</b> This server runs in local mode: it answers only this computer, refuses requests from other machines, and blocks other websites from using it through your browser.</li>';
+    default:
+      return '<li><b>Who can get in.</b> This server is set up without sign-in, for testing only. Do not upload real data to it.</li>';
+  }
+}
+
+const SLOTS: Record<string, (f: LegalFacts) => string> = { retention, ai, access };
 
 /** Fill the `<!--legal:NAME-->` slots. Throws when the template lost one, so the notice cannot go out half filled. */
 export function fillLegal(html: string, f: LegalFacts): string {

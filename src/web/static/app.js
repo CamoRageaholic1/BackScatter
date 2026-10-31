@@ -3367,24 +3367,35 @@ $('t-ai').addEventListener('change', function () { state.showAi = $('t-ai').chec
   setTheme(savedTheme === 'light' || savedTheme === 'dark' ? savedTheme : 'system', false);
   $('result-h').setAttribute('aria-live', 'polite');
 
-  /* Legal: terms, privacy, open-source credits and copyright in a modal dialog, from the footer link or #legal. */
+  /* Legal: terms, privacy, security, open-source credits and copyright in a modal dialog, from the footer links, #legal or #security. */
   var legal = $('legal');
   var legalFrom = null;
-  function openLegal() {
-    if (legal.open) return;
-    legalFrom = document.activeElement;
-    legal.showModal();
+  function openLegal(sectionId) {
+    if (!legal.open) {
+      legalFrom = document.activeElement;
+      legal.showModal();
+    }
+    var h = sectionId ? $(sectionId) : null;
+    var place = function () { if (h) h.scrollIntoView({ block: 'start' }); else legal.scrollTop = 0; };
+    place();
+    // On a fresh load (/#security) the page fonts may still be loading: the text re-flows when they arrive, so place again.
+    if (h && document.fonts && document.fonts.status !== 'loaded') document.fonts.ready.then(function () { if (legal.open) place(); });
   }
   $('legal-open').addEventListener('click', function (e) { e.preventDefault(); openLegal(); });
+  $('security-open').addEventListener('click', function (e) { e.preventDefault(); openLegal('legal-security'); });
   $('legal-close').addEventListener('click', function () { legal.close(); });
   legal.addEventListener('click', function (e) { if (e.target === legal) legal.close(); }); // a click on the backdrop
   legal.addEventListener('close', function () {
-    if (location.hash === '#legal') history.replaceState(null, '', location.pathname + location.search);
+    if (location.hash === '#legal' || location.hash === '#security') history.replaceState(null, '', location.pathname + location.search);
     if (legalFrom && legalFrom.focus) legalFrom.focus();
     legalFrom = null;
   });
-  window.addEventListener('hashchange', function () { if (location.hash === '#legal') openLegal(); });
-  if (location.hash === '#legal') openLegal();
+  function legalFromHash() {
+    if (location.hash === '#legal') openLegal();
+    else if (location.hash === '#security') openLegal('legal-security');
+  }
+  window.addEventListener('hashchange', legalFromHash);
+  legalFromHash();
 
   renderCursors();
   renderGrade();

@@ -6,6 +6,8 @@ BackScatteR (backscatter-api) takes OTDR `.sor` files from the field and can put
 
 Email **security@osisekfamily.com** with the details. Please do not open a public issue, pull request or discussion for a security problem, because a public report can expose a service that has not been fixed yet.
 
+The web page shows the same contact, with a plain-language summary of the controls below, in its Legal dialog (the footer's **Security** link, or `/#security`). Keep that summary in step with this file.
+
 Include:
 
 - the affected version, or the commit (the ID Git gives a snapshot of the code, shown by `git rev-parse HEAD`);

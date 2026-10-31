@@ -432,7 +432,7 @@ table.cable tr.is-sel td { background: var(--accent-weak); }
 .foot { max-width: 1440px; margin: 0 auto; color: var(--ink-2); font-size: var(--fs-1);
   padding-block: 0 var(--sp-6); padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
 
-/* Legal: terms, privacy, open-source credits and copyright, a modal dialog over the page. */
+/* Legal: terms, privacy, security, open-source credits and copyright, a modal dialog over the page. */
 dialog.legal { width: min(760px, calc(100% - 32px)); max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); padding: 0; overflow: auto;
   border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); color: var(--ink); box-shadow: var(--shadow); }
 dialog.legal::backdrop { background: rgba(10, 16, 24, .55); }
@@ -440,7 +440,7 @@ dialog.legal::backdrop { background: rgba(10, 16, 24, .55); }
   padding: var(--sp-3) var(--sp-4); border-bottom: 1px solid var(--line); background: var(--surface); }
 .legal-head h2 { margin: 0; font-size: var(--fs-5); }
 .legal-body { padding: var(--sp-4); font-size: var(--fs-3); line-height: 1.55; }
-.legal-body h3 { margin: var(--sp-5) 0 var(--sp-2); font-size: var(--fs-4); }
+.legal-body h3 { margin: var(--sp-5) 0 var(--sp-2); font-size: var(--fs-4); scroll-margin-top: 72px; }
 .legal-body h4 { margin: var(--sp-4) 0 var(--sp-1); font-size: var(--fs-3); }
 .legal-body p, .legal-body ul { margin: 0 0 var(--sp-3); }
 .legal-body ul { padding-left: 1.25em; }
