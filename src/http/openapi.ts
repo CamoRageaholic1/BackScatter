@@ -21,7 +21,7 @@ const OPS: Op[] = [
   { method: 'get', path: '/healthz', summary: 'Liveness check', auth: false, ok: { status: 200, description: '{ ok: true }' } },
   { method: 'get', path: '/', summary: 'Web page (drop a .sor file)', auth: false, ok: { status: 200, description: 'HTML page', contentType: 'text/html' } },
   { method: 'get', path: '/v1/status', summary: 'Service and AI status', auth: true, ok: { status: 200, description: 'Status' } },
-  { method: 'post', path: '/v1/traces', summary: 'Upload and analyze a .sor file (multipart field "file", or application/octet-stream)', auth: true, units: true, query: UploadQuery, upload: 'trace', ok: { status: 201, description: '{ id, trace, fault }' } },
+  { method: 'post', path: '/v1/traces', summary: 'Upload and analyze a .sor file (multipart field "file", or application/octet-stream)', auth: true, units: true, query: UploadQuery, upload: 'trace', ok: { status: 201, description: '{ id, trace, fault, expires_at, reused? }' } },
   { method: 'get', path: '/v1/traces/{id}', summary: 'An analyzed trace and its fault pick', auth: true, units: true, params: TraceIdParam, ok: { status: 200, description: '{ id, trace, fault, expires_at }' } },
   { method: 'get', path: '/v1/traces/{id}/samples', summary: 'Min/max-decimated display samples for plotting', auth: true, params: TraceIdParam, query: SamplesQuery, ok: { status: 200, description: '{ n, spacing_m, bin_samples, bin_m, min[], max[] }' } },
   { method: 'delete', path: '/v1/traces/{id}', summary: 'Delete a trace now (memory and disk)', auth: true, params: TraceIdParam, ok: { status: 204, description: 'Deleted' } },
@@ -40,7 +40,7 @@ const OPS: Op[] = [
   { method: 'get', path: '/v1/traces/{id}/labeled.sor', summary: 'The .sor with the labeled and hand-added event table (same samples and settings)', auth: true, params: TraceIdParam, ok: { status: 200, description: 'application/octet-stream attachment', contentType: 'application/octet-stream' } },
   { method: 'post', path: '/v1/cable/report.pdf', summary: 'Cable report (PDF)', auth: true, units: true, json: CableReportBody, ok: { status: 200, description: 'application/pdf attachment', contentType: 'application/pdf' } },
   { method: 'post', path: '/v1/cable/report.csv', summary: 'Cable summary (CSV)', auth: true, units: true, json: CableReportBody, ok: { status: 200, description: 'text/csv attachment', contentType: 'text/csv' } },
-  { method: 'post', path: '/v1/ask', summary: 'Ask where the fault is along the fiber: AI agent when enabled, otherwise deterministic. multipart (file, note, expected_length_m, launch_m) or JSON', auth: true, units: true, json: AskJsonBody, upload: 'ask', ok: { status: 200, description: '{ answer, finding, fault, nextSteps, grade, toolTrace, model, usage, deterministic, fallback, ... }' } },
+  { method: 'post', path: '/v1/ask', summary: 'Ask where the fault is along the fiber: AI agent when enabled, otherwise deterministic. multipart (file, note, expected_length_m, launch_m) or JSON', auth: true, units: true, json: AskJsonBody, upload: 'ask', ok: { status: 200, description: '{ answer, outcome, headline, finding, fault, nextSteps, grade, toolTrace, model, usage, deterministic, fallback, ... }' } },
   { method: 'get', path: '/openapi.json', summary: 'This document', auth: true, ok: { status: 200, description: 'OpenAPI 3.1' } },
   { method: 'post', path: '/mcp', summary: 'MCP Streamable HTTP endpoint (JSON-RPC, stateless)', auth: true, ok: { status: 200, description: 'JSON-RPC response' } },
 ];

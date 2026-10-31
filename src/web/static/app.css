@@ -490,3 +490,14 @@ table.cable tr.is-sel td { background: var(--accent-weak); }
   .radio-list label, .check { padding: var(--sp-2) 0; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
+
+/* fault finding: one finding for the bar, the card, the table and the plot; stale results; restored edits */
+.stale-note { margin: 0; color: var(--warn); font-size: var(--fs-2); font-weight: 600; }
+.verdict.is-stale { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
+.vfigs dd .rf-basis { display: block; font-family: var(--font); font-size: var(--fs-1); color: var(--ink-3); }
+.tag.calm { background: var(--surface-2); color: var(--ink-2); border-color: var(--line-strong); }
+.callout.stale > strong { color: var(--warn); }
+#restore-msg { display: grid; gap: var(--sp-2); }
+#restore-msg:not(:empty) { margin-top: var(--sp-2); }
+.callout.restore { border-left-color: var(--accent); }
+.callout.restore .btn-row { margin: 0; }

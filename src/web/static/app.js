@@ -34,7 +34,11 @@
     cable: null,
     connTouched: false,
     flashEvent: null,
-    finding: null,
+    finding: null,                         // the one fault finding the bar, the card, the table and the plot show
+    findingStale: false,                   // labels, events or the expected length changed after it
+    gradeStale: false,                     // grade settings changed after the last grade
+    forms: {},                             // trace id -> { note, expM }: the tech note and expected length per trace
+    restored: {},                          // trace id -> what a re-upload brought back (hand-added events, labels)
     ask: null,                             // last /v1/ask answer, kept so a unit change can redraw it
     askUnit: null,                         // the unit that answer was written in
     unit: 'ft',                            // display unit: ft | m (everything stays in meters inside)
@@ -537,6 +541,7 @@
         addSession(r, null, it);
         // The first trace to arrive opens by itself; a single file always opens.
         if (it.open || !state.traceId) { it.open = false; openLoaded(r, null).catch(function () { /* the panels show their own errors */ }); }
+        noteRestored(r);
         return r;
       });
     },
@@ -632,12 +637,15 @@
     return best.length >= 2 ? best : [];
   }
   function openLoaded(r, src) {
+    if (state.traceId && state.traceId !== r.id) saveForm(state.traceId);
+    var keepForm = state.traceId === r.id;
     state.source = src || null;
     state.traceId = r.id;
     state.trace = r.trace;
-    state.fault = r.fault;
     state.selEvent = null;
     state.finding = null;
+    state.findingStale = false;
+    state.gradeStale = false;
     state.grade = null;
     state.gradeErr = null;
     state.quality = null;
@@ -653,6 +661,7 @@
     draw();
     $('ask').disabled = false;
     if (!state.connTouched) $('gr-conn').value = r.trace.meta.wavelengthNm < 1000 ? 'multimode' : 'upc';
+    if (!keepForm) restoreForm(r.id);
     clear($('ai-out')).appendChild(h('p', { class: 'muted', text: 'Press Find the fault for the event, how far past the launch cable it is, the verdict and what to do next.' }));
     clear($('ev-msg'));
     clear($('dl-msg'));
@@ -803,7 +812,7 @@
       } else {
         if (x.pf === true) { n.pass++; badge = h('span', { class: 'badge b-ok', text: 'Pass' }); }
         else if (x.pf === false) { n.fail++; badge = h('span', { class: 'badge b-bad', text: 'Fail' }); }
-        else { n.ok++; badge = h('span', { class: 'badge b-neutral', text: 'Done' }); }
+        else { n.ok++; badge = h('span', { class: 'badge b-neutral', text: 'Not graded' }); }
         sub = [x.nm + ' nm', [x.cableId, x.fiberId].filter(Boolean).join(' / '), typeof x.endM === 'number' ? 'ends at ' + D(x.endM) : ''].filter(Boolean).join(', ');
       }
       var b = h('button', { type: 'button', class: 'trow', 'aria-current': cur ? 'true' : null, disabled: pending },
@@ -855,6 +864,57 @@
     $('cable-card').scrollIntoView({ block: 'nearest' });
   });
   $('add-files').addEventListener('click', function () { $('file').click(); });
+
+  // ───────────────────────── a re-upload brought back earlier edits ─────────────────────────
+  // The same file again is the same trace: the events added by hand and the labels kept on it come back. Say so, with Undo.
+  function noteRestored(r) {
+    if (!r || !r.reused || !r.trace) return;
+    var evs = (r.trace.events || []).filter(function (e) { return e.source === 'manual'; }).map(function (e) { return e.id; });
+    var labels = (r.trace.labels || []).length;
+    delete state.restored[r.id];
+    if (!evs.length && !labels) { renderRestored(); return; }
+    state.restored[r.id] = { id: r.id, fileName: r.trace.fileName, events: evs, labels: labels, busy: false, err: null };
+    renderRestored();
+  }
+  function restoredText(x) {
+    var parts = [];
+    if (x.events.length) parts.push(plural(x.events.length, 'event') + ' you added');
+    if (x.labels) parts.push(plural(x.labels, 'label') + ' you set');
+    return 'Restored ' + parts.join(' and ') + ' earlier on ' + x.fileName + '.';
+  }
+  function renderRestored() {
+    var box = clear($('restore-msg'));
+    Object.keys(state.restored).forEach(function (id) {
+      var x = state.restored[id];
+      box.appendChild(h('div', { class: 'callout restore', role: 'status' },
+        h('p', { text: restoredText(x) }),
+        x.err ? h('p', { class: 't-bad', text: x.err }) : null,
+        h('div', { class: 'btn-row' },
+          h('button', { type: 'button', class: 'btn small', text: x.busy ? 'Undoing' : 'Undo', disabled: x.busy, 'aria-label': 'Undo: remove what came back on ' + x.fileName, onclick: function () { undoRestored(id); } }),
+          h('button', { type: 'button', class: 'btn btn-quiet small', text: 'Keep them', disabled: x.busy, onclick: function () { delete state.restored[id]; renderRestored(); } }))));
+    });
+  }
+  function undoRestored(id) {
+    var x = state.restored[id];
+    if (!x || x.busy) return;
+    x.busy = true;
+    x.err = null;
+    renderRestored();
+    var chain = Promise.resolve();
+    x.events.forEach(function (evId) { chain = chain.then(function () { return api('/v1/traces/' + id + '/events/' + encodeURIComponent(evId), { method: 'DELETE' }); }); });
+    if (x.labels) chain = chain.then(function () { return api('/v1/traces/' + id + '/labels', { method: 'DELETE' }); });
+    chain.then(function () { return api('/v1/traces/' + id); }).then(function (r) {
+      delete state.restored[id];
+      renderRestored();
+      if (id === state.traceId) { afterEdit(r); evNote('Removed what came back with the file: it is as the engine read it.'); }
+      else addSession(r, null);
+    }).catch(function (err) {
+      if (needKey(err)) { x.busy = false; renderRestored(); return; }
+      x.busy = false;
+      x.err = 'Undo did not finish: ' + err.message;
+      renderRestored();
+    });
+  }
 
   // ───────────────────────── downloads for the open trace ─────────────────────────
   function renderDownloads() {
@@ -913,7 +973,7 @@
     if (act && tb.contains(act)) fk = { id: act.getAttribute('data-ev'), k: act.getAttribute('data-k') };
     clear(tb);
     var evs = (state.trace && state.trace.events) || [];
-    var fid = state.fault && state.fault.event ? state.fault.event.id : null;
+    var fev = findingEvent(), fid = fev ? fev.id : null;
     var labels = (state.trace && state.trace.labels) || [];
     var marks = gradeMarks();
     $('ev-table').classList.toggle('graded', !!gradeNow());
@@ -929,8 +989,8 @@
     evs.forEach(function (e) {
       var lab = labelOf(e.id), mk = marks[e.id], man = e.source === 'manual';
       var engType = lab ? lab.engineType : e.type;
-      var said = e.id + ', ' + (e.role ? ROLE_WORD[e.role] + ' (labeled by hand, engine: ' + engType + ')' : engType) + ' at ' + D(e.xM) + (e.id === fid ? ', suggested fault' : '') + (mk && mk.pass !== null ? ', result ' + (mk.pass ? 'pass' : 'fail') : '');
-      var tr = h('tr', { tabindex: '0', 'data-id': e.id, 'data-ev': e.id, 'data-k': 'row', class: [e.id === fid ? 'is-fault' : '', e.id === state.selEvent ? 'is-sel' : '', e.role === 'ghost' ? 'is-ghost' : '', e.id === state.flashEvent ? 'is-new' : ''].join(' ').trim() || null, 'aria-label': said });
+      var said = e.id + ', ' + (e.role ? ROLE_WORD[e.role] + ' (labeled by hand, engine: ' + engType + ')' : engType) + ' at ' + D(e.xM) + (e.id === fid ? ', ' + outcomeShort(state.finding).toLowerCase() + ' (the fault finding)' : '') + (mk && mk.pass !== null ? ', result ' + (mk.pass ? 'pass' : 'fail') : '');
+      var tr = h('tr', { tabindex: '0', 'data-id': e.id, 'data-ev': e.id, 'data-k': 'row', class: [e.id === fid && isProblem(state.finding) ? 'is-fault' : '', e.id === state.selEvent ? 'is-sel' : '', e.role === 'ghost' ? 'is-ghost' : '', e.id === state.flashEvent ? 'is-new' : ''].join(' ').trim() || null, 'aria-label': said });
       var cellRole = h('td', { class: 'c-role' });
       if (e.type === 'front' && !lab) cellRole.appendChild(h('span', { class: 'muted', text: 'front panel' }));
       else {
@@ -951,7 +1011,7 @@
         cellAct.appendChild(h('button', { type: 'button', class: 'btn small', 'data-ev': e.id, 'data-k': 'rm', 'aria-label': 'Remove hand-added event ' + e.id, text: 'Remove', onclick: function () { removeEvent(e.id); } }));
       }
       add(tr, [
-        h('td', { class: 'c-id' }, e.id, e.id === fid ? h('span', { class: 'tag', text: 'FAULT' }) : null),
+        h('td', { class: 'c-id' }, e.id, e.id === fid ? h('span', { class: 'tag' + (isProblem(state.finding) ? '' : ' calm'), text: outcomeShort(state.finding).toUpperCase() }) : null),
         h('td', { class: 'c-src' }, h('span', { class: 'src ' + e.source, text: e.source === 'sor' ? 'OTDR' : man ? 'added' : 'engine' })),
         cellRole,
         h('td', { class: 'num c-x', 'data-label': 'at ', text: D(e.xM) }),
@@ -1035,7 +1095,6 @@
   function applyTrace(r) {
     if (!r || r.id !== state.traceId) return;
     state.trace = r.trace;
-    state.fault = r.fault;
     addSession(r, state.source);
     renderFile();
     renderEvents();
@@ -1043,12 +1102,15 @@
     draw();
   }
   function afterEdit(r) {
+    if (state.finding) state.findingStale = true;
     applyTrace(r);
     measCache = {};
     if (state.cur.a !== null) scheduleMeasure(0);
     if (state.finding) autoFind(true);
     if (gradeNow()) runGrade();
     loadQuality();
+    renderResult();
+    if (state.ask) renderAsk(state.ask, true);
   }
 
   // ───────────────────────── find the fault (ask) ─────────────────────────
@@ -1085,7 +1147,7 @@
     return api('/v1/ask', { json: body }).then(function (r) {
       if (id !== state.traceId) return;
       state.askUnit = askedIn;
-      renderAsk(r);
+      renderAsk(r, false, !quiet);
     }).catch(function (err) {
       if (id !== state.traceId) return;
       if (needKey(err)) return;
@@ -1093,51 +1155,131 @@
       clear(out).appendChild(errBox(err.message, function () { runAsk(); }));
     }).then(function () { state.busy = false; btn.disabled = false; btn.classList.remove('busy'); $('ai-hint').classList.remove('busy'); });
   }
-  var TYPE_WORD = { end: 'End of the light (break)', reflective: 'Reflective event', nonreflective: 'Loss (splice or bend)', launch: 'Launch-end connector', gain: 'Gain (gainer)', splitter: 'Splitter', front: 'OTDR port', unknown: 'Event' };
+  var TYPE_WORD = { end: 'End of the light', reflective: 'Reflective event', nonreflective: 'Loss (splice or bend)', launch: 'Launch-end connector', gain: 'Gain (gainer)', splitter: 'Splitter', front: 'OTDR port', unknown: 'Event' };
   var CONF_BADGE = { high: 'b-ok', medium: 'b-neutral', low: 'b-warn' };
   function isGainerWarning(w) { return /^possible gainer/i.test(String(w || '')); }
-  // again: a redraw (a unit change), not a new answer, so the plot and the table are left alone.
-  function renderAsk(r, again) {
+  // The fault finding, one source for the bar, the card, the events table and the plot. What kind of answer it is
+  // comes from the server's outcome: only "break" says break.
+  var OUTCOME_TITLE = { 'break': 'Break', end_of_fiber: 'Far end of the light', reaches_expected: 'No break found', event_of_concern: 'Event of concern', marked_fault: 'Marked fault', no_clear_fault: 'No clear fault' };
+  var OUTCOME_SHORT = { 'break': 'Break', end_of_fiber: 'Far end', reaches_expected: 'No break', event_of_concern: 'Concern', marked_fault: 'Fault', no_clear_fault: 'Largest event' };
+  function isMarginal(f) { return !!(f && f.outcome === 'event_of_concern' && f.concern && f.concern.marginal); }
+  function outcomeTitle(f) { return !f ? '' : isMarginal(f) ? 'Marginal event' : OUTCOME_TITLE[f.outcome] || 'The pick'; }
+  function outcomeShort(f) { return !f ? '' : isMarginal(f) ? 'Marginal' : f.outcome === 'reaches_expected' && f.type !== 'end' ? 'Largest event' : f.outcome === 'reaches_expected' ? 'Far end' : OUTCOME_SHORT[f.outcome] || 'Pick'; }
+  // A finding that sends someone to look at something (a break, a hand-marked fault, an event over or near a limit).
+  function isProblem(f) { return !!f && (f.outcome === 'break' || f.outcome === 'marked_fault' || f.outcome === 'event_of_concern'); }
+  // Distances of the finding are past the launch cable everywhere; the OTDR's own reading is shown beside it in the card.
+  function basisWord(f) { return f && f.launch_m > 0 ? 'past the launch cable' : 'from the OTDR port'; }
+  function basisShort(f) { return f && f.launch_m > 0 ? 'past launch' : 'from the OTDR'; }
+  function findingEvent() {
+    var f = state.finding;
+    if (!f || !state.trace || f.trace_id !== state.traceId) return null;
+    return (state.trace.events || []).filter(function (e) { return e.id === f.event_id; })[0] || null;
+  }
+  // One sentence for the result bar, built here from the numbers so it follows the unit.
+  function findingLine(f) {
+    var at = D(f.past_launch_m) + ' ' + basisWord(f);
+    if (f.outcome === 'break') return 'Break: the light ends at ' + at + ', short of the expected length';
+    if (f.outcome === 'end_of_fiber') return 'Far end of the light at ' + at + ': not proof of a break';
+    if (f.outcome === 'reaches_expected') return 'No break found: the fiber reaches its expected length';
+    if (f.outcome === 'event_of_concern') {
+      var c = f.concern, d = c && c.check === 'reflectance' ? 1 : 2;
+      var reads = c ? ' (' + (c.check === 'reflectance' ? 'reflectance' : 'loss') + ' ' + fmt(c.value, d) + ' dB, limit ' + fmt(c.limit, d) + ' dB)' : '';
+      return cap((f.reaches_expected ? 'No break found; ' : '') + (isMarginal(f) ? 'marginal ' : 'over the limit: ') + (TYPE_WORD[f.type] || 'event').toLowerCase() + ' ' + f.event_id + ' at ' + at + reads);
+    }
+    if (f.outcome === 'marked_fault') return 'Marked by hand as the fault: ' + f.event_id + ' at ' + at;
+    if (f.outcome === 'no_clear_fault') return 'No clear fault on this trace';
+    return f.event_id + ' at ' + at;
+  }
+  var STALE_GRADE = 'Out of date: settings or labels changed. Grade again.';
+  var STALE_FIND = 'Out of date: settings or labels changed. Find the fault again.';
+  // The verdict in the card: the grade shown in the bar, or the ends-short check of a break. Never one without a basis.
+  function cardVerdict(f) {
+    var g = gradeNow();
+    if (f.outcome === 'break') return h('span', null, pfBadge(false), ' the light ends short of the expected length (no continuity)' + (g && !g.grade.pass ? '; the grade fails too' : ''));
+    if (g) return h('span', null, pfBadge(!!g.grade.pass), ' ' + g.grade.profile.name + (state.gradeStale ? ' (out of date)' : ''));
+    return h('span', null, pfBadge(null), ' press Grade to check it against the limits');
+  }
+  // The tech note and expected length belong to the trace they were typed for.
+  function saveForm(id) {
+    if (!id) return;
+    var expM;
+    try { expM = expectedValue(); } catch (e) { expM = undefined; }
+    state.forms[id] = { note: $('note').value, expM: expM };
+  }
+  function restoreForm(id) {
+    var f = state.forms[id] || { note: '', expM: undefined };
+    $('note').value = f.note || '';
+    var el = $('expected');
+    if (typeof f.expM === 'number') { el.value = inputValue(f.expM, state.unit); el.dataset.m = String(f.expM); el.dataset.shown = el.value; }
+    else { el.value = ''; delete el.dataset.m; delete el.dataset.shown; }
+  }
+  function markFindingStale() {
+    if (!state.finding || state.findingStale) return;
+    state.findingStale = true;
+    renderResult();
+    if (state.ask) renderAsk(state.ask, true);
+    draw();
+  }
+  $('expected').addEventListener('input', markFindingStale);
+  function markGradeStale() {
+    if (!gradeNow() || state.gradeStale) return;
+    state.gradeStale = true;
+    renderGrade();
+    if (state.ask) renderAsk(state.ask, true);
+  }
+  ['gr-profile', 'gr-conn', 'gr-ref', 'gr-launch', 'gr-recv', 'gr-launch-m', 'gr-recv-m'].forEach(function (id) {
+    $(id).addEventListener('change', markGradeStale);
+    if (/-m$/.test(id)) $(id).addEventListener('input', markGradeStale);
+  });
+  // again: a redraw (a unit change, a stale mark), not a new answer, so the plot and the table are left alone.
+  function renderAsk(r, again, reveal) {
     var out = clear($('ai-out'));
     var f = r.finding;
     state.ask = r;
-    state.finding = f || null;
+    if (!again) { state.finding = f || null; state.findingStale = false; }
+    if (state.findingStale) out.appendChild(h('div', { class: 'callout warn stale', role: 'status' }, h('strong', { text: 'Out of date' }), h('span', { text: cap(STALE_FIND.replace('Out of date: ', '')) })));
     if (f) {
       var ev = (state.trace && state.trace.events || []).filter(function (e) { return e.id === f.event_id; })[0];
-      if (ev && !again) { state.fault = { event: ev, why: r.answer, alternatives: [] }; state.selEvent = ev.id; renderEvents(); draw(); }
-      out.appendChild(h('div', null,
-        h('div', { class: 'kicker', text: 'Most likely fault' }),
+      if (ev && !again) { state.selEvent = ev.id; renderEvents(); draw(); }
+      out.appendChild(h('div', { class: 'finding-head' + (isProblem(f) ? ' is-problem' : '') },
+        h('div', { class: 'kicker', text: outcomeTitle(f) }),
         h('div', { class: 'big', text: D(f.past_launch_m) }),
-        h('div', { class: 'muted', text: (f.launch_m > 0 ? 'past the end of the launch cable' : 'from the OTDR port') + ', plus or minus ' + D(f.plus_minus_m) })));
+        h('div', { class: 'muted', text: basisWord(f) + ', plus or minus ' + D(f.plus_minus_m) + (f.launch_m > 0 ? '. The OTDR reads ' + DM(f.display_m) + '.' : '') })));
+      if (r.headline) out.appendChild(h('p', { class: 'answer-text', text: r.headline }));
       var facts = h('dl', { class: 'facts' });
       var fact = function (k, v) { facts.appendChild(h('dt', { text: k })); facts.appendChild(h('dd', null, v)); };
       fact('Event', f.event_id + ', ' + (TYPE_WORD[f.type] || f.type));
       fact('Confidence', h('span', { class: 'badge ' + (CONF_BADGE[f.confidence] || 'b-neutral'), text: cap(f.confidence) }));
       fact('Source', f.source === 'model' ? 'AI pick, checked' : 'Deterministic');
       fact('OTDR reads', DM(f.display_m) + (f.launch_m > 0 ? ', launch cable ' + D(f.launch_m) : ', no launch cable'));
-      if (f.loss_db !== null) fact('Loss', fmt(f.loss_db, 2) + ' dB');
-      if (f.refl_db !== null) fact('Reflectance', fmt(f.refl_db, 1) + ' dB');
-      if (r.grade) fact('Verdict', h('span', null, pfBadge(!!r.grade.pass), ' ' + r.grade.profile));
+      if (f.loss_db !== null) fact('Loss', fmt(f.loss_db, 2) + ' dB' + (f.concern && f.concern.check === 'event loss' ? ' (limit ' + fmt(f.concern.limit, 2) + ' dB)' : ''));
+      if (f.refl_db !== null) fact('Reflectance', fmt(f.refl_db, 1) + ' dB' + (f.concern && f.concern.check === 'reflectance' ? ' (limit ' + fmt(f.concern.limit, 1) + ' dB)' : ''));
+      fact('Verdict', cardVerdict(f));
       out.appendChild(facts);
       if (ev) out.appendChild(h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn small', text: 'Show on the trace', onclick: function () { focusOn(ev.xM); } })));
+    } else {
+      out.appendChild(h('p', { class: 'answer-text', text: r.answer }));
     }
-    out.appendChild(h('p', { class: 'answer-text', text: r.answer }));
     // The wording is written by the server in the unit that was chosen when it was asked; a model answer is not asked again by itself.
     if (state.askUnit && state.askUnit !== state.unit) out.appendChild(h('p', { class: 'muted', text: 'This wording is in ' + (state.askUnit === 'ft' ? 'feet' : 'meters') + '. Ask again to have it in ' + unitWord() + '.' }));
-    var warns = (r.warnings || []).filter(function (w) { return r.answer.indexOf(String(w).slice(0, 60)) < 0 || isGainerWarning(w); });
+    var warns = (r.warnings || []).filter(function (w) { return (r.headline || r.answer).indexOf(String(w).slice(0, 60)) < 0 || isGainerWarning(w); });
     warns.filter(isGainerWarning).forEach(function (w) {
       out.appendChild(h('div', { class: 'callout warn', role: 'note' }, h('strong', { text: 'Possible gainer' }), h('span', { text: w })));
     });
-    if (r.nextSteps && r.nextSteps.length) {
+    // Each fix is said once: a shot-quality fix is in the Shot quality list under the trace, so it is pointed to, not repeated.
+    var steps = (r.nextSteps || []).filter(function (x) { return !/^Shot quality \(/.test(x); });
+    var qualityStep = (r.nextSteps || []).length > steps.length;
+    if (steps.length || qualityStep) {
       var nsBox = h('div', null, h('div', { class: 'kicker', text: 'Next steps' }));
       var ns = h('ol', { class: 'steps' });
-      r.nextSteps.forEach(function (x) { ns.appendChild(h('li', { text: x })); });
+      steps.forEach(function (x) { ns.appendChild(h('li', { text: x })); });
+      if (qualityStep) ns.appendChild(h('li', { text: 'Fix the shot first: see Shot quality under the trace.' }));
       nsBox.appendChild(ns);
       out.appendChild(nsBox);
     }
     if (r.disagreement && r.alternative) {
       var a = r.alternative;
-      out.appendChild(h('div', { class: 'errbox', role: 'note', text: 'The AI picked ' + a.event_id + ' (' + (TYPE_WORD[a.type] || a.type) + ') at ' + D(a.display_m) + ' on the OTDR. That disagrees with the deterministic finding, so the deterministic answer is shown first. Confirm before sending a crew.' }));
+      out.appendChild(h('div', { class: 'errbox', role: 'note', text: 'The AI picked ' + a.event_id + ' (' + (TYPE_WORD[a.type] || a.type) + ') at ' + D(a.past_launch_m) + ' ' + basisWord(a) + '. That disagrees with the deterministic finding, so the deterministic answer is shown first. Confirm before sending a crew.' }));
     }
     var others = warns.filter(function (w) { return !isGainerWarning(w); });
     if (others.length) out.appendChild(warnList(others));
@@ -1159,6 +1301,13 @@
       out.appendChild(det);
     }
     renderResult();
+    renderEvents();
+    draw();
+    // Asked by a press of the button: bring the answer into view right under it.
+    if (reveal && out.scrollIntoView) {
+      var still = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+      out.scrollIntoView({ block: 'nearest', behavior: still ? 'auto' : 'smooth' });
+    }
   }
 
   // ───────────────────────── shot quality ─────────────────────────
@@ -1288,6 +1437,7 @@
       if (id !== state.traceId) return;
       state.grade = r;
       state.gradeErr = null;
+      state.gradeStale = false;
       state.quality = mergeQuality();
       setTracePf(id, !!r.grade.pass);
     }).catch(function (err) {
@@ -1295,6 +1445,7 @@
       if (needKey(err)) return;
       state.grade = null;
       state.gradeErr = err.message;
+      state.gradeStale = false;
     }).then(function () {
       state.grading = false;
       btn.classList.remove('busy');
@@ -1304,6 +1455,7 @@
       renderEvents();
       renderQuality();
       renderLegend();
+      if (state.ask) renderAsk(state.ask, true);
       draw();
     });
   }
@@ -1354,13 +1506,16 @@
   var GRADE_CHECK_CLASS = { pass: 'b-ok', fail: 'b-bad', check: 'b-warn' };
   // The result bar: the overall verdict, why, each check, the length and the fault position. Empty until there is data.
   function renderResult() {
-    var bar = $('result'), t = state.trace, g = gradeNow(), f = state.finding, ask = state.ask;
+    var bar = $('result'), t = state.trace, g = gradeNow(), f = findingEvent() ? state.finding : null, ask = state.ask;
     var word = $('res-word'), h2 = $('result-h'), why = $('res-why'), checks = clear($('res-checks'));
-    bar.classList.remove('is-pass', 'is-fail');
+    bar.classList.remove('is-pass', 'is-fail', 'is-stale');
     word.className = 'verdict-word';
     $('res-file').textContent = t ? t.fileName : '';
-    $('res-act').hidden = !t || !!g;
+    $('res-act').hidden = !t || (!!g && !state.gradeStale);
+    $('res-grade').textContent = g && state.gradeStale ? 'Grade again' : 'Grade this trace';
     $('res-grade').disabled = state.grading;
+    // A break (the light ends short of the expected length) fails whatever the events grade as.
+    var broke = !!f && f.outcome === 'break' && !state.findingStale;
     var items = [];
     if (ask && (ask.warnings || []).some(isGainerWarning)) items.push({ label: 'Gainer', status: 'check', val: 'shoot the other end' });
     if (!t) {
@@ -1368,16 +1523,26 @@
       h2.textContent = 'No trace loaded';
       why.textContent = 'Add a .sor file and the verdict, the checks, the length and the fault position appear here.';
     } else if (!g) {
-      word.textContent = 'Not graded yet'; word.classList.add('v-none');
-      h2.textContent = state.gradeErr ? 'The trace could not be graded' : f ? 'Likely fault: ' + f.event_id + ' at ' + D(f.past_launch_m) + ' past ' + (f.launch_m > 0 ? 'the launch cable' : 'the OTDR port') : 'This trace has not been graded';
-      why.textContent = state.gradeErr ? state.gradeErr : 'Press Grade to check it against the limits in Grade settings. The result shows here and in the events table.';
+      if (broke) {
+        word.textContent = 'Fail'; word.classList.add('v-fail'); bar.classList.add('is-fail');
+        h2.textContent = findingLine(f);
+        why.textContent = state.gradeErr ? state.gradeErr : 'No continuity: the fiber ends before its expected length. Press Grade for the event checks too.';
+      } else {
+        word.textContent = 'Not graded yet'; word.classList.add('v-none');
+        h2.textContent = state.gradeErr ? 'The trace could not be graded' : f ? findingLine(f) : 'This trace has not been graded';
+        why.textContent = state.gradeErr ? state.gradeErr : 'Press Grade to check it against the limits in Grade settings. The result shows here and in the events table.';
+      }
     } else {
       var gr = g.grade, cs = gr.checks || [];
       var graded = cs.filter(function (c) { return c.pass !== null; }), failed = graded.filter(function (c) { return c.pass === false; });
-      word.textContent = gr.pass ? 'Pass' : 'Fail';
-      word.classList.add(gr.pass ? 'v-pass' : 'v-fail');
-      bar.classList.add(gr.pass ? 'is-pass' : 'is-fail');
-      if (gr.pass) {
+      var pass = gr.pass && !broke;
+      word.textContent = pass ? 'Pass' : 'Fail';
+      word.classList.add(pass ? 'v-pass' : 'v-fail');
+      bar.classList.add(pass ? 'is-pass' : 'is-fail');
+      if (broke) {
+        h2.textContent = findingLine(f);
+        why.textContent = 'No continuity: the fiber ends before its expected length. ' + (failed.length ? failed.length + ' of ' + graded.length + ' graded checks fail too.' : 'The graded checks pass up to where the light ends.');
+      } else if (gr.pass) {
         h2.textContent = 'All ' + graded.length + ' graded checks pass';
         why.textContent = 'Graded against ' + gr.profile.name + ' at ' + gr.wavelengthNm + ' nm, ' + gr.connectorKind.toUpperCase() + ' connectors.';
       } else {
@@ -1389,12 +1554,20 @@
     items.forEach(function (it) {
       checks.appendChild(h('li', null, h('span', { text: it.label }), h('span', { class: 'badge ' + GRADE_CHECK_CLASS[it.status], text: it.status === 'pass' ? 'Pass' : it.status === 'fail' ? 'Fail' : 'Check' }), it.val ? h('span', { class: 'val', text: it.val }) : null));
     });
-    // length, fault position, limits
+    // Out of date: the grade (settings changed) or the finding (labels, events or the expected length changed).
+    var stale = (g && state.gradeStale) ? STALE_GRADE : (f && state.findingStale) ? STALE_FIND : '';
+    $('res-stale').textContent = stale;
+    $('res-stale').hidden = !stale;
+    if (stale) bar.classList.add('is-stale');
+    // length, the finding's position (past the launch cable, like the card and the plot), limits
     var len = '-';
     if (g && g.span) len = DM(g.span.lengthM);
     else if (t && typeof t.endM === 'number') len = DM(Math.max(0, t.endM - (t.launch && t.launch.detected ? t.launch.xM : 0)));
     $('rf-len').textContent = len;
-    $('rf-fault').textContent = f ? DM(f.display_m) : '-';
+    $('rf-fault-k').textContent = f ? (f.outcome === 'break' ? 'Break at' : f.outcome === 'end_of_fiber' || (f.outcome === 'reaches_expected' && f.type === 'end') ? 'Light ends at' : f.outcome === 'marked_fault' ? 'Fault at' : 'Event at') : 'Fault at';
+    var ff = clear($('rf-fault'));
+    if (f) { ff.appendChild(document.createTextNode(DM(f.past_launch_m))); ff.appendChild(h('span', { class: 'rf-basis', text: basisWord(f) + ' (' + f.event_id + ')' })); }
+    else ff.textContent = '-';
     $('rf-prof').textContent = g ? g.grade.profile.name : '-';
   }
   $('res-grade').addEventListener('click', function () { runGrade(); });
@@ -1402,7 +1575,7 @@
     renderResult();
     var out = clear($('grade-out'));
     var g = gradeNow();
-    $('gr-hint').textContent = g ? (g.grade.pass ? 'Pass' : 'Fail') : state.gradeErr ? 'Error' : 'Not graded yet';
+    $('gr-hint').textContent = g ? (g.grade.pass ? 'Pass' : 'Fail') + (state.gradeStale ? ', out of date: grade again' : '') : state.gradeErr ? 'Error' : 'Not graded yet';
     $('gr-hint').className = 'hint' + (g ? (g.grade.pass ? ' t-ok' : ' t-bad') : state.gradeErr ? ' t-bad' : '');
     if (state.gradeErr) { out.appendChild(errBox(state.gradeErr, runGrade)); return; }
     if (!g) {
@@ -1927,7 +2100,7 @@
     var trs = rows.map(function (row) {
       var g = r.grades ? r.grades[row.traceId] : null;
       var k = inCluster[row.traceId];
-      var pf = !g ? h('span', { class: 'muted', text: '-' }) : g.error ? h('span', { class: 'badge b-neutral', text: 'Not graded', title: g.error }) : h('span', { class: 'badge ' + (g.pass ? 'b-ok' : 'b-bad'), text: g.pass ? 'Pass' : 'Fail', title: (g.reasons || []).join(' ') });
+      var pf = !g ? h('span', { class: 'badge b-neutral', text: 'Not graded' }) : g.error ? h('span', { class: 'badge b-neutral', text: 'Not graded', title: g.error }) : h('span', { class: 'badge ' + (g.pass ? 'b-ok' : 'b-bad'), text: g.pass ? 'Pass' : 'Fail', title: (g.reasons || []).join(' ') });
       if (g && !g.error && row.traceId) { var ce = sessionEntry(row.traceId); if (ce) ce.pf = !!g.pass; }
       if (g && g.pass === false) fails.push(row.fiberId + ': ' + (g.reasons || []).join(' '));
       var cur = row.traceId === state.traceId;
@@ -1946,6 +2119,9 @@
       return tr;
     });
     renderSession();
+    // The cable graded the open trace: grade it here too, so the bar, the trace list and this table agree.
+    var openG = r.grades ? r.grades[state.traceId] : null;
+    if (openG && !openG.error && !gradeNow() && !state.grading && !c.graded) { c.graded = true; runGrade(); }
     out.appendChild(table('cable', [['Fiber', 1], ['nm'], ['Length'], ['Loss dB'], ['Worst event', 1], ['Ends', 1], ['Result', 1]], trs));
     var shortPass = rows.filter(function (row) { var g = r.grades ? r.grades[row.traceId] : null; return row.status === 'short' && g && g.pass === true; });
     if (shortPass.length) out.appendChild(h('p', { class: 'caveat', text: 'Note: ' + shortPass.map(function (x) { return x.fiberId; }).join(', ') + (shortPass.length === 1 ? ' ends' : ' end') + ' short but ' + (shortPass.length === 1 ? 'grades' : 'grade') + ' PASS: without a receive cable a fiber is graded only up to where its trace ends, so the PASS does not clear the break.' }));
@@ -2005,6 +2181,7 @@
       eng: tok('--accent'), engLine: rgba(tok('--accent'), 0.5),
       manual: tok('--manual'), manualLine: rgba(tok('--manual'), 0.7),
       fault: tok('--bad'),
+      finding: tok('--ink'),
       selected: tok('--warn'),
       span: tok('--ok'), spanShade: dark ? 'rgba(0,0,0,.4)' : 'rgba(23,32,42,.08)',
       cursor: tok('--cursor'), cursorBand: rgba(tok('--cursor'), 0.1),
@@ -2224,7 +2401,7 @@
     //   OTDR event   triangle at the top, dashed line, O1 O2 ...
     //   engine event diamond at the bottom, dotted line, E1 E2 ...
     //   added event  square at the top, long-dash line, M1 M2 ...
-    var t = state.trace, fid = state.fault && state.fault.event ? state.fault.event.id : null;
+    var t = state.trace, fev = findingEvent(), fid = fev ? fev.id : null, fprob = isProblem(state.finding);
     function vline(x, color, dash) { g.strokeStyle = color; g.setLineDash(dash || []); g.beginPath(); g.moveTo(Math.round(X(x)) + .5, M.t); g.lineTo(Math.round(X(x)) + .5, M.t + ph); g.stroke(); g.setLineDash([]); }
     var all = (t.events || []);
     var inView = function (e) { return e.xM >= v.x0 && e.xM <= v.x1; };
@@ -2302,16 +2479,18 @@
     }
     [fid, state.selEvent].forEach(function (id, k) {
       if (!id || (k === 1 && id === fid)) return;
-      var e = k === 0 && state.fault ? state.fault.event : all.filter(function (x) { return x.id === id; })[0];
+      var e = k === 0 ? fev : all.filter(function (x) { return x.id === id; })[0];
       if (!e || e.xM < v.x0 || e.xM > v.x1) return;
+      var fcol = fprob ? PAL.fault : PAL.finding;
       g.lineWidth = k === 0 ? 2 : 1.5;
-      vline(e.xM, k === 0 ? PAL.fault : PAL.selected, k === 0 ? [] : [6, 3]);
+      vline(e.xM, k === 0 ? fcol : PAL.selected, k === 0 ? (state.findingStale ? [2, 3] : []) : [6, 3]);
       g.lineWidth = 1;
       g.font = FONT.labelBold;
-      var lx = X(e.xM) + 6, label = (k === 0 ? 'Fault ' : '') + e.id + ' ' + D(e.xM);
+      // The finding's label says what it is and where, past the launch cable, like the bar and the card.
+      var lx = X(e.xM) + 6, label = k === 0 ? outcomeShort(state.finding) + ' ' + e.id + ' ' + D(state.finding.past_launch_m) + ' ' + basisShort(state.finding) + (state.findingStale ? ' (out of date)' : '') : e.id + ' ' + D(e.xM);
       var tw = g.measureText(label).width;
       if (lx + tw > M.l + pw) lx = X(e.xM) - 6 - tw;
-      plate(label, lx, M.t + 54 + k * 20, k === 0 ? PAL.fault : PAL.selected, FONT.labelBold, 17);
+      plate(label, lx, M.t + 54 + k * 20, k === 0 ? fcol : PAL.selected, FONT.labelBold, 17);
     });
     // cursors: A solid, B dashed
     g.lineWidth = 1.5;
@@ -2420,14 +2599,14 @@
     else if (k === 'b' || k === 'B') pickCursor('b');
     else if (k === 'Escape' || k === 'Delete') clearCursors();
     else if (k === '0' || k === 'Home') fit();
-    else if (k === 'f' && state.fault) focusOn(state.fault.event.xM);
+    else if (k === 'f' && findingEvent()) focusOn(findingEvent().xM);
     else return;
     e.preventDefault();
   });
   $('zin').addEventListener('click', function () { zoom(1.6); });
   $('zout').addEventListener('click', function () { zoom(1 / 1.6); });
   $('zfit').addEventListener('click', fit);
-  $('zfault').addEventListener('click', function () { if (state.fault) focusOn(state.fault.event.xM); });
+  $('zfault').addEventListener('click', function () { var e = findingEvent(); if (e) focusOn(e.xM); });
   function toggle(id, key) {
     var b = $(id);
     b.addEventListener('change', function () { state[key] = b.checked; draw(); });

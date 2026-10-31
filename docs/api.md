@@ -67,7 +67,7 @@ Upload and analyze one `.sor` file.
 }
 ```
 
-The trace id is the first 16 hex characters of the file's sha256. Uploading the same bytes again with the same key reuses the analysis (and refreshes the expiry). Parse and analysis run in worker threads with a hard timeout (`ANALYZE_TIMEOUT_MS`, default 10 s). The engine's raw result is never returned. Text from the file (`meta.comment`, `cableId`, ...) is cleaned of control characters and length-capped.
+The trace id is the first 16 hex characters of the file's sha256. Uploading the same bytes again with the same key reuses the analysis (and refreshes the expiry); the answer then has `"reused": true`, and the labels and hand-added events kept on that trace come back with it (the page says so and offers Undo). Parse and analysis run in worker threads with a hard timeout (`ANALYZE_TIMEOUT_MS`, default 10 s). The engine's raw result is never returned. Text from the file (`meta.comment`, `cableId`, ...) is cleaned of control characters and length-capped.
 
 ```sh
 curl -s -H "Authorization: Bearer $KEY" -F file=@shot.sor http://127.0.0.1:8080/v1/traces
