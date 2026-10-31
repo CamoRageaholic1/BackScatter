@@ -112,9 +112,10 @@ The report is grey scale only. PASS and FAIL are words with a drawn check or cro
 
 One row per event, sorted by distance. Columns:
 
-`file, cable_id, fiber_id, wavelength_nm, event_id, source, type, role, marked_by_hand, distance_m, loss_db, reflectance_db, att_before_db_per_km, checks, failed_checks, result`
+`file, cable_id, fiber_id, wavelength_nm, event_id, source, type, role, marked_by_hand, distance_m, loss_db, reflectance_db, att_before_db_per_km, checks, failed_checks, result, distance_past_launch_m`
 
-- `distance_ft` (or `distance_m` with `units=m`): the distance in the unit asked for. The same goes for the cable table's `length_`, `worst_event_` and `fault_` columns, and for the PDF's table headings and axis; the loss and reflectance columns do not change. The `.sor` export keeps its data whatever the unit.
+- `distance_ft` (or `distance_m` with `units=m`): the distance in the unit asked for, on the OTDR's own scale (from the OTDR port, launch cable included). `distance_past_launch_ft` (or `_m`), the last column, is the same distance past the end of the launch cable; it is empty when no launch cable was detected, since the two would be the same number. New columns are only ever appended, so existing columns keep their place.
+- With `expected_length_m` on the request (see [api.md](api.md#reports-and-exports)), a fiber that ends short of it gets a failed `length past launch` check on its end event, so `result` reads `fail` there, and the PDF verdict is FAIL with the no-continuity reason. The same goes for the cable table's `length_`, `worst_event_` and `fault_` columns, and for the PDF's table headings and axis; the loss and reflectance columns do not change. The `.sor` export keeps its data whatever the unit.
 - `source`: `otdr`, `engine` or `hand`.
 - `marked_by_hand`: `added` for a hand-added event, `labeled` for a labeled one, otherwise empty.
 - `checks`: each check as text (for example `event loss 0.450 dB limit 0.300 fail`), separated by `; `.

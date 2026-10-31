@@ -401,7 +401,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     const s = getStored(ctxFor(req), id);
     const d = s.sor.data;
     const dec = decimate(d.samplesDb, d.n, max);
-    return { id: s.id, n: d.n, spacing_m: d.spacingM, bin_samples: dec.binSamples, bin_m: dec.binSamples * d.spacingM, min: dec.min, max: dec.max };
+        return { id: s.id, n: d.n, spacing_m: d.spacingM, bin_samples: dec.binSamples, bin_m: dec.binSamples * d.spacingM, min: dec.min, max: dec.max };
   });
 
   // The trace picture the AI second opinion sees (deterministic, no model): ?view=overview (default) or ends.
@@ -489,7 +489,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     const end = (v: string | undefined) => (v === undefined ? undefined : /^\d+(\.\d+)?$/.test(v) ? Number(v) : v);
     return {
       profile: q.profile, launch_end: end(q.launch_end), receive_start: end(q.receive_start), receive_cable_m: q.receive_cable_m,
-      connector_kind: q.connector_kind, bom: q.bom === '1',
+      connector_kind: q.connector_kind, expected_length_m: q.expected_length_m, bom: q.bom === '1',
       job: { title: q.title, company: q.company, tech: q.tech ?? req.user?.name ?? req.user?.email ?? undefined, date: new Date().toISOString().slice(0, 10) },
     };
   };

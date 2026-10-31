@@ -142,6 +142,7 @@ export const ReportQuery = z.object({
   receive_start: z.string().max(20).optional(),
   receive_cable_m: z.coerce.number().min(0).max(50000).optional(),
   connector_kind: ConnectorKindIn.optional(),
+  expected_length_m: z.coerce.number().min(1).max(400000).optional().describe('Expected length of the fiber past the launch cable (m), as for /v1/ask: a fiber that ends short of it reads as a break with the no-continuity verdict (PDF and CSV)'),
   title: z.string().max(120).optional(),
   company: z.string().max(120).optional(),
   tech: z.string().max(120).optional(),
