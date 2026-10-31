@@ -188,6 +188,8 @@ details.status[open] > summary svg { transform: rotate(180deg); }
 .legend .lg-ovl.dashed::before { background: repeating-linear-gradient(90deg, currentColor 0 3px, transparent 3px 5px); }
 .lg-trace { color: var(--trace); } .lg-otdr { color: var(--ink-2); } .lg-eng { color: var(--accent); } .lg-man { color: var(--manual); }
 .lg-fault { color: var(--bad); } .lg-cur { color: var(--cursor); } .lg-span { color: var(--ok); }
+.lg-ai { color: var(--accent); }
+.legend .lg-ai::before { width: 3px; height: 12px; margin-right: var(--sp-2); vertical-align: -2px; background: repeating-linear-gradient(180deg, currentColor 0 4px, transparent 4px 6px); }
 .chart { padding: var(--sp-3) var(--sp-3) 0; }
 .screen { position: relative; background: var(--surface); height: 380px; touch-action: none; cursor: crosshair; overflow: hidden; border-radius: var(--radius-sm); }
 .screen:focus-visible { outline-offset: 0; }
@@ -532,3 +534,28 @@ table.cable tr.is-sel td { background: var(--accent-weak); }
 #restore-msg:not(:empty) { margin-top: var(--sp-2); }
 .callout.restore { border-left-color: var(--accent); }
 .callout.restore .btn-row { margin: 0; }
+
+/* AI second opinion: advisory, set apart by a dashed border, neutral badges (no pass / fail colors, no status dots) */
+.b-ai { color: var(--accent); background: transparent; border-color: var(--accent-line); }
+.review { border: 1px dashed var(--line-strong); border-radius: var(--radius); padding: var(--sp-3); display: grid; gap: var(--sp-3); min-width: 0; }
+.review-head { display: flex; align-items: center; gap: var(--sp-2); }
+.review-head h3 { font-size: var(--fs-3); font-weight: 600; }
+.review-head h3[tabindex="-1"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.review-adv { margin: 0; font-size: var(--fs-2); color: var(--ink-2); }
+.review-out { display: grid; gap: var(--sp-3); min-width: 0; }
+.review-out > p { margin: 0; }
+.rv-title { font-size: var(--fs-3); font-weight: 600; margin: 0; }
+.rv-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.rv-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--sp-2); }
+.rv-card { border: 1px dashed var(--line); border-radius: var(--radius-sm); padding: var(--sp-3); display: grid; gap: var(--sp-2); background: var(--surface); min-width: 0; }
+.rv-h { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin: 0; font-size: var(--fs-3); font-weight: 600; }
+.rv-n { font-family: var(--mono); color: var(--accent); }
+.rv-pos { margin: 0; font: 500 var(--fs-3)/1.3 var(--mono); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.rv-badges { margin: 0; display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.rv-text { margin: 0; font-size: var(--fs-2); overflow-wrap: anywhere; }
+.rv-text b { color: var(--ink-2); font-weight: 600; }
+.rv-card .btn { justify-self: start; }
+.review-pic > div { display: grid; gap: var(--sp-2); margin-top: var(--sp-2); }
+.review-pic figure { margin: 0; display: grid; gap: 4px; }
+.review-pic figcaption { font-size: var(--fs-1); color: var(--ink-3); }
+.review-pic img { display: block; width: 100%; max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); background: #fff; }
