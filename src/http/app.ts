@@ -401,7 +401,9 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     const s = getStored(ctxFor(req), id);
     const d = s.sor.data;
     const dec = decimate(d.samplesDb, d.n, max);
-        return { id: s.id, n: d.n, spacing_m: d.spacingM, bin_samples: dec.binSamples, bin_m: dec.binSamples * d.spacingM, min: dec.min, max: dec.max };
+    // offset_m: display distance of sample 0 (the events' scale; negative with a launch cable offset set on the unit).
+    const offsetM = (d as typeof d & { offsetM?: number }).offsetM ?? 0;
+    return { id: s.id, n: d.n, spacing_m: d.spacingM, offset_m: offsetM, bin_samples: dec.binSamples, bin_m: dec.binSamples * d.spacingM, min: dec.min, max: dec.max };
   });
 
   // The trace picture the AI second opinion sees (deterministic, no model): ?view=overview (default) or ends.
