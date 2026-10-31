@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { ConfigError, loadConfig, MIN_RATE_BURST, RATE_COST } from '../src/config.js';
+import { openAudit } from '../src/http/audit.js';
 import { buildApp } from '../src/http/app.js';
 import { simShot } from '../src/multi/sim.js';
 import { TraceStore } from '../src/store.js';
@@ -131,5 +132,20 @@ describe('listing persisted traces never analyzes them', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('audit keeps the review fields', () => {
+  it('keeps count, kinds and status; drops a field with other text', () => {
+    const got: Array<Record<string, any>> = [];
+    const sink = openAudit(null, (o) => got.push(o.audit as Record<string, any>));
+    sink.write({ action: 'review', trace_id: 'abc', count: 3, kinds: ['reflective_event', 'bend'], status: 'ok' });
+    sink.write({ action: 'review', count: Number.NaN, kinds: ['bend', 'Free text, from a file'], status: 'has spaces' });
+    assert.equal(got[0].count, 3);
+    assert.deepEqual(got[0].kinds, ['reflective_event', 'bend']);
+    assert.equal(got[0].status, 'ok');
+    assert.equal(got[1].count, undefined);
+    assert.equal(got[1].kinds, undefined);
+    assert.equal(got[1].status, undefined);
   });
 });
