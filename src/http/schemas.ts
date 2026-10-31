@@ -2,7 +2,6 @@
 import { z } from 'zod';
 
 export const TraceIdParam = z.object({ id: z.string().regex(/^[a-f0-9]{16}$/).describe('Trace id (16 hex characters)') });
-export const RouteIdParam = z.object({ id: z.string().min(1).max(200).describe('Route id') });
 
 export const SamplesQuery = z.object({
   max: z.coerce.number().int().min(100).max(20000).optional().default(4000).describe('Maximum number of min/max bins'),
@@ -13,43 +12,11 @@ export const UploadQuery = z.object({
   name: z.string().max(120).optional().describe('File name for application/octet-stream uploads'),
 });
 
-export const RoutesQuery = z.object({ q: z.string().max(120).optional().describe('Filter text') });
-
-export const FindRouteBody = z
-  .object({
-    cable_id: z.string().max(80).optional(),
-    fiber_id: z.string().max(80).optional(),
-    location_a: z.string().max(120).optional(),
-    location_b: z.string().max(120).optional(),
-    text: z.string().max(200).optional(),
-  })
-  .strict();
-
-export const LocateBody = z
-  .object({
-    trace_id: z.string().regex(/^[a-f0-9]{16}$/),
-    route_id: z.string().min(1).max(200),
-    event_id: z.string().max(40).optional().describe('Event id, or "end"'),
-    display_m: z.number().min(0).max(400000).optional().describe('OTDR display distance in meters'),
-    direction: z.enum(['A', 'B']).optional(),
-    launch_m: z.number().min(0).max(50000).optional(),
-    helix_factor_pct: z.number().min(0).max(5).optional(),
-    calibrate: z.enum(['auto', 'off']).optional(),
-  })
-  .strict();
-
-export const LocateFaultBody = z
-  .object({
-    trace_id: z.string().regex(/^[a-f0-9]{16}$/),
-    route_id: z.string().min(1).max(200).optional(),
-  })
-  .strict();
-
 export const AskJsonBody = z
   .object({
     trace_id: z.string().regex(/^[a-f0-9]{16}$/),
     note: z.string().max(4000).optional().default(''),
-    route_id: z.string().min(1).max(200).optional(),
+    expected_length_m: z.number().min(1).max(400000).optional().describe('Expected length of the fiber past the launch cable (m)'),
   })
   .strict();
 
@@ -118,12 +85,11 @@ export const GradeBody = z
     connector_kind_by_event: z.record(EventIdStr, ConnectorKindIn).optional(),
     reference_grade_cords: z.boolean().optional(),
     budget_counts: z.object({ connectors: z.number().int().min(0).max(1000).optional(), splices: z.number().int().min(0).max(5000).optional(), splitters: z.number().int().min(0).max(50).optional() }).strict().optional(),
-    route_id: z.string().min(1).max(200).optional(),
+    group_index: z.number().min(1.3).max(1.7).optional().describe('True group index of the cable at this wavelength, from its spec sheet'),
   })
   .strict();
 
 export const QualityQuery = z.object({
-  route_id: z.string().min(1).max(200).optional(),
   expected_length_m: z.coerce.number().min(1).max(400000).optional(),
   other_wavelengths_nm: z
     .string()
@@ -137,8 +103,6 @@ export const CompareBody = z
     kind: z.enum(['bidirectional', 'wavelengths', 'baseline']),
     a: TraceIdStr.describe('bidirectional: the shot from the A end; baseline: the baseline; wavelengths: either'),
     b: TraceIdStr.describe('bidirectional: the shot from the B end; baseline: today\'s shot; wavelengths: the other'),
-    locate: z.boolean().optional().describe('Also place the result on the route'),
-    route_id: z.string().min(1).max(200).optional(),
   })
   .strict();
 
@@ -147,8 +111,6 @@ export const CableBody = z
     trace_ids: z.array(TraceIdStr).min(2).max(432),
     expected_length_m: z.number().min(1).max(400000).optional(),
     profile: ProfileIn.optional(),
-    route_id: z.string().min(1).max(200).optional(),
-    locate: z.boolean().optional().describe('Place the clusters on the route (needs the locate scope)'),
   })
   .strict();
 
@@ -165,12 +127,10 @@ export const CableReportBody = CableBody.extend({ job: JobIn.optional(), bom: z.
 
 export const ReportQuery = z.object({
   profile: z.string().min(1).max(64).optional(),
-  route_id: z.string().min(1).max(200).optional(),
   launch_end: z.string().max(20).optional(),
   receive_start: z.string().max(20).optional(),
   receive_cable_m: z.coerce.number().min(0).max(50000).optional(),
   connector_kind: ConnectorKindIn.optional(),
-  fault: z.enum(['0', '1']).optional().describe('1: include the located fault'),
   title: z.string().max(120).optional(),
   company: z.string().max(120).optional(),
   tech: z.string().max(120).optional(),

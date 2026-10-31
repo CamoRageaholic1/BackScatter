@@ -10,7 +10,7 @@ import { BSEngine } from '../src/engine.js';
 import { analyzeTrace, traceToSor } from '../src/trace/analyze.js';
 import { applyLabels } from '../src/trace/labels.js';
 import { parseSor } from '../src/sor/parse.js';
-import type { AnalyzedTrace, PlantRoute, SorFile, TraceEvent } from '../src/contract.js';
+import type { AnalyzedTrace, SorFile, TraceEvent } from '../src/contract.js';
 import { defineSpan } from '../src/span/span.js';
 import { endSnr, launchBandMinM, modeOfFiberType, modeOfSorFiberType, pulseToSeparate, recommendedLaunchM, shotQuality, worstSeverity, type Finding } from '../src/quality/quality.js';
 
@@ -41,13 +41,6 @@ const longLink = (len: number): Link => ({ elements: [{ t: 'fiber', len: 1000 },
 const launchLink = (launch: number): Link => ({ elements: [{ t: 'fiber', len: launch }, { t: 'connector', loss: 0.3, refl: -50 }, { t: 'fiber', len: 6000 }, { t: 'end', refl: -14.7 }] });
 const NOLAUNCH: Link = { elements: [{ t: 'fiber', len: 4000 }, { t: 'splice', loss: 0.2 }, { t: 'fiber', len: 3000 }, { t: 'end', refl: -40 }] };
 
-function route(fiberType: string, gi?: Record<number, number>): PlantRoute {
-  return {
-    id: 'test-route', name: 'Test route (fictional)', provider: 'file',
-    cable: { name: 'F1 test cable', fiberType, helixFactorPct: 1.5, ...(gi ? { groupIndex: gi } : {}) },
-    insidePlant: { ifcFt: 0 }, structures: [], aEnd: { id: 'a', name: 'A hut' }, bEnd: { id: 'b', name: 'B cabinet' },
-  };
-}
 function ev(id: string, xM: number, type: TraceEvent['type'], lossDb: number | null, reflDb: number | null, extra: Partial<TraceEvent> = {}): TraceEvent {
   return { id, source: 'sor', index: Number(id.split('-')[1]), xM, type, lossDb, reflDb, saturated: false, attBeforeDbPerKm: 0.2, flags: ['confirmed-by-engine'], ...extra };
 }
@@ -63,7 +56,7 @@ function synth(events: TraceEvent[], meta: Partial<AnalyzedTrace['meta']> = {}, 
 test('a clean shot with launch and receive cables and both wavelengths has nothing to report', () => {
   const s = full(1550);
   const span = defineSpan(s.t, { sor: s.sor, receiveStart: 'sor-5' });
-  const q = shotQuality(s.t, s.sor, { span, otherWavelengthsNm: [1310], route: route('G652D', { 1550: 1.4682 }), expectedLengthM: 9600 });
+  const q = shotQuality(s.t, s.sor, { span, otherWavelengthsNm: [1310], cableFiberType: 'G652D', cableGroupIndex: 1.4682, expectedLengthM: 9600 });
   assert.deepEqual(codes(q), [], q.map((f) => f.message).join(' | '));
   assert.equal(worstSeverity(q), 'ok');
   const snr = endSnr(s.t, s.sor);
@@ -164,25 +157,25 @@ test('range-too-short: under 1.5 times the fiber (warn), shorter than the fiber 
   const w = find(shotQuality(n.t, n.sor), 'range-too-short')!;
   assert.ok(w && w.severity === 'warn' && w.value! > 1 && w.value! < 1.5, w?.message);
   const f = find(shotQuality(n.t, n.sor, { expectedLengthM: 12000 }), 'range-too-short')!;
-  assert.ok(f && f.severity === 'fail' && /from the as-built/.test(f.message));
+  assert.ok(f && f.severity === 'fail' && /as expected/.test(f.message));
   const ok = shoot(NOLAUNCH, { lambda: 1310, pulseNs: 30, rangeM: 20000 });
   assert.ok(!has(shotQuality(ok.t, ok.sor), 'range-too-short'));
 });
 
 test('ior-mismatch: the IOR on the unit vs the cable group index at that wavelength', () => {
   const s = shoot(launchLink(1000), { lambda: 1550, pulseNs: 100, rangeM: 20000, ior: 1.46 });
-  const q = shotQuality(s.t, s.sor, { route: route('G652D', { 1550: 1.4682 }) });
+  const q = shotQuality(s.t, s.sor, { cableFiberType: 'G652D', cableGroupIndex: 1.4682 });
   const f = find(q, 'ior-mismatch')!;
   const perKm = 1000 * (1 - 1.46 / 1.4682);
   assert.ok(f && f.severity === 'warn' && Math.abs(f.value! - (1.46 - 1.4682)) < 1e-9, f?.message);
   assert.ok(f.message.includes(`${(Math.round(perKm * 10) / 10).toFixed(1)} m per km long`) && /1\.4682/.test(f.suggestion));
   const ok = full(1550);
   assert.ok(!has(shotQuality(ok.t, ok.sor, { cableGroupIndex: 1.4682 }), 'ior-mismatch'));
-  assert.ok(!has(shotQuality(ok.t, ok.sor, { route: route('G652D') }), 'ior-mismatch'), 'no group index in the route: nothing to compare');
+  assert.ok(!has(shotQuality(ok.t, ok.sor, { cableFiberType: 'G652D' }), 'ior-mismatch'), 'no group index: nothing to compare');
   assert.ok(has(shotQuality(ok.t, ok.sor, { cableGroupIndex: 1.4686 }), 'ior-mismatch', 'info'), '0.0004 off: info');
 });
 
-test('wavelength vs fiber type (route and file), and a route / file conflict', () => {
+test('wavelength vs fiber type (cable record and file), and a record / file conflict', () => {
   assert.equal(modeOfFiberType('OM3'), 'multimode');
   assert.equal(modeOfFiberType('50/125 OM4 riser'), 'multimode');
   assert.equal(modeOfFiberType('G652D'), 'singlemode');
@@ -191,18 +184,18 @@ test('wavelength vs fiber type (route and file), and a route / file conflict', (
   assert.equal(modeOfSorFiberType(651), 'multimode');
   assert.equal(modeOfSorFiberType(652), 'singlemode');
   const s = full(1310);
-  const mm = find(shotQuality(s.t, s.sor, { route: route('OM3') }), 'wavelength-fiber-mismatch')!;
+  const mm = find(shotQuality(s.t, s.sor, { cableFiberType: 'OM3' }), 'wavelength-fiber-mismatch')!;
   assert.ok(mm && mm.severity === 'fail' && /multimode OTDR module/.test(mm.suggestion));
-  assert.ok(!has(shotQuality(s.t, s.sor, { route: route('G652D') }), 'wavelength-fiber-mismatch'));
+  assert.ok(!has(shotQuality(s.t, s.sor, { cableFiberType: 'G652D' }), 'wavelength-fiber-mismatch'));
   const file651 = shoot(FULL, { lambda: 1550, pulseNs: 30, rangeM: 20000, seed: 7 }, { fiberType: 651 });
   assert.equal(file651.sor.general.fiberType, 651);
   assert.ok(has(shotQuality(file651.t, file651.sor), 'wavelength-fiber-mismatch', 'fail'), 'the file says multimode, shot at 1550 nm');
-  const conflict = shotQuality(s.t, s.sor, { route: route('OM4') });
-  assert.ok(has(conflict, 'fiber-type-conflict', 'warn'), 'route OM4, file G.652');
-  // a multimode wavelength on a single-mode route (synthetic 850 nm trace)
+  const conflict = shotQuality(s.t, s.sor, { cableFiberType: 'OM4' });
+  assert.ok(has(conflict, 'fiber-type-conflict', 'warn'), 'record OM4, file G.652');
+  // a multimode wavelength on a single-mode cable (synthetic 850 nm trace)
   const t850 = synth([ev('sor-1', 0, 'front', null, -40), ev('sor-2', 100, 'launch', 0.3, -40), ev('sor-3', 1500, 'end', null, -14)], { wavelengthNm: 850, pulseNs: 10 });
-  assert.ok(has(shotQuality(t850, null, { route: route('G652D') }), 'wavelength-fiber-mismatch', 'fail'));
-  assert.ok(!has(shotQuality(t850, null, { route: route('OM4') }), 'wavelength-fiber-mismatch'));
+  assert.ok(has(shotQuality(t850, null, { cableFiberType: 'G652D' }), 'wavelength-fiber-mismatch', 'fail'));
+  assert.ok(!has(shotQuality(t850, null, { cableFiberType: 'OM4' }), 'wavelength-fiber-mismatch'));
 });
 
 test('saturated front, saturated events and ghosts', () => {
@@ -238,7 +231,7 @@ test('every finding is plain, has a fix, and the list is ordered worst first', (
   const all: Finding[] = [];
   const sat = shoot({ elements: [{ t: 'fiber', len: 1000 }, { t: 'connector', loss: 0.5, refl: -20 }, { t: 'fiber', len: 3000 }, { t: 'end', refl: -14.7 }] }, { lambda: 1550, pulseNs: 100, rangeM: 10000, frontRefl: -14 });
   const noisy = shoot(longLink(60000), { lambda: 1550, pulseNs: 30, rangeM: 160000, avgSec: 5 });
-  for (const q of [shotQuality(sat.t, sat.sor, { route: route('OM3', { 1550: 1.47 }) }), shotQuality(noisy.t, noisy.sor, { expectedLengthM: 61000 })]) {
+  for (const q of [shotQuality(sat.t, sat.sor, { cableFiberType: 'OM3', cableGroupIndex: 1.47 }), shotQuality(noisy.t, noisy.sor, { expectedLengthM: 61000 })]) {
     for (let i = 1; i < q.length; i++) assert.ok(['fail', 'warn', 'info'].indexOf(q[i - 1].severity) <= ['fail', 'warn', 'info'].indexOf(q[i].severity), 'ordered');
     all.push(...q);
   }

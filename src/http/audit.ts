@@ -1,8 +1,7 @@
 /**
- * Append-only audit log: one JSON line per upload, locate (including locates made for a comparison, a
- * cable batch or a report), ask, delete, MCP locate / compare / cable tool call, label change,
- * hand-added event, and export.
- * Records who (key id, never the key; the signed-in account's email behind a sign-in gate), what (trace sha256, route, located span, deterministic or model)
+ * Append-only audit log: one JSON line per upload, ask, delete, MCP find / compare / cable tool call,
+ * label change, hand-added event, and export.
+ * Records who (key id, never the key; the signed-in account's email behind a sign-in gate), what (trace sha256, the reported event and its display distance, deterministic or model)
  * and when. Never file text, notes, comments or file names. With AUDIT_LOG the lines are appended to
  * that file (opened O_APPEND, 0600); without it they go to the service log as `audit` records.
  */
@@ -15,7 +14,7 @@ export interface AuditSink {
   close(): void;
 }
 
-const ALLOWED = ['action', 'key_id', 'user', 'request_id', 'trace_id', 'trace_sha', 'route_id', 'span', 'source', 'fallback', 'tool', 'ok', 'drive_file_id', 'events', 'invalidated', 'event_id', 'role', 'format'] as const;
+const ALLOWED = ['action', 'key_id', 'user', 'request_id', 'trace_id', 'trace_sha', 'display_m', 'source', 'fallback', 'tool', 'ok', 'drive_file_id', 'event_id', 'role', 'format'] as const;
 
 function clean(e: AuditEvent): Record<string, unknown> {
   const out: Record<string, unknown> = { ts: new Date().toISOString() };

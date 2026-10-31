@@ -11,7 +11,7 @@
 # Settings, each copied from its .example and gitignored:
 #   site.env     where it runs (region, hostname, certificate, who signs in)
 #   config.env   service settings
-#   secrets.env  Bedrock or Anthropic key, VETRO token, optional API keys
+#   secrets.env  Bedrock or Anthropic key, optional API keys
 #   oidc.env     the ALB's OIDC client (clientID, clientSecret)
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -87,16 +87,6 @@ render() {
   fi
 
   local open_paths="" open_resource=""
-  if [ "${OPEN_WEBHOOK:-false}" = "true" ]; then
-    open_paths="${open_paths}          - path: /v1/vetro/webhook/
-            pathType: Prefix
-            backend:
-              service:
-                name: backscatter-api
-                port:
-                  name: http
-"
-  fi
   if [ "${OPEN_MCP:-false}" = "true" ]; then
     open_paths="${open_paths}          - path: /mcp
             pathType: Exact

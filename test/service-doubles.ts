@@ -1,9 +1,9 @@
 /**
- * Small local test doubles for the SOR / trace / plant / locate modules, so the service, HTTP, MCP
+ * Small local test doubles for the SOR and trace modules, so the service, HTTP, MCP
  * and agent layers can be tested on their own. The real modules are covered by the e2e and eval tests.
  * Fake .sor format: the 4 bytes "Map\0" followed by JSON.
  */
-import type { AnalyzedTrace, FaultPick, LocateInput, LocateResult, PlantProvider, PlantRoute, RouteHint, RouteSummary, SorFile, TraceEvent } from '../src/contract.js';
+import type { AnalyzedTrace, FaultPick, SorFile, TraceEvent } from '../src/contract.js';
 import { loadConfig, type Config } from '../src/config.js';
 import { TraceStore } from '../src/store.js';
 import { makeAnalyzer } from '../src/tools/service.js';
@@ -115,111 +115,11 @@ export function fakePick(t: AnalyzedTrace): FaultPick {
   return { event: end, why: 'end of fiber, no far-end reflection expected', alternatives: alt ? [{ event: alt, why: 'largest splice loss' }] : [] };
 }
 
-export function testRoute(id = 'test:route-1', n = 10, span = 200): PlantRoute {
-  const structures = [{ id: 'HUT', kind: 'hut' as const, spanFt: 0 }];
-  for (let i = 1; i <= n; i++) structures.push({ id: `P-${i}`, kind: 'pole' as const, spanFt: span, ...(i === 5 ? { slackFt: 50 } : {}), ...(i === 3 ? { splice: { id: 'SC-3', coilFt: 40 } } : {}) } as never);
-  return {
-    id,
-    name: `Test route ${id}`,
-    provider: 'file',
-    cable: { name: 'TC1 24ct', fiberType: 'G652D', count: 24, helixFactorPct: 1.0, groupIndex: { 1550: 1.468 } },
-    insidePlant: { ifcFt: 50 },
-    structures,
-    aEnd: { id: 'HUT', name: 'Test hut' },
-    bEnd: { id: `P-${n}`, name: `Pole ${n}` },
-  };
-}
-
-const ROUTES = [testRoute('test:route-1'), testRoute('test:route-2', 6, 300)];
-
-export function fakeLocate(input: LocateInput): LocateResult {
-  const r = input.route;
-  const launch = input.launchM ?? 0;
-  const fiberM = ((input.displayM - launch) * input.iorUsed) / 1.468;
-  const groundTotal = fiberM / 0.3048 / 1.01;
-  const ground = input.direction === 'B' ? r.structures.reduce((a, s) => a + s.spanFt, 0) - groundTotal : groundTotal;
-  let g = 0;
-  let where: LocateResult['where'] = { kind: 'past-end', spanFrom: r.structures[r.structures.length - 1].id, spanTo: null, offsetFt: 0 };
-  if (ground <= 0) where = { kind: 'inside-plant', spanFrom: r.structures[0].id, spanTo: null, offsetFt: 0 };
-  else
-    for (let i = 1; i < r.structures.length; i++) {
-      const s = r.structures[i];
-      if (ground <= g + s.spanFt) {
-        where = { kind: 'span', spanFrom: r.structures[i - 1].id, spanTo: s.id, offsetFt: Math.round((ground - g) * 10) / 10 };
-        break;
-      }
-      g += s.spanFt;
-    }
-  return {
-    fiberM,
-    cableFt: groundTotal * 1.002,
-    groundFt: Math.round(ground * 10) / 10,
-    where,
-    position: {},
-    uncertaintyFt: { minus: 12, plus: 14, sources: [{ name: 'pulse', ft: 10 }] },
-    searchWindow: { fromStructure: where.spanFrom, toStructure: where.spanTo ?? where.spanFrom, fromGroundFt: ground - 12, toGroundFt: ground + 14 },
-    corrections: [
-      { step: 'OTDR display distance', value: input.displayM, unit: 'm', note: 'from the trace' },
-      { step: 'minus launch cable', value: input.displayM - launch, unit: 'm', note: '' },
-      { step: 'IOR correction', value: fiberM, unit: 'm fiber', note: '' },
-    ],
-    calibration: { used: true, helixFactorPct: 1.0, matched: [{ structureId: 'P-3', displayM: 1400, expectedDisplayM: 1400.5, residualM: 0.5 }], note: 'fake calibration' },
-    nearestMark: { structureId: 'P-5', mark: 12000, deltaFt: 100, expectedMarkAtFault: 12100 },
-    summary: `Fault ${where.kind === 'span' ? `in the span ${where.spanFrom} to ${where.spanTo}, ${where.offsetFt} ft past ${where.spanFrom}` : where.kind}.`,
-    warnings: [],
-  };
-}
-
-export class FakeProvider implements PlantProvider {
-  readonly status: string;
-  constructor(
-    readonly name: string,
-    readonly ready: boolean,
-    private routes: PlantRoute[],
-  ) {
-    this.status = ready ? `${routes.length} test routes` : 'not configured';
-  }
-  private summary(r: PlantRoute): RouteSummary {
-    return { id: r.id, name: r.name, provider: r.provider, aEnd: r.aEnd.name, bEnd: r.bEnd.name, lengthFt: r.structures.reduce((a, s) => a + s.spanFt, 0), structures: r.structures.length, cableName: r.cable.name };
-  }
-  async listRoutes(q?: string): Promise<RouteSummary[]> {
-    return this.routes.filter((r) => !q || r.name.toLowerCase().includes(q.toLowerCase())).map((r) => this.summary(r));
-  }
-  async getRoute(id: string): Promise<PlantRoute> {
-    const r = this.routes.find((x) => x.id === id);
-    if (!r) throw new Error('no route ' + id);
-    return structuredClone(r);
-  }
-  async findRoutes(h: RouteHint): Promise<RouteSummary[]> {
-    const out: RouteSummary[] = [];
-    for (const r of this.routes) {
-      let score = 0;
-      if (h.cableId && r.cable.name.startsWith(h.cableId)) score += 0.5;
-      if (h.locationA && h.locationA === r.aEnd.name) score += 0.2;
-      if (h.text && r.name.toLowerCase().includes(h.text.toLowerCase())) score += 0.15;
-      if (r.id === 'test:route-2') score *= 0.5;
-      if (score > 0) out.push({ ...this.summary(r), matchScore: score, matchWhy: 'test match' });
-    }
-    return out;
-  }
-}
-
-export function fakeDeps(opts: { routes?: PlantRoute[] } = {}): Deps {
-  const ready = new FakeProvider('file', true, opts.routes ?? ROUTES);
-  const vetro = new FakeProvider('vetro', false, []);
-  const providers = () => [ready, vetro];
+export function fakeDeps(): Deps {
   return {
     parseSor: fakeParseSor,
     analyzeTrace: fakeAnalyzeTrace,
     pickFaultEvent: fakePick,
-    providers,
-    async findRoutesAcross(h) {
-      return (await ready.findRoutes(h)).sort((a, b) => (b.matchScore ?? 0) - (a.matchScore ?? 0));
-    },
-    async getRouteAcross(id) {
-      return ready.getRoute(id);
-    },
-    locate: fakeLocate,
   };
 }
 

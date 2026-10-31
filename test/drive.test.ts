@@ -184,7 +184,7 @@ describe('Drive over HTTP', () => {
     assert.match(j.id, /^[a-f0-9]{16}$/);
     assert.equal(j.trace.fileName, 'F12-strand1-1550.sor');
     assert.deepEqual(j.drive, { file_id: ID.sorF12, name: 'F12-strand1-1550.sor', modified_time: '2026-09-20T12:00:00.000Z', root: ID.drive });
-    const loc = await app.inject({ method: 'POST', url: '/v1/locate-fault', headers: auth, payload: { trace_id: j.id, route_id: 'bs:first-light' } });
+    const loc = await app.inject({ method: 'POST', url: '/v1/ask', headers: auth, payload: { trace_id: j.id } });
     assert.equal(loc.statusCode, 200, 'the imported trace is a normal trace');
     assert.equal((await app.inject({ method: 'POST', url: '/v1/drive/import', headers: auth, payload: { file: `drive:${ID.sorDeep}` } })).statusCode, 201);
     const cases: Array<[string, number, string]> = [

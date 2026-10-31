@@ -1,23 +1,17 @@
 /**
  * Multimode (850 / 1300 nm) support: the fiber tables, simulated OM4 / OM1 traces through
- * simulate -> traceToSor -> parseSor -> analyzeTrace, locating on a multimode route with the multimode
- * group index, the wavelength / fiber type mismatch warning both ways, route validation, and one
- * pass through the REST service with a file route. Every route and trace here is fictional.
+ * simulate -> traceToSor -> parseSor -> analyzeTrace, the IOR warning on multimode traces, and one pass
+ * through the REST service. Every trace here is fictional.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import type { AnalyzedTrace, PlantRoute, TraceEvent } from '../src/contract.js';
+import type { TraceEvent } from '../src/contract.js';
 import { BSEngine } from '../src/engine.js';
 import { loadConfig } from '../src/config.js';
 import { buildApp } from '../src/http/app.js';
-import { locate } from '../src/locate/locate.js';
 import {
   atLambda, engineFiberParams, fiberClassOf, fiberTypeKey, FT_M, MISMATCH_PREFIX, MM_OTDR_BSC_DB, MULTIMODE_FIBER, pickGroupIndex, wavelengthClass,
-} from '../src/plant/fiber.js';
-import { checkRoute, validateRoute } from '../src/plant/schema.js';
+} from '../src/trace/fiber.js';
 import { parseSor } from '../src/sor/parse.js';
 import { defaultDeps } from '../src/tools/deps.js';
 import { analyzeTrace, MM850_MAX_ATT_DBKM, pickFaultEvent, traceToSor } from '../src/trace/analyze.js';
@@ -147,149 +141,46 @@ test('a multimode trace with an implausible backscatter coefficient is corrected
   assert.match(w, /outside the usual -60 to -83 dB for multimode fiber \(about -68\.0 dB for this fiber at 850 nm\)/);
 });
 
-// ───────────────────────── locate on a multimode route
+// ───────────────────────── through the service
 
-/** A fictional building-to-building run: MDF -> HH-1 -> HH-2 (splice SC-1) -> IDF, 930 ft of UG sheath, helix 1.0 %. */
-function campus(fiberType: string, gi?: Record<number, number>, id = 'mm-campus'): PlantRoute {
-  return {
-    id: `file:${id}`, name: 'Fictional campus MDF to IDF', provider: 'file',
-    cable: { name: 'MM-12 campus', fiberType, helixFactorPct: 1.0, ...(gi ? { groupIndex: gi } : {}) },
-    insidePlant: { ifcFt: 0 },
-    structures: [
-      { id: 'MDF', kind: 'building', spanFt: 0 },
-      { id: 'HH-1', kind: 'handhole', spanFt: 300, spanType: 'ug' },
-      { id: 'HH-2', kind: 'handhole', spanFt: 350, spanType: 'ug', splice: { id: 'SC-1' } },
-      { id: 'IDF', kind: 'building', spanFt: 280, spanType: 'ug' },
-    ],
-    aEnd: { id: 'MDF', name: 'MDF' },
-    bEnd: { id: 'IDF', name: 'IDF' },
-  };
-}
-const SPLICE_M = 650 * 1.01 * FT_M;                 // fiber meters from the MDF FDP to SC-1
+const SPLICE_M = 650 * 1.01 * FT_M;
 const END_M = 930 * 1.01 * FT_M;
 const LAUNCH_M = 100;
-/** 100 m OM4 launch cable, a 0.5 dB connector at the MDF FDP, the route's fiber with a 0.3 dB splice at SC-1, the open IDF end. */
+/** 100 m OM4 launch cable, a 0.5 dB connector at the MDF FDP, a 0.3 dB splice, the open IDF end (fictional campus run). */
 const campusLink = () => [fib(LAUNCH_M, OM4), { t: 'connector', loss: 0.5, refl: -45 }, fib(SPLICE_M, OM4), { t: 'splice', loss: 0.3 }, fib(END_M - SPLICE_M, OM4), { t: 'end', refl: -14.7 }];
 
-function locateSplice(t: AnalyzedTrace, route: PlantRoute, W: number) {
-  assert.ok(t.launch.detected && t.launch.xM !== null, 'launch cable end found');
-  const s = t.events.find((e) => e.source === 'sor' && e.type === 'nonreflective' && e.xM > t.launch.xM! + 50)!;
-  assert.ok(s, 'splice on the trace');
-  return locate({ route, displayM: s.xM, iorUsed: t.meta.ior, lambdaNm: t.meta.wavelengthNm, launchM: t.launch.xM!, resolutionM: W, spacingM: t.meta.spacingM });
-}
-
-test('locate on a multimode route: the display (file IOR) is corrected with the OM4 group index, and the worked steps say so', () => {
-  // 850 nm with the unit left on a singlemode IOR (1.4682): displays read long; the analysis says so
+test('an 850 nm trace with a singlemode IOR on the unit reads long, and the analysis says so', () => {
   const a = shoot(campusLink(), 850, OM4, { ior: 1.4682 });
   assert.ok(a.t.warnings.some((w) => /singlemode value or the unit's default/.test(w) && /0\.9% to 1\.9% long/.test(w)), a.t.warnings.join(' | '));
   const splice850 = a.t.events.find((e) => e.source === 'sor' && e.type === 'nonreflective')!;
   assert.ok(Math.abs(splice850.xM - (LAUNCH_M + SPLICE_M) * 1.482 / 1.4682) <= a.W, 'display distance is the fiber distance x 1.482 / 1.4682');
-  for (const route of [campus('OM4', { 850: 1.482, 1300: 1.477 }), campus('OM4')]) {
-    const r = locateSplice(a.t, route, a.W);
-    const ior = r.corrections.find((c) => c.step === 'IOR correction')!;
-    assert.match(ior.note, /the OM4 multimode group index 1\.4820 at 850 nm/, ior.note);
-    assert.match(ior.note, route.cable.groupIndex ? /cable spec/ : /typical OM4, 50\/125 multimode, Corning ClearCurve OM2\/OM3\/OM4 data sheet PI1468\)/);
-    assert.equal(r.used?.groupIndex, 1.482);
-    assert.ok(Math.abs(r.fiberM - SPLICE_M) <= a.W, `fiber ${r.fiberM} vs ${SPLICE_M.toFixed(2)} m`);
-    assert.ok(Math.abs(r.cableFt - 650) <= 5, `sheath ${r.cableFt} ft vs 650`);
-    assert.ok(r.where.structure === 'HH-2' || r.where.knownElement?.structureId === 'HH-2', JSON.stringify(r.where));
-    assert.ok(!r.warnings.some((w) => w.startsWith(MISMATCH_PREFIX)), 'OM4 at 850 nm is not a mismatch');
-    assert.ok(r.warnings.some((w) => /Unit IOR 1\.4682 differs from the cable group index 1\.4820 at 850 nm/.test(w)));
-    assert.ok(!JSON.stringify(r).includes(EM_DASH));
-    // helix and sag rules unchanged: 650 ft of UG sheath x (1 + 1.0 %)
-    assert.match(r.corrections.find((c) => c.step === 'divide by (1 + helix)')!.note, /helix 1\.00%/);
-  }
-  // 1300 nm with the right IOR: no change, and it says it matches the multimode group index
   const b = shoot(campusLink(), 1300, OM4);
-  const r = locateSplice(b.t, campus('OM4'), b.W);
-  assert.match(r.corrections.find((c) => c.step === 'IOR correction')!.note, /matches the OM4 multimode group index \(1\.4770 at 1300 nm/);
-  assert.ok(Math.abs(r.fiberM - SPLICE_M) <= b.W);
   assert.ok(!b.t.warnings.some((w) => /IOR/.test(w)));
+  assert.ok(!a.t.warnings.some((w) => w.includes(EM_DASH)));
 });
 
-test('a multimode wavelength on a singlemode cable, or the reverse, is warned first and clearly', () => {
-  const at = (route: PlantRoute, lambdaNm: number, iorUsed: number) => locate({ route, displayM: 300, iorUsed, lambdaNm, launchM: 100 });
-  // 1550 nm on the OM4 cable
-  const a = at(campus('OM4'), 1550, 1.4682);
-  assert.ok(a.warnings[0].startsWith(MISMATCH_PREFIX), a.warnings[0]);
-  assert.match(a.warnings[0], /1550 nm, a singlemode OTDR wavelength, but the cable is OM4, 50\/125 multimode/);
-  assert.match(a.warnings[0], /shot at 850 \/ 1300 nm/);
-  assert.equal(a.used?.groupIndex, 1.477, 'the multimode 1300 nm value, not extrapolated to 1550');
-  assert.match(a.corrections.find((c) => c.step === 'IOR correction')!.note, /does not match the fiber type/);
-  // 850 nm on a G.652.D cable
-  const b = at(campus('G652D'), 850, 1.482);
-  assert.ok(b.warnings[0].startsWith(MISMATCH_PREFIX), b.warnings[0]);
-  assert.match(b.warnings[0], /850 nm, a multimode OTDR wavelength, but the cable is G652D \(singlemode\)/);
-  assert.match(b.warnings[0], /shot at 1310 \/ 1550 nm/);
-  assert.equal(b.used?.groupIndex, 1.4676, 'the singlemode 1310 nm value, not extrapolated to 850');
-  // 1300 nm on singlemode: said, with the singlemode-OTDR-labels-1300 case
-  const c = at(campus('G652D'), 1300, 1.4677);
-  assert.ok(c.warnings[0].startsWith(MISMATCH_PREFIX));
-  assert.match(c.warnings[0], /labels its port 1300 nm/);
-  // a multimode type after a splice on a singlemode cable is caught too
-  const mixed = campus('G652D');
-  mixed.structures[2].splice = { id: 'SC-1', fiberTypeAfter: 'OM3' };
-  assert.ok(at(mixed, 1550, 1.4682).warnings.some((w) => w.startsWith(MISMATCH_PREFIX) && /the fiber after SC-1 is OM3/.test(w)));
-  // matching pairs: no mismatch
-  for (const [ft, l, n] of [['OM4', 850, 1.482], ['OM4', 1300, 1.477], ['OM1', 850, 1.496], ['G652D', 1310, 1.4676], ['G652D', 1550, 1.4682]] as const) {
-    assert.ok(!at(campus(ft), l, n).warnings.some((w) => w.startsWith(MISMATCH_PREFIX)), `${ft} at ${l}`);
-  }
-  for (const r of [a, b, c]) assert.ok(r.warnings.every((w) => !w.includes(EM_DASH)));
-});
-
-test('route validation accepts multimode cables and flags mixed classes and wrong-class group index tables', () => {
-  const ok = checkRoute(campus('OM4', { 850: 1.482, 1300: 1.477 }));
-  assert.ok(ok.ok, ok.errors.join('; '));
-  assert.deepEqual(ok.warnings.filter((w) => /group index|multimode|singlemode|Wavelength/i.test(w)), []);
-  assert.equal(validateRoute(campus('OM1', { 850: 1.496, 1300: 1.491 })).cable.fiberType, 'OM1');
-  const mixed = campus('G652D');
-  mixed.structures[2].splice = { id: 'SC-1', cableAfter: { name: 'riser OM3', fiberType: 'OM3', helixFactorPct: 0.5 }, reelAfter: 'R2' };
-  assert.ok(checkRoute(mixed).warnings.some((w) => /runs in multimode \(HH-2 cableAfter OM3\) and singlemode fiber \(cable G652D\)/.test(w)));
-  const wrongTable = checkRoute(campus('OM4', { 1310: 1.4677, 1550: 1.4682 }));
-  assert.ok(wrongTable.warnings.some((w) => /group index table gives 1310 \/ 1550 nm only, but OM4 is multimode fiber, shot at 850 \/ 1300 nm/.test(w)), wrongTable.warnings.join(' | '));
-  // singlemode routes: no new warnings
-  assert.deepEqual(checkRoute(campus('G652D', { 1310: 1.4677, 1550: 1.4682 })).warnings, []);
-  const conflict = campus('G652D');
-  conflict.cable.spec = '12F OM4 riser';
-  assert.ok(checkRoute(conflict).warnings.some((w) => /fiberType G652D is singlemode fiber, but its spec text reads as multimode/.test(w)));
-});
-
-// ───────────────────────── through the service
-
-test('service: an 850 nm .sor located on a multimode file route (and the same trace on a singlemode route)', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'bsx-mm-'));
+test('service: an 850 nm .sor uploaded and asked; the finding is along the fiber, past the launch cable', async () => {
+  const config = loadConfig({ AUTH_MODE: 'apikey', API_KEYS: KEY, LOG_LEVEL: 'silent' });
+  const app = await buildApp({ config, deps: defaultDeps(config), logger: false });
   try {
-    writeFileSync(join(dir, 'mm-campus.route.json'), JSON.stringify({ ...campus('OM4', { 850: 1.482, 1300: 1.477 }), id: 'mm-campus' }));
-    writeFileSync(join(dir, 'sm-campus.route.json'), JSON.stringify({ ...campus('G652D', undefined, 'sm-campus'), id: 'sm-campus' }));
-    const config = loadConfig({ AUTH_MODE: 'apikey', API_KEYS: KEY, LOG_LEVEL: 'silent', PLANT_PROVIDERS: 'file', ROUTES_DIR: dir });
-    const app = await buildApp({ config, deps: defaultDeps(config), logger: false });
-    try {
-      const auth = { authorization: `Bearer ${KEY}` };
-      // (IOR 1.46000: the Yokogawa AQ7280 preset at every wavelength, 850 nm included)
-      const { bytes } = shoot(campusLink(), 850, OM4, { ior: 1.46, general: { cableId: 'MM-12', fiberId: '3', locationA: 'MDF', locationB: 'IDF' } });
-      const up = multipart({}, { name: 'mm-850.sor', data: bytes });
-      const tr = await app.inject({ method: 'POST', url: '/v1/traces', headers: { ...auth, ...up.headers }, payload: up.body });
-      assert.equal(tr.statusCode, 201, tr.body);
-      const trace = tr.json();
-      assert.ok(trace.trace.warnings.some((w: string) => /1\.4600 at 850 nm, a singlemode value or the unit's default/.test(w)), trace.trace.warnings.join(' | '));
-      const splice = trace.trace.events.find((e: TraceEvent) => e.source === 'sor' && e.type === 'nonreflective');
-      assert.ok(splice, 'splice event');
-      const mm = await app.inject({ method: 'POST', url: '/v1/locate', headers: auth, payload: { trace_id: trace.id, route_id: 'file:mm-campus', event_id: splice.id } });
-      assert.equal(mm.statusCode, 200, mm.body);
-      const r = mm.json().result;
-      assert.equal(r.used.groupIndex, 1.482);
-      assert.equal(r.used.lambdaNm, 850);
-      assert.match(r.corrections.find((c: { step: string }) => c.step === 'IOR correction').note, /unit IOR 1\.46, the OM4 multimode group index 1\.4820 at 850 nm \(cable spec\): x 1\.46\/1\.4820/);
-      assert.ok(Math.abs(r.cableFt - 650) <= 5, 'at SC-1: ' + r.cableFt);
-      assert.ok(!r.warnings.some((w: string) => w.startsWith(MISMATCH_PREFIX)));
-      const sm = await app.inject({ method: 'POST', url: '/v1/locate', headers: auth, payload: { trace_id: trace.id, route_id: 'file:sm-campus', event_id: splice.id } });
-      assert.equal(sm.statusCode, 200, sm.body);
-      assert.ok(sm.json().result.warnings[0].startsWith(MISMATCH_PREFIX), sm.json().result.warnings[0]);
-    } finally {
-      await app.close();
-    }
+    const auth = { authorization: `Bearer ${KEY}` };
+    // (IOR 1.46000: the Yokogawa AQ7280 preset at every wavelength, 850 nm included)
+    const { bytes } = shoot(campusLink(), 850, OM4, { ior: 1.46, general: { cableId: 'MM-12', fiberId: '3', locationA: 'MDF', locationB: 'IDF' } });
+    const up = multipart({}, { name: 'mm-850.sor', data: bytes });
+    const tr = await app.inject({ method: 'POST', url: '/v1/traces', headers: { ...auth, ...up.headers }, payload: up.body });
+    assert.equal(tr.statusCode, 201, tr.body);
+    const trace = tr.json();
+    assert.ok(trace.trace.warnings.some((w: string) => /1\.4600 at 850 nm, a singlemode value or the unit's default/.test(w)), trace.trace.warnings.join(' | '));
+    const splice = trace.trace.events.find((e: TraceEvent) => e.source === 'sor' && e.type === 'nonreflective');
+    assert.ok(splice, 'splice event');
+    const r = await app.inject({ method: 'POST', url: '/v1/ask', headers: auth, payload: { trace_id: trace.id, note: '' } });
+    assert.equal(r.statusCode, 200, r.body);
+    const f = r.json().finding;
+    assert.ok(f && typeof f.past_launch_m === 'number' && typeof f.display_m === 'number');
+    assert.ok(Math.abs(f.display_m - f.past_launch_m - f.launch_m) < 0.2, 'past launch = display - launch');
+    assert.ok(!r.body.includes(EM_DASH));
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    await app.close();
   }
 });
 

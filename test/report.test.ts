@@ -121,7 +121,7 @@ function fiberInput(): FiberReportInput {
     events,
     span: { startM: 500, endM: endX, lengthM: endX - 500, lossDb: 9.87, dbPerKm: 0.21 },
     verdict: { pass: false, reasons: ['sor-34 bend loss 0.90 dB is over the 0.30 dB splice limit.', 'The fiber breaks before the far end.'] },
-    fault: { summary: 'Break at pole P-117, 212 ft past P-116 toward P-118.', where: 'Span P-116 to P-118, aerial', answer: 'The trace ends in a reflective break; the locator puts it in the span P-116 to P-118.', eventId: 'sor-51' },
+    fault: { eventId: 'sor-51' },
     notes: ['Shot from the Belfast hut with a 500 m launch box.', 'Confirm with a bidirectional shot.'],
     generatedAt: '2026-09-24T15:00:00Z',
   };
@@ -154,7 +154,7 @@ test('fiberReportPdf: a 50 event fiber is a valid two page PDF under 500 KB with
   assert.equal(f.pageObjects, f.pages);
   assert.ok(f.bytes < 500 * 1024, `size ${f.bytes} bytes`);
   for (const e of input.events) assert.ok(f.text.includes(e.id), 'event id in the content: ' + e.id);
-  for (const s of ['Verdict', 'FAIL', 'PASS', 'sor-34 bend loss 0.90 dB is over the 0.30 dB splice limit.', 'Break at pole P-117', 'marked by hand', 'added by hand', 'FAULT', 'Belfast hut', 'NL-F12', '1550 nm', 'Page 1 of 2', 'Page 2 of 2', 'loss 0.90 dB, limit 0.3: FAIL']) {
+  for (const s of ['Verdict', 'FAIL', 'PASS', 'sor-34 bend loss 0.90 dB is over the 0.30 dB splice limit.', 'marked by hand', 'added by hand', 'FAULT', 'Belfast hut', 'NL-F12', '1550 nm', 'Page 1 of 2', 'Page 2 of 2', 'loss 0.90 dB, limit 0.3: FAIL']) {
     assert.ok(f.text.includes(s), 'content has: ' + s);
   }
   assert.ok(!f.text.includes(EM) && !f.text.includes('\x97'), 'no em dash in the PDF text');
@@ -170,7 +170,6 @@ test('fiberReportPdf: readable by independent tools when present (qpdf --check, 
   const txt = execFileSync('pdftotext', ['-layout', p, '-'], { encoding: 'utf8', timeout: 30000 });
   assert.match(txt, /FAIL/);
   assert.match(txt, /sor-34/);
-  assert.match(txt, /Break at pole P-117/);
 });
 
 test('fiberReportPdf: a 262144 sample trace is decimated for the page and the file stays small', () => {

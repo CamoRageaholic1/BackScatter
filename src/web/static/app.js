@@ -12,8 +12,6 @@
     view: null,
     showSor: true,
     showEng: true,
-    routeId: null,
-    candidates: [],
     selEvent: null,
     busy: false,
     source: null,
@@ -107,13 +105,6 @@
     });
     return ol;
   }
-  function whereText(w) {
-    if (!w) return '';
-    if (w.kind === 'span') return w.spanFrom + ' to ' + w.spanTo + ', ' + fmt(w.offsetFt) + ' ft past ' + w.spanFrom;
-    if (w.kind === 'structure') return 'at ' + (w.structure || w.spanFrom);
-    if (w.kind === 'inside-plant') return 'inside plant, before the cable leaves the building';
-    return 'past the end of the route';
-  }
 
   // Requests: the API key when there is one, and same-origin credentials for a sign-in gate. A redirect
   // means the gate's session ended and it is sending the browser to the sign-in page.
@@ -196,7 +187,6 @@
   // ───────────────────────── header status ─────────────────────────
   // One "Status" dropdown. Each row is { label, value, level: ok | warn | bad | '', why }. The dot shows the worst level.
   var statusView = { rows: null, failed: false, signedOut: null };
-  var PROVIDER_LABEL = { backscatter: 'Route data', file: 'Route file', vetro: 'VETRO' };
   function authRow(a) {
     if (a.mode === 'proxy' && a.via === 'gate') {
       var through = { alb: 'the AWS load balancer', cloudflare: 'Cloudflare Access', iap: 'Google IAP', oidc: 'the sign-in proxy' }[a.gate] || 'the sign-in gate';
@@ -214,10 +204,6 @@
       var who = s.ai.provider === 'anthropic' ? 'Claude' : s.ai.provider === 'bedrock_mantle' ? 'Bedrock' : String(s.ai.provider);
       rows.push({ label: 'AI', value: who + (model ? ' (' + model + ')' : ''), level: 'ok' });
     }
-    (s.providers || []).forEach(function (p) {
-      var name = String(p.name || '');
-      rows.push({ label: PROVIDER_LABEL[name] || name.charAt(0).toUpperCase() + name.slice(1), value: p.ready ? 'Ready' : 'Not ready', level: p.ready ? 'ok' : 'warn', why: p.ready ? null : p.status });
-    });
     if (s.drive && s.drive.mode !== 'off') rows.push({ label: 'Google Drive', value: s.drive.ready ? 'Ready' : 'Not ready', level: s.drive.ready ? 'ok' : 'warn', why: s.drive.ready ? null : s.drive.status });
     return rows;
   }
@@ -267,7 +253,7 @@
       statusView.signedOut = null;
       statusView.failed = false;
       renderStatus();
-      $('ai-hint').textContent = s.ai.provider === 'off' ? 'deterministic' : String(s.ai.model || '');
+      $('ai-hint').textContent = s.ai.provider === 'off' ? 'deterministic' : 'AI: ' + String(s.ai.model || '').replace(/^openai\./, '');
       $('file-hint').textContent = 'max ' + s.limits.max_upload_mb + ' MB';
       driveInit(s);
       loadProfiles();
@@ -372,9 +358,8 @@
     document.body.classList.add('has-trace');
     state.trace = r.trace;
     state.fault = r.fault;
-    state.routeId = null;
     state.selEvent = null;
-    state.candidates = [];
+    state.finding = null;
     state.grade = null;
     state.gradeErr = null;
     state.quality = null;
@@ -386,12 +371,11 @@
     state.compare = null;
     state.compareErr = null;
     state.samples = null;
-    clear($('located'));
     setPlot('busy', 'Reading the trace');
     draw();
     $('ask').disabled = false;
     if (!state.connTouched) $('gr-conn').value = r.trace.meta.wavelengthNm < 1000 ? 'multimode' : 'upc';
-    clear($('ai-out'));
+    clear($('ai-out')).appendChild(h('p', { class: 'muted', text: 'Press Find the fault for the event, how far past the launch cable it is, the verdict and what to do next.' }));
     clear($('ev-msg'));
     clear($('dl-msg'));
     renderFile();
@@ -404,7 +388,7 @@
     renderCursors();
     renderQuality();
     if (state.cable) renderCable();
-    return Promise.all([loadSamples(), locateFault(), loadQuality()]);
+    return Promise.all([loadSamples(), autoFind(), loadQuality()]);
   }
   // Open a trace already loaded in this tab (session list, cable table).
   function openTrace(id) {
@@ -641,7 +625,6 @@
     if (b.connector_kind) q.push('connector_kind=' + encodeURIComponent(b.connector_kind));
     if (b.launch_end !== undefined) q.push('launch_end=' + encodeURIComponent(String(b.launch_end)));
     if (b.receive_start !== undefined) q.push('receive_start=' + encodeURIComponent(String(b.receive_start)));
-    if (state.routeId) q.push('route_id=' + encodeURIComponent(state.routeId), 'fault=1');
     return q.length ? '?' + q.join('&') : '';
   }
   function fiberDownload(suffix, btn) {
@@ -693,7 +676,7 @@
       tb.appendChild(h('tr', { role: 'row' }, emptyCell));
       return;
     }
-    $('ev-hint').textContent = evs.length + ' events' + (labels.length ? ', ' + labels.length + ' labeled by hand' : '') + '. Select a row to locate it';
+    $('ev-hint').textContent = evs.length + ' events' + (labels.length ? ', ' + labels.length + ' labeled by hand' : '') + '. Select a row to zoom to it';
     evs.forEach(function (e) {
       var lab = labelOf(e.id), mk = marks[e.id], man = e.source === 'manual';
       var engType = lab ? lab.engineType : e.type;
@@ -730,7 +713,7 @@
       ]);
       Array.prototype.forEach.call(tr.children, function (td) { td.setAttribute('role', 'cell'); });
       tr.setAttribute('role', 'row');
-      // The list and the button do their own thing; only the row itself locates.
+      // The list and the button do their own thing; only the row itself zooms.
       tr.addEventListener('click', function (ev) { if (ev.target.closest && ev.target.closest('select, button, input, a')) return; pickEvent(e); });
       tr.addEventListener('keydown', function (k) { if (k.target !== tr) return; if (k.key === 'Enter' || k.key === ' ') { k.preventDefault(); pickEvent(e); } });
       tb.appendChild(tr);
@@ -744,8 +727,6 @@
     state.selEvent = e.id;
     renderEvents();
     focusOn(e.xM);
-    if (!state.routeId) { renderLocatedError('Choose a route first, then select the event again.'); return; }
-    locateEvent(e.id);
   }
   function evNote(msg) { var m = clear($('ev-msg')); m.appendChild(h('p', { class: 'ev-note', role: 'status', text: msg })); }
   function evError(msg, retry) { var m = clear($('ev-msg')); m.appendChild(errBox(msg, retry ? function () { clear($('ev-msg')); retry(); } : null)); }
@@ -817,183 +798,88 @@
     applyTrace(r);
     measCache = {};
     if (state.cur.a !== null) scheduleMeasure(0);
-    locateFault(state.routeId || undefined);
+    if (state.finding) autoFind(true);
     if (gradeNow()) runGrade();
     loadQuality();
   }
 
-  // ───────────────────────── locate ─────────────────────────
-  function locateFault(routeId) {
-    var id = state.traceId;
-    var body = { trace_id: id };
-    if (routeId) body.route_id = routeId;
-    setLocBusy(true);
-    return api('/v1/locate-fault', { json: body }).then(function (r) {
-      if (id !== state.traceId) return;
-      state.routeId = r.route_id;
-      if (r.fault && r.fault.event) state.fault = r.fault; // the pick refined against the as-built
-      state.selEvent = r.fault && r.fault.event ? r.fault.event.id : null;
-      if (r.route_choice && r.route_choice.candidates && r.route_choice.candidates.length) state.candidates = r.route_choice.candidates;
-      else if (!state.candidates.length) state.candidates = [{ id: r.route_id, name: r.route_name, aEnd: '', bEnd: '', lengthFt: null, structures: null, cableName: '' }];
-      renderRoutes();
-      renderEvents();
-      renderLocated(r, 'fault');
-      draw();
-    }).catch(function (err) {
-      if (id !== state.traceId) return;
-      setLocBusy(false);
-      if (needKey(err)) return;
-      renderLocatedError(err.message, function () { locateFault(routeId); });
-      if (err.code === 'no_route_match' || err.code === 'no_route_hint') searchRoutes('');
-    });
+  // ───────────────────────── find the fault (ask) ─────────────────────────
+  // POST /v1/ask: the AI when the server has one, else the deterministic finding. Every number shown
+  // comes from the tools; the model's own words are only a labelled note.
+  $('ask').addEventListener('click', function () { runAsk(); });
+  function aiOn() { return !!(state.status && state.status.ai && state.status.ai.provider !== 'off'); }
+  function canAsk() { var a = state.status && state.status.auth; return !a || !a.scopes || a.scopes.indexOf('ask') >= 0; }
+  // With the AI off the answer is deterministic and quick: find it on load (and again after a label change).
+  function autoFind(again) {
+    if (!state.traceId || aiOn() || !canAsk()) return Promise.resolve();
+    if (again && !state.finding) return Promise.resolve();
+    return runAsk(true);
   }
-  function locateEvent(eventId) {
-    setLocBusy(true);
-    return api('/v1/locate', { json: { trace_id: state.traceId, route_id: state.routeId, event_id: eventId } }).then(function (r) {
-      renderLocated(r, 'event');
-      draw();
-    }).catch(function (err) { setLocBusy(false); if (!needKey(err)) renderLocatedError(err.message, function () { locateEvent(eventId); }); });
+  function expectedValue() {
+    var v = $('expected').value.trim();
+    if (!v) return undefined;
+    var n = Number(v);
+    if (!isFinite(n) || n < 1 || n > 400000) throw new Error('Fiber length must be 1 to 400,000 m, or empty.');
+    return n;
   }
-  // While locating: the hint blinks, and a first answer gets skeleton bars where it will land.
-  function setLocBusy(on) {
-    $('loc-hint').textContent = on ? 'working' : '';
-    $('loc-hint').classList.toggle('busy', !!on);
-    var box = $('located');
-    if (!on && box.querySelector('.wait-block')) clear(box).appendChild(h('p', { class: 'muted', text: 'No answer yet. Choose a route or select an event to locate it.' }));
-    if (on && !box.querySelector('.big')) {
-      clear(box).appendChild(h('div', { class: 'wait-block', role: 'status' }, waitLine('Locating the fault on the route'), h('div', { class: 'skel-lines', 'aria-hidden': 'true' }, h('span', { class: 'skel w60' }), h('span', { class: 'skel w100' }), h('span', { class: 'skel w80' }))));
-    }
-  }
-  function renderLocatedError(msg, retry) {
-    var box = clear($('located'));
-    box.appendChild(errBox(msg, retry));
-  }
-
-  function renderLocated(r, kind) {
-    setLocBusy(false);
-    var res = r.result, w = res.where;
-    var box = clear($('located'));
-    var ev = r.fault ? r.fault.event : r.event;
-    $('loc-hint').textContent = ev ? (kind === 'fault' ? 'fault ' : 'event ') + ev.id + ' at ' + fmt(ev.xM, 1) + ' m' : fmt(r.display_m, 1) + ' m';
-    var head = h('div', null);
-    if (r.confidence) head.appendChild(h('span', { class: 'badge ' + r.confidence, text: r.confidence + ' confidence' }));
-    head.appendChild(document.createTextNode(' '));
-    head.appendChild(h('span', { class: 'badge', text: 'deterministic' }));
-    box.appendChild(head);
-    var big = h('div', { class: 'big' }), off = h('div', { class: 'off' });
-    if (w.kind === 'span') {
-      add(big, [w.spanFrom, h('span', { class: 'to', text: 'to' }), w.spanTo]);
-      off.textContent = fmt(w.offsetFt) + ' ft past ' + w.spanFrom;
-    } else if (w.kind === 'structure') {
-      big.textContent = w.structure || w.spanFrom;
-      off.textContent = w.inStorageAt ? 'In the stored cable at ' + w.inStorageAt : 'At the structure';
-    } else if (w.kind === 'inside-plant') {
-      big.textContent = 'Inside plant';
-      off.textContent = 'Before the cable leaves the building: FDP, jumpers, inside cable';
-    } else {
-      big.textContent = 'Past the end';
-      off.textContent = 'Beyond the last structure on this route: check the route and launch';
-    }
-    box.appendChild(big);
-    box.appendChild(off);
-    var facts = h('div', { class: 'facts' });
-    function fact(k, v, sub) { facts.appendChild(h('div', { class: 'fact' }, h('div', { class: 'k', text: k }), h('div', { class: 'v', text: v }), sub ? h('div', { class: 'k', text: sub }) : null)); }
-    fact('Ground from A', fmt(res.groundFt) + ' ft');
-    var um = res.uncertaintyFt.minus, up = res.uncertaintyFt.plus;
-    fact('Uncertainty', (Math.round(um) === 0 && Math.round(up) === 0) ? 'at the structure' : '-' + fmt(um) + ' / +' + fmt(up) + ' ft');
-    if (res.searchWindow) fact('Search', res.searchWindow.fromStructure + ' to ' + res.searchWindow.toStructure);
-    if (res.nearestMark) fact('Jacket mark', res.nearestMark.expectedMarkAtFault !== null ? 'about ' + fmt(res.nearestMark.expectedMarkAtFault) : '-', 'mark ' + fmt(res.nearestMark.mark) + ' at ' + res.nearestMark.structureId);
-    fact('Cable ft', fmt(res.cableFt));
-    fact('Fiber m', fmt(res.fiberM, 1));
-    box.appendChild(facts);
-    if (res.calibration) box.appendChild(h('p', { class: 'muted', text: 'Calibration: ' + (res.calibration.used ? 'helix ' + fmt(res.calibration.helixFactorPct, 2) + '% from ' + res.calibration.matched.length + ' known point(s). ' : '') + (res.calibration.note || '') }));
-    var warns = (r.warnings || res.warnings || []);
-    if (warns.length) box.appendChild(warnList(warns));
-    renderMath(res);
-    if (r.alternatives && r.alternatives.length) {
-      var ad = h('details', null, h('summary', { text: 'Alternatives (' + r.alternatives.length + ')' }));
-      var al = h('ol', { class: 'math' });
-      r.alternatives.forEach(function (a) {
-        var where = a.result ? (a.result.where.kind === 'span' ? a.result.where.spanFrom + ' to ' + a.result.where.spanTo + ', ' + fmt(a.result.where.offsetFt) + ' ft' : (a.result.where.structure || a.result.where.spanFrom)) : (a.error || '-');
-        al.appendChild(h('li', null, a.event.id + ' at ' + fmt(a.event.xM, 1) + ' m: ' + where, h('span', { class: 'n', text: ' (' + a.why + ')' })));
-      });
-      ad.appendChild(al);
-      box.appendChild(ad);
-    }
-  }
-
-  function renderMath(res) {
-    var box = clear($('math'));
-    var steps = res.corrections || [];
-    $('math-hint').textContent = steps.length ? steps.length + ' steps' : '';
-    if (!steps.length) { box.appendChild(h('p', { class: 'muted', text: 'No steps.' })); return; }
-    var ol = h('ol', { class: 'math' });
-    steps.forEach(function (c) {
-      ol.appendChild(h('li', null, h('strong', { text: c.step }), ': ' + fmt(c.value, Math.abs(c.value) >= 100 ? 1 : 3) + ' ' + c.unit, c.note ? h('span', { class: 'n', text: ' (' + c.note + ')' }) : null));
-    });
-    box.appendChild(ol);
-    var u = res.uncertaintyFt;
-    if (u && u.sources && u.sources.length) {
-      box.appendChild(h('p', { class: 'muted', text: 'Uncertainty -' + fmt(u.minus) + ' / +' + fmt(u.plus) + ' ft from: ' + u.sources.map(function (x) { return x.name + ' ' + fmt(x.ft) + ' ft'; }).join(', ') + '.' }));
-    }
-  }
-
-  // ───────────────────────── routes ─────────────────────────
-  function renderRoutes() {
-    var ul = clear($('routes'));
-    if (!state.candidates.length) { ul.appendChild(h('li', { class: 'muted', text: 'No routes. Search below.' })); return; }
-    $('rt-hint').textContent = state.candidates.length + ' candidate' + (state.candidates.length === 1 ? '' : 's');
-    state.candidates.forEach(function (c) {
-      var b = h('button', { type: 'button', class: 'route', 'aria-pressed': c.id === state.routeId ? 'true' : 'false' },
-        h('div', null,
-          h('div', { class: 'rn', text: c.name || c.id }),
-          h('div', { class: 'rs', text: [c.id, c.aEnd && c.bEnd ? c.aEnd + ' to ' + c.bEnd : '', c.lengthFt ? fmt(c.lengthFt) + ' ft' : ''].filter(Boolean).join(' | ') }),
-          c.matchWhy ? h('div', { class: 'rs', text: c.matchWhy }) : null),
-        typeof c.matchScore === 'number' ? h('span', { class: 'score', text: fmt(c.matchScore, 2) }) : null);
-      b.addEventListener('click', function () { if (state.traceId) locateFault(c.id); });
-      ul.appendChild(h('li', null, b));
-    });
-  }
-  function searchRoutes(q) {
-    return api('/v1/routes' + (q ? '?q=' + encodeURIComponent(q) : '')).then(function (r) {
-      state.candidates = (r.routes || []).slice(0, 12);
-      renderRoutes();
-    }).catch(function (err) { needKey(err); });
-  }
-  $('route-search').addEventListener('submit', function (e) { e.preventDefault(); searchRoutes($('rq').value.trim()); });
-
-  // ───────────────────────── ask ─────────────────────────
-  $('ask').addEventListener('click', runAsk);
-  function runAsk() {
-    if (!state.traceId || state.busy) return;
+  function runAsk(quiet) {
+    if (!state.traceId || state.busy) return Promise.resolve();
+    var out = clear($('ai-out'));
+    var body = { trace_id: state.traceId, note: $('note').value };
+    try { var exp = expectedValue(); if (exp !== undefined) body.expected_length_m = exp; } catch (e) { out.appendChild(errBox(e.message)); return Promise.resolve(); }
     state.busy = true;
-    var btn = $('ask');
+    var id = state.traceId, btn = $('ask');
     btn.disabled = true;
     btn.classList.add('busy');
-    var out = clear($('ai-out'));
-    out.appendChild(waitLine('Asking. This can take a few seconds'));
-    var body = { trace_id: state.traceId, note: $('note').value };
-    if (state.routeId) body.route_id = state.routeId;
-    api('/v1/ask', { json: body }).then(renderAsk).catch(function (err) {
-      if (!needKey(err)) { clear(out).appendChild(errBox(err.message, runAsk)); }
-    }).then(function () { state.busy = false; btn.disabled = false; btn.classList.remove('busy'); });
+    $('ai-hint').classList.add('busy');
+    out.appendChild(h('div', { class: 'wait-block', role: 'status' }, waitLine(aiOn() ? 'Asking the AI. This can take a few seconds' : 'Finding the fault'), h('div', { class: 'skel-lines', 'aria-hidden': 'true' }, h('span', { class: 'skel w60' }), h('span', { class: 'skel w100' }), h('span', { class: 'skel w80' }))));
+    return api('/v1/ask', { json: body }).then(function (r) {
+      if (id !== state.traceId) return;
+      renderAsk(r);
+    }).catch(function (err) {
+      if (id !== state.traceId) return;
+      if (needKey(err)) return;
+      if (quiet && err.status === 403) { clear(out).appendChild(h('p', { class: 'muted', text: 'This key cannot ask for the fault (it needs the "ask" scope).' })); return; }
+      clear(out).appendChild(errBox(err.message, function () { runAsk(); }));
+    }).then(function () { state.busy = false; btn.disabled = false; btn.classList.remove('busy'); $('ai-hint').classList.remove('busy'); });
   }
+  var TYPE_WORD = { end: 'End of the light (break)', reflective: 'Reflective event', nonreflective: 'Loss (splice or bend)', launch: 'Launch-end connector', gain: 'Gain (gainer)', splitter: 'Splitter', front: 'OTDR port', unknown: 'Event' };
   function renderAsk(r) {
     var out = clear($('ai-out'));
-    var box = h('div', { class: 'ai-answer' });
-    if (r.location) {
-      var l = r.location;
-      box.appendChild(h('p', null, h('span', { class: 'badge ' + l.confidence, text: l.confidence }), ' ',
-        h('strong', { text: l.structure && l.span_from === l.span_to ? 'At ' + l.structure : l.span_from + ' to ' + l.span_to + ', ' + fmt(l.offset_ft) + ' ft from ' + l.span_from }),
-        l.ground_ft !== null ? h('span', { class: 'muted', text: ' (' + fmt(l.ground_ft) + ' ft from A)' }) : null));
+    var f = r.finding;
+    state.finding = f || null;
+    if (f) {
+      var ev = (state.trace && state.trace.events || []).filter(function (e) { return e.id === f.event_id; })[0];
+      if (ev) { state.fault = { event: ev, why: r.answer, alternatives: [] }; state.selEvent = ev.id; renderEvents(); draw(); }
+      var head = h('div', null, h('span', { class: 'badge ' + f.confidence, text: f.confidence + ' confidence' }), ' ', h('span', { class: 'badge', text: f.source === 'model' ? 'AI pick, checked' : 'deterministic' }));
+      out.appendChild(head);
+      out.appendChild(h('div', { class: 'big', text: fmt(f.past_launch_m, 1) + ' m' }));
+      out.appendChild(h('div', { class: 'off', text: (f.launch_m > 0 ? 'past the end of the launch cable' : 'from the OTDR port') + ', +/- ' + fmt(f.plus_minus_m, 1) + ' m' }));
+      var facts = h('div', { class: 'facts' });
+      var fact = function (k, v, sub) { facts.appendChild(h('div', { class: 'fact' }, h('div', { class: 'k', text: k }), h('div', { class: 'v', text: v }), sub ? h('div', { class: 'k', text: sub }) : null)); };
+      fact('Event', f.event_id, TYPE_WORD[f.type] || f.type);
+      fact('OTDR reads', fmt(f.display_m, 1) + ' m', f.launch_m > 0 ? 'launch ' + fmt(f.launch_m, 1) + ' m' : 'no launch cable');
+      if (f.loss_db !== null) fact('Loss', fmt(f.loss_db, 2) + ' dB');
+      if (f.refl_db !== null) fact('Reflectance', fmt(f.refl_db, 1) + ' dB');
+      if (r.grade) fact('Verdict', r.grade.pass ? 'PASS' : 'FAIL', r.grade.profile);
+      out.appendChild(facts);
+      var b = ev ? h('button', { type: 'button', class: 'btn small', text: 'Show on the trace', onclick: function () { focusOn(ev.xM); } }) : null;
+      if (b) out.appendChild(h('div', { class: 'row' }, b));
     }
+    var box = h('div', { class: 'ai-answer' });
     box.appendChild(h('p', { text: r.answer }));
+    if (r.nextSteps && r.nextSteps.length) {
+      box.appendChild(h('h3', { class: 'sub-h', text: 'Next steps' }));
+      var ns = h('ol', { class: 'steps' });
+      r.nextSteps.forEach(function (x) { ns.appendChild(h('li', { text: x })); });
+      box.appendChild(ns);
+    }
     if (r.disagreement && r.alternative) {
       var a = r.alternative;
-      box.appendChild(h('div', { class: 'errbox', role: 'note', text: 'The AI picked ' + (a.structure && a.span_from === a.span_to ? a.structure : a.span_from + ' to ' + a.span_to + ', ' + fmt(a.offset_ft) + ' ft') + ' on ' + a.route_id + '. That disagrees with the locator, so the locator answer is shown first. Confirm before dispatching.' }));
+      box.appendChild(h('div', { class: 'errbox', role: 'note', text: 'The AI picked ' + a.event_id + ' (' + (TYPE_WORD[a.type] || a.type) + ') at ' + fmt(a.display_m, 1) + ' m on the OTDR. That disagrees with the deterministic finding, so the deterministic answer is shown first. Confirm before sending a crew.' }));
     }
     if (r.modelNoteWithheld) {
-      box.appendChild(h('p', { class: 'ai-meta', text: "The AI's own note was withheld: its pick disagreed with the locator or it reported a location no tool produced." }));
+      box.appendChild(h('p', { class: 'ai-meta', text: "The AI's own note was withheld: its pick disagreed with the deterministic finding or it reported a finding no tool produced." }));
     } else if (r.modelNote) {
       box.appendChild(h('details', null, h('summary', { text: "AI's own note (not checked)" }), h('p', { class: 'muted', text: r.modelNote })));
     }
@@ -1021,7 +907,6 @@
     if (!id) return Promise.resolve();
     var q = [], other = otherWavelengths();
     if (other.length) q.push('other_wavelengths_nm=' + other.join(','));
-    if (state.routeId) q.push('route_id=' + encodeURIComponent(state.routeId));
     return api('/v1/traces/' + id + '/quality' + (q.length ? '?' + q.join('&') : '')).then(function (r) {
       if (id !== state.traceId) return;
       state.qualityGet = { worst: r.worst, findings: r.findings || [], other: other };
@@ -1123,7 +1008,6 @@
     var rs = endValue('gr-recv', 'receive start');
     if (rs !== undefined) b.receive_start = rs;
     if ($('gr-ref').checked) b.reference_grade_cords = true;
-    if (state.routeId) b.route_id = state.routeId;
     return b;
   }
   $('grade-form').addEventListener('submit', function (e) { e.preventDefault(); runGrade(); });
@@ -1452,8 +1336,7 @@
 
   // ───────────────────────── compare ─────────────────────────
   function cmpKind() { var r = document.querySelector('input[name="cmp-kind"]:checked'); return r ? r.value : 'wavelengths'; }
-  function setKind(k) { var r = document.querySelector('input[name="cmp-kind"][value="' + k + '"]'); if (r) r.checked = true; syncLocate(); }
-  function syncLocate() { var wl = cmpKind() === 'wavelengths'; $('cmp-locate').disabled = wl; $('cmp-locate').parentNode.classList.toggle('off', wl); }
+  function setKind(k) { var r = document.querySelector('input[name="cmp-kind"][value="' + k + '"]'); if (r) r.checked = true; }
   function suggestKind() {
     var me = sessionEntry(state.traceId), o = sessionEntry($('cmp-with').value);
     if (!me || !o) return;
@@ -1481,18 +1364,15 @@
     $('cmp-hint').textContent = plural(others.length, 'other trace');
     if (keep && others.some(function (o) { return o.id === keep; })) sel.value = keep;
     else { sel.value = others[0].id; suggestKind(); }
-    syncLocate();
   }
   $('cmp-with').addEventListener('change', suggestKind);
-  Array.prototype.forEach.call(document.querySelectorAll('input[name="cmp-kind"]'), function (r) { r.addEventListener('change', syncLocate); });
   $('cmp-form').addEventListener('submit', function (e) { e.preventDefault(); runCompare(); });
   function runCompare() {
     var id = state.traceId, other = $('cmp-with').value;
     if (!id || !other) return;
-    var kind = cmpKind(), locate = $('cmp-locate').checked && kind !== 'wavelengths';
+    var kind = cmpKind();
     // bidirectional: a = from the A end (this trace); baseline: a = the baseline, b = today (this trace)
     var body = kind === 'baseline' ? { kind: kind, a: other, b: id } : { kind: kind, a: id, b: other };
-    if (locate) { body.locate = true; if (state.routeId) body.route_id = state.routeId; }
     var btn = $('cmp-go');
     btn.disabled = true;
     btn.classList.add('busy');
@@ -1624,16 +1504,6 @@
     var s = res.summary && res.summary.eventLossSumDb;
     if (s) out.appendChild(h('p', { class: 'muted', text: 'Event loss sum: ' + fmt(s.ab, 2) + ' dB from this end, ' + fmt(s.ba, 2) + ' dB from the other' + (s.average !== null ? ', average ' + fmt(s.average, 2) + ' dB.' : '.') }));
     if (res.mfdNotes && res.mfdNotes.length) out.appendChild(warnList(res.mfdNotes));
-    var loc = r.locate;
-    if (loc) {
-      out.appendChild(h('h3', { class: 'sub-h', text: 'On the route, from both ends' }));
-      [['This end', r.a, loc.from_a], ['The other end', r.b, loc.from_b]].forEach(function (x) {
-        var v = x[2] || {};
-        out.appendChild(h('div', { class: 'end-ans' }, h('div', { class: 'k', text: x[0] + ': ' + nameOf(x[1]) }),
-          v.error ? h('p', { class: 'errtext', text: v.error }) : h('p', null, h('strong', { text: fmt(v.ground_ft) + ' ft along the route' }), v.event_id ? ' (' + v.event_id + '). ' : '. ', v.summary || '')));
-      });
-      if (typeof loc.agreement_ft === 'number') out.appendChild(h('div', { class: 'callout ' + (loc.agreement_ft <= 100 ? 'ok' : 'bad'), role: 'note' }, h('strong', { text: fmt(loc.agreement_ft) + ' ft apart' }), h('p', { text: loc.note || '' })));
-    }
   }
   function renderBaseline(out, r, res) {
     out.appendChild(h('h3', { class: 'sub-h', text: 'Baseline (' + nameOf(r.a) + ') and today' }));
@@ -1654,21 +1524,11 @@
       out.appendChild(table('cmp', [['#'], ['Change', 1], ['Today m'], ['Loss change dB']], rows));
     }
     out.appendChild(h('p', { class: 'muted', text: [res.end && res.end.note, plural(res.unchanged || 0, 'event') + ' unchanged.'].filter(Boolean).join(' ') }));
-    var loc = r.locate;
-    if (loc) {
-      out.appendChild(h('h3', { class: 'sub-h', text: 'On the route' }));
-      out.appendChild(loc.error ? h('p', { class: 'errtext', text: loc.error }) : h('div', { class: 'end-ans' }, h('p', null, h('strong', { text: whereText(loc.where) }), ' (' + fmt(loc.ground_ft) + ' ft along the route). ' + (loc.summary || ''))));
-    }
   }
 
   // ───────────────────────── whole cable ─────────────────────────
-  function canLocate() {
-    var a = state.status && state.status.auth;
-    return !!(a && a.scopes && a.scopes.indexOf('locate') >= 0);
-  }
   function runCable(ids, bad) {
     var body = { trace_ids: ids };
-    if (canLocate()) body.locate = true;
     var p = $('gr-profile').value;
     if (p) body.profile = p;
     state.cable = { body: body, res: null, err: null, bad: bad || [], busy: true };
@@ -1707,14 +1567,12 @@
     var sm = r.summary, rows = sm.rows || [];
     $('cable-hint').textContent = plural(sm.fibers || rows.length, 'fiber') + (sm.cableIds && sm.cableIds.length ? ', cable ' + sm.cableIds.join(', ') : '') + (sm.wavelengthsNm && sm.wavelengthsNm.length ? ', ' + sm.wavelengthsNm.join(' / ') + ' nm' : '');
     var inCluster = {};
-    (sm.clusters || []).forEach(function (k, i) {
+    (sm.clusters || []).forEach(function (k) {
       k.fibers.forEach(function (f) { inCluster[f.traceId] = k; });
-      var loc = (r.locate || []).filter(function (l) { return Math.abs((l.fiber_m || 0) - k.fiberM) < 1; })[0] || (r.locate || [])[i];
       var box = h('div', { class: 'callout bad cluster', role: 'note' },
         h('strong', { class: 'ch', text: clusterHead(k, rows.length) }),
         h('p', { text: k.note }),
         h('p', { class: 'muted', text: 'Fibers: ' + k.fibers.map(function (f) { return f.fiberId; }).join(', ') }));
-      if (loc) box.appendChild(loc.error ? h('p', { class: 'errtext', text: 'Not placed on the route: ' + loc.error }) : h('p', { class: 'where' }, h('strong', { text: 'On the route: ' + whereText(loc.where) }), ' (' + fmt(loc.ground_ft) + ' ft along the route). ' + (loc.summary || '')));
       var f0 = k.fibers[0];
       box.appendChild(h('button', { type: 'button', class: 'btn small', text: 'Open ' + f0.fiberId, onclick: function () { openTrace(f0.traceId).then(function () { if (f0.displayM) setTimeout(function () { focusOn(f0.displayM); }, 50); }); } }));
       out.appendChild(box);
