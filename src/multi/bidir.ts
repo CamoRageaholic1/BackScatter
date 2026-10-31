@@ -104,12 +104,12 @@ function oneEndReason(own: TraceEvent, other: AnalyzedTrace, o: ShotInfo, y: num
     const strong = r.saturated || (r.reflDb !== null && r.reflDb >= -30);
     const dz = deadZoneM(o.pulseNs, o.wavelengthNm, strong);
     if (y >= r.xM - 0.5 * W && y - r.xM <= dz) {
-      return { reason: 'dead-zone', why: `${fm(Math.max(0, y - r.xM))} after ${r.id === o.startEventId ? 'the launch connector' : 'the reflective event'} ${r.id} on ${otherName}, inside its attenuation dead zone (about ${f1(dz)} m for a ${o.pulseNs} ns pulse)`, withId: r.id };
+      return { reason: 'dead-zone', why: `${fm(Math.max(0, y - r.xM))} after ${r.id === o.startEventId ? 'the launch connector' : 'the reflective event'} ${r.id} on ${otherName}, inside its attenuation dead zone (about ${fm(dz)} for a ${o.pulseNs} ns pulse)`, withId: r.id };
     }
   }
   if (o.startM === 0 && y <= deadZoneM(o.pulseNs, o.wavelengthNm, true)) return { reason: 'dead-zone', why: `in the front-panel dead zone of ${otherName} (no launch cable)` };
   const close = evs.find((e) => Math.abs(e.xM - y) <= W && e.id !== o.startEventId);
-  if (close) return { reason: 'unresolved', why: `within one pulse width (${f1(W)} m) of ${close.id} on ${otherName}: that shot cannot separate the two`, withId: close.id };
+  if (close) return { reason: 'unresolved', why: `within one pulse width (${fm(W)}) of ${close.id} on ${otherName}: that shot cannot separate the two`, withId: close.id };
   if (own.lossDb !== null && Math.abs(own.lossDb) <= DEFAULTS.oneEndSmallDb.value) {
     return { reason: 'below-threshold', why: `small from this end (${f2(own.lossDb)} dB): from the other end it can read below the event threshold, and at a fiber-type change the backscatter step can cancel it` };
   }

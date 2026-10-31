@@ -32,6 +32,7 @@ import { describeEvent } from '../tools/finding.js';
 import { brief, cleanList, cleanText } from '../tools/sanitize.js';
 import { getStored, ServiceError } from '../tools/service.js';
 import type { ServiceCtx } from '../tools/types.js';
+import { fmtDist, withDefaultUnits } from '../units.js';
 import { AnthropicDriver, createAnthropicClient } from './anthropic.js';
 import { createModelClient, withRetry } from './client.js';
 import { askFindingOf, deterministicAsk, gradeOf, NO_CROSS_CHECK_STEPS, positionOnly, templateFromCompact } from './deterministic.js';
@@ -219,7 +220,11 @@ export function reportMatches(r: Pick<ReportFinding, 'trace_id' | 'event_id'>, a
   return r.trace_id === a.trace_id && r.event_id.trim().toLowerCase() === a.event_id.toLowerCase();
 }
 
-export async function runAgent(ctx: ServiceCtx, input: { traceId: string; note: string; expectedLengthM?: number }, opts: RunAgentOptions = {}): Promise<AskResult> {
+export function runAgent(ctx: ServiceCtx, input: { traceId: string; note: string; expectedLengthM?: number }, opts: RunAgentOptions = {}): Promise<AskResult> {
+  return withDefaultUnits(ctx.config.defaultUnits, () => runAgentIn(ctx, input, opts));
+}
+
+async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: string; expectedLengthM?: number }, opts: RunAgentOptions): Promise<AskResult> {
   const t0 = Date.now();
   getStored(ctx, input.traceId); // 404 early if the trace is gone
   const cfg = ctx.config.ai;
@@ -432,7 +437,7 @@ export async function runAgent(ctx: ServiceCtx, input: { traceId: string; note: 
 
     if (det && d) {
       // Disagreement: the deterministic answer comes first; the model's pick is only an alternative.
-      const at = (f: AskFinding) => `${f.type} event ${f.event_id} at ${f.display_m ?? '?'} m (${f.past_launch_m ?? '?'} m past the launch)`;
+      const at = (f: AskFinding) => `${f.type} event ${f.event_id} at ${f.display_m === null ? '?' : fmtDist(f.display_m, true)} (${f.past_launch_m === null ? '?' : fmtDist(f.past_launch_m, true)} past the launch)`;
       return {
         ...base,
         answer: det.answer,

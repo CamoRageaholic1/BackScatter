@@ -109,7 +109,7 @@ The report is grey scale only. PASS and FAIL are words with a drawn check or cro
 - **One row per fiber**: fiber, file, wavelength, length, loss, number of events, where the fault is (for fibers that end short), the worst event, and the result with up to three reasons. A 24-fiber cable fits on one page; larger counts continue onto the next pages.
 - **Badge**: ALL PASS, n FAIL, or n PASS.
 - **Totals**: pass, fail and not graded; loss min / average / max; lengths; events; faults located.
-- **Likely cable damage**: the clusters, meaning distances where several fibers break or lose light together ([multi-trace.md](multi-trace.md)). Cluster distances are OTDR display meters, and the page says to locate them on the as-built before digging.
+- **Likely cable damage**: the clusters, meaning distances where several fibers break or lose light together ([multi-trace.md](multi-trace.md)). Cluster distances are OTDR display distances in the unit asked for (`units=ft|m`, default feet), and the page says to locate them on the as-built before digging.
 
 ## Event table (CSV)
 
@@ -117,6 +117,7 @@ One row per event, sorted by distance. Columns:
 
 `file, cable_id, fiber_id, wavelength_nm, event_id, source, type, role, marked_by_hand, distance_m, loss_db, reflectance_db, att_before_db_per_km, checks, failed_checks, result`
 
+- `distance_ft` (or `distance_m` with `units=m`): the distance in the unit asked for. The same goes for the cable table's `length_`, `worst_event_` and `fault_` columns, and for the PDF's table headings and axis; the loss and reflectance columns do not change. The `.sor` export keeps its data whatever the unit.
 - `source`: `otdr`, `engine` or `hand`.
 - `marked_by_hand`: `added` for a hand-added event, `labeled` for a labeled one, otherwise empty.
 - `checks`: each check as text (for example `event loss 0.450 dB limit 0.300 fail`), separated by `; `.

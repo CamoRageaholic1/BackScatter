@@ -86,7 +86,7 @@ test('merged-events: the OTDR marked an event as several merged ones', () => {
   assert.ok(!has(shotQuality(s.t, s.sor), 'merged-events'));
   const sor = { ...s.sor, events: s.sor.events.map((e, i) => (i === 2 ? { ...e, kind: 'multiple' as const } : e)) };
   const m = find(shotQuality(s.t, sor), 'merged-events')!;
-  assert.ok(m && m.severity === 'info' && /4,300 m/.test(m.message));
+  assert.ok(m && m.severity === 'info' && /4,3\d\d\.\d m/.test(m.message));
 });
 
 test('launch cable length vs pulse (VIAVI sizes), no launch cable, receive cable length', () => {
@@ -205,7 +205,7 @@ test('saturated front, saturated events and ghosts', () => {
   const se = find(q, 'saturated-events')!;
   assert.ok(se && se.severity === 'warn' && se.eventIds!.length === 1 && /(999\.9|1,000) m/.test(se.message), se?.message);
   const g = find(q, 'ghosts')!;
-  assert.ok(g && g.severity === 'warn' && /2,000 m/.test(g.message), 'the double bounce of the 1 km connector');
+  assert.ok(g && g.severity === 'warn' && /2,000\.\d m/.test(g.message), 'the double bounce of the 1 km connector');
   // labeled by hand as a ghost: still reported, as info
   const gid = sat.t.events.find((e) => e.flags.includes('possible-ghost'))!.id;
   assert.equal(find(shotQuality(applyLabels(sat.t, { [gid]: 'ghost' }), sat.sor), 'ghosts')!.severity, 'info');

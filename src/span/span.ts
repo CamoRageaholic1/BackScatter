@@ -25,6 +25,7 @@
  */
 import type { AnalyzedTrace, SorFile, TraceEvent } from '../contract.js';
 import { BSEngine } from '../engine.js';
+import { fmtDist as fm } from '../units.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -118,7 +119,6 @@ export interface Span {
 const f1 = (v: number) => (Math.round(v * 10) / 10).toFixed(1);
 const f2 = (v: number) => v.toFixed(2);
 const f3 = (v: number) => v.toFixed(3);
-const fm = (v: number) => (Math.abs(v) >= 1000 ? Math.round(v).toLocaleString('en-US') : f1(v)) + ' m';
 
 // ───────────────────────────── shared helpers (also used by quality.ts)
 
@@ -238,12 +238,12 @@ export function defineSpan(t: AnalyzedTrace, opts: SpanOptions = {}): Span {
     launchEvent = byIdOrThrow(lo, 'launch cable end');
     start = { xM: launchEvent.xM, eventId: launchEvent.id, source: 'option-event', cable: true, note: `Launch cable end given as event ${launchEvent.id}.` };
   } else if (typeof lo === 'number') {
-    if (!Number.isFinite(lo) || lo < 0) throw new SpanError(`The launch cable end must be a distance of 0 m or more (got ${String(lo)}).`);
+    if (!Number.isFinite(lo) || lo < 0) throw new SpanError(`The launch cable end must be a distance of ${fm(0)} or more (got ${String(lo)}).`);
     launchEvent = nearest(lo);
     if (launchEvent) start = { xM: launchEvent.xM, eventId: launchEvent.id, source: 'option-distance', cable: lo > 0 || launchEvent.type === 'launch', note: `Launch cable end given as ${fm(lo)}: the nearest event is ${launchEvent.id} at ${fm(launchEvent.xM)}.` };
     else {
-      start = { xM: lo, eventId: null, source: 'option-distance', cable: lo > 0, note: `Launch cable end given as ${fm(lo)}; no event within ${f1(tolSnap)} m, so the span starts at that distance.` };
-      warn(`No event within ${f1(tolSnap)} m of the launch cable end you gave (${fm(lo)}): the span starts there, but the first connector's loss cannot be read from the event table. Check the launch cable length.`);
+      start = { xM: lo, eventId: null, source: 'option-distance', cable: lo > 0, note: `Launch cable end given as ${fm(lo)}; no event within ${fm(tolSnap)}, so the span starts at that distance.` };
+      warn(`No event within ${fm(tolSnap)} of the launch cable end you gave (${fm(lo)}): the span starts there, but the first connector's loss cannot be read from the event table. Check the launch cable length.`);
     }
   } else {
     const labeled = all.find((e) => e.role === 'launch') ?? null;
@@ -271,23 +271,23 @@ export function defineSpan(t: AnalyzedTrace, opts: SpanOptions = {}): Span {
     let x: number;
     let how: string;
     if (typeof ro === 'number') {
-      if (!Number.isFinite(ro) || ro < 0) throw new SpanError(`The receive cable start must be a distance of 0 m or more (got ${String(ro)}).`);
+      if (!Number.isFinite(ro) || ro < 0) throw new SpanError(`The receive cable start must be a distance of ${fm(0)} or more (got ${String(ro)}).`);
       x = ro;
       how = `given as ${fm(ro)}`;
     } else {
       const rc = opts.receiveCableM as number;
-      if (!Number.isFinite(rc) || rc <= 0) throw new SpanError(`The receive cable length must be more than 0 m (got ${String(rc)}).`);
+      if (!Number.isFinite(rc) || rc <= 0) throw new SpanError(`The receive cable length must be more than ${fm(0)} (got ${String(rc)}).`);
       if (farEndX === null) throw new SpanError('The trace has no far end, so a receive cable length cannot place the receive start: give the receive start as an event or a distance.');
       x = farEndX - rc;
       how = `${fm(rc)} before the far end at ${fm(farEndX)} = ${fm(x)}`;
-      step('Receive cable start', x, 'm', `far end ${f1(farEndX)} m - receive cable ${f1(rc)} m`);
+      step('Receive cable start', x, 'm', `far end ${fm(farEndX)} - receive cable ${fm(rc)}`);
     }
     receiveEvent = nearest(x, (e) => e.type !== 'end');
     const src: SpanEnd['source'] = typeof ro === 'number' ? 'option-distance' : 'option-length';
     if (receiveEvent) end = { xM: receiveEvent.xM, eventId: receiveEvent.id, source: src, cable: true, note: `Receive cable start ${how}: the nearest event is ${receiveEvent.id} at ${fm(receiveEvent.xM)}.` };
     else {
-      end = { xM: x, eventId: null, source: src, cable: true, note: `Receive cable start ${how}; no event within ${f1(tolSnap)} m, so the span ends at that distance.` };
-      warn(`No event within ${f1(tolSnap)} m of the receive cable start (${fm(x)}): the span ends there, but the last connector's loss cannot be read from the event table. Check the receive cable length.`);
+      end = { xM: x, eventId: null, source: src, cable: true, note: `Receive cable start ${how}; no event within ${fm(tolSnap)}, so the span ends at that distance.` };
+      warn(`No event within ${fm(tolSnap)} of the receive cable start (${fm(x)}): the span ends there, but the last connector's loss cannot be read from the event table. Check the receive cable length.`);
     }
   } else if (labeledEnd) {
     end = { xM: labeledEnd.xM, eventId: labeledEnd.id, source: 'label', cable: false, note: `Labeled by hand: ${labeledEnd.id} is the far end; no receive cable.` };
@@ -327,14 +327,14 @@ export function defineSpan(t: AnalyzedTrace, opts: SpanOptions = {}): Span {
   step('Span start', start.xM, 'm', `${start.eventId ? start.eventId + ', ' : ''}${start.source === 'front' ? 'OTDR front panel (no launch cable)' : 'launch cable end'} (${start.source})`);
   step('Span end', end.xM, 'm', `${end.eventId ? end.eventId + ', ' : ''}${end.cable ? 'receive cable start' : 'far end (no receive cable)'} (${end.source})`);
   const lengthM = end.xM - start.xM;
-  step('Span length (display)', lengthM, 'm', `${f1(end.xM)} - ${f1(start.xM)}`);
+  step('Span length (display)', lengthM, 'm', `${fm(end.xM)} - ${fm(start.xM)}`);
   let fiberLengthM: number | null = null;
   let gi: number | null = null;
   if (opts.groupIndex !== undefined) {
     if (!(opts.groupIndex >= 1.4 && opts.groupIndex <= 1.55)) throw new SpanError(`Group index ${String(opts.groupIndex)} is not plausible (1.40 to 1.55).`);
     gi = opts.groupIndex;
     fiberLengthM = (lengthM * ior) / gi;
-    step('Span length (fiber)', fiberLengthM, 'm', `display ${f1(lengthM)} m x IOR on the unit ${ior.toFixed(4)} / fiber group index ${gi.toFixed(4)}`);
+    step('Span length (fiber)', fiberLengthM, 'm', `display ${fm(lengthM)} x IOR on the unit ${ior.toFixed(4)} / fiber group index ${gi.toFixed(4)}`);
   }
 
   // ── which events are in the span
@@ -346,7 +346,7 @@ export function defineSpan(t: AnalyzedTrace, opts: SpanOptions = {}): Span {
     if (e.xM < start.xM - tolIn) { excluded.push({ event: e, why: start.cable ? `Inside the launch cable (before the span start at ${fm(start.xM)}).` : `Before the span start at ${fm(start.xM)}.` }); continue; }
     if (e.xM > end.xM + tolIn) { excluded.push({ event: e, why: end.cable ? `Inside the receive cable (after the span end at ${fm(end.xM)}).` : `Past the far end at ${fm(end.xM)}.` }); continue; }
     if (Math.abs(e.xM - start.xM) <= tolIn || Math.abs(e.xM - end.xM) <= tolIn) {
-      excluded.push({ event: e, why: `At the span ${Math.abs(e.xM - start.xM) <= tolIn ? 'start' : 'end'} (within ${f1(tolIn)} m): the same connector seen twice.` });
+      excluded.push({ event: e, why: `At the span ${Math.abs(e.xM - start.xM) <= tolIn ? 'start' : 'end'} (within ${fm(tolIn)}): the same connector seen twice.` });
       continue;
     }
     if (isGhost(e)) { excluded.push({ event: e, why: e.role === 'ghost' ? 'Labeled by hand as a ghost (not a real event).' : 'A possible ghost (double bounce between strong reflections), not a real event.' }); continue; }
@@ -381,7 +381,7 @@ export function defineSpan(t: AnalyzedTrace, opts: SpanOptions = {}): Span {
     const f = fitLine(S, a, b);
     if (!f) { warn(`Not enough samples ${what} to fit a line: the level method is not available there.`); return null; }
     fits.push({ name, fromM: f.a, toM: f.b, samples: f.n, atM: atX, levelDb: f.at(atX), slopeDbPerKm: -f.slopePerM * 1000, seDb: f.se(atX) });
-    step(name, f.at(atX), 'dB', `least-squares line over ${f1(f.a)} to ${f1(f.b)} m (${f.n} samples, slope ${f3(-f.slopePerM * 1000)} dB/km), extrapolated to ${f1(atX)} m`);
+    step(name, f.at(atX), 'dB', `least-squares line over ${fm(f.a)} to ${fm(f.b)} (${f.n} samples, slope ${f3(-f.slopePerM * 1000)} dB/km), extrapolated to ${fm(atX)}`);
     return f;
   };
   const before = (x: number) => [...real].reverse().find((e) => e.xM < x - tolIn && e !== launchEvent && e !== receiveEvent) ?? null;
@@ -429,8 +429,8 @@ export function defineSpan(t: AnalyzedTrace, opts: SpanOptions = {}): Span {
   const fiberOnlyLevelDb = LB !== null && LC !== null ? LB - LC : null;
   const launchConnLevel = LA !== null && LB !== null ? LA - LB : null;
   const receiveConnLevel = LC !== null && LD !== null ? LC - LD : null;
-  if (launchConnLevel !== null) step('Launch-end connector (level)', launchConnLevel, 'dB', `${f3(LA!)} - ${f3(LB!)} (launch cable side minus fiber side at ${f1(start.xM)} m)`);
-  if (receiveConnLevel !== null) step('Receive-start connector (level)', receiveConnLevel, 'dB', `${f3(LC!)} - ${f3(LD!)} (fiber side minus receive cable side at ${f1(end.xM)} m)`);
+  if (launchConnLevel !== null) step('Launch-end connector (level)', launchConnLevel, 'dB', `${f3(LA!)} - ${f3(LB!)} (launch cable side minus fiber side at ${fm(start.xM)})`);
+  if (receiveConnLevel !== null) step('Receive-start connector (level)', receiveConnLevel, 'dB', `${f3(LC!)} - ${f3(LD!)} (fiber side minus receive cable side at ${fm(end.xM)})`);
   if (fiberOnlyLevelDb !== null) step('Span loss, fiber only (level)', fiberOnlyLevelDb, 'dB', `${f3(LB!)} - ${f3(LC!)}: just after the launch end to just before the receive start`);
   if (levelDb !== null) {
     const what = `${includesLaunchConnector ? 'with' : 'without'} the launch-end connector, ${includesReceiveConnector ? 'with' : 'without'} the receive-start connector`;
@@ -459,7 +459,7 @@ export function defineSpan(t: AnalyzedTrace, opts: SpanOptions = {}): Span {
     }
     const loss = att !== null ? (att * len) / 1000 : null;
     sections.push({ fromM: a.x, toM: b.x, lengthM: len, attDbPerKm: att, attSource: src, lossDb: loss, endEventId: b.e?.id ?? null });
-    if (loss !== null) step(`Section ${f1(a.x)} to ${f1(b.x)} m`, loss, 'dB', `${f3(len / 1000)} km x ${f3(att!)} dB/km (${src === 'otdr' ? 'the OTDR\'s section attenuation' : src === 'fit' ? 'least-squares slope of the trace' : 'median of the other sections'})`);
+    if (loss !== null) step(`Section ${fm(a.x)} to ${fm(b.x)}`, loss, 'dB', `${f3(len / 1000)} km x ${f3(att!)} dB/km (${src === 'otdr' ? 'the OTDR\'s section attenuation' : src === 'fit' ? 'least-squares slope of the trace' : 'median of the other sections'})`);
   }
   const noAtt = sections.filter((s) => s.lossDb === null);
   if (noAtt.length && brokenAtM === null) warn(`No attenuation for ${noAtt.length} section(s) (${noAtt.map((s) => `${fm(s.fromM)} to ${fm(s.toM)}`).join(', ')}), so the sum method is not available.`);

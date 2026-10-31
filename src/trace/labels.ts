@@ -18,6 +18,7 @@
  * analysis, so clearing a label restores the engine's reading exactly.
  */
 import type { AnalyzedTrace, EventRole, TraceEvent, TraceEventType } from '../contract.js';
+import { fmtDist } from '../units.js';
 
 export const EVENT_ROLES: readonly EventRole[] = ['launch', 'patch', 'splice', 'splitter', 'bend', 'fault', 'end', 'ghost'];
 
@@ -147,6 +148,5 @@ export function applyLabels(t: AnalyzedTrace, labels: Labels | undefined | null)
 export function labelsNote(t: AnalyzedTrace): string | null {
   const l = t.labels ?? [];
   if (!l.length) return null;
-  const f = (x: number) => (Math.abs(x) >= 100 ? Math.round(x).toLocaleString('en-US') : x.toFixed(1));
-  return `Marked by hand: ${l.map((x) => `${x.eventId} at ${f(x.xM)} m as ${ROLE_LABEL[x.role]}${x.engineType !== x.role ? ` (engine: ${x.engineType})` : ''}`).join('; ')}.`;
+  return `Marked by hand: ${l.map((x) => `${x.eventId} at ${fmtDist(x.xM)} as ${ROLE_LABEL[x.role]}${x.engineType !== x.role ? ` (engine: ${x.engineType})` : ''}`).join('; ')}.`;
 }

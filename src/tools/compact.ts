@@ -5,6 +5,7 @@
 import type { FaultPick, TraceEvent } from '../contract.js';
 import type { StoredTrace } from '../store.js';
 import type { FaultFinding } from './finding.js';
+import { fmtDist, reunitText } from '../units.js';
 import { cleanList, cleanText, round, untrustedBlock } from './sanitize.js';
 
 export const MAX_EVENTS = 24;
@@ -62,13 +63,13 @@ export function compactTrace(s: StoredTrace, fault: FaultPick | null): { summary
     const alts = (fault.alternatives ?? []).slice(0, 3).map((a) => ({ event_id: a.event.id, x_m: round(a.event.xM, 1), why: cleanText(a.why, 120) }));
     if (alts.length) data.fault_alternatives = alts;
   }
-  const warnings = cleanList(t.warnings, 6, 160);
+  const warnings = cleanList((t.warnings ?? []).map(reunitText), 6, 160);
   if (warnings.length) data.warnings = warnings;
   const parts = [
     `Trace ${t.id}: ${m.wavelengthNm} nm, ${m.pulseNs} ns pulse, IOR ${round(m.ior, 4)} set on the unit, ${events.length} events.`,
-    t.endM !== null ? `Fiber end or break at ${round(t.endM, 1)} m display distance.` : 'No fiber end found.',
-    t.launch?.detected ? `Launch cable detected, ends at ${round(t.launch.xM, 1)} m.` : 'No launch cable detected.',
-    fault ? `Preliminary fault pick (trace only): ${fault.event.type} event ${fault.event.id} at ${round(fault.event.xM, 1)} m.` : 'No fault event suggested.',
+    t.endM !== null ? `Fiber end or break at ${fmtDist(t.endM, true)} display distance.` : 'No fiber end found.',
+    t.launch?.detected && t.launch.xM !== null ? `Launch cable detected, ends at ${fmtDist(t.launch.xM, true)}.` : 'No launch cable detected.',
+    fault ? `Preliminary fault pick (trace only): ${fault.event.type} event ${fault.event.id} at ${fmtDist(fault.event.xM, true)}.` : 'No fault event suggested.',
     'Next: call find_fault with this trace_id.',
   ];
   return { summary: parts.join(' '), data };
@@ -117,7 +118,7 @@ export function compactFinding(f: FaultFinding): { summary: string; data: Record
   if (warnings.length) data.warnings = warnings;
   data.report_finding_args = reportFindingArgs(f);
   const summary = [
-    `${f.how === 'find_fault' ? 'Fault' : 'Event'}: ${e.type} event ${e.id} at ${round(f.point.displayM, 1)} m on the OTDR, ${round(f.point.pastLaunchM, 1)} m past the ${f.point.launchM > 0 ? 'launch cable' : 'OTDR port'} (+/- ${round(f.point.plusMinusM, 1)} m).`,
+    `${f.how === 'find_fault' ? 'Fault' : 'Event'}: ${e.type} event ${e.id} at ${fmtDist(f.point.displayM, true)} on the OTDR, ${fmtDist(f.point.pastLaunchM, true)} past the ${f.point.launchM > 0 ? 'launch cable' : 'OTDR port'} (+/- ${fmtDist(f.point.plusMinusM)}).`,
     `${t.meta.wavelengthNm} nm, IOR ${round(t.meta.ior, 4)} set on the unit.`,
     f.grade ? `Verdict: ${f.grade.pass ? 'PASS' : 'FAIL'}.` : '',
     warnings.length ? `${warnings.length} warning(s).` : '',

@@ -30,6 +30,7 @@ import {
 } from '../tools/service.js';
 import { addManualEvent, cable, cableFile, compareTraces, fiberFile, gradeTrace, listProfiles, measure, measureMany, removeManualEvent, traceQuality, type FileOut } from '../tools/workbench.js';
 import { DEFAULT_PROFILE_ID } from '../span/profiles.js';
+import { badUnitsMessage, parseUnits, withUnits } from '../units.js';
 import type { AuditEvent, Deps, ServiceCtx } from '../tools/types.js';
 import { openAudit } from './audit.js';
 import { loadPage } from '../web/page.js';
@@ -238,6 +239,16 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       reply.header('retry-after', String(rl.retryAfterS));
       return reply.code(429).send(errBody('rate_limited', `Rate limit exceeded (${config.rateLimit.perMin} requests per minute). Retry after ${rl.retryAfterS} s.`, req.id));
     }
+  });
+
+  // Feet or meters for the words and files the server writes: ?units=ft|m, or "units" in a JSON body, else
+  // DEFAULT_UNITS. Everything the handler does runs inside it (src/units.ts). Anything else is a 400.
+  app.addHook('preHandler', (req, _reply, done) => {
+    const body = req.body as Record<string, unknown> | null | undefined;
+    const raw = (req.query as Record<string, unknown> | undefined)?.units ?? (body && typeof body === 'object' && !Array.isArray(body) && !Buffer.isBuffer(body) ? body.units : undefined);
+    const asked = raw === undefined ? null : parseUnits(raw);
+    if (raw !== undefined && !asked) return done(new ServiceError(400, 'invalid_units', badUnitsMessage(raw)));
+    withUnits(asked ?? config.defaultUnits, () => done());
   });
 
   app.addHook('onSend', async (req, reply, payload) => {
@@ -494,8 +505,11 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       let traceId: string;
       let note = '';
       let expectedLengthM: number | undefined;
+      let askUnits: ReturnType<typeof parseUnits> = null;
       if (req.isMultipart()) {
-        const up = await readUpload(req, ['note', 'expected_length_m', 'launch_m']);
+        const up = await readUpload(req, ['note', 'expected_length_m', 'launch_m', 'units']);
+        if (up.fields.units !== undefined && up.fields.units.trim() !== '' && !parseUnits(up.fields.units)) throw new ServiceError(400, 'invalid_units', badUnitsMessage(up.fields.units));
+        askUnits = parseUnits(up.fields.units);
         note = (up.fields.note ?? '').slice(0, 4000);
         const el = up.fields.expected_length_m?.trim();
         if (el) {
@@ -509,7 +523,9 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
         note = b.note;
         expectedLengthM = b.expected_length_m;
       }
-      const result = await ask(ctx, { traceId, note, expectedLengthM }, { ...(opts.modelClient ? { client: opts.modelClient } : {}), signal: ac.signal });
+      const run = () => ask(ctx, { traceId, note, expectedLengthM }, { ...(opts.modelClient ? { client: opts.modelClient } : {}), signal: ac.signal });
+      // A multipart form can carry units too; it is read after the hook, so it applies here.
+      const result = await (askUnits ? withUnits(askUnits, run) : run());
       req.log.info({ trace: traceId, deterministic: result.deterministic, fallback: result.fallback, disagreement: !!result.disagreement, steps: result.steps, ms: result.latencyMs }, 'ask answered');
       const st = store.get(req.keyId, traceId);
       auditFor(req)({

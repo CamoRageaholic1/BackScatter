@@ -43,7 +43,7 @@ test('same direction: the launch difference and a small shift estimated from the
     // the launch connector did not move with the rest (a 6.5 m jumper after it): it keeps its 6.5 m
     assert.ok(Math.abs(p.deltaM! - (p.a!.id === 'l' ? 6.5 : 0)) < 1e-6, `${p.a!.id} delta ${p.deltaM}`);
   }
-  assert.ok(al.warnings.some((w) => /launch cables differ by 500 m/.test(w)));
+  assert.ok(al.warnings.some((w) => /launch cables differ by (?:499\.\d|500\.0) m/.test(w)));
   assert.ok(al.steps.some((s) => /Shift found from the events/.test(s.step)));
   noEmDash(al);
 });
@@ -76,7 +76,7 @@ test('opposite directions: B->A positions map to L - x with launch cables at bot
   assert.equal(byA.get('e'), 'l', 'the B connector is the launch end of the B->A trace');
   // x_AB = 1000 + 7000 - (x_BA - 500)
   assert.ok(Math.abs(mapToA(al.map, 3500) - 5000) < 1e-9 && Math.abs(mapToB(al.map, 3000) - 5500) < 1e-9);
-  assert.ok(al.steps.some((s) => /x_AB = 1,000 m \+ L - \(x_BA - 500 m\)/.test(s.note)));
+  assert.ok(al.steps.some((s) => /x_AB = 1,000\.0 m \+ L - \(x_BA - 500\.0 m\)/.test(s.note)));
   assert.equal(al.warnings.length, 0, al.warnings.join(' | '));
   noEmDash(al);
 });
@@ -103,7 +103,7 @@ test('opposite directions: lengths from the two ends that disagree are warned', 
   const al = alignTraces(ab, ba, 'opposite');
   assert.equal(al.length!.agree, false);
   assert.ok(Math.abs(al.length!.differenceM! - -100) < 1e-9);
-  assert.ok(al.warnings.some((w) => /differ by 100 m, more than the 21\.\d m tolerance/.test(w)), al.warnings.join(' | '));
+  assert.ok(al.warnings.some((w) => /differ by 100\.0 m, more than the 21\.\d m tolerance/.test(w)), al.warnings.join(' | '));
 });
 
 test('opposite directions: both files from the same end are warned', () => {

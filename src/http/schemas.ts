@@ -1,6 +1,10 @@
 /** Request schemas for the REST API (zod). The OpenAPI document is generated from these. */
 import { z } from 'zod';
 
+/** feet or meters for the text and files in the response; numbers stay in meters. Default: DEFAULT_UNITS (ft). Anything else is a 400. */
+export const UnitsField = z.string().describe('ft (feet) or m (meters): the unit of the distances written in the text and files. JSON numbers stay in meters (*_m). Default: the server setting DEFAULT_UNITS (ft).');
+export const UnitsQuery = z.object({ units: UnitsField.optional() });
+
 export const TraceIdParam = z.object({ id: z.string().regex(/^[a-f0-9]{16}$/).describe('Trace id (16 hex characters)') });
 
 export const SamplesQuery = z.object({
@@ -10,6 +14,7 @@ export const SamplesQuery = z.object({
 export const UploadQuery = z.object({
   launch_m: z.coerce.number().min(0).max(50000).optional().describe('Launch cable length in meters (overrides detection)'),
   name: z.string().max(120).optional().describe('File name for application/octet-stream uploads'),
+  units: UnitsField.optional(),
 });
 
 export const AskJsonBody = z
@@ -17,6 +22,7 @@ export const AskJsonBody = z
     trace_id: z.string().regex(/^[a-f0-9]{16}$/),
     note: z.string().max(4000).optional().default(''),
     expected_length_m: z.number().min(1).max(400000).optional().describe('Expected length of the fiber past the launch cable (m)'),
+    units: UnitsField.optional(),
   })
   .strict();
 
@@ -71,6 +77,7 @@ export const GradeBody = z
     reference_grade_cords: z.boolean().optional(),
     budget_counts: z.object({ connectors: z.number().int().min(0).max(1000).optional(), splices: z.number().int().min(0).max(5000).optional(), splitters: z.number().int().min(0).max(50).optional() }).strict().optional(),
     group_index: z.number().min(1.3).max(1.7).optional().describe('True group index of the cable at this wavelength, from its spec sheet'),
+    units: UnitsField.optional(),
   })
   .strict();
 
@@ -81,6 +88,7 @@ export const QualityQuery = z.object({
     .regex(/^\d{3,4}(,\d{3,4}){0,5}$/)
     .optional()
     .describe('Other wavelengths shot on this fiber, comma separated (nm)'),
+  units: UnitsField.optional(),
 });
 
 export const CompareBody = z
@@ -88,6 +96,7 @@ export const CompareBody = z
     kind: z.enum(['bidirectional', 'wavelengths', 'baseline']),
     a: TraceIdStr.describe('bidirectional: the shot from the A end; baseline: the baseline; wavelengths: either'),
     b: TraceIdStr.describe('bidirectional: the shot from the B end; baseline: today\'s shot; wavelengths: the other'),
+    units: UnitsField.optional(),
   })
   .strict();
 
@@ -96,6 +105,7 @@ export const CableBody = z
     trace_ids: z.array(TraceIdStr).min(2).max(432),
     expected_length_m: z.number().min(1).max(400000).optional(),
     profile: ProfileIn.optional(),
+    units: UnitsField.optional(),
   })
   .strict();
 
@@ -120,4 +130,5 @@ export const ReportQuery = z.object({
   company: z.string().max(120).optional(),
   tech: z.string().max(120).optional(),
   bom: z.enum(['0', '1']).optional().describe('CSV: 1 adds a UTF-8 byte order mark for Excel'),
+  units: UnitsField.optional(),
 });

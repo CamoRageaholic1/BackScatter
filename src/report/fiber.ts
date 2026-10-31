@@ -6,7 +6,7 @@ import type { EventRole } from '../contract.js';
 import { ROLE_LABEL } from '../trace/labels.js';
 import { CONTENT_W, INK, PAGE, Pdf } from './pdf.js';
 import { drawTrace, PLOT_EXTRA, type PlotMarker } from './trace-plot.js';
-import { fmt, fmtDate, fmtDist, fmtNm, fmtTrim, num, pdfText, reportDate } from './text.js';
+import { fmt, fmtDate, fmtDist, fmtNm, fmtTrim, fmtU, inUnit, num, pdfText, reportDate, unitSym } from './text.js';
 import type { FiberReportInput, ReportCheck, ReportEvent, ReportJob } from './types.js';
 
 /** Most events printed in the table (parseSor accepts at most 1000 per trace). */
@@ -54,9 +54,12 @@ export function cleanJob(j: ReportJob | undefined): Required<ReportJob> {
 }
 
 function checkText(c: ReportCheck): string {
-  const v = (x: unknown) => (typeof x === 'number' ? fmt(x, Math.abs(x) >= 100 ? 0 : 2) : pdfText(x, 24) || '-');
-  const lim = (x: unknown) => (typeof x === 'number' ? fmtTrim(x, 3) : pdfText(x, 24) || '-');
-  const unit = pdfText(c?.unit, 12);
+  // A check measured in meters is written in the unit of this report.
+  const dist = c?.unit === 'm';
+  const as = (x: number) => (dist ? (inUnit(x) as number) : x);
+  const v = (x: unknown) => (typeof x === 'number' ? fmt(as(x), Math.abs(as(x)) >= 100 ? 0 : 2) : pdfText(x, 24) || '-');
+  const lim = (x: unknown) => (typeof x === 'number' ? fmtTrim(as(x), 3) : pdfText(x, 24) || '-');
+  const unit = dist ? unitSym() : pdfText(c?.unit, 12);
   const verdict = c?.pass === true ? 'PASS' : c?.pass === false ? 'FAIL' : 'not graded';
   return `${pdfText(c?.name, 24) || 'check'} ${v(c?.value)}${unit ? ' ' + unit : ''}, limit ${lim(c?.limit)}: ${verdict}`;
 }
@@ -164,7 +167,7 @@ export function fiberReportPdf(input: FiberReportInput): Uint8Array {
   const nLabeled = rows.filter((r) => r.labeled).length, nHand = rows.filter((r) => r.source === 'hand').length;
   const summary = [
     `${rows.length} event${rows.length === 1 ? '' : 's'}` + (nLabeled || nHand ? ` (${[nLabeled ? nLabeled + ' marked by hand' : '', nHand ? nHand + ' added by hand' : ''].filter(Boolean).join(', ')})` : ''),
-    span ? `span ${fmt(span.startM, 1)} m to ${fmt(span.endM, 1)} m: ${fmt(span.lengthM, 1)} m, ${num(span.lossDb) !== null ? fmt(span.lossDb, 2) + ' dB' : 'loss not measured'}${num(span.dbPerKm) !== null ? ' (' + fmt(span.dbPerKm, 3) + ' dB/km)' : ''}` : '',
+    span ? `span ${fmtDist(span.startM)} to ${fmtDist(span.endM)}: ${fmtDist(span.lengthM)}, ${num(span.lossDb) !== null ? fmt(span.lossDb, 2) + ' dB' : 'loss not measured'}${num(span.dbPerKm) !== null ? ' (' + fmt(span.dbPerKm, 3) + ' dB/km)' : ''}` : '',
   ].filter(Boolean).join('.   ');
   pdf.text(summary + '.', PAGE.left, pdf.y, { size: 8.5 }, CONTENT_W);
   pdf.y += 16;
@@ -174,11 +177,11 @@ export function fiberReportPdf(input: FiberReportInput): Uint8Array {
   const markers: PlotMarker[] = rows.filter((r) => r.x !== null).map((r) => ({
     id: r.id, xM: r.x as number, kind: r.source === 'OTDR' ? 'otdr' : r.source === 'engine' ? 'engine' : 'hand', labeled: r.labeled, fault: r.fault,
   }));
-  if (fault && num(fault.xM) !== null && !markers.some((m) => m.fault)) markers.push({ id: 'at ' + fmt(fault.xM, 1) + ' m', xM: fault.xM as number, kind: 'hand', labeled: false, fault: true });
+  if (fault && num(fault.xM) !== null && !markers.some((m) => m.fault)) markers.push({ id: 'at ' + fmtDist(fault.xM), xM: fault.xM as number, kind: 'hand', labeled: false, fault: true });
   const plotH = 185 + PLOT_EXTRA;
   const plot = drawTrace(pdf, { x: PAGE.left, y: pdf.y, w: CONTENT_W, h: plotH }, inp.trace, markers, span, file.lambda);
   pdf.y += plotH + 2;
-  const plotNote = ['Distances are display metres at the IOR set on the unit.', plot.omittedLabels ? `${plot.omittedLabels} event label${plot.omittedLabels === 1 ? ' is' : 's are'} left off where events are close together; the table lists every event.` : ''].filter(Boolean).join(' ');
+  const plotNote = [`Distances are display ${unitSym() === 'ft' ? 'feet' : 'meters'} at the IOR set on the unit.`, plot.omittedLabels ? `${plot.omittedLabels} event label${plot.omittedLabels === 1 ? ' is' : 's are'} left off where events are close together; the table lists every event.` : ''].filter(Boolean).join(' ');
   pdf.text(plotNote, PAGE.left, pdf.y, { size: 6.5, color: INK.muted }, CONTENT_W);
   pdf.y += 14;
 
@@ -236,7 +239,7 @@ function eventTable(pdf: Pdf, rows: Row[], notShown: number): void {
     pdf.doc.save().rect(PAGE.left, y, CONTENT_W, 13).fill(INK.band).restore();
     let x = PAGE.left;
     for (const c of COLS) {
-      pdf.text(c.label, x + 3, y + 3.5, { size: 6.8, bold: true, color: INK.muted, align: 'right' in c && c.right ? 'right' : 'left' }, c.w - 6);
+      pdf.text(c.key === 'x' ? `Distance (${unitSym()})` : c.label, x + 3, y + 3.5, { size: 6.8, bold: true, color: INK.muted, align: 'right' in c && c.right ? 'right' : 'left' }, c.w - 6);
       x += c.w;
     }
     pdf.y += 15;
@@ -280,7 +283,7 @@ function eventTable(pdf: Pdf, rows: Row[], notShown: number): void {
       if (r.roleLine) put(2, r.roleLine, { italic: true }, lh);
     }
     x += COLS[2].w;
-    put(3, fmt(r.x, 1)); x += COLS[3].w;
+    put(3, fmtU(r.x, 1)); x += COLS[3].w;
     put(4, fmt(r.loss, 3)); x += COLS[4].w;
     put(5, fmt(r.refl, 1)); x += COLS[5].w;
     put(6, fmt(r.att, 3)); x += COLS[6].w;

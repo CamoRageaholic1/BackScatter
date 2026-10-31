@@ -12,6 +12,7 @@ import { cleanList, cleanText, round, untrustedBlock } from './sanitize.js';
 import { cable, compareTraces, gradeTrace, measure, MEASURE_TOOLS, traceQuality, type MeasureTool } from './workbench.js';
 import { analyzeBytes, findEvent, getStored, safePick, ServiceError } from './service.js';
 import type { ServiceCtx, Surface } from './types.js';
+import { badUnitsMessage, fmtDist, parseUnits, peekUnits, withUnits } from '../units.js';
 
 export interface ToolOutput {
   summary: string;
@@ -135,7 +136,7 @@ const reportFinding: ToolDef = {
     const e = r.event_id.trim().toLowerCase() === 'end' ? null : findEvent(stored.trace, r.event_id);
     if (!e) throw new ServiceError(400, 'unknown_event', `Event ${cleanText(r.event_id, 40)} is not on trace ${stored.id}. Copy event_id from report_finding_args.`);
     return {
-      summary: `Recorded: ${e.type} event ${e.id} at ${round(e.xM, 1)} m on trace ${stored.id} (${r.confidence} confidence).`,
+      summary: `Recorded: ${e.type} event ${e.id} at ${fmtDist(e.xM, true)} on trace ${stored.id} (${r.confidence} confidence).`,
       data: { recorded: true, trace_id: stored.id, event_id: e.id, display_m: round(e.xM, 1) },
     };
   },
@@ -256,7 +257,7 @@ const cableTool: ToolDef = {
     for (const r of c.summary.rows) fiberIds[r.traceId] = r.fiberId;
     const clusters = c.summary.clusters.map((k) => ({ kind: k.kind, fiber_m: round(k.fiberM, 1), fibers: k.fiberCount, trace_ids: k.fibers.map((f) => f.traceId) }));
     return {
-      summary: `${rows.length} fibers, ${rows.filter((r) => r.pass === false).length} failing, ${clusters.length} cluster(s)${clusters[0] ? `: ${clusters[0].fibers} fibers at about ${clusters[0].fiber_m} m (${clusters[0].kind})` : ''}.`,
+      summary: `${rows.length} fibers, ${rows.filter((r) => r.pass === false).length} failing, ${clusters.length} cluster(s)${clusters[0] ? `: ${clusters[0].fibers} fibers at about ${fmtDist(clusters[0].fiber_m, true)} (${clusters[0].kind})` : ''}.`,
       data: { rows, clusters, untrusted_file_text: untrustedBlock(fiberIds, 60) },
     };
   },
@@ -273,9 +274,18 @@ export function getTool(name: string): ToolDef | undefined {
   return TOOLS.find((t) => t.name === name);
 }
 
-/** JSON Schema for a tool's input on one surface (no $schema key; small models do better with plain schemas). */
+/** The optional `units` argument every tool takes: which unit the display strings in the result use. */
+export const UnitsArg = z.string().optional().describe('Distance unit for the text in the result: "ft" (feet) or "m" (meters). Default: the unit the user chose. Numbers stay in meters.');
+
+/** A tool's input schema plus the optional `units` argument (what callTool accepts). */
+export function withUnitsArg(schema: z.ZodObject<z.ZodRawShape>): z.ZodObject<z.ZodRawShape> {
+  return schema.extend({ units: UnitsArg });
+}
+
+/** JSON Schema for a tool's input on one surface (no $schema key; small models do better with plain schemas). The agent is not told about `units`: it follows the user's choice. */
 export function jsonSchemaFor(tool: ToolDef, surface: Surface, config: Config, fileAccess = false): Record<string, unknown> {
-  const js = z.toJSONSchema(tool.schema(surface, config, fileAccess), { target: 'draft-7', io: 'input' }) as Record<string, unknown>;
+  const base = tool.schema(surface, config, fileAccess);
+  const js = z.toJSONSchema(surface === 'mcp' ? withUnitsArg(base) : base, { target: 'draft-7', io: 'input' }) as Record<string, unknown>;
   delete js.$schema;
   return js;
 }
@@ -288,7 +298,7 @@ export async function callTool(name: string, rawArgs: unknown, ctx: ServiceCtx, 
   if (!tool || !tool.surfaces.includes(surface) || (tool.enabled && !tool.enabled(ctx.config))) {
     return { ok: false, code: 'unknown_tool', invalidArgs: true, error: `Unknown tool ${cleanText(name, 40)}. Tools: ${toolsFor(surface, ctx.config).map((t) => t.name).join(', ')}.` };
   }
-  const parsed = tool.schema(surface, ctx.config, !!ctx.fileAccess).strict().safeParse(rawArgs ?? {});
+  const parsed = withUnitsArg(tool.schema(surface, ctx.config, !!ctx.fileAccess)).strict().safeParse(rawArgs ?? {});
   if (!parsed.success) {
     const msg = parsed.error.issues
       .slice(0, 5)
@@ -296,9 +306,13 @@ export async function callTool(name: string, rawArgs: unknown, ctx: ServiceCtx, 
       .join('; ');
     return { ok: false, code: 'invalid_arguments', invalidArgs: true, error: cleanText(`Invalid arguments for ${name}: ${msg}`, 400) };
   }
+  const { units: unitsArg, ...args } = parsed.data as Record<string, unknown>;
+  // The unit of the display strings: the user's (the request's, or the configured default). A model cannot pick it.
+  const asked = surface === 'agent' || unitsArg === undefined ? undefined : parseUnits(unitsArg);
+  if (surface !== 'agent' && unitsArg !== undefined && !asked) return { ok: false, code: 'invalid_arguments', invalidArgs: true, error: badUnitsMessage(unitsArg) };
   try {
-    const output = await tool.handler(parsed.data as Record<string, unknown>, ctx, surface);
-    return { ok: true, output, args: parsed.data as Record<string, unknown> };
+    const output = await withUnits(asked ?? peekUnits() ?? ctx.config.defaultUnits, () => tool.handler(args, ctx, surface));
+    return { ok: true, output, args };
   } catch (err) {
     if (err instanceof ServiceError) return { ok: false, code: err.code, invalidArgs: err.status === 400, error: cleanText(err.message, 400) };
     return { ok: false, code: 'internal_error', invalidArgs: false, error: 'The tool failed unexpectedly. Try find_fault, or report what you have.' };

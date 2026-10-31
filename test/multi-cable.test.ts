@@ -54,7 +54,7 @@ test('12-fiber cable, 8 fibers break at the same distance: one cut cluster, with
   assert.ok(Math.abs(c.fibers[0].displayM - (c.fibers[0].fiberM + 1000)) < 3, 'display metres include the launch box');
   assert.ok(Math.abs(c.shortOfExpectedM! - 3298) < 10);
   assert.ok(c.spreadM < c.toleranceM);
-  assert.ok(/8 of 12 fibers end within \d+\.\d m of each other at about 3,70\d m from the fiber start, 3,29\d m short of the expected 7,000 m: a likely cable cut there/.test(c.note), c.note);
+  assert.ok(/8 of 12 fibers end within \d+\.\d m of each other at about 3,70\d\.\d m from the fiber start, 3,29\d\.\d m short of the expected 7,000\.0 m: a likely cable cut there/.test(c.note), c.note);
   // fiber 11's own bend: an outlier (the lone large loss and the highest total loss), not a cluster
   const o11 = r.outliers.filter((o) => o.fiberId === fid(11)).map((o) => o.metric).sort();
   assert.deepEqual(o11, ['total-loss', 'worst-event']);

@@ -25,6 +25,7 @@ import type { ManualEventRecord, StoredTrace } from '../store.js';
 import { cleanList, cleanText } from './sanitize.js';
 import { getRaw, getStored, ServiceError, viewOf } from './service.js';
 import type { ServiceCtx } from './types.js';
+import { fmtDist } from '../units.js';
 
 const round = (v: number | null | undefined, d = 2): number | null => (v === null || v === undefined || !Number.isFinite(v) ? null : Math.round(v * 10 ** d) / 10 ** d);
 
@@ -276,7 +277,7 @@ export async function cable(ctx: ServiceCtx, a: CableArgs): Promise<{ summary: R
   for (const r of summary.rows) {
     if (r.status !== 'short') continue;
     const g = grades[r.traceId];
-    const why = `Ends at ${round(r.endM, 0)} m, short of the other fibers${summary.expected.lengthM ? ` (about ${round(summary.expected.lengthM, 0)} m)` : ''}: no continuity to the far end.`;
+    const why = `Ends at ${fmtDist(r.endM, true)}, short of the other fibers${summary.expected.lengthM ? ` (about ${fmtDist(summary.expected.lengthM, true)})` : ''}: no continuity to the far end.`;
     grades[r.traceId] = { pass: false, summary: 'FAIL: the fiber ends short (break).', reasons: [why, ...(g && 'reasons' in g ? g.reasons : [])].slice(0, 5) };
   }
   return { summary, grades, stored };

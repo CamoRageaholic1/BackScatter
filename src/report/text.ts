@@ -6,6 +6,7 @@
  * also mapped onto that repertoire; anything else prints as "?".
  */
 import { cleanText } from '../tools/sanitize.js';
+import { currentUnits, formatDistance, toUnit, type Units } from '../units.js';
 
 /** Clean untrusted text for a CSV cell or a file comment (Unicode kept). */
 export function plain(v: unknown, max = 200): string {
@@ -74,11 +75,26 @@ export function fmtTrim(v: unknown, d = 3): string {
   return s.indexOf('.') >= 0 ? s.replace(/\.?0+$/, '') : s;
 }
 
-/** Distance for people: metres below 10 km, else km. */
+/** Distance for people, in the unit of this request (feet or meters, see src/units.ts). Values are meters. */
 export function fmtDist(m: unknown): string {
   const x = num(m);
-  if (x === null) return '-';
-  return Math.abs(x) >= 10000 ? fmt(x / 1000, 3) + ' km' : fmt(x, 1) + ' m';
+  return x === null ? '-' : formatDistance(x, currentUnits());
+}
+
+/** The unit this report writes distances in. */
+export function unitSym(): Units {
+  return currentUnits();
+}
+
+/** A distance in meters as the number shown in the report's unit (null for no value). */
+export function inUnit(m: unknown): number | null {
+  const x = num(m);
+  return x === null ? null : toUnit(x, currentUnits());
+}
+
+/** A distance in meters as a table cell: the number in the report's unit with d decimals, no unit text. */
+export function fmtU(m: unknown, d = 1): string {
+  return fmt(inUnit(m), d);
 }
 
 /** A Date (or ISO text) as "2026-09-24 14:37 UTC"; "-" when it is not a date. */

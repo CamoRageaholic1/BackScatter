@@ -26,6 +26,7 @@ import { BSEngine } from '../engine.js';
 import { timeToM } from '../sor/parse.js';
 import { modeForWavelength, type FiberMode } from '../span/profiles.js';
 import { deadZonesFor, isGhost, isReflective, meanLevel, samplesFor, type Span } from '../span/span.js';
+import { fmtDist as fm } from '../units.js';
 
 export type Severity = 'info' | 'warn' | 'fail';
 
@@ -56,7 +57,6 @@ export interface QualityOptions {
 
 const f1 = (v: number) => (Math.round(v * 10) / 10).toFixed(1);
 const f2 = (v: number) => v.toFixed(2);
-const fm = (v: number) => (Math.abs(v) >= 1000 ? Math.round(v).toLocaleString('en-US') : f1(v)) + ' m';
 const fkm = (v: number) => f1(v / 1000) + ' km';
 const SEV_ORDER: Record<Severity, number> = { fail: 0, warn: 1, info: 2 };
 
@@ -160,8 +160,8 @@ export function shotQuality(t: AnalyzedTrace, sor: SorFile | null, opts: Quality
     const p = pulseToSeparate(dmin, lam, 'edz');
     add({
       code: 'pulse-too-wide', severity: 'warn', value: dmin, unit: 'm', source: 'exfo-an142', eventIds: pairsEdz.flatMap(([a, b]) => [a.id, b.id]),
-      message: `The ${pulse} ns pulse is too wide to separate ${pairsEdz.length === 1 ? 'two events' : 'some events'}: ${pairsEdz.slice(0, 5).map(([a, b, d]) => `${fm(a.xM)} and ${fm(b.xM)} are ${f1(d)} m apart`).join('; ')}, closer than its event dead zone of about ${f1(dz.edz)} m. Their loss and reflectance read as one event.`,
-      suggestion: p ? `Shoot again with a ${p} ns pulse or shorter (event dead zone about ${f1(deadZonesFor(p, lam).edz)} m), with the range just long enough for the fiber.` : 'The events are closer than any pulse can separate: grade them together, or shoot from the other end.',
+      message: `The ${pulse} ns pulse is too wide to separate ${pairsEdz.length === 1 ? 'two events' : 'some events'}: ${pairsEdz.slice(0, 5).map(([a, b, d]) => `${fm(a.xM)} and ${fm(b.xM)} are ${fm(d)} apart`).join('; ')}, closer than its event dead zone of about ${fm(dz.edz)}. Their loss and reflectance read as one event.`,
+      suggestion: p ? `Shoot again with a ${p} ns pulse or shorter (event dead zone about ${fm(deadZonesFor(p, lam).edz)}), with the range just long enough for the fiber.` : 'The events are closer than any pulse can separate: grade them together, or shoot from the other end.',
     });
   }
   if (pairsAdz.length) {
@@ -169,8 +169,8 @@ export function shotQuality(t: AnalyzedTrace, sor: SorFile | null, opts: Quality
     const p = pulseToSeparate(dmin, lam, 'adz');
     add({
       code: 'event-in-dead-zone', severity: 'warn', value: dmin, unit: 'm', source: 'exfo-an142', eventIds: pairsAdz.map(([, b]) => b.id),
-      message: `${pairsAdz.slice(0, 5).map(([a, b, d]) => `The event at ${fm(b.xM)} is ${f1(d)} m after the reflection at ${fm(a.xM)}`).join('; ')}: inside its attenuation dead zone (about ${f1(pairsAdz[0][0].saturated ? dz.adzSat : dz.adz)} m at ${pulse} ns), so that loss cannot be measured on its own.`,
-      suggestion: p ? `Shoot again with a ${p} ns pulse or shorter (attenuation dead zone about ${f1(deadZonesFor(p, lam).adz)} m), or measure it from the other end.` : 'Measure it from the other end: no pulse is short enough to clear that dead zone.',
+      message: `${pairsAdz.slice(0, 5).map(([a, b, d]) => `The event at ${fm(b.xM)} is ${fm(d)} after the reflection at ${fm(a.xM)}`).join('; ')}: inside its attenuation dead zone (about ${fm(pairsAdz[0][0].saturated ? dz.adzSat : dz.adz)} at ${pulse} ns), so that loss cannot be measured on its own.`,
+      suggestion: p ? `Shoot again with a ${p} ns pulse or shorter (attenuation dead zone about ${fm(deadZonesFor(p, lam).adz)}), or measure it from the other end.` : 'Measure it from the other end: no pulse is short enough to clear that dead zone.',
     });
   }
   const merged = sor ? sor.events.filter((e) => e.kind === 'multiple') : [];
@@ -195,13 +195,13 @@ export function shotQuality(t: AnalyzedTrace, sor: SorFile | null, opts: Quality
         add({
           code: 'launch-too-short', severity: 'fail', value: lenM, unit: 'm', source: 'viavi-launch',
           message: `${how}: ${fm(lenM)} of launch cable is inside the front dead zone of the ${pulse} ns pulse (about ${fm(rec.deadZoneM)}${frontSat ? ', the front reflection saturates' : ''}), so the first connector of the fiber cannot be measured at all.`,
-          suggestion: `Use a launch cable of at least ${fm(rec.minM)} for a ${pulse} ns pulse (VIAVI: 10 to 20 m up to 30 ns, 100 to 200 m at 100 to 300 ns, 1 to 2 km at 3 us and up), or a shorter pulse.`,
+          suggestion: `Use a launch cable of at least ${fm(rec.minM)} for a ${pulse} ns pulse (VIAVI: ${fm(10)} to ${fm(20)} up to 30 ns, ${fm(100)} to ${fm(200)} at 100 to 300 ns, ${fm(1000)} to ${fm(2000)} at 3 us and up), or a shorter pulse.`,
         });
       } else if (lenM < rec.minM) {
         add({
           code: 'launch-too-short', severity: 'warn', value: lenM, unit: 'm', source: 'viavi-launch',
           message: `${how}: ${fm(lenM)} is shorter than recommended for a ${pulse} ns pulse (${fm(rec.minM)}): there is little clean backscatter before the first connector, so its loss reading is rough.`,
-          suggestion: `Use a launch cable of at least ${fm(rec.minM)} for this pulse (VIAVI: 100 to 200 m at 100 to 300 ns; AFL: 150 m for links up to 2 km, 1 km for longer links), or a shorter pulse.`,
+          suggestion: `Use a launch cable of at least ${fm(rec.minM)} for this pulse (VIAVI: ${fm(100)} to ${fm(200)} at 100 to 300 ns; AFL: ${fm(150)} for links up to ${fm(2000)}, ${fm(1000)} for longer links), or a shorter pulse.`,
         });
       }
     }
@@ -304,7 +304,7 @@ export function shotQuality(t: AnalyzedTrace, sor: SorFile | null, opts: Quality
       const atEnd = endM !== null ? endM * (1 - ior / gi) : null;
       add({
         code: 'ior-mismatch', severity: Math.abs(d) >= 0.001 ? 'warn' : 'info', value: d, unit: 'IOR', source: 'huawei-otdr',
-        message: `The unit was set to IOR ${ior.toFixed(4)}; the cable spec gives ${gi.toFixed(4)} at ${lam} nm. Every distance on the screen reads ${f1(Math.abs(perKm))} m per km ${perKm > 0 ? 'long' : 'short'}${atEnd !== null ? ` (about ${f1(Math.abs(atEnd))} m at the ${fm(endM!)} end)` : ''}, and so does every distance read from this trace.`,
+        message: `The unit was set to IOR ${ior.toFixed(4)}; the cable spec gives ${gi.toFixed(4)} at ${lam} nm. Every distance on the screen reads ${fm(Math.abs(perKm))} per km ${perKm > 0 ? 'long' : 'short'}${atEnd !== null ? ` (about ${fm(Math.abs(atEnd))} at the ${fm(endM!)} end)` : ''}, and so does every distance read from this trace.`,
         suggestion: `Set the IOR on the unit to ${gi.toFixed(4)} for this cable at ${lam} nm before the next shot.`,
       });
     }

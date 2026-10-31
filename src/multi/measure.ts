@@ -103,7 +103,7 @@ export function traceDifference(baseline: SorFile, current: SorFile, map: Linear
   };
   const level0 = med(0, wS);
   if (level0 === null) return null;
-  addStep(steps, 'Level offset current - baseline at the start', level0, 'dB', `median of current - baseline over the first ${f1(win)} m from ${fm(from)} (launch level, port or connector cleanliness); removed before comparing`);
+  addStep(steps, 'Level offset current - baseline at the start', level0, 'dB', `median of current - baseline over the first ${fm(win)} from ${fm(from)} (launch level, port or connector cleanliness); removed before comparing`);
   let best: { i: number; s: number } | null = null;
   let dev: { i: number; v: number } | null = null;
   const stride = Math.max(1, Math.floor(wS / 8));
@@ -127,7 +127,7 @@ export function traceDifference(baseline: SorFile, current: SorFile, map: Linear
   const xOf = (i: number) => rc.x0M + (k0 + i) * dx;
   const largestStep = best ? { xM: xOf(best.i), stepDb: best.s } : null;
   const largestDeviation = dev ? { xM: xOf(dev.i), diffDb: dev.v } : null;
-  if (largestStep) addStep(steps, 'Largest step in the difference', largestStep.stepDb, 'dB', `at ${fm(largestStep.xM)}: median(current - baseline) over ${f1(win)} m before it minus the same after it (skipping ${f1(gap)} m either side); positive = the current shot loses that much more light there`);
+  if (largestStep) addStep(steps, 'Largest step in the difference', largestStep.stepDb, 'dB', `at ${fm(largestStep.xM)}: median(current - baseline) over ${fm(win)} before it minus the same after it (skipping ${fm(gap)} either side); positive = the current shot loses that much more light there`);
   if (largestDeviation) addStep(steps, 'Largest deviation from the start level', largestDeviation.diffDb, 'dB', `at ${fm(largestDeviation.xM)} (current - baseline - ${f2(level0)} dB)`);
   return { fromM: from, toM: to, windowM: win, gapM: gap, levelOffsetDb: level0, largestStep, largestDeviation, steps };
 }

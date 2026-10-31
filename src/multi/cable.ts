@@ -106,7 +106,7 @@ export function cableSummary(traces: AnalyzedTrace[], opts: CableOptions = {}): 
   const base = opts.tolM !== undefined && opts.tolM > 0 ? opts.tolM : Math.max(2 * W, 5, 2 * dx);
   const rel = DEFAULTS.clusterRelTol.value;
   const tolAt = (x: number) => base + rel * Math.abs(x);
-  addStep(steps, 'Clustering tolerance', base, 'm', `${opts.tolM ? 'given' : `max(2 x ${f1(W)} m widest pulse, 5 m, 2 x ${f2(dx)} m spacing)`} + ${(rel * 100).toFixed(1)} % of distance (fiber length spread between tubes, named default)`);
+  addStep(steps, 'Clustering tolerance', base, 'm', `${opts.tolM ? 'given' : `max(2 x ${fm(W)} widest pulse, ${fm(5)}, 2 x ${fm(dx)} spacing)`} + ${(rel * 100).toFixed(1)} % of distance (fiber length spread between tubes, named default)`);
 
   // ── rows
   const rows: CableRow[] = traces.map((t, i) => {
@@ -147,14 +147,14 @@ export function cableSummary(traces: AnalyzedTrace[], opts: CableOptions = {}): 
     exp = opts.expectedLengthM;
     how = 'given';
     tolEnd = Math.max(DEFAULTS.endRelTol.value * exp, 50, 2 * base);
-    addStep(steps, 'Expected fiber length', exp, 'm', `given; a fiber reaches it within max(2 % x ${fm(exp)}, 50 m, 2 x ${f1(base)} m) = ${f1(tolEnd)} m`);
+    addStep(steps, 'Expected fiber length', exp, 'm', `given; a fiber reaches it within max(2 % x ${fm(exp)}, ${fm(50)}, 2 x ${fm(base)}) = ${fm(tolEnd)}`);
   } else if (lens.length) {
     const top = Math.max(...lens);
     const group = lens.filter((x) => top - x <= tolAt(top));
     exp = median(group);
     how = 'longest-group';
     tolEnd = tolAt(exp);
-    addStep(steps, 'Expected fiber length', exp, 'm', `not given: the longest group (${group.length} of ${lens.length} fibers within ${f1(tolAt(top))} m of ${fm(top)}) is taken to reach the far end; median ${fm(exp)}`);
+    addStep(steps, 'Expected fiber length', exp, 'm', `not given: the longest group (${group.length} of ${lens.length} fibers within ${fm(tolAt(top))} of ${fm(top)}) is taken to reach the far end; median ${fm(exp)}`);
     if (group.length < lens.length) warn(`No expected length given: the ${group.length} longest fiber(s) (about ${fm(exp)}) are assumed to reach the far end. Pass the length from the as-built to be sure.`);
   }
   for (const r of rows) {
@@ -204,16 +204,16 @@ export function cableSummary(traces: AnalyzedTrace[], opts: CableOptions = {}): 
     const short = exp !== null ? exp - at : null;
     const total = new Set(rows.map((r) => r.fiberId.toLowerCase())).size;
     const note = kind === 'cut'
-      ? `${members.length} of ${total} fibers end within ${f1(spread)} m of each other at about ${fm(at)} from the fiber start${short !== null ? `, ${fm(short)} short of the expected ${fm(exp as number)}` : ''}: a likely cable cut there.`
+      ? `${members.length} of ${total} fibers end within ${fm(spread)} of each other at about ${fm(at)} from the fiber start${short !== null ? `, ${fm(short)} short of the expected ${fm(exp as number)}` : ''}: a likely cable cut there.`
       : kind === 'damage'
-        ? `${members.length} of ${total} fibers show a large loss (${f2(Math.min(...members.map((p) => p.lossDb ?? 0)))} to ${f2(Math.max(...members.map((p) => p.lossDb ?? 0)))} dB) within ${f1(spread)} m at about ${fm(at)} from the fiber start: likely cable damage there (crush, tight bend, a strike that did not cut through).`
-        : `${ends} fibers end and ${losses} show a large loss within ${f1(spread)} m at about ${fm(at)} from the fiber start${short !== null && ends ? `, ${fm(short)} short of the expected ${fm(exp as number)}` : ''}: a likely partial cable cut there.`;
+        ? `${members.length} of ${total} fibers show a large loss (${f2(Math.min(...members.map((p) => p.lossDb ?? 0)))} to ${f2(Math.max(...members.map((p) => p.lossDb ?? 0)))} dB) within ${fm(spread)} at about ${fm(at)} from the fiber start: likely cable damage there (crush, tight bend, a strike that did not cut through).`
+        : `${ends} fibers end and ${losses} show a large loss within ${fm(spread)} at about ${fm(at)} from the fiber start${short !== null && ends ? `, ${fm(short)} short of the expected ${fm(exp as number)}` : ''}: a likely partial cable cut there.`;
     clusters.push({
       kind, fiberM: at, spreadM: spread, toleranceM: tolAt(g[0].fiberM), shortOfExpectedM: short, fiberCount: members.length,
       fibers: members.map((p) => ({ index: p.row.index, traceId: p.row.traceId, fiberId: p.row.fiberId, what: p.what, fiberM: p.fiberM, displayM: p.displayM, lossDb: p.lossDb, eventId: p.eventId })),
       note,
     });
-    addStep(steps, `Cluster at ${fm(at)}`, members.length, 'fibers', `${kind}; spread ${f1(spread)} m within ${f1(tolAt(g[0].fiberM))} m; median of ${members.map((p) => f1(p.fiberM)).join(', ')} m`);
+    addStep(steps, `Cluster at ${fm(at)}`, members.length, 'fibers', `${kind}; spread ${fm(spread)} within ${fm(tolAt(g[0].fiberM))}; median of ${members.map((p) => fm(p.fiberM)).join(', ')}`);
   }
   clusters.sort((p, q) => q.fiberCount - p.fiberCount || p.fiberM - q.fiberM);
 

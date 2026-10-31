@@ -15,8 +15,9 @@ import { isGainerReading, spliceLoss } from '../measure/measure.js';
 import type { StoredTrace } from '../store.js';
 import { labelsNote } from '../trace/labels.js';
 import { cleanList, cleanText, round } from './sanitize.js';
-import { allEvents, findEvent, fmtM, getStored, launchOf, refinePick, resolutionM, ServiceError, undetectedLaunchCandidate } from './service.js';
+import { allEvents, findEvent, getStored, launchOf, refinePick, resolutionM, ServiceError, undetectedLaunchCandidate } from './service.js';
 import type { ServiceCtx } from './types.js';
+import { fmtDist } from '../units.js';
 import { gradeTrace, traceQuality } from './workbench.js';
 
 export interface FindingPoint {
@@ -96,7 +97,7 @@ function continuityGrade(t: AnalyzedTrace, e: TraceEvent, expectedEndM: number |
   const W = resolutionM(t) ?? 10;
   const tolEnd = Math.max(0.02 * expectedEndM, 50, 4 * W, 2 * (t.meta.spacingM || 0));
   if (e.xM >= expectedEndM - tolEnd) return grade;
-  return { pass: false, profile: grade?.profile ?? 'continuity', summary: `FAIL: the fiber ends at ${fmtM(e.xM)}, short of the expected far end (about ${fmtM(expectedEndM)}): no continuity (break).` };
+  return { pass: false, profile: grade?.profile ?? 'continuity', summary: `FAIL: the fiber ends at ${fmtDist(e.xM)}, short of the expected far end (about ${fmtDist(expectedEndM)}): no continuity (break).` };
 }
 
 /** The exact next step for a possible gainer (the page's Compare panel, "The other end"). */
@@ -143,7 +144,7 @@ export function possibleGainers(stored: StoredTrace, pick: TraceEvent): Array<{ 
 }
 
 function gainerWarning(g: Array<{ event: TraceEvent; lossDb: number }>): string {
-  const at = g.slice(0, 2).map((x) => `${fmtM(x.event.xM)} (${x.lossDb.toFixed(2)} dB)`).join(' and ');
+  const at = g.slice(0, 2).map((x) => `${fmtDist(x.event.xM, true)} (${x.lossDb.toFixed(2)} dB)`).join(' and ');
   return `Possible gainer at ${at}: this one-way shot reads a gain there, where two fiber types may meet. Past such a change the splice losses read too low or too high from one end, so this pick may be the wrong splice. Low confidence until the two-way average confirms it.`;
 }
 
@@ -152,19 +153,19 @@ function launchWarning(stored: StoredTrace): string | null {
   if (t.launch?.detected) return null;
   const c = undetectedLaunchCandidate(t);
   if (!c) return null;
-  return `No launch cable was detected. If the reflective event at ${fmtM(c.xM)} is the end of a launch cable, load the trace again with launch_m ${round(c.xM, 1)} so distances are measured past it; if there was no launch cable, ignore this.`;
+  return `No launch cable was detected. If the reflective event at ${fmtDist(c.xM)} is the end of a launch cable, load the trace again with launch_m ${round(c.xM, 1)} so distances are measured past it; if there was no launch cable, ignore this.`;
 }
 
 /** Plain next steps for the tech, from the event type and the checks. No model text. */
 export function nextStepsFor(f: Pick<FaultFinding, 'point' | 'fault' | 'quality' | 'expectedLengthM' | 'confidence'>, lowSignal = false, gainer = false): string[] {
   const e = f.point.event;
-  const past = fmtM(f.point.pastLaunchM);
-  const pm = fmtM(f.point.plusMinusM);
+  const past = fmtDist(f.point.pastLaunchM, true);
+  const pm = fmtDist(f.point.plusMinusM);
   const from = f.point.launchM > 0 ? 'past the end of the launch cable' : 'from the OTDR port';
   const steps: string[] = [];
   if (e.role === 'fault') steps.push('A person marked this event as the fault; the answer uses that label.');
   if (e.type === 'end') {
-    steps.push(`Look for a break about ${past} ${from} (the OTDR reads ${fmtM(f.point.displayM)}), within +/- ${pm}.`);
+    steps.push(`Look for a break about ${past} ${from} (the OTDR reads ${fmtDist(f.point.displayM, true)}), within +/- ${pm}.`);
     steps.push('Shoot the fiber from the far end too: the two distances should add up to the fiber length, which confirms the spot before anyone digs.');
     if (f.expectedLengthM === null) steps.push('If this is the known length of the fiber, give the expected length so the loss events are checked instead.');
   } else if (e.type === 'launch' || (f.point.launchM > 0 && Math.abs(e.xM - f.point.launchM) < 1)) {
