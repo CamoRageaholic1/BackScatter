@@ -95,9 +95,15 @@ function niceStep(range: number, target: number): number {
   return (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * p;
 }
 
-const trimNum = (v: number, d: number) => {
+/** Drop the trailing zeros of a fixed-point number, and the point they leave behind. */
+export const trimNum = (v: number, d: number) => {
   const s = v.toFixed(d);
-  return d > 0 ? s.replace(/\.?0+$/, '') : s;
+  if (d <= 0) return s;
+  let e = s.length;
+  while (e > 0 && s[e - 1] === '0') e--;
+  if (e === s.length) return s;
+  if (s[e - 1] === '.') e--;
+  return s.slice(0, e);
 };
 
 /** A distance tick label in meters or kilometers (the picture always uses meters). */
@@ -197,7 +203,7 @@ function drawPanel(cv: Canvas, s: Series | null, p: PlotInput, box: PanelBox, x0
     return { map, omitted: 0 };
   }
   const cols = pw;
-  const top = new Float64Array(cols).fill(NaN), bot = new Float64Array(cols).fill(NaN);
+  const top = new Float64Array(cols).fill(Number.NaN), bot = new Float64Array(cols).fill(Number.NaN);
   let lo = Infinity, hi = -Infinity;
   for (let c = 0; c < cols; c++) {
     const r = columnRange(s, x0 + ((x1 - x0) * c) / cols, x0 + ((x1 - x0) * (c + 1)) / cols);
@@ -362,7 +368,7 @@ export function endRanges(p: PlotInput): { launch: { x0: number; x1: number }; e
   const minW = s ? 24 * s.dx : 10;
   const launch = { x0: r.x0, x1: Math.min(r.x1, r.x0 + Math.max(0.05 * span, minW)) };
   const dEnd = dataEndM(p);
-  let c = typeof p.endM === 'number' && Number.isFinite(p.endM) ? p.endM : NaN;
+  let c = typeof p.endM === 'number' && Number.isFinite(p.endM) ? p.endM : Number.NaN;
   if (!Number.isFinite(c)) for (const e of p.events) if (Number.isFinite(e.xM) && (!Number.isFinite(c) || e.xM > c)) c = e.xM;
   if (!Number.isFinite(c)) c = r.x1;
   const wEnd = Math.max(0.05 * span, minW);

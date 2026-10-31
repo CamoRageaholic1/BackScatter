@@ -89,12 +89,40 @@ const VALUE_RE = new RegExp(String.raw`${NUM}\s*(?:dB\s*/\s*km|dBm|dB)(?![\w])`,
 /** verdict wording */
 const VERDICT_RE = /\b(?:pass(?:es|ed|ing)?|fail(?:s|ed|ing|ures?)?|verdicts?|(?:with)?in spec(?:ification)?|out of spec(?:ification)?)\b/gi;
 
+/** Remove each run of whitespace that sits right before one of , . ; : ! ? (a scan, so a long run of spaces is linear). */
+export function dropSpaceBeforePunct(s: string): string {
+  let out = '';
+  let i = 0;
+  while (i < s.length) {
+    if (!/\s/.test(s[i])) {
+      out += s[i++];
+      continue;
+    }
+    let j = i;
+    while (j < s.length && /\s/.test(s[j])) j++;
+    if (j >= s.length || !',.;:!?'.includes(s[j])) out += s.slice(i, j);
+    i = j;
+  }
+  return out;
+}
+
+/** The text between the first pair of triple backticks, minus an optional "json" tag and the whitespace after it; '' when there is no pair. */
+export function fencedBody(t: string): string {
+  const open = t.indexOf('```');
+  if (open < 0) return '';
+  const close = t.indexOf('```', open + 3);
+  if (close < 0) return '';
+  let a = open + 3;
+  if (t.startsWith('json', a)) a += 4;
+  while (a < close && /\s/.test(t[a])) a++;
+  return t.slice(a, close);
+}
+
 /** Clean model text for the page: no control characters or em dashes, no distances or losses, no verdict words. */
 export function cleanReviewText(v: unknown, max: number, fallback: string): string {
   let s = cleanText(v, max * 2);
   s = s.replace(DISTANCE_RE, '[distance removed]').replace(VALUE_RE, '[value removed]').replace(VERDICT_RE, '');
-  s = s
-    .replace(/\s+([,.;:!?])/g, '$1')
+  s = dropSpaceBeforePunct(s)
     .replace(/([,;:])\1+/g, '$1')
     .replace(/\s+/g, ' ')
     .replace(/^[\s,.;:!?-]+/, '')
@@ -133,7 +161,7 @@ const CONFIDENCE_RANK = { low: 0, medium: 1, high: 2 } as const;
 export function parseModelJson(text: string): { ok: true; value: unknown } | { ok: false; problem: string } {
   const t = text.trim();
   if (!t) return { ok: false, problem: 'the answer was empty' };
-  const tries = [t, /```(?:json)?\s*([\s\S]*?)```/.exec(t)?.[1] ?? '', t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1)];
+  const tries = [t, fencedBody(t), t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1)];
   for (const s of tries) {
     if (!s) continue;
     try {
