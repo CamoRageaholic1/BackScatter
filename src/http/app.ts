@@ -33,6 +33,7 @@ import { DEFAULT_PROFILE_ID } from '../span/profiles.js';
 import type { AuditEvent, Deps, ServiceCtx } from '../tools/types.js';
 import { openAudit } from './audit.js';
 import { loadPage } from '../web/page.js';
+import { PUBLIC_ASSET_ROUTES, registerAssets } from '../web/assets.js';
 import { buildOpenApi } from './openapi.js';
 import { AskJsonBody, CableBody, CableReportBody, CompareBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, QualityQuery, ReportQuery, SamplesQuery, TraceIdParam, UploadQuery } from './schemas.js';
 import { corsHeaders, crossSiteWrite, hostAllowed, JSON_CSP, peerIsLocal, presentedKey, RateLimiter, securityHeaders } from './security.js';
@@ -77,7 +78,7 @@ export function scopeFor(method: string, path: string): Scope {
   return 'read';
 }
 
-const PUBLIC = new Set(['GET /healthz', 'HEAD /healthz', 'GET /', 'HEAD /', 'GET /favicon.svg', 'HEAD /favicon.svg']);
+const PUBLIC = new Set(['GET /healthz', 'HEAD /healthz', 'GET /', 'HEAD /', 'GET /favicon.svg', 'HEAD /favicon.svg', ...PUBLIC_ASSET_ROUTES]);
 
 /** The request path as it may be logged or echoed: never the query string. */
 export function safePath(url: string | undefined): string {
@@ -282,6 +283,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     reply.header('cache-control', 'no-store');
     return reply.type('text/html; charset=utf-8').send(page.html);
   });
+  registerAssets(app);
   app.get('/favicon.svg', async (_req, reply) => {
     reply.header('cache-control', 'public, max-age=86400');
     return reply.type('image/svg+xml').send(page.favicon);
