@@ -1,14 +1,16 @@
 // Low-severity security review fixes: deterministic asks are audited, the trace list survives a restart,
 // RATE_LIMIT_BURST has a floor, and the compare advice mentions the launch cable.
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { ConfigError, loadConfig, MIN_RATE_BURST, RATE_COST } from '../src/config.js';
 import { buildApp } from '../src/http/app.js';
 import { simShot } from '../src/multi/sim.js';
+import { TraceStore } from '../src/store.js';
 import { defaultDeps } from '../src/tools/deps.js';
+import { makeAnalyzer } from '../src/tools/service.js';
 
 const KEY = 'secfix-key-0123456789abcdef';
 const KEY2 = 'secfix-other-0123456789abcdef';
@@ -87,6 +89,45 @@ describe('GET /v1/traces after a restart with PERSIST_DIR', () => {
       } finally {
         await second.close();
       }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('listing persisted traces never analyzes them', () => {
+  it('builds rows from metadata only; a legacy metadata file lists with nulls', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bsx-rows-'));
+    try {
+      const config = loadConfig({ AUTH_MODE: 'apikey', API_KEYS: KEY });
+      const inner = makeAnalyzer(defaultDeps(config));
+      let calls = 0;
+      const mk = () => new TraceStore({ ttlMs: 3600_000, maxEntries: 10, maxBytes: 1 << 30, analyze: (b, i) => { calls++; return inner(b, i); }, persistDir: dir, sweepIntervalMs: 0 });
+      const first = mk();
+      const a = first.put('k1', simShot(link, { lambda: 1550, seed: 9 }).bytes, 'a.sor');
+      first.close();
+      // A legacy file: metadata without the header fields.
+      const legacy = 'abcdef0123456789';
+      mkdirSync(join(dir, 'k1'), { recursive: true });
+      writeFileSync(join(dir, 'k1', `${legacy}.json`), JSON.stringify({ id: legacy, fileName: 'old.sor', createdAt: 1, expiresAt: Date.now() + 3600_000 }));
+      writeFileSync(join(dir, 'k1', `${legacy}.sor`), 'x');
+      const second = mk();
+      calls = 0;
+      const rows = second.listRows('k1', 200);
+      assert.equal(calls, 0, 'no analysis');
+      assert.equal(second.stats().entries, 0, 'nothing loaded into memory');
+      assert.equal(rows.length, 2);
+      const old = rows.find((r) => r.id === legacy)!;
+      assert.equal(old.file_name, 'old.sor');
+      assert.equal(old.wavelength_nm, null);
+      assert.equal(old.length_m, null);
+      const mine = rows.find((r) => r.id === a.id)!;
+      assert.equal(mine.wavelength_nm, 1550);
+      assert.equal(mine.graded, null);
+      assert.deepEqual(second.listRows('k1', 1).map((r) => r.id), [a.id], 'bounded to the newest');
+      assert.deepEqual(second.listRows('k2', 200), []);
+      assert.ok(readdirSync(dir).includes('k1'));
+      second.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
