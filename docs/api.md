@@ -31,7 +31,7 @@ Common error codes: `invalid_request`, `invalid_units`, `invalid_json`, `invalid
 
 ```json
 {
-  "service": "backscatter-api", "version": "2.3.0", "environment": "production",
+  "service": "backscatter-api", "version": "2.3.1", "environment": "production",
   "auth": { "mode": "proxy", "via": "gate", "key_id": "u1a2b3c4d5e6f7a8", "scopes": ["read", "locate", "ask"], "user": "tech@example.com", "name": "A. Tech", "gate": "cloudflare" },
   "ai": { "provider": "anthropic", "model": "claude-sonnet-5-5", "api": "messages", "max_steps": 8, "review": { "available": true, "model": "claude-opus-5-5" } },
   "store": { "entries": 3, "held": 2, "persist": "memory", "ttl_min": 60 },
