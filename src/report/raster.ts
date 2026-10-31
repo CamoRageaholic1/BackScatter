@@ -11,7 +11,7 @@ export type Rgb = readonly [number, number, number];
 export function hex(c: string): Rgb {
   const m = /^#?([0-9a-f]{6})$/i.exec(c);
   if (!m) throw new RangeError('hex colour expected');
-  const n = parseInt(m[1], 16);
+  const n = Number.parseInt(m[1], 16);
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 

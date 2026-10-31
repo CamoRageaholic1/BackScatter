@@ -9,8 +9,10 @@ import { buildApp } from '../src/http/app.js';
 import { defaultDeps } from '../src/tools/deps.js';
 
 const js = readFileSync(join(process.cwd(), 'src/web/static/app.js'), 'utf8');
-const m = /\/\/ <queue>([\s\S]*?)\/\/ <\/queue>/.exec(js);
-assert.ok(m, 'queue markers in app.js');
+const queueSource = /\/\/ <queue>([\s\S]*?)\/\/ <\/queue>/.exec(js)?.[1] ?? '';
+it('app.js has the queue markers', () => {
+  assert.ok(queueSource, 'queue markers in app.js');
+});
 
 type Item = { qid: number; fileName: string; state: string; err: string | null; note: string; progress: number; tries: number; final: boolean; result: unknown };
 type Ctx = { signal: AbortSignal; progress: (f: number) => void; analyzing: () => void };
@@ -23,7 +25,7 @@ type Opts = {
   send: (it: Item, ctx: Ctx) => Promise<unknown>; setTimer: (f: () => void, ms: number) => number; clearTimer: (t: number) => void;
   onChange?: (items: Item[]) => void; onIdle?: (done: Item[]) => void; onAuthError?: (e: unknown) => void;
 };
-const make = new Function(`${m![1]}\nreturn makeUploadQueue;`)() as (o: Opts) => Queue;
+const make = (o: Opts): Queue => (new Function(`${queueSource}\nreturn makeUploadQueue;`)() as (o: Opts) => Queue)(o);
 
 // A send() the test settles by hand, and a clock it advances by hand.
 function rig(extra: Partial<Opts> = {}) {

@@ -105,11 +105,40 @@ export function fmtDistFine(m: number | null | undefined): string {
   return fixedNum(toUnit(m, u), 3) + ' ' + u;
 }
 
-// A number followed by " m" or " km". A match can only start at the first digit of a run of digits and commas (or at
-// a minus sign): a start in the middle of a run would scan to the same end and fail the same way, which made a long
-// run with no unit after it quadratic. The two lookbehinds skip those starts (a digit right after a digit, or after
-// only commas that follow a digit); each looks back over at most one run of commas, so the whole scan is linear.
-const METER_TEXT = /((?:-|(?<!\d)(?<!\d,+))\d[\d,]*(?:\.\d+)?) (km|m)\b(?![/\w-])/g;
+const isDigit = (c: string | undefined) => c !== undefined && c >= '0' && c <= '9';
+const isWord = (c: string | undefined) => c !== undefined && /\w/.test(c);
+
+/**
+ * Where a distance in meters ("1,234.5 m", "-5 km") starts at or after `from`: the number, its unit and the end of
+ * the match, or null. A hand-written scan of: a number, one space, "km" or "m", then not a word character, "/" or "-".
+ * A number starts at a minus sign, or at the first digit of a run of digits and commas (not a digit right after a digit,
+ * or after only commas that follow a digit), so every character is scanned a few times at most.
+ */
+function meterAt(t: string, i: number): { start: number; num: string; unit: string; end: number } | null {
+  let n = i;
+  if (t[i] === '-') {
+    if (!isDigit(t[i + 1])) return null;
+    n = i + 1;
+  } else {
+    if (!isDigit(t[i])) return null;
+    let k = i - 1;
+    while (k >= 0 && t[k] === ',') k--;
+    if (k >= 0 && isDigit(t[k])) return null;
+  }
+  let j = n + 1;
+  while (j < t.length && (isDigit(t[j]) || t[j] === ',')) j++;
+  if (t[j] === '.' && isDigit(t[j + 1])) {
+    j++;
+    while (isDigit(t[j])) j++;
+  }
+  if (t[j] !== ' ') return null;
+  const unit = t.startsWith('km', j + 1) ? 'km' : t[j + 1] === 'm' ? 'm' : '';
+  if (!unit) return null;
+  const end = j + 1 + unit.length;
+  const next = t[end];
+  if (next !== undefined && (isWord(next) || next === '/' || next === '-')) return null;
+  return { start: i, num: t.slice(i, j), unit, end };
+}
 
 /**
  * Re-write the distances in text that was written in meters ("1,234.5 m", "12.346 km") in the current unit.
@@ -119,9 +148,21 @@ const METER_TEXT = /((?:-|(?<!\d)(?<!\d,+))\d[\d,]*(?:\.\d+)?) (km|m)\b(?![/\w-]
  */
 export function reunitText(text: string): string {
   const u = currentUnits();
-  return text.replace(METER_TEXT, (all, num: string, unit: string) => {
-    const v = Number(num.replace(/,/g, ''));
-    if (!Number.isFinite(v)) return all;
-    return formatDistance(unit === 'km' ? v * 1000 : v, u);
-  });
+  let out = '';
+  let last = 0;
+  let i = 0;
+  while (i < text.length) {
+    const hit = meterAt(text, i);
+    if (!hit) {
+      i++;
+      continue;
+    }
+    const v = Number(hit.num.replace(/,/g, ''));
+    if (Number.isFinite(v)) {
+      out += text.slice(last, hit.start) + formatDistance(hit.unit === 'km' ? v * 1000 : v, u);
+      last = hit.end;
+    }
+    i = hit.end;
+  }
+  return out + text.slice(last);
 }
