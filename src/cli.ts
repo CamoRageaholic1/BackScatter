@@ -69,7 +69,7 @@ function parseArgs(argv: string[]): Args {
 }
 
 function die(msg: string, code = 1): never {
-  process.stderr.write(msg.replace(/\s*$/, '') + '\n');
+  process.stderr.write(msg.trimEnd() + '\n');
   process.exit(code);
 }
 

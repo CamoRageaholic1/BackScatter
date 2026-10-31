@@ -100,9 +100,16 @@ class Reject extends Error {
   }
 }
 
+/** How many = signs end s (a validated padded segment has at most two). */
+function trailingEquals(s: string): number {
+  let n = 0;
+  while (n < s.length && s[s.length - 1 - n] === '=') n++;
+  return n;
+}
+
 function decodeSeg(s: string, padded: boolean): Buffer {
   if (!(padded ? SEG_PADDED : SEG).test(s)) throw new Reject('malformed token');
-  return Buffer.from(s.replace(/=+$/, ''), 'base64url');
+  return Buffer.from(s.slice(0, s.length - trailingEquals(s)), 'base64url');
 }
 
 function json(b: Buffer): Record<string, unknown> {

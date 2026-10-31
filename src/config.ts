@@ -434,6 +434,30 @@ function secretFromFile(setting: string, file: string, issues: string[]): string
   return null;
 }
 
+/** s without the slashes at its end. */
+function withoutTrailingSlashes(s: string): string {
+  let end = s.length;
+  while (end > 0 && s[end - 1] === '/') end--;
+  return s.slice(0, end);
+}
+
+/**
+ * s cut at the first "/" that has no line break (\n, \r, U+2028, U+2029) after it, which is what
+ * s.replace(/\/.*$/, '') does ("." does not match a line break and "$" is the end of the text).
+ */
+function fromFirstSlashOnLine(s: string): string {
+  let lastBreak = -1;
+  for (let i = s.length - 1; i >= 0; i--) {
+    const c = s[i];
+    if (c === '\n' || c === '\r' || c === '\u2028' || c === '\u2029') {
+      lastBreak = i;
+      break;
+    }
+  }
+  const at = s.indexOf('/', lastBreak + 1);
+  return at < 0 ? s : s.slice(0, at);
+}
+
 /**
  * AI_PROVIDER=anthropic: the Anthropic Messages API. The key comes from ANTHROPIC_API_KEY, or from the
  * file named by ANTHROPIC_API_KEY_FILE (a mounted secret); either can be
@@ -453,7 +477,7 @@ function anthropicSettings(e: z.infer<typeof EnvSchema>, issues: string[]): { ba
       const u = new URL(e.ANTHROPIC_BASE_URL);
       const loopback = isLoopbackHost(u.hostname.replace(/^\[|\]$/g, ''));
       if (u.username || u.password) issues.push('ANTHROPIC_BASE_URL must not embed credentials');
-      else if (u.protocol === 'https:' || (u.protocol === 'http:' && loopback && e.AGENT_ALLOW_NON_AWS)) baseUrl = e.ANTHROPIC_BASE_URL.replace(/\/+$/, '');
+      else if (u.protocol === 'https:' || (u.protocol === 'http:' && loopback && e.AGENT_ALLOW_NON_AWS)) baseUrl = withoutTrailingSlashes(e.ANTHROPIC_BASE_URL);
       else issues.push('ANTHROPIC_BASE_URL must be https (plain http only on a loopback address with AGENT_ALLOW_NON_AWS=true, for a local test double)');
     } catch {
       issues.push('ANTHROPIC_BASE_URL is not a URL');
@@ -520,7 +544,7 @@ function gateSettings(e: z.infer<typeof EnvSchema>, prod: boolean, issues: strin
     if (e.AUTH_ALB_ISSUER.some((i) => GOOGLE_ISSUERS.includes(i)) && !allowedDomains.length) issues.push('AUTH_ALB_ISSUER includes Google: set AUTH_ALLOWED_DOMAINS to your Google Workspace domain(s) (checked against the signed hd claim), or any Google account could sign in');
     if (m) s.alb = { arn: e.AUTH_ALB_ARN!, region: m[2], issuers: e.AUTH_ALB_ISSUER, keysBase: testKeys ?? albKeysBase(m[2]) };
   } else if (preset === 'cloudflare') {
-    const team = (e.AUTH_CF_TEAM ?? '').replace(/^https:\/\//, '').replace(/\/.*$/, '').toLowerCase();
+    const team = fromFirstSlashOnLine((e.AUTH_CF_TEAM ?? '').replace(/^https:\/\//, '')).toLowerCase();
     const host = team.includes('.') ? team : team ? `${team}.cloudflareaccess.com` : '';
     if (!/^[a-z0-9-]{1,63}\.cloudflareaccess\.com$/.test(host)) issues.push('AUTH_PROXY=cloudflare needs AUTH_CF_TEAM, your Zero Trust team name or <team>.cloudflareaccess.com');
     if (!e.AUTH_CF_AUD || !/^[A-Za-z0-9]{16,128}$/.test(e.AUTH_CF_AUD)) issues.push('AUTH_PROXY=cloudflare needs AUTH_CF_AUD, the Access application\'s Application Audience (AUD) tag');

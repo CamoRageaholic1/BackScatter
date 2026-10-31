@@ -91,13 +91,13 @@ export function fiberClassOfKey(key: string | null): FiberClass | null {
 /** Multimode type key in free text ("OM4", "50/125", "62.5 um", "G.651.1", "multimode"), else null. */
 function multimodeKeyIn(t: string): string | null {
   const u = t.toUpperCase();
-  const om = /(?:^|[^A-Z0-9])OM\s*-?\s*([1-5])(?![0-9])/.exec(u);
+  const om = /(?:^|[^A-Z0-9])OM\s*(?:-\s*)?([1-5])(?![0-9])/.exec(u);
   if (om) return 'OM' + om[1];
   if (/62[.,]5\s*(?:\/\s*125|U?M\b|µM|MICRON)/.test(u)) return 'MM625';
   if (/(?:^|[^0-9.,])50\s*(?:\/\s*125|U?M\b|µM|MICRON)/.test(u)) return 'MM50';
-  if (/G\s*\.?\s*651/.test(u)) return 'MM50';                    // ITU-T G.651.1: 50/125 graded index
+  if (/G\s*(?:\.\s*)?651/.test(u)) return 'MM50';                    // ITU-T G.651.1: 50/125 graded index
   // (not a bare "MM": spec text says "12.7 mm OD")
-  if (/MULTI\s*-?\s*MODE|(?:^|[^A-Z0-9])MMF(?![A-Z0-9])/.test(u)) return 'MM';
+  if (/MULTI\s*(?:-\s*)?MODE|(?:^|[^A-Z0-9])MMF(?![A-Z0-9])/.test(u)) return 'MM';
   return null;
 }
 
@@ -114,7 +114,7 @@ export function fiberTypeKey(t: string | undefined | null): string | null {
 }
 
 /** Singlemode wording in free text ("OS2", "SMF", "single-mode", "9/125"), used only to tell the class. */
-const SINGLEMODE_TEXT = /(?:^|[^A-Z0-9])(?:OS\s*-?\s*[12]A?|SMF|SSMF)(?![A-Z0-9])|SINGLE\s*-?\s*MODE|(?:^|[^0-9.])9\s*\/\s*125|G\s*\.?\s*65[2-7]/;
+const SINGLEMODE_TEXT = /(?:^|[^A-Z0-9])(?:OS\s*(?:-\s*)?[12]A?|SMF|SSMF)(?![A-Z0-9])|SINGLE\s*(?:-\s*)?MODE|(?:^|[^0-9.])9\s*\/\s*125|G\s*(?:\.\s*)?65[2-7]/;
 
 /** Fiber class from a fiber type (and, when that says nothing, the cable spec text). null = cannot tell. */
 export function fiberClassOf(fiberType: string | undefined | null, specText?: string | null): FiberClass | null {
