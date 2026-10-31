@@ -37,8 +37,7 @@
     flashEvent: null
   };
 
-  var LAMBDA_INK = { 850: '#E879F9', 1300: '#A3E635', 1310: '#58A6FF', 1550: '#FF8C42', 1625: '#4CD18C', 1650: '#C79BFF' };
-  var INK = { cursor: '#F2F5F6', span: '#5CCB8E', manual: '#FF9ED2', overlay: '#C9D4D8' };
+  // Chart colors and fonts live in PAL, in the trace plot section below.
   var ROLES = [
     ['launch', 'launch cable end'], ['patch', 'connector / patch'], ['splice', 'splice'], ['splitter', 'splitter'],
     ['bend', 'bend'], ['fault', 'break / fault'], ['end', 'far end'], ['ghost', 'not real (ghost)']
@@ -80,7 +79,7 @@
   function mText(x) { return fmt(x, 1) + ' m'; }
   function plural(n, one, many) { return n + ' ' + (n === 1 ? one : (many || one + 's')); }
   function round1(x) { return Math.round(x * 10) / 10; }
-  function inkOf(nm) { return LAMBDA_INK[nm] || '#FF8C42'; }
+  function inkOf(nm) { return PAL.lambda[nm] || PAL.trace; }
   function stepNum(v) {
     if (typeof v !== 'number' || !isFinite(v)) return '-';
     var a = Math.abs(v);
@@ -88,7 +87,14 @@
   }
   function norm(s) { return String(s || '').trim().toLowerCase(); }
   function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
-  function errBox(msg) { return h('div', { class: 'errbox', role: 'alert', text: msg }); }
+  // An error box. With a retry function it gets a Retry button that runs the failed action again.
+  function errBox(msg, retry) {
+    var box = h('div', { class: 'errbox', role: 'alert' }, h('span', { class: 'errmsg', text: msg }));
+    if (typeof retry === 'function') box.appendChild(h('button', { type: 'button', class: 'btn small', text: 'Retry', onclick: function () { retry(); } }));
+    return box;
+  }
+  // A small "working" line with a spinner, for lists and table bodies.
+  function waitLine(text) { return h('span', { class: 'loading-row', role: 'status' }, h('span', { class: 'spinner', 'aria-hidden': 'true' }), text); }
   function warnList(items) {
     var ul = h('ul', { class: 'warnings' });
     items.forEach(function (w) { ul.appendChild(h('li', { text: w })); });
@@ -231,10 +237,16 @@
   // ───────────────────────── upload ─────────────────────────
   var drop = $('drop');
   var DROP_SUB = 'or several fibers of one cable, or press to choose. Traces stay in memory on the server and expire.';
+  // fetch() reports no upload progress, so the wait is shown as a spinner with what is being read, not a byte count.
   function setDropBusy(on, text) {
     drop.classList.toggle('busy', !!on);
+    $('drop-spin').hidden = !on;
+    drop.setAttribute('aria-busy', on ? 'true' : 'false');
     $('drop-sub').textContent = text || (drop.classList.contains('compact') ? '' : DROP_SUB);
+    if (on && !state.samples) setPlot('busy', text);
+    else if (!on && !state.traceId) setPlot('idle');
   }
+  function sizeText(n) { return n >= 1048576 ? fmt(n / 1048576, 1) + ' MB' : fmt(Math.max(1, n / 1024), 0) + ' KB'; }
   function maxMb() { return state.status && state.status.limits ? state.status.limits.max_upload_mb : 20; }
   function postFile(file) {
     var fd = new FormData();
@@ -250,10 +262,10 @@
   function upload(file) {
     if (!file) return;
     if (file.size > maxMb() * 1024 * 1024) { showFileError('That file is ' + fmt(file.size / 1048576, 1) + ' MB; the limit is ' + maxMb() + ' MB.'); return; }
-    setDropBusy(true, 'Reading ' + file.name);
+    setDropBusy(true, 'Uploading ' + file.name + ' (' + sizeText(file.size) + ') and reading it');
     postFile(file).then(traceLoaded).catch(function (err) {
       setDropBusy(false);
-      if (!needKey(err)) showFileError(err.message);
+      if (!needKey(err)) showFileError(err.message, function () { upload(file); });
     });
   }
   // Several files at once: the fibers of one cable. Upload each, then the whole-cable summary.
@@ -262,7 +274,7 @@
     function next() {
       if (i >= files.length) return Promise.resolve();
       var f = files[i++];
-      setDropBusy(true, 'Reading ' + i + ' of ' + files.length + ': ' + f.name);
+      setDropBusy(true, 'Uploading ' + i + ' of ' + files.length + ': ' + f.name + ' (' + sizeText(f.size) + ')');
       if (f.size > maxMb() * 1024 * 1024) { bad.push(f.name + ': larger than the ' + maxMb() + ' MB limit.'); return next(); }
       return withRetry(function () { return postFile(f); }, 3).then(function (r) {
         ok.push(r);
@@ -274,7 +286,7 @@
     }
     next().then(function () {
       setDropBusy(false);
-      if (!ok.length) { showFileError(bad.join(' ') || 'No file could be read.'); return null; }
+      if (!ok.length) { showFileError(bad.join(' ') || 'No file could be read.', function () { uploadBatch(files); }); return null; }
       if (ok.length === 1) {
         if (bad.length) state.cable = { body: null, res: null, err: null, bad: bad, busy: false };
         renderCable();
@@ -288,7 +300,7 @@
       });
     }).catch(function (err) {
       setDropBusy(false);
-      if (!needKey(err)) showFileError(err.message);
+      if (!needKey(err)) showFileError(err.message, function () { uploadBatch(files); });
     });
   }
   // A trace from an upload or from Google Drive: the same view from here on.
@@ -321,6 +333,9 @@
     state.compare = null;
     state.compareErr = null;
     state.samples = null;
+    clear($('located'));
+    setPlot('busy', 'Reading the trace');
+    draw();
     $('ask').disabled = false;
     if (!state.connTouched) $('gr-conn').value = r.trace.meta.wavelengthNm < 1000 ? 'multimode' : 'upc';
     clear($('ai-out'));
@@ -347,7 +362,7 @@
     }).catch(function (err) {
       if (needKey(err)) return;
       if (err.status === 404) dropSession(id);
-      showFileError(err.message);
+      showFileError(err.message, err.status === 404 ? null : function () { openTrace(id); });
     });
   }
 
@@ -416,7 +431,7 @@
   }
   function driveLoad(path) {
     var ul = clear($('drive-list'));
-    ul.appendChild(h('li', { class: 'muted', text: 'Loading' }));
+    ul.appendChild(h('li', null, waitLine('Loading the folder')));
     return api(path).then(function (r) {
       clear(ul);
       (r.items || []).forEach(function (x) {
@@ -437,14 +452,14 @@
       }
     }).catch(function (err) {
       clear(ul);
-      if (!needKey(err)) ul.appendChild(h('li', null, errBox(err.message)));
+      if (!needKey(err)) ul.appendChild(h('li', null, errBox(err.message, function () { driveLoad(path); })));
     });
   }
   function driveImport(file, name) {
     setDropBusy(true, 'Reading ' + (name || 'the file') + ' from Google Drive');
     return api('/v1/drive/import', { json: { file: file } }).then(traceLoaded).catch(function (err) {
       setDropBusy(false);
-      if (!needKey(err)) showFileError(err.message);
+      if (!needKey(err)) showFileError(err.message, function () { driveImport(file, name); });
     });
   }
   $('drive-link').addEventListener('submit', function (e) {
@@ -459,10 +474,14 @@
     renderCrumbs('search "' + q + '"');
     driveLoad('/v1/drive/files?q=' + encodeURIComponent(q));
   });
-  function showFileError(msg) {
+  // An error in the File card. Retry runs the failed action again; the box goes first (the open trace's details return if it works or not).
+  function showFileError(msg, retry) {
     var m = clear($('file-meta'));
     m.hidden = false;
-    m.appendChild(errBox(msg));
+    m.appendChild(errBox(msg, retry ? function () {
+      if (state.trace) renderFile(); else { clear($('file-meta')); $('file-meta').hidden = true; }
+      retry();
+    } : null));
   }
   function refreshTrace() {
     var id = state.traceId;
@@ -579,7 +598,7 @@
     btn.classList.add('busy');
     download('/v1/traces/' + state.traceId + '/' + suffix + (suffix === 'labeled.sor' ? '' : reportQuery()), {}, suffix)
       .then(function (name) { msg.appendChild(h('span', { class: 'muted', text: 'Saved ' + name })); })
-      .catch(function (err) { if (!needKey(err)) msg.appendChild(errBox(err.message)); })
+      .catch(function (err) { if (!needKey(err)) msg.appendChild(errBox(err.message, function () { fiberDownload(suffix, btn); })); })
       .then(function () { btn.disabled = false; btn.classList.remove('busy'); });
   }
   $('dl-pdf').addEventListener('click', function () { fiberDownload('report.pdf', this); });
@@ -614,7 +633,13 @@
     var labels = (state.trace && state.trace.labels) || [];
     var marks = gradeMarks();
     $('ev-reset').disabled = !labels.length;
-    if (!evs.length) { tb.appendChild(h('tr', { role: 'row' }, h('td', { class: 'l muted', colspan: '9', role: 'cell', text: state.trace ? 'No events.' : 'No trace loaded.' }))); return; }
+    if (!evs.length) {
+      var emptyCell = h('td', { class: 'l muted', colspan: '9', role: 'cell' });
+      if (state.trace) emptyCell.textContent = 'No events were found on this trace.';
+      else emptyCell.textContent = 'No trace loaded. Load a .sor file and its events are listed here.';
+      tb.appendChild(h('tr', { role: 'row' }, emptyCell));
+      return;
+    }
     $('ev-hint').textContent = evs.length + ' events' + (labels.length ? ', ' + labels.length + ' labeled by hand' : '') + '. Select a row to locate it';
     evs.forEach(function (e) {
       var lab = labelOf(e.id), mk = marks[e.id], man = e.source === 'manual';
@@ -670,7 +695,7 @@
     locateEvent(e.id);
   }
   function evNote(msg) { var m = clear($('ev-msg')); m.appendChild(h('p', { class: 'ev-note', role: 'status', text: msg })); }
-  function evError(msg) { var m = clear($('ev-msg')); m.appendChild(errBox(msg)); }
+  function evError(msg, retry) { var m = clear($('ev-msg')); m.appendChild(errBox(msg, retry ? function () { clear($('ev-msg')); retry(); } : null)); }
 
   // Labels: a person says what an event is. Keyboard arrows on a closed list change it one step at a
   // time, so a label is sent once the choice settles (or at once on Enter / leaving the list).
@@ -699,7 +724,7 @@
       evNote(role ? evId + ' is now ' + ROLE_WORD[role] + ' (by hand). The grade and the fault pick use it.' : evId + ': label cleared; the engine reading applies again.');
     }).catch(function (err) {
       if (needKey(err) || id !== state.traceId) return;
-      evError(err.message);
+      evError(err.message, function () { setLabel(evId, role, id); });
       renderEvents();
     });
   }
@@ -713,7 +738,7 @@
       if (id !== state.traceId) return;
       afterEdit(r);
       evNote('Labels cleared: every event is what the engine read.');
-    }).catch(function (err) { if (!needKey(err)) evError(err.message); });
+    }).catch(function (err) { if (!needKey(err)) evError(err.message, function () { $('ev-reset').click(); }); });
   });
   function removeEvent(evId) {
     var id = state.traceId;
@@ -722,7 +747,7 @@
       if (state.added && state.added.event && state.added.event.id === evId) state.added = null;
       afterEdit(r);
       evNote('Removed ' + evId + '.');
-    }).catch(function (err) { if (!needKey(err)) evError(err.message); });
+    }).catch(function (err) { if (!needKey(err)) evError(err.message, function () { removeEvent(evId); }); });
   }
   // The new trace from a label or event change: redraw, and redo what depends on it.
   function applyTrace(r) {
@@ -765,7 +790,7 @@
       if (id !== state.traceId) return;
       setLocBusy(false);
       if (needKey(err)) return;
-      renderLocatedError(err.message);
+      renderLocatedError(err.message, function () { locateFault(routeId); });
       if (err.code === 'no_route_match' || err.code === 'no_route_hint') searchRoutes('');
     });
   }
@@ -774,12 +799,21 @@
     return api('/v1/locate', { json: { trace_id: state.traceId, route_id: state.routeId, event_id: eventId } }).then(function (r) {
       renderLocated(r, 'event');
       draw();
-    }).catch(function (err) { setLocBusy(false); if (!needKey(err)) renderLocatedError(err.message); });
+    }).catch(function (err) { setLocBusy(false); if (!needKey(err)) renderLocatedError(err.message, function () { locateEvent(eventId); }); });
   }
-  function setLocBusy(on) { $('loc-hint').textContent = on ? 'working' : ''; $('loc-hint').classList.toggle('busy', !!on); }
-  function renderLocatedError(msg) {
+  // While locating: the hint blinks, and a first answer gets skeleton bars where it will land.
+  function setLocBusy(on) {
+    $('loc-hint').textContent = on ? 'working' : '';
+    $('loc-hint').classList.toggle('busy', !!on);
+    var box = $('located');
+    if (!on && box.querySelector('.wait-block')) clear(box).appendChild(h('p', { class: 'muted', text: 'No answer yet. Choose a route or select an event to locate it.' }));
+    if (on && !box.querySelector('.big')) {
+      clear(box).appendChild(h('div', { class: 'wait-block', role: 'status' }, waitLine('Locating the fault on the route'), h('div', { class: 'skel-lines', 'aria-hidden': 'true' }, h('span', { class: 'skel w60' }), h('span', { class: 'skel w100' }), h('span', { class: 'skel w80' }))));
+    }
+  }
+  function renderLocatedError(msg, retry) {
     var box = clear($('located'));
-    box.appendChild(errBox(msg));
+    box.appendChild(errBox(msg, retry));
   }
 
   function renderLocated(r, kind) {
@@ -876,20 +910,21 @@
   $('route-search').addEventListener('submit', function (e) { e.preventDefault(); searchRoutes($('rq').value.trim()); });
 
   // ───────────────────────── ask ─────────────────────────
-  $('ask').addEventListener('click', function () {
+  $('ask').addEventListener('click', runAsk);
+  function runAsk() {
     if (!state.traceId || state.busy) return;
     state.busy = true;
     var btn = $('ask');
     btn.disabled = true;
     btn.classList.add('busy');
     var out = clear($('ai-out'));
-    out.appendChild(h('p', { class: 'muted busy', text: 'Working' }));
+    out.appendChild(waitLine('Asking. This can take a few seconds'));
     var body = { trace_id: state.traceId, note: $('note').value };
     if (state.routeId) body.route_id = state.routeId;
     api('/v1/ask', { json: body }).then(renderAsk).catch(function (err) {
-      if (!needKey(err)) { clear(out).appendChild(errBox(err.message)); }
+      if (!needKey(err)) { clear(out).appendChild(errBox(err.message, runAsk)); }
     }).then(function () { state.busy = false; btn.disabled = false; btn.classList.remove('busy'); });
-  });
+  }
   function renderAsk(r) {
     var out = clear($('ai-out'));
     var box = h('div', { class: 'ai-answer' });
@@ -1004,7 +1039,7 @@
     var found = false;
     for (var i = 0; i < sel.options.length; i++) if (sel.options[i].value === keep) found = true;
     sel.value = found ? keep : 'auto';
-    $(id + '-m').hidden = sel.value !== 'm';
+    $(id + '-mw').hidden = sel.value !== 'm';
   }
   function renderGradeForm() {
     fillEndSelect('gr-launch', 'Automatic (labeled or detected)');
@@ -1012,7 +1047,7 @@
     $('gr-go').disabled = !state.traceId || state.grading;
   }
   ['gr-launch', 'gr-recv'].forEach(function (id) {
-    $(id).addEventListener('change', function () { $(id + '-m').hidden = $(id).value !== 'm'; if ($(id).value === 'm') $(id + '-m').focus(); });
+    $(id).addEventListener('change', function () { $(id + '-mw').hidden = $(id).value !== 'm'; if ($(id).value === 'm') $(id + '-m').focus(); });
   });
   $('gr-conn').addEventListener('change', function () { state.connTouched = true; });
   function endValue(id, what) {
@@ -1049,6 +1084,7 @@
     btn.disabled = true;
     btn.classList.add('busy');
     $('gr-hint').textContent = 'grading';
+    $('gr-hint').className = 'hint busy';
     api('/v1/traces/' + id + '/grade', { json: body }).then(function (r) {
       if (id !== state.traceId) return;
       state.grade = r;
@@ -1081,8 +1117,9 @@
   function renderGrade() {
     var out = clear($('grade-out'));
     var g = gradeNow();
-    $('gr-hint').textContent = g ? (g.grade.pass ? 'PASS' : 'FAIL') : '';
-    if (state.gradeErr) { out.appendChild(errBox(state.gradeErr)); return; }
+    $('gr-hint').textContent = g ? (g.grade.pass ? 'PASS' : 'FAIL') : state.gradeErr ? 'error' : 'not graded yet';
+    $('gr-hint').className = 'hint' + (g ? (g.grade.pass ? ' pass' : ' fail') : '');
+    if (state.gradeErr) { out.appendChild(errBox(state.gradeErr, runGrade)); return; }
     if (!g) {
       out.appendChild(h('p', { class: 'muted', text: state.traceId ? 'Pick the limits and press Grade: every event, section and the span loss against the profile, with the reason for each fail.' : 'Load a trace to grade it.' }));
       return;
@@ -1343,7 +1380,7 @@
       evNote('Added ' + (r.event ? r.event.id : 'an event') + ' at ' + mText(r.event ? r.event.xM : x) + '. Choose what it is in its row.');
     }).catch(function (err) {
       if (needKey(err)) return;
-      clear($('cur-more')).appendChild(errBox(err.message));
+      clear($('cur-more')).appendChild(errBox(err.message, addEventAtA));
     }).then(function () { btn.classList.remove('busy'); btn.disabled = state.cur.a === null; });
   }
   ['a', 'b'].forEach(function (w) {
@@ -1444,7 +1481,7 @@
         samples: s,
         toOther: openIsA ? function (x) { return (x - c0) / k; } : function (x) { return k * x + c0; },
         toOpen: openIsA ? function (x) { return k * x + c0; } : function (x) { return (x - c0) / k; },
-        color: sameNm ? INK.overlay : inkOf(ent ? ent.nm : 0),
+        color: sameNm ? PAL.overlay : inkOf(ent ? ent.nm : 0),
         dash: sameNm ? [6, 4] : null,
         label: (ent ? ent.nm + ' nm ' : '') + (r.kind === 'baseline' ? 'baseline' : 'overlay'),
         name: ent ? ent.fileName : otherId,
@@ -1474,7 +1511,7 @@
   }
   function renderCompare() {
     var out = clear($('cmp-out'));
-    if (state.compareErr) { out.appendChild(errBox(state.compareErr)); return; }
+    if (state.compareErr) { out.appendChild(errBox(state.compareErr, runCompare)); return; }
     var cp = state.compare;
     if (!cp) return;
     var r = cp.res, res = r.result || {};
@@ -1609,8 +1646,8 @@
     card.hidden = !c;
     document.body.classList.toggle('has-cable', !!c);
     if (!c) return;
-    if (c.busy) { $('cable-hint').textContent = 'working'; out.appendChild(h('p', { class: 'muted busy', text: 'Grading each fiber and looking for places where several fibers end' })); return; }
-    if (c.err) out.appendChild(errBox(c.err));
+    if (c.busy) { $('cable-hint').textContent = 'working'; out.appendChild(waitLine('Grading each fiber and looking for places where several fibers end')); return; }
+    if (c.err) out.appendChild(errBox(c.err, c.body && c.body.trace_ids ? function () { runCable(c.body.trace_ids, c.bad); } : null));
     if (c.bad.length) out.appendChild(warnList(c.bad.map(function (b) { return 'Not read: ' + b; })));
     var r = c.res;
     if (!r) { $('cable-hint').textContent = ''; return; }
@@ -1668,7 +1705,7 @@
         b.disabled = true;
         b.classList.add('busy');
         download('/v1/cable/' + x[1], { json: c.body }, 'cable-' + x[1]).then(function (name) { msg.appendChild(h('span', { class: 'muted', text: 'Saved ' + name })); })
-          .catch(function (err) { if (!needKey(err)) msg.appendChild(errBox(err.message)); })
+          .catch(function (err) { if (!needKey(err)) msg.appendChild(errBox(err.message, function () { b.click(); })); })
           .then(function () { b.disabled = false; b.classList.remove('busy'); });
       });
       dl.appendChild(b);
@@ -1680,7 +1717,51 @@
 
   // ───────────────────────── trace plot ─────────────────────────
   var screen = $('screen'), cv = $('plot'), g = cv.getContext('2d');
-  var M = { l: 48, r: 10, t: 20, b: 24 };
+  // Every canvas color and font in one place. Contrast on PAL.bg: axis 10.0:1, axis titles 12.6:1, labels 12.9:1.
+  var PAL = {
+    lambda: { 850: '#E879F9', 1300: '#A3E635', 1310: '#58A6FF', 1550: '#FF8C42', 1625: '#4CD18C', 1650: '#C79BFF' },
+    trace: '#FF8C42',
+    bg: '#071116',
+    grid: '#14252D',
+    frame: '#1C323C',
+    axis: '#A9C0C7',
+    axisTitle: '#C9D9DE',
+    labelBg: 'rgba(7,17,22,.88)',
+    labelInk: '#DCE7EA',
+    sor: '#6FE0E8', sorLine: 'rgba(111,224,232,.45)',
+    eng: '#F4D35E', engLine: 'rgba(244,211,94,.4)',
+    manual: '#FF9ED2', manualLine: 'rgba(255,158,210,.6)',
+    fault: '#FF7536',
+    selected: '#F4D35E',
+    span: '#5CCB8E', spanShade: 'rgba(0,0,0,.42)',
+    cursor: '#F2F5F6', cursorBand: 'rgba(242,245,246,.06)',
+    overlay: '#C9D4D8'
+  };
+  var MONO = 'ui-monospace, Menlo, Consolas, monospace';
+  var FONT = {
+    tick: '12px ' + MONO, title: 'bold 12px ' + MONO,
+    label: '12px ' + MONO, labelBold: 'bold 12px ' + MONO,
+    small: 'bold 11px ' + MONO
+  };
+  // room for the axis numbers and titles: left for dB, bottom for metres
+  var M = { l: 64, r: 12, t: 22, b: 44 };
+  // O1 for OTDR event sor-1, E1 for engine event eng-1, M1 for hand-added man-1; other ids as they are
+  function shortId(e) {
+    var m = /^(sor|eng|man)-(\d+)$/.exec(e.id || '');
+    return m ? { sor: 'O', eng: 'E', man: 'M' }[m[1]] + m[2] : String(e.id || '').slice(0, 5);
+  }
+
+  // The overlay on the plot: idle (what to do next), busy (spinner), fail (message + Retry), or off (the plot shows).
+  function setPlot(mode, text, retry) {
+    $('plot-empty').hidden = mode === 'off';
+    $('plot-idle').hidden = mode !== 'idle';
+    $('plot-busy').hidden = mode !== 'busy';
+    var f = clear($('plot-fail'));
+    f.hidden = mode !== 'fail';
+    if (mode === 'busy') $('plot-busy-text').textContent = text || 'Reading the trace';
+    if (mode === 'fail') f.appendChild(errBox(text || 'The trace could not be shown.', retry));
+  }
+  $('plot-choose').addEventListener('click', function () { $('file').click(); });
 
   function loadSamples() {
     var id = state.traceId;
@@ -1690,10 +1771,13 @@
       if (id !== state.traceId) return;
       state.samples = s;
       state.view = { x0: 0, x1: firstViewEnd(s) };
-      $('plot-empty').hidden = true;
+      setPlot('off');
       renderCursors();
       draw();
-    }).catch(function (err) { needKey(err); });
+    }).catch(function (err) {
+      if (id !== state.traceId || needKey(err)) return;
+      setPlot('fail', 'The trace data could not be loaded: ' + err.message, function () { setPlot('busy', 'Reading the trace'); loadSamples(); });
+    });
   }
   function maxX() { var s = state.samples; return s ? s.n * s.spacing_m : 1; }
   // Open on the fiber (its end plus a margin) when the record runs far past it; Full shows the whole record.
@@ -1750,12 +1834,12 @@
     if (!W || !H) return;
     if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    g.fillStyle = '#071116';
+    g.fillStyle = PAL.bg;
     g.fillRect(0, 0, W, H);
     var s = state.samples, v = state.view;
     var pw = W - M.l - M.r, ph = H - M.t - M.b;
     // grid frame
-    g.strokeStyle = '#14252D';
+    g.strokeStyle = PAL.grid;
     g.lineWidth = 1;
     if (!s || !v || !state.trace) {
       for (var gi = 0; gi <= 10; gi++) { var gx = M.l + pw * gi / 10; g.beginPath(); g.moveTo(gx + .5, M.t); g.lineTo(gx + .5, M.t + ph); g.stroke(); }
@@ -1773,26 +1857,39 @@
     var X = function (x) { return M.l + (x - v.x0) / (v.x1 - v.x0) * pw; };
     var Y = function (d) { return M.t + (hi - d) / (hi - lo) * ph; };
     state.proj = { X: X, Y: Y, lo: lo, hi: hi, pw: pw, ph: ph };
+    // a text plate: dark backing so a label stays readable over the trace
+    function plate(text, lx, ly, ink, font, hgt) {
+      g.font = font;
+      var w = g.measureText(text).width;
+      g.fillStyle = PAL.labelBg; g.fillRect(lx - 3, ly - 1, w + 6, hgt);
+      g.fillStyle = ink; g.textAlign = 'left'; g.textBaseline = 'top'; g.fillText(text, lx, ly);
+    }
+    function slotFree(list, a, b) { return list.every(function (r) { return b < r[0] || a > r[1]; }); }
 
-    // grid + ticks
-    g.font = '10px ui-monospace, Menlo, Consolas, monospace';
-    g.fillStyle = '#5E7880';
+    // grid + ticks (numbers in metres and dB; the axis titles say so)
+    g.font = FONT.tick;
+    g.fillStyle = PAL.axis;
     var xs = niceStep(v.x1 - v.x0, Math.max(3, Math.floor(pw / 110)));
     g.textAlign = 'center'; g.textBaseline = 'top';
     for (var tx = Math.ceil(v.x0 / xs) * xs; tx <= v.x1 + 1e-9; tx += xs) {
       var px = Math.round(X(tx)) + .5;
-      g.strokeStyle = '#14252D'; g.beginPath(); g.moveTo(px, M.t); g.lineTo(px, M.t + ph); g.stroke();
-      g.fillText(xs >= 1000 ? fmt(tx / 1000, xs >= 10000 ? 0 : 1) + ' km' : fmt(tx, 0) + ' m', px, M.t + ph + 6);
+      g.strokeStyle = PAL.grid; g.beginPath(); g.moveTo(px, M.t); g.lineTo(px, M.t + ph); g.stroke();
+      g.fillText(fmt(tx, xs < 1 ? 1 : 0), px, M.t + ph + 6);
     }
     var ys = niceStep(hi - lo, Math.max(3, Math.floor(ph / 45)));
     g.textAlign = 'right'; g.textBaseline = 'middle';
     for (var ty = Math.ceil(lo / ys) * ys; ty <= hi + 1e-9; ty += ys) {
       var py = Math.round(Y(ty)) + .5;
-      g.strokeStyle = '#14252D'; g.beginPath(); g.moveTo(M.l, py); g.lineTo(M.l + pw, py); g.stroke();
+      g.strokeStyle = PAL.grid; g.beginPath(); g.moveTo(M.l, py); g.lineTo(M.l + pw, py); g.stroke();
       g.fillText(fmt(ty, ys < 1 ? 1 : 0), M.l - 6, py);
     }
+    // axis titles
+    g.font = FONT.title;
+    g.fillStyle = PAL.axisTitle;
+    g.textAlign = 'center'; g.textBaseline = 'bottom';
+    g.fillText('Distance (m)', M.l + pw / 2, H - 4);
     g.save();
-    g.translate(12, M.t + ph / 2); g.rotate(-Math.PI / 2); g.textAlign = 'center'; g.fillText('dB', 0, 0);
+    g.translate(14, M.t + ph / 2); g.rotate(-Math.PI / 2); g.textBaseline = 'middle'; g.fillText('Level (dB)', 0, 0);
     g.restore();
 
     g.save();
@@ -1800,14 +1897,14 @@
     // the graded span: dim what is outside it
     var sp = spanNow();
     if (sp) {
-      g.fillStyle = 'rgba(0,0,0,.42)';
+      g.fillStyle = PAL.spanShade;
       if (sp.s > v.x0) g.fillRect(M.l, M.t, Math.max(0, X(sp.s) - M.l), ph);
       if (sp.e < v.x1) g.fillRect(X(sp.e), M.t, Math.max(0, M.l + pw - X(sp.e)), ph);
     }
     // the band between the cursors
     var ca = state.cur.a, cb = state.cur.b;
     if (ca !== null && cb !== null) {
-      g.fillStyle = 'rgba(242,245,246,.06)';
+      g.fillStyle = PAL.cursorBand;
       g.fillRect(X(Math.min(ca, cb)), M.t, Math.abs(X(cb) - X(ca)), ph);
     }
 
@@ -1847,47 +1944,68 @@
       g.stroke(); g.setLineDash([]);
     }
 
-    // events
+    // events. Each kind has its own shape, line style and short label, so color is never the only cue:
+    //   OTDR event   triangle at the top, dashed line, O1 O2 ...
+    //   engine event diamond at the bottom, dotted line, E1 E2 ...
+    //   added event  square at the top, long-dash line, M1 M2 ...
     var t = state.trace, fid = state.fault && state.fault.event ? state.fault.event.id : null;
     function vline(x, color, dash) { g.strokeStyle = color; g.setLineDash(dash || []); g.beginPath(); g.moveTo(Math.round(X(x)) + .5, M.t); g.lineTo(Math.round(X(x)) + .5, M.t + ph); g.stroke(); g.setLineDash([]); }
-    function dimIfGhost(e) { g.globalAlpha = e.role === 'ghost' ? 0.3 : 1; }
-    if (state.showSor) (t.sorEvents || []).forEach(function (e) {
-      if (e.xM < v.x0 || e.xM > v.x1) return;
-      dimIfGhost(e);
-      vline(e.xM, 'rgba(111,224,232,.45)', [3, 3]);
-      var ex = X(e.xM); g.fillStyle = '#6FE0E8'; g.beginPath(); g.moveTo(ex - 5, M.t); g.lineTo(ex + 5, M.t); g.lineTo(ex, M.t + 8); g.closePath(); g.fill();
-    });
-    if (state.showEng) (t.engineEvents || []).forEach(function (e) {
-      if (e.xM < v.x0 || e.xM > v.x1) return;
-      dimIfGhost(e);
-      vline(e.xM, 'rgba(244,211,94,.35)', [1, 3]);
-      var ex = X(e.xM), ey = M.t + ph - 6; g.fillStyle = '#F4D35E'; g.beginPath(); g.moveTo(ex, ey - 5); g.lineTo(ex + 5, ey); g.lineTo(ex, ey + 5); g.lineTo(ex - 5, ey); g.closePath(); g.fill();
-    });
-    g.globalAlpha = 1;
     var all = (t.events || []);
-    all.forEach(function (e) {
-      if (e.source !== 'manual' || e.xM < v.x0 || e.xM > v.x1) return;
-      dimIfGhost(e);
-      vline(e.xM, 'rgba(255,158,210,.55)', [4, 3]);
-      g.fillStyle = INK.manual; g.fillRect(X(e.xM) - 4, M.t, 8, 8);
+    var inView = function (e) { return e.xM >= v.x0 && e.xM <= v.x1; };
+    var topMarks = [], botMarks = [];
+    if (state.showSor) (t.sorEvents || []).forEach(function (e) { if (inView(e)) topMarks.push({ e: e, kind: 'sor' }); });
+    all.forEach(function (e) { if (e.source === 'manual' && inView(e)) topMarks.push({ e: e, kind: 'man' }); });
+    if (state.showEng) (t.engineEvents || []).forEach(function (e) { if (inView(e)) botMarks.push({ e: e, kind: 'eng' }); });
+    var eyc = M.t + ph - 9;
+    topMarks.concat(botMarks).forEach(function (m) {
+      var e = m.e, ex = X(e.xM);
+      g.globalAlpha = e.role === 'ghost' ? 0.3 : 1;
+      if (m.kind === 'sor') vline(e.xM, PAL.sorLine, [3, 3]);
+      else if (m.kind === 'eng') vline(e.xM, PAL.engLine, [1, 3]);
+      else vline(e.xM, PAL.manualLine, [8, 3]);
+      g.lineWidth = 1;
+      if (m.kind === 'sor') {
+        g.fillStyle = PAL.sor; g.beginPath(); g.moveTo(ex - 6, M.t); g.lineTo(ex + 6, M.t); g.lineTo(ex, M.t + 10); g.closePath(); g.fill();
+      } else if (m.kind === 'eng') {
+        g.fillStyle = PAL.eng; g.beginPath(); g.moveTo(ex, eyc - 6); g.lineTo(ex + 6, eyc); g.lineTo(ex, eyc + 6); g.lineTo(ex - 6, eyc); g.closePath(); g.fill();
+      } else {
+        g.fillStyle = PAL.manual; g.fillRect(ex - 5, M.t, 10, 10);
+        g.strokeStyle = PAL.bg; g.strokeRect(ex - 4.5, M.t + .5, 9, 9);
+      }
     });
     g.globalAlpha = 1;
+    // short labels beside the shapes, only where they fit without covering another shape or label
+    var topUsed = [], botUsed = [];
+    topMarks.forEach(function (m) { var ex = X(m.e.xM); topUsed.push([ex - 6, ex + 6]); });
+    botMarks.forEach(function (m) { var ex = X(m.e.xM); botUsed.push([ex - 6, ex + 6]); });
+    function markLabel(m, used, ly, inkc) {
+      g.font = FONT.small;
+      var txt = shortId(m.e), w = g.measureText(txt).width, ex = X(m.e.xM), tries = [ex + 10, ex - 10 - w];
+      for (var ti = 0; ti < tries.length; ti++) {
+        var lx = tries[ti];
+        if (lx < M.l + 2 || lx + w > M.l + pw - 2 || !slotFree(used, lx - 2, lx + w + 2)) continue;
+        used.push([lx - 2, lx + w + 2]);
+        g.globalAlpha = m.e.role === 'ghost' ? 0.4 : 1;
+        plate(txt, lx, ly, inkc, FONT.small, 14);
+        g.globalAlpha = 1;
+        return;
+      }
+    }
+    topMarks.forEach(function (m) { markLabel(m, topUsed, M.t + 1, m.kind === 'man' ? PAL.manual : PAL.sor); });
+    botMarks.forEach(function (m) { markLabel(m, botUsed, eyc - 7, PAL.eng); });
     // what a person said an event is: left of its line, else right, else a second row, else left out
-    g.font = '10px ui-monospace, Menlo, Consolas, monospace';
     var rows = [[], []];
-    var free = function (row, a, b) { return rows[row].every(function (r) { return b < r[0] || a > r[1]; }); };
     all.forEach(function (e) {
       if (!e.role || e.xM < v.x0 || e.xM > v.x1) return;
+      g.font = FONT.label;
       var word = ROLE_WORD[e.role] || e.role, tw = g.measureText(word).width, ex = X(e.xM);
       var tries = [ex - 6 - tw, ex + 6];
       for (var row = 0; row < rows.length; row++) {
         for (var ti = 0; ti < tries.length; ti++) {
           var lx = tries[ti];
-          if (lx < M.l + 2 || lx + tw > M.l + pw - 2 || !free(row, lx - 4, lx + tw + 4)) continue;
+          if (lx < M.l + 2 || lx + tw > M.l + pw - 2 || !slotFree(rows[row], lx - 4, lx + tw + 4)) continue;
           rows[row].push([lx - 4, lx + tw + 4]);
-          var ly = M.t + 10 + row * 15;
-          g.fillStyle = 'rgba(7,17,22,.85)'; g.fillRect(lx - 3, ly, tw + 6, 13);
-          g.fillStyle = '#DCE7EA'; g.textAlign = 'left'; g.textBaseline = 'top'; g.fillText(word, lx, ly + 2);
+          plate(word, lx, M.t + 17 + row * 17, PAL.labelInk, FONT.label, 16);
           return;
         }
       }
@@ -1895,15 +2013,14 @@
     // span start / end
     if (sp) {
       g.lineWidth = 1.5;
-      g.font = 'bold 10px ui-monospace, Menlo, Consolas, monospace';
       [[sp.s, 'SPAN START', 1], [sp.e, 'SPAN END', -1]].forEach(function (m) {
         if (m[0] < v.x0 || m[0] > v.x1) return;
-        vline(m[0], INK.span);
+        vline(m[0], PAL.span);
+        g.font = FONT.small;
         var w = g.measureText(m[1]).width, lx = m[2] > 0 ? X(m[0]) + 5 : X(m[0]) - 5 - w;
         if (lx < M.l + 2) lx = X(m[0]) + 5;
         if (lx + w > M.l + pw - 2) lx = X(m[0]) - 5 - w;
-        g.fillStyle = 'rgba(7,17,22,.85)'; g.fillRect(lx - 3, M.t + ph - 30, w + 6, 14);
-        g.fillStyle = INK.span; g.textAlign = 'left'; g.textBaseline = 'top'; g.fillText(m[1], lx, M.t + ph - 28);
+        plate(m[1], lx, M.t + ph - 36, PAL.span, FONT.small, 15);
       });
       g.lineWidth = 1;
     }
@@ -1912,41 +2029,39 @@
       var e = k === 0 && state.fault ? state.fault.event : all.filter(function (x) { return x.id === id; })[0];
       if (!e || e.xM < v.x0 || e.xM > v.x1) return;
       g.lineWidth = k === 0 ? 2 : 1.5;
-      vline(e.xM, k === 0 ? '#FF7536' : '#F4D35E', k === 0 ? [] : [6, 3]);
+      vline(e.xM, k === 0 ? PAL.fault : PAL.selected, k === 0 ? [] : [6, 3]);
       g.lineWidth = 1;
-      g.font = 'bold 11px ui-monospace, Menlo, Consolas, monospace';
+      g.font = FONT.labelBold;
       var lx = X(e.xM) + 6, label = (k === 0 ? 'FAULT ' : '') + e.id + ' ' + fmt(e.xM, 1) + ' m';
       var tw = g.measureText(label).width;
       if (lx + tw > M.l + pw) lx = X(e.xM) - 6 - tw;
-      g.fillStyle = 'rgba(7,17,22,.85)'; g.fillRect(lx - 3, M.t + 42 + k * 18, tw + 6, 15);
-      g.fillStyle = k === 0 ? '#FF7536' : '#F4D35E'; g.textAlign = 'left'; g.textBaseline = 'top';
-      g.fillText(label, lx, M.t + 44 + k * 18);
+      plate(label, lx, M.t + 54 + k * 20, k === 0 ? PAL.fault : PAL.selected, FONT.labelBold, 17);
     });
     // cursors: A solid, B dashed
     g.lineWidth = 1.5;
     [['a', ca], ['b', cb]].forEach(function (q) {
       if (q[1] === null || q[1] < v.x0 || q[1] > v.x1) return;
-      vline(q[1], INK.cursor, q[0] === 'b' ? [6, 4] : []);
+      vline(q[1], PAL.cursor, q[0] === 'b' ? [6, 4] : []);
     });
     g.lineWidth = 1;
     g.restore();
-    g.strokeStyle = '#1C323C'; g.strokeRect(M.l + .5, M.t + .5, pw - 1, ph - 1);
+    g.strokeStyle = PAL.frame; g.strokeRect(M.l + .5, M.t + .5, pw - 1, ph - 1);
     // cursor handles above the plot, with their distance
-    g.font = 'bold 11px ui-monospace, Menlo, Consolas, monospace';
+    g.font = FONT.labelBold;
     [['a', ca, cb], ['b', cb, ca]].forEach(function (q) {
       if (q[1] === null || q[1] < v.x0 || q[1] > v.x1) return;
       var x = Math.round(X(q[1])), act = state.cur.active === q[0];
-      g.fillStyle = INK.cursor;
+      g.fillStyle = PAL.cursor;
       g.fillRect(x - 8, 1, 16, M.t - 3);
-      if (act) { g.strokeStyle = '#FF7536'; g.lineWidth = 2; g.strokeRect(x - 9, 0.5, 18, M.t - 2); g.lineWidth = 1; }
-      g.fillStyle = '#071116'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      if (act) { g.strokeStyle = PAL.fault; g.lineWidth = 2; g.strokeRect(x - 9, 0.5, 18, M.t - 2); g.lineWidth = 1; }
+      g.fillStyle = PAL.bg; g.textAlign = 'center'; g.textBaseline = 'middle';
       g.fillText(q[0].toUpperCase(), x, M.t / 2);
       var label = fmt(q[1], 1) + ' m', tw = g.measureText(label).width;
       var other = q[2] !== null && q[2] >= v.x0 && q[2] <= v.x1 ? X(q[2]) : null;
       var right = x + 12, left = x - 12 - tw;
       var lx = (other !== null && other > x && other - x < tw + 30) || right + tw > W - 2 ? left : right;
       if (lx < 2) lx = right;
-      g.fillStyle = '#DCE7EA'; g.textAlign = 'left';
+      g.fillStyle = PAL.labelInk; g.textAlign = 'left';
       g.fillText(label, lx, M.t / 2);
     });
   }
@@ -2051,6 +2166,7 @@
     $('lg-man').hidden = !(t && (t.events || []).some(function (e) { return e.source === 'manual'; }));
     $('lg-cur').hidden = state.cur.a === null && state.cur.b === null;
     $('lg-span').hidden = !spanNow();
+    $('lg-measure').hidden = $('lg-cur').hidden && $('lg-span').hidden;
   }
   if (window.ResizeObserver) new ResizeObserver(function () { draw(); }).observe(screen);
   else window.addEventListener('resize', draw);
