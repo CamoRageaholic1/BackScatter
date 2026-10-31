@@ -1,0 +1,420 @@
+/**
+ * The AI second opinion: an opt-in, advisory look at the trace pictures by a vision model on the
+ * Anthropic API (REVIEW_ENABLED=true, AI_PROVIDER=anthropic). It never feeds /v1/ask, the fault, the
+ * verdict or the next steps (CLAUDE.md non-negotiable 8).
+ *
+ * One messages.create call: the cached system prompt, then a user turn with two PNG pictures drawn by
+ * the code (src/report/trace-png.ts) and one text block with the code's data (file text only inside
+ * untrusted_file_text), the answer constrained by output_config.format (a JSON schema). The model points
+ * at positions; the code does the rest:
+ *   - parse and validate (zod); one repair turn when the answer cannot be used, then invalid_output;
+ *   - drop positions outside the data, snap the rest to an event (within the tolerance) or a sample,
+ *     merge duplicates within the tolerance, keep at most 8;
+ *   - clean the text: control characters, em dashes, every number with a distance or loss unit
+ *     ("[distance removed]", "[value removed]") and the verdict words (pass, fail, verdict, in / out of spec);
+ *   - measure at each spot: the event's loss, or a 5-point LSA loss on the samples;
+ *   - write the position in the request's unit (fmtDist), marked "approx.".
+ * stop_reason refusal is status declined. Retries (withRetry) and a truncation retry run inside
+ * REVIEW_DEADLINE_MS; a deadline is 504 review_timeout, a failed call 502 review_failed.
+ */
+import Anthropic from '@anthropic-ai/sdk';
+import { z } from 'zod';
+import { reviewAvailable } from '../config.js';
+import type { SorFile, TraceEvent } from '../contract.js';
+import { spliceLoss } from '../measure/measure.js';
+import type { PlotImage } from '../report/trace-png.js';
+import { renderEnds, renderOverview } from '../report/trace-png.js';
+import type { StoredTrace } from '../store.js';
+import { compactEvent } from '../tools/compact.js';
+import { findFault } from '../tools/finding.js';
+import { plotInputOf } from '../tools/plot.js';
+import { cleanText, round, untrustedBlock } from '../tools/sanitize.js';
+import { allEvents, getStored, resolutionM, ServiceError } from '../tools/service.js';
+import type { ServiceCtx } from '../tools/types.js';
+import { currentUnits, fmtDist, withDefaultUnits } from '../units.js';
+import { createAnthropicClient } from './anthropic.js';
+import { withRetry } from './client.js';
+import { TruncatedError, withBudget } from './driver.js';
+import { buildReviewText, REPAIR_MESSAGE, REVIEW_CONFIDENCES, REVIEW_KINDS, REVIEW_SCHEMA, REVIEW_SEVERITIES, REVIEW_SYSTEM_PROMPT } from './review-prompt.js';
+import type { ReviewImage, ReviewObservation, ReviewResult } from './types.js';
+
+export const MAX_OBSERVATIONS = 8;
+const MAX_EVENTS_IN_TEXT = 40;
+const MIN_BUDGET = 8192;
+
+export interface ReviewInput {
+  traceId: string;
+  /** expected length of the fiber past the launch cable, m: context for the code's own answer only */
+  expectedLengthM?: number;
+  /** return the pictures as base64 too */
+  includeImage?: boolean;
+}
+
+export interface ReviewOptions {
+  /** an Anthropic client (tests and the eval); default one built from the configuration */
+  client?: Anthropic;
+  model?: string;
+  /** aborts the run (the HTTP client went away) */
+  signal?: AbortSignal;
+  /** total time budget; default REVIEW_DEADLINE_MS */
+  deadlineMs?: number;
+  /**
+   * Eval only: review this view of the trace instead of the stored one (events hidden from the list and
+   * the markers), with this deterministic fault id as context (null for none).
+   */
+  view?: { stored: StoredTrace; faultId: string | null; verdict?: 'pass' | 'fail' | null };
+}
+
+// ───────────────────────────── validation ─────────────────────────────
+
+const ObservationIn = z.object({
+  kind: z.enum(REVIEW_KINDS),
+  x_m: z.number(),
+  from_m: z.number().nullable().optional(),
+  to_m: z.number().nullable().optional(),
+  near_event_id: z.string().max(40).nullable().optional(),
+  severity: z.enum(REVIEW_SEVERITIES),
+  confidence: z.enum(REVIEW_CONFIDENCES),
+  check_next: z.string().max(4000),
+  rationale: z.string().max(8000),
+});
+export const ReviewOutput = z.object({ observations: z.array(ObservationIn).max(200) });
+type ObsIn = z.infer<typeof ObservationIn>;
+
+const NUM = String.raw`[-+~]?\d[\d,]*(?:\.\d+)?`;
+/** a number with a distance unit (also pixels, a proxy for a distance) */
+const DISTANCE_RE = new RegExp(String.raw`${NUM}\s*(?:-\s*)?(?:kilomet(?:er|re)s?|met(?:er|re)s?|km|feet|foot|ft|miles?|mi|yards?|yd|pixels?|px|m)(?![\w])`, 'gi');
+/** a number with a loss or level unit */
+const VALUE_RE = new RegExp(String.raw`${NUM}\s*(?:dB\s*/\s*km|dBm|dB)(?![\w])`, 'gi');
+/** verdict wording */
+const VERDICT_RE = /\b(?:pass(?:es|ed|ing)?|fail(?:s|ed|ing|ures?)?|verdicts?|(?:with)?in spec(?:ification)?|out of spec(?:ification)?)\b/gi;
+
+/** Clean model text for the page: no control characters or em dashes, no distances or losses, no verdict words. */
+export function cleanReviewText(v: unknown, max: number, fallback: string): string {
+  let s = cleanText(v, max * 2);
+  s = s.replace(DISTANCE_RE, '[distance removed]').replace(VALUE_RE, '[value removed]').replace(VERDICT_RE, '');
+  s = s
+    .replace(/\s+([,.;:!?])/g, '$1')
+    .replace(/([,;:])\1+/g, '$1')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s,.;:!?-]+/, '')
+    .trim();
+  s = cleanText(s, max);
+  return s.replace(/[A-Za-z]/g, '').length === s.length || s.length < 3 ? fallback : s;
+}
+
+const SEVERITY_RANK = { info: 0, check: 1, likely: 2 } as const;
+const CONFIDENCE_RANK = { low: 0, medium: 1, high: 2 } as const;
+
+/** The JSON object in the model's text (a fenced block or the first {...}), or why there is none. */
+export function parseModelJson(text: string): { ok: true; value: unknown } | { ok: false; problem: string } {
+  const t = text.trim();
+  if (!t) return { ok: false, problem: 'the answer was empty' };
+  const tries = [t, /```(?:json)?\s*([\s\S]*?)```/.exec(t)?.[1] ?? '', t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1)];
+  for (const s of tries) {
+    if (!s) continue;
+    try {
+      return { ok: true, value: JSON.parse(s) };
+    } catch {
+      /* next */
+    }
+  }
+  return { ok: false, problem: 'the answer was not JSON' };
+}
+
+export interface Snapper {
+  minX: number;
+  maxX: number;
+  tolAt(x: number): number;
+  events: TraceEvent[];
+  dx: number;
+  x0: number;
+}
+
+/** The spots a position may snap to, and how close it must be: max of 10 m, the pulse width, 0.5% of the distance, 3 overview pixels. */
+export function snapperOf(stored: StoredTrace, overviewMPerPx: number): Snapper {
+  const d = stored.sor.data as SorFile['data'] & { offsetM?: number };
+  const x0 = d.offsetM ?? 0;
+  const n = d.samplesDb.length;
+  const res = resolutionM(stored.trace) ?? 0;
+  return {
+    minX: Math.max(0, x0),
+    maxX: x0 + Math.max(0, n - 1) * d.spacingM,
+    tolAt: (x: number) => Math.max(10, res, 0.005 * Math.abs(x), 3 * overviewMPerPx),
+    events: allEvents(stored.trace).filter((e) => e.type !== 'front' && Number.isFinite(e.xM)),
+    dx: d.spacingM,
+    x0,
+  };
+}
+
+export interface CheckedObservation extends Omit<ReviewObservation, 'id' | 'display' | 'measured'> {
+  event: TraceEvent | null;
+  tol: number;
+}
+
+/**
+ * Validate, snap, clean, merge and cap the model's observations. Pure (no measuring, no unit): the
+ * caller measures and writes the display text.
+ */
+export function checkObservations(list: ObsIn[], sn: Snapper): { kept: CheckedObservation[]; dropped: { count: number; reasons: Record<string, number> } } {
+  const reasons: Record<string, number> = {};
+  const drop = (why: string) => (reasons[why] = (reasons[why] ?? 0) + 1);
+  const out: CheckedObservation[] = [];
+  for (const o of list) {
+    const x = o.x_m;
+    if (!Number.isFinite(x) || x < sn.minX || x > sn.maxX) {
+      drop('out_of_range');
+      continue;
+    }
+    const tol = sn.tolAt(x);
+    // Snap: the event the model named when it is near the position, else the nearest event within the tolerance, else the nearest sample.
+    const named = o.near_event_id ? sn.events.find((e) => e.id.toLowerCase() === String(o.near_event_id).trim().toLowerCase()) : undefined;
+    let event: TraceEvent | null = named && Math.abs(named.xM - x) <= 3 * tol ? named : null;
+    if (!event) {
+      let best: TraceEvent | null = null;
+      for (const e of sn.events) if (Math.abs(e.xM - x) <= tol && (!best || Math.abs(e.xM - x) < Math.abs(best.xM - x))) best = e;
+      event = best;
+    }
+    const sx = event ? event.xM : Math.min(sn.maxX, Math.max(sn.minX, sn.x0 + Math.round((x - sn.x0) / sn.dx) * sn.dx));
+    const inRange = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= sn.minX && v <= sn.maxX;
+    let from = inRange(o.from_m) ? o.from_m : sx - tol;
+    let to = inRange(o.to_m) ? o.to_m : sx + tol;
+    if (from > to) [from, to] = [to, from];
+    from = Math.max(sn.minX, Math.min(from, sx));
+    to = Math.min(sn.maxX, Math.max(to, sx));
+    out.push({
+      kind: o.kind,
+      x_m: round(sx, 1)!,
+      from_m: round(from, 1)!,
+      to_m: round(to, 1)!,
+      near_event_id: event ? event.id : null,
+      severity: o.severity,
+      confidence: o.confidence,
+      check_next: cleanReviewText(o.check_next, 200, 'Look at this spot on the trace.'),
+      rationale: cleanReviewText(o.rationale, 400, 'Something stands out at this spot in the pictures.'),
+      event,
+      tol,
+    });
+  }
+  // Duplicates: two observations at the same spot (the same event, or within the tolerance) become one,
+  // keeping the more severe (then the more confident) of the two.
+  const merged: CheckedObservation[] = [];
+  for (const o of out) {
+    const i = merged.findIndex((m) => (m.near_event_id && m.near_event_id === o.near_event_id) || Math.abs(m.x_m - o.x_m) <= Math.max(m.tol, o.tol));
+    if (i < 0) {
+      merged.push(o);
+      continue;
+    }
+    drop('duplicate');
+    const m = merged[i];
+    const better = SEVERITY_RANK[o.severity] > SEVERITY_RANK[m.severity] || (o.severity === m.severity && CONFIDENCE_RANK[o.confidence] > CONFIDENCE_RANK[m.confidence]);
+    if (better) merged[i] = { ...o, from_m: Math.min(o.from_m, m.from_m), to_m: Math.max(o.to_m, m.to_m) };
+    else merged[i] = { ...m, from_m: Math.min(o.from_m, m.from_m), to_m: Math.max(o.to_m, m.to_m) };
+  }
+  for (let i = MAX_OBSERVATIONS; i < merged.length; i++) drop('over_cap');
+  const kept = merged.slice(0, MAX_OBSERVATIONS);
+  return { kept, dropped: { count: Object.values(reasons).reduce((a, b) => a + b, 0), reasons } };
+}
+
+/** The code's measurement at a spot: the event's loss, else a 5-point LSA loss on the samples. */
+function measureAt(stored: StoredTrace, o: CheckedObservation, sn: Snapper): ReviewObservation['measured'] {
+  if (o.event) {
+    const l = o.event.lossDb;
+    return typeof l === 'number' && Number.isFinite(l) ? { loss_db: round(l, 2)!, method: 'event table' } : undefined;
+  }
+  try {
+    const r = spliceLoss(stored.sor, o.x_m, { neighbors: sn.events.map((e) => e.xM) });
+    return typeof r.lossDb === 'number' && Number.isFinite(r.lossDb) ? { loss_db: round(r.lossDb, 2)!, method: '5-point LSA' } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function displayOf(o: CheckedObservation): string {
+  const wide = o.to_m - o.from_m > 2.5 * o.tol;
+  return wide ? `approx. ${fmtDist(o.from_m)} to ${fmtDist(o.to_m)}` : `approx. ${fmtDist(o.x_m)}`;
+}
+
+// ───────────────────────────── the request ─────────────────────────────
+
+const panelOut = (p: PlotImage['panels'][number]) => ({
+  panel: p.name,
+  x_left_m: round(p.x0M, 1),
+  x_right_m: round(p.x1M, 1),
+  px_left: p.px0,
+  px_right: p.px1,
+  m_per_px: round(p.mPerPx, 3),
+  db_top: p.dbTop,
+  db_bottom: p.dbBottom,
+});
+
+function reviewData(stored: StoredTrace, faultId: string | null, verdict: 'pass' | 'fail' | null, overview: PlotImage, ends: PlotImage, sn: Snapper): Record<string, unknown> {
+  const t = stored.trace;
+  const m = t.meta;
+  const events = (t.events ?? []).slice(0, MAX_EVENTS_IN_TEXT).map(compactEvent);
+  const fault = faultId ? (t.events ?? []).find((e) => e.id === faultId) : undefined;
+  const eventNotes = (stored.sor.events ?? []).map((e) => cleanText(e.comment, 60)).filter(Boolean).slice(0, 12).join(' | ');
+  return {
+    facts: {
+      wavelength_nm: m.wavelengthNm,
+      pulse_ns: m.pulseNs,
+      ior_in_file: round(m.ior, 5),
+      range_m: round(m.rangeM, 0),
+      spacing_m: round(m.spacingM, 3),
+      averages: m.averages,
+      averaging_time_s: m.averagingTimeS,
+      end_m: round(t.endM, 1),
+      total_loss_db: round(t.totalLossDb, 2),
+      noise_floor_db: round(t.noiseFloorDb, 1),
+      launch: { detected: !!t.launch?.detected, x_m: round(t.launch?.xM ?? null, 1) },
+      x_m_allowed: { from: round(sn.minX, 1), to: round(sn.maxX, 1) },
+    },
+    events,
+    ...((t.events ?? []).length > events.length ? { events_omitted: (t.events ?? []).length - events.length } : {}),
+    ...(t.labels?.length ? { marked_by_hand: t.labels.map((l) => ({ event_id: l.eventId, as: l.role })) } : {}),
+    code_answer: {
+      note: "The code's own answer, for context only. Do not repeat it, judge it or give a verdict.",
+      fault_event_id: faultId,
+      fault_type: fault?.type ?? null,
+      fault_x_m: fault ? round(fault.xM, 1) : null,
+      result: verdict,
+    },
+    pictures: { overview: panelOut(overview.panels[0]), ends: ends.panels.map(panelOut) },
+    untrusted_file_text: untrustedBlock(
+      { file_name: stored.fileName, cable_id: m.cableId, fiber_id: m.fiberId, location_a: m.locationA, location_b: m.locationB, operator: m.operator, comment: m.comment, event_notes: eventNotes },
+      120,
+    ),
+  };
+}
+
+const b64 = (b: Uint8Array) => Buffer.from(b.buffer, b.byteOffset, b.byteLength).toString('base64');
+
+/** POST /v1/traces/:id/review and `bsx review`. Throws ServiceError 409 review_unavailable, 404, 502, 504. */
+export function reviewTrace(ctx: ServiceCtx, input: ReviewInput, opts: ReviewOptions = {}): Promise<ReviewResult> {
+  return withDefaultUnits(ctx.config.defaultUnits, () => reviewIn(ctx, input, opts));
+}
+
+async function reviewIn(ctx: ServiceCtx, input: ReviewInput, opts: ReviewOptions): Promise<ReviewResult> {
+  const t0 = Date.now();
+  const avail = reviewAvailable(ctx.config);
+  if (!avail.available) throw new ServiceError(409, 'review_unavailable', `The AI second opinion is not available here (${avail.reason}).`);
+  const stored = opts.view?.stored ?? getStored(ctx, input.traceId);
+  let faultId: string | null = null;
+  let verdict: 'pass' | 'fail' | null = null;
+  if (opts.view) {
+    faultId = opts.view.faultId;
+    verdict = opts.view.verdict ?? null;
+  } else {
+    try {
+      const f = await findFault(ctx, { traceId: stored.id, expectedLengthM: input.expectedLengthM });
+      faultId = f.fault.event.id;
+      verdict = f.grade ? (f.grade.pass ? 'pass' : 'fail') : null;
+    } catch (err) {
+      if (err instanceof ServiceError && err.status === 400) throw err;
+    }
+  }
+
+  const plot = plotInputOf(stored, faultId);
+  const overview = renderOverview(plot);
+  const ends = renderEnds(plot);
+  const sn = snapperOf(stored, overview.panels[0].mPerPx);
+  const user: Anthropic.ContentBlockParam[] = [
+    { type: 'image', source: { type: 'base64', media_type: 'image/png', data: b64(overview.png) } },
+    { type: 'image', source: { type: 'base64', media_type: 'image/png', data: b64(ends.png) } },
+    { type: 'text', text: buildReviewText(reviewData(stored, faultId, verdict, overview, ends, sn)) },
+  ];
+
+  const cfg = ctx.config.ai;
+  const model = opts.model ?? cfg.review.model;
+  const client = opts.client ?? createAnthropicClient(ctx.config);
+  const deadlineMs = opts.deadlineMs ?? cfg.review.deadlineMs;
+  const deadline = AbortSignal.timeout(deadlineMs);
+  const signal = opts.signal ? AbortSignal.any([opts.signal, deadline]) : deadline;
+  const messages: Anthropic.MessageParam[] = [{ role: 'user', content: user }];
+  const usage = { input_tokens: 0, output_tokens: 0, model_calls: 0 };
+
+  const call = async (): Promise<Anthropic.Message> =>
+    withRetry(
+      () =>
+        withBudget(Math.max(MIN_BUDGET, cfg.maxOutputTokens), async (budget) => {
+          const msg = await client.messages.create(
+            {
+              model,
+              max_tokens: budget,
+              system: [{ type: 'text', text: REVIEW_SYSTEM_PROMPT, cache_control: { type: 'ephemeral' } }],
+              messages,
+              thinking: { type: 'adaptive' },
+              output_config: { effort: cfg.review.effort, format: { type: 'json_schema', schema: REVIEW_SCHEMA } },
+            },
+            { signal, timeout: deadlineMs },
+          );
+          usage.model_calls++;
+          const u = msg.usage;
+          usage.input_tokens += (u?.input_tokens ?? 0) + (u?.cache_read_input_tokens ?? 0) + (u?.cache_creation_input_tokens ?? 0);
+          usage.output_tokens += u?.output_tokens ?? 0;
+          return { msg, truncated: msg.stop_reason === 'max_tokens' };
+        }).then((r) => r.msg),
+      { retries: cfg.retries, signal },
+    );
+
+  const fail = (err: unknown): never => {
+    if (deadline.aborted) throw new ServiceError(504, 'review_timeout', `The AI second opinion took longer than ${Math.round(deadlineMs / 1000)} s.`);
+    if (opts.signal?.aborted) throw new ServiceError(499, 'client_closed', 'The client went away.');
+    const status = (err as { status?: number }).status;
+    throw new ServiceError(502, 'review_failed', `The AI second opinion failed${status ? ` (HTTP ${status})` : ''}: ${cleanText((err as Error)?.message, 160)}`);
+  };
+
+  const result = (status: ReviewResult['status'], observations: ReviewObservation[], dropped: ReviewResult['dropped']): ReviewResult => {
+    const images: ReviewImage[] = [overview, ends].map((im) => ({ view: im.view, w: im.w, h: im.h, sha256: im.sha256, ...(input.includeImage ? { png_base64: b64(im.png) } : {}) }));
+    return { trace_id: stored.id, advisory: true, title: 'AI second opinion', status, model, units: currentUnits(), observations, dropped, images, usage, latency_ms: Date.now() - t0 };
+  };
+
+  let parsed: z.infer<typeof ReviewOutput> | null = null;
+  for (let attempt = 0; attempt < 2 && !parsed; attempt++) {
+    let msg: Anthropic.Message;
+    try {
+      msg = await call();
+    } catch (err) {
+      if (err instanceof TruncatedError) return result('invalid_output', [], { count: 0, reasons: {} });
+      return fail(err);
+    }
+    if (msg.stop_reason === 'refusal') return result('declined', [], { count: 0, reasons: {} });
+    const text = msg.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
+    const j = parseModelJson(text);
+    let problem: string;
+    if (j.ok) {
+      const v = ReviewOutput.safeParse(j.value);
+      if (v.success) {
+        parsed = v.data;
+        break;
+      }
+      problem = 'it did not match the schema: ' + v.error.issues.slice(0, 3).map((i) => `${i.path.join('.') || 'answer'} ${i.message}`).join('; ');
+    } else problem = j.problem;
+    if (attempt === 0) {
+      // One repair turn: the answer as returned (append-only), then what was wrong with it.
+      messages.push({ role: 'assistant', content: msg.content as Anthropic.ContentBlockParam[] });
+      messages.push({ role: 'user', content: REPAIR_MESSAGE(cleanText(problem, 200)) });
+    }
+  }
+  if (!parsed) return result('invalid_output', [], { count: 0, reasons: {} });
+
+  const { kept, dropped } = checkObservations(parsed.observations, sn);
+  const observations: ReviewObservation[] = kept.map((o, i) => {
+    const measured = measureAt(stored, o, sn);
+    return {
+      id: `ai-${i + 1}`,
+      kind: o.kind,
+      x_m: o.x_m,
+      from_m: o.from_m,
+      to_m: o.to_m,
+      near_event_id: o.near_event_id,
+      display: displayOf(o),
+      severity: o.severity,
+      confidence: o.confidence,
+      check_next: o.check_next,
+      rationale: o.rationale,
+      ...(measured ? { measured } : {}),
+    };
+  });
+  return result(observations.length ? 'ok' : 'nothing_found', observations, dropped);
+}

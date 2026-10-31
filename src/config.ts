@@ -63,6 +63,11 @@ export interface Config {
     allowNonAws: boolean;
     reasoningEffort: 'low' | 'medium' | 'high';
     maxOutputTokens: number;
+    /**
+     * The AI second opinion (POST /v1/traces/:id/review): advisory only, Anthropic only, off unless
+     * REVIEW_ENABLED=true. The model is ANTHROPIC_REVIEW_MODEL (default ANTHROPIC_MODEL).
+     */
+    review: { enabled: boolean; model: string; deadlineMs: number; effort: 'low' | 'medium' | 'high' };
   };
   mcpFileRoot: string | null;
   corsOrigins: string[];
@@ -183,6 +188,10 @@ const EnvSchema = z.object({
   AGENT_ALLOW_NON_AWS: boolStr(false),
   AGENT_REASONING_EFFORT: z.enum(['low', 'medium', 'high']).optional().default('low'),
   AGENT_MAX_OUTPUT_TOKENS: intStr(4096, 256, 65536),
+  REVIEW_ENABLED: boolStr(false),
+  ANTHROPIC_REVIEW_MODEL: optStr,
+  REVIEW_DEADLINE_MS: intStr(60000, 5000, 600000),
+  REVIEW_EFFORT: z.enum(['low', 'medium', 'high']).optional().default('medium'),
   MCP_FILE_ROOT: optStr,
   CORS_ORIGINS: listStr,
   RATE_LIMIT_PER_MIN: intStr(120, 1, 100000),
@@ -323,6 +332,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   }
   if (!/^[A-Za-z0-9._:\-/]{1,128}$/.test(e.BEDROCK_MODEL)) issues.push('BEDROCK_MODEL has unexpected characters');
   const anthropic = anthropicSettings(e, issues);
+  const reviewModel = e.ANTHROPIC_REVIEW_MODEL || e.ANTHROPIC_MODEL;
+  if (!/^[A-Za-z0-9._:\-/]{1,128}$/.test(reviewModel)) issues.push('ANTHROPIC_REVIEW_MODEL has unexpected characters');
 
   // CORS: exact origins only
   const cors: string[] = [];
@@ -396,6 +407,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       allowNonAws: e.AGENT_ALLOW_NON_AWS,
       reasoningEffort: e.AGENT_REASONING_EFFORT,
       maxOutputTokens: e.AGENT_MAX_OUTPUT_TOKENS,
+      review: { enabled: e.REVIEW_ENABLED, model: reviewModel, deadlineMs: e.REVIEW_DEADLINE_MS, effort: e.REVIEW_EFFORT },
     },
     mcpFileRoot,
     corsOrigins: cors,
@@ -596,6 +608,17 @@ export function verifyApiKey(config: Config, presented: string | null | undefine
 /** The wire API the agent uses: the Anthropic Messages API, or AGENT_API on Bedrock Mantle. */
 export function agentApi(c: Config): 'chat' | 'responses' | 'messages' {
   return c.ai.provider === 'anthropic' ? 'messages' : c.ai.api;
+}
+
+/**
+ * Can the AI second opinion run here? Only with AI_PROVIDER=anthropic, an Anthropic key and REVIEW_ENABLED=true.
+ * The gpt-oss models on Bedrock Mantle read no images, so Bedrock Mantle never gets the review (no text-only fallback).
+ */
+export function reviewAvailable(c: Config): { available: boolean; reason: string | null } {
+  if (c.ai.provider !== 'anthropic') return { available: false, reason: c.ai.provider === 'off' ? 'AI_PROVIDER is off' : 'the review runs on the Anthropic API only (AI_PROVIDER=anthropic)' };
+  if (!c.ai.apiKey) return { available: false, reason: 'no Anthropic API key is set' };
+  if (!c.ai.review.enabled) return { available: false, reason: 'REVIEW_ENABLED is not true' };
+  return { available: true, reason: null };
 }
 
 /** Configuration safe to print or return from /v1/status. */

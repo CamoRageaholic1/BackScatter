@@ -89,3 +89,56 @@ export interface AskResult {
   warnings: string[];
   traceId: string;
 }
+
+// ───────────────────────────── the AI second opinion (advisory) ─────────────────────────────
+
+/**
+ * One thing the model pointed at on the trace pictures. The position is the model's approximate reading,
+ * snapped by the code to an event or a sample; every number here is the code's (the model writes no
+ * distance and no verdict). Never part of /v1/ask, the fault, the verdict or the next steps.
+ */
+export interface ReviewObservation {
+  /** ai-1, ai-2, ... */
+  id: string;
+  kind: 'unmarked_event' | 'bend' | 'ghost' | 'launch_problem' | 'receive_problem' | 'gainer' | 'noise_floor' | 'dynamic_range' | 'suspicious_splice' | 'other';
+  /** display m, snapped by the code */
+  x_m: number;
+  from_m: number;
+  to_m: number;
+  /** the event the position snapped to, when it is near one */
+  near_event_id: string | null;
+  /** the position in the request's unit, marked approximate (src/units.ts) */
+  display: string;
+  severity: 'info' | 'check' | 'likely';
+  confidence: 'low' | 'medium' | 'high';
+  /** model text, cleaned: no distances, no units, no verdict words */
+  check_next: string;
+  rationale: string;
+  /** measured by the code at that spot: the event's loss, or a 5-point LSA loss on the samples */
+  measured?: { loss_db: number; method: 'event table' | '5-point LSA' };
+}
+
+export interface ReviewImage {
+  view: 'overview' | 'ends';
+  w: number;
+  h: number;
+  sha256: string;
+  /** only when the request asked for include_image */
+  png_base64?: string;
+}
+
+export interface ReviewResult {
+  trace_id: string;
+  advisory: true;
+  title: 'AI second opinion';
+  /** ok: observations; nothing_found: none (or all dropped); declined: the model refused; invalid_output: unusable twice */
+  status: 'ok' | 'nothing_found' | 'declined' | 'invalid_output';
+  model: string;
+  units: 'ft' | 'm';
+  observations: ReviewObservation[];
+  /** what validation removed: out_of_range, duplicate, over_cap, invalid */
+  dropped: { count: number; reasons: Record<string, number> };
+  images: ReviewImage[];
+  usage: { input_tokens: number; output_tokens: number; model_calls: number };
+  latency_ms: number;
+}
