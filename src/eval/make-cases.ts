@@ -5,7 +5,11 @@
  * (Downeast shot with the contractor's unit IOR 1.4600 written into the file). Each case is simulated
  * with BSEngine and BSRoute.buildLink and written as a .sor file via traceToSor with realistic
  * GenParams (cable id, fiber id, A/B locations), plus a tech note in the style of the ticket.
- * Expected answer: BSRoute.faultTruth (primary fault). Scoring: BSRoute.judge (see run.ts).
+ * Expected answer: the primary fault (BSRoute.faultTruth, this strand's event of a multi-event fault) as
+ * the OTDR shows it: BSRoute.displayAt gives its display distance for this shot (wavelength, the IOR set
+ * on the unit, launch cable, strand, direction) and the distance past the launch cable. Each case also
+ * carries the expected fiber length past the launch cable (rounded to 10 m, as a record would give it),
+ * passed to find_fault as expected_length_m. Scoring: run.ts (both distances within tolM).
  * All plant is fictional (Northline Fiber, Maine).
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -31,9 +35,17 @@ export interface EvalCase {
   fromFarEnd: boolean;
   file: string;
   note: string;
-  routeId: string;
-  /** Where this strand's fault is (for multi-event faults, the event a tech would report on this strand). */
-  expected: { faultId: string; type: string; spanFrom: string; spanTo: string | null; offsetFt: number; groundFt: number; atStructure: boolean; inSlack: boolean; strandOffsetFt?: number };
+  /** Expected length of the fiber past the launch cable, display m, rounded to 10 m (what records give). */
+  expectedLengthM: number;
+  /**
+   * Where this strand's fault is (for multi-event faults, the event a tech would report on this strand):
+   * displayM on the OTDR, pastLaunchM past the launch cable (or the test jumper), tolM the hit radius
+   * (max of 10 m, the pulse width in meters, 0.5% of the distance). The plant fields are for the report.
+   */
+  expected: {
+    faultId: string; type: string; displayM: number; pastLaunchM: number; tolM: number; fiberM: number;
+    spanFrom: string; spanTo: string | null; offsetFt: number; groundFt: number; atStructure: boolean; inSlack: boolean; strandOffsetFt?: number;
+  };
   trap?: string;
 }
 
@@ -173,13 +185,54 @@ function shotsFor(scn: any): Shot[] {
   return shots;
 }
 
-function expectedFor(scn: any, truth: any, strand: number, lambda: number): EvalCase['expected'] {
-  const d = strandOffsetFt(scn, strand, lambda);
+/** Fiber meters (from the A-end FDP) of the strand's fault: the truth, moved by the strand's ground offset. */
+function strandFiberM(scn: any, truth: any, d: number): number {
+  if (!d) return truth.fiberM;
+  const L = BSRoute.layout(scn);
+  const S = L.structures;
+  const g = truth.groundFt + d;
+  let k = 0;
+  for (let i = 0; i < S.length; i++) if (S[i].groundFt <= g + 1e-9) k = i;
+  const next = S[k + 1];
+  const factor = next && next.spanFt > 0 ? next.spanCableFt / next.spanFt : 1;
+  const cab = S[k].cableOutFt + (g - S[k].groundFt) * factor;
+  return L.ifcM + cab * (1 + L.efl) * BSRoute.FT_TO_M;
+}
+
+interface ShotView {
+  lambda: number;
+  launchM: number;
+  ior: number;
+  strand: number;
+  fromFarEnd: boolean;
+  pulseNs: number;
+}
+
+function expectedFor(scn: any, truth: any, shot: ShotView): EvalCase['expected'] {
+  const d = strandOffsetFt(scn, shot.strand, shot.lambda);
   const base = { faultId: truth.id, type: truth.type, atStructure: !!truth.atStructure, inSlack: !!truth.inSlack };
-  if (!d) return { ...base, spanFrom: truth.spanFrom, spanTo: truth.spanTo, offsetFt: truth.offsetFt, groundFt: truth.groundFt };
+  const fiberM = strandFiberM(scn, truth, d);
+  const opts = { lambda: shot.lambda, launchM: shot.launchM, ior: shot.ior, strand: shot.strand, fromFarEnd: shot.fromFarEnd };
+  const displayM = BSRoute.displayAt(scn, fiberM, opts);
+  // The launch cable (or the test jumper) as the OTDR shows it: the display distance of the shooting end.
+  const leadM = BSRoute.displayAt(scn, shot.fromFarEnd ? BSRoute.strandEnd(scn, shot.strand) : 0, opts);
+  const pastLaunchM = displayM - leadM;
+  const tolM = Math.max(10, BSEngine.pulseWidthM(shot.pulseNs, shot.ior), 0.005 * displayM);
+  const r = (v: number) => Math.round(v * 10) / 10;
+  const dist = { displayM: r(displayM), pastLaunchM: r(pastLaunchM), tolM: r(tolM), fiberM: r(fiberM) };
+  if (!d) return { ...base, ...dist, spanFrom: truth.spanFrom, spanTo: truth.spanTo, offsetFt: truth.offsetFt, groundFt: truth.groundFt };
   const g = truth.groundFt + d;
   const p = BSRoute.pointAtGround(scn, g);
-  return { ...base, spanFrom: p.spanFrom, spanTo: p.spanTo, offsetFt: p.offsetFt, groundFt: g, strandOffsetFt: d };
+  return { ...base, ...dist, spanFrom: p.spanFrom, spanTo: p.spanTo, offsetFt: p.offsetFt, groundFt: g, strandOffsetFt: d };
+}
+
+/** The fiber length past the launch cable a record would give: the strand's far end on the OTDR, to 10 m. */
+function expectedLengthFor(scn: any, shot: ShotView): number {
+  const opts = { lambda: shot.lambda, launchM: shot.launchM, ior: shot.ior, strand: shot.strand, fromFarEnd: shot.fromFarEnd };
+  const end = BSRoute.strandEnd(scn, shot.strand);
+  const far = BSRoute.displayAt(scn, shot.fromFarEnd ? 0 : end, opts);
+  const lead = BSRoute.displayAt(scn, shot.fromFarEnd ? end : 0, opts);
+  return Math.round((far - lead) / 10) * 10;
 }
 
 export function makeCases(opts: { outDir?: string; scenarios?: string[] } = {}): { dir: string; cases: EvalCase[] } {
@@ -218,6 +271,8 @@ export function makeCases(opts: { outDir?: string; scenarios?: string[] } = {}):
       const file = `${id}.sor`;
       writeFileSync(join(dir, file), bytes);
       const noteFn = NOTES[scn.id] ?? ((c) => `Shot strand ${c.strand} from ${c.from}, ${c.launch}.`);
+      const view: ShotView = { lambda: shot.lambda, launchM: shot.launchM, ior, strand: shot.strand, fromFarEnd: shot.fromFarEnd, pulseNs };
+      const expectedLengthM = expectedLengthFor(scn, view);
       cases.push({
         id,
         scenario: scn.id,
@@ -233,9 +288,9 @@ export function makeCases(opts: { outDir?: string; scenarios?: string[] } = {}):
         seed: shot.seed,
         fromFarEnd: shot.fromFarEnd,
         file,
-        note: noteFn({ strand: shot.strand, lambda: shot.lambda, launch: launchWords(shot.launchM), from, far: shot.fromFarEnd }) + (shot.noteExtra ?? ''),
-        routeId: `bs:${scn.id}`,
-        expected: expectedFor(scn, truth, shot.strand, shot.lambda),
+        note: noteFn({ strand: shot.strand, lambda: shot.lambda, launch: launchWords(shot.launchM), from, far: shot.fromFarEnd }) + ` Records say the fiber is about ${expectedLengthM.toLocaleString('en-US')} m long.` + (shot.noteExtra ?? ''),
+        expectedLengthM,
+        expected: expectedFor(scn, truth, view),
         ...(shot.trap ? { trap: shot.trap } : {}),
       });
     }
