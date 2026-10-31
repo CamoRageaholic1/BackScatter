@@ -256,7 +256,8 @@ Everything is an environment variable, validated at startup (the service refuses
 
 | Setting | What it does |
 |---|---|
-| `AUTH_MODE` | `apikey`, `proxy` (behind a sign-in gate, [docs/auth.md](docs/auth.md)), `local` (Docker on this computer) or `disabled` (refused in production and off loopback) |
+| `AUTH_MODE` | `apikey`, `proxy` (behind a sign-in gate, [docs/auth.md](docs/auth.md)), `local` (Docker on this computer), `lan` (a server on a home network, no key; needs `LAN_HOSTS`) or `disabled` (refused in production and off loopback) |
+| `LAN_HOSTS` | `AUTH_MODE=lan` only: the addresses people open, e.g. `10.0.0.43,backscatter.lan` |
 | `API_KEYS` | compared as sha256 digests in constant time; can carry scopes (`key:read+locate`; scopes `read`, `locate`, `ask`) |
 | `DEFAULT_UNITS` | `ft` (default) or `m` for server-written text, CSV headers and reports |
 | `TRACE_TTL_MIN`, `TRACE_MAX`, `TRACE_MAX_MB`, `TRACE_MAX_PER_KEY` | how long traces live (memory, unless `PERSIST_DIR` is set) and how many are kept; `TRACE_MAX_PER_KEY` defaults to 200 |

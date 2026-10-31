@@ -410,3 +410,53 @@ describe('no key on this computer (AUTH_MODE=local)', () => {
     assert.ok(!crossSiteWrite(c, 'POST', { origin: 'http://localhost:8080', host: 'localhost:8080' }));
   });
 });
+
+describe('no key on the home network (AUTH_MODE=lan)', () => {
+  const env = { AUTH_MODE: 'lan', LAN_HOSTS: '10.0.0.43,Backscatter.lan', ENVIRONMENT: 'production', HOST: '0.0.0.0', LOG_LEVEL: 'silent' };
+
+  it('config: needs LAN_HOSTS (plain names or IPv4), allowed in production, not behind a proxy, CORS only on those names', () => {
+    const c = loadConfig(env);
+    assert.equal(c.auth.mode, 'lan');
+    assert.deepEqual(c.auth.lanHosts, ['10.0.0.43', 'backscatter.lan']);
+    throwsConfig({ AUTH_MODE: 'lan' }, /needs LAN_HOSTS/);
+    for (const bad of ['http://backscatter.lan', 'backscatter.lan:8080', '*.lan', 'bad_host.lan', '-x.lan', 'a/b', 'x..lan']) {
+      throwsConfig({ AUTH_MODE: 'lan', LAN_HOSTS: bad }, /LAN_HOSTS entry/);
+    }
+    throwsConfig({ ...env, TRUST_PROXY: 'true' }, /cannot be used with TRUST_PROXY/);
+    throwsConfig({ ...env, CORS_ORIGINS: 'https://ops.example.net' }, /only CORS_ORIGINS on localhost or LAN_HOSTS/);
+    assert.equal(loadConfig({ ...env, CORS_ORIGINS: 'https://backscatter.lan' }).auth.mode, 'lan');
+    assert.deepEqual(loadConfig({ AUTH_MODE: 'local', LAN_HOSTS: '10.0.0.43', LOG_LEVEL: 'silent' }).auth.lanHosts, [], 'only lan mode uses the list');
+  });
+
+  it('answers home-network devices at its names with no key; refuses other names, outside addresses and cross-site writes', async () => {
+    const app = await buildApp({ config: loadConfig(env), deps: fakeDeps(), logger: false });
+    try {
+      const get = (host: string, remoteAddress = '10.0.0.96') => app.inject({ method: 'GET', url: '/v1/status', headers: { host }, remoteAddress });
+      const ok = await get('10.0.0.43');
+      assert.equal(ok.statusCode, 200);
+      assert.equal(ok.json().auth.mode, 'lan');
+      assert.equal(ok.json().auth.via, 'none');
+      assert.equal((await get('backscatter.lan:80')).statusCode, 200);
+      assert.equal((await get('BACKSCATTER.LAN')).statusCode, 200);
+      assert.equal((await get('10.0.0.43', 'fd00::5')).statusCode, 200, 'IPv6 unique-local');
+      assert.equal((await get('127.0.0.1:8080', '127.0.0.1')).statusCode, 200, 'the container health check');
+      // DNS rebinding: another name pointing at this server
+      const evil = await get('evil.example');
+      assert.equal(evil.statusCode, 421);
+      assert.match(evil.json().error.message, /http:\/\/10\.0\.0\.43 or http:\/\/backscatter\.lan/);
+      // A public peer means the port is reachable from outside the home network
+      const pub = await get('10.0.0.43', '203.0.113.9');
+      assert.equal(pub.statusCode, 403);
+      assert.equal(pub.json().error.code, 'not_lan');
+      // Another site's page in a browser on the network
+      const post = (headers: Record<string, string>) => app.inject({ method: 'POST', url: '/v1/traces', remoteAddress: '10.0.0.96', headers: { host: '10.0.0.43', 'content-type': 'application/octet-stream', ...headers }, payload: Buffer.from(fakeSor()) });
+      assert.equal((await post({ 'sec-fetch-site': 'cross-site', origin: 'https://evil.example' })).statusCode, 403);
+      assert.equal((await post({ origin: 'https://evil.example' })).statusCode, 403);
+      assert.equal((await post({ 'sec-fetch-site': 'same-origin', origin: 'http://10.0.0.43' })).statusCode, 201);
+      assert.equal((await post({})).statusCode, 201, 'curl and scripts on the network');
+    } finally {
+      await app.close();
+    }
+  });
+});
+

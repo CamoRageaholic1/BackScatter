@@ -1,15 +1,16 @@
 # Signing in
 
-Four modes, set with `AUTH_MODE`:
+Five modes, set with `AUTH_MODE`:
 
 | mode | who gets in | use it for |
 |---|---|---|
 | `proxy` | people signed in by your gate (Microsoft Entra ID and/or Google), plus any `API_KEYS` for scripts and MCP clients | the service online |
 | `local` | anyone on this computer, no key | Docker on your own machine (the Compose default) |
+| `lan` | anyone on the home network, no key, at the `LAN_HOSTS` names | a server at home, such as a Proxmox container |
 | `apikey` | holders of a key in `API_KEYS` | a server without a sign-in gate, scripts only |
 | `disabled` | anyone who can reach `127.0.0.1` | `npm run dev` |
 
-The page shows an API key box only in `apikey` mode. Behind a gate it shows who is signed in; in `local` mode it shows "this computer".
+The page shows an API key box only in `apikey` mode. Behind a gate it shows who is signed in; in `local` mode it shows "this computer", in `lan` mode "home network".
 
 ## Online: behind Entra ID or Google (`AUTH_MODE=proxy`)
 
@@ -110,6 +111,25 @@ No key. The service answers only when all of these hold:
 - it is not a state-changing request from another site's page (`Sec-Fetch-Site` / `Origin`); scripts and the CLI, which send neither, are fine.
 
 It cannot be combined with `TRUST_PROXY=true` or non-localhost `CORS_ORIGINS`. Keep the Compose port as `127.0.0.1:8080:8080`. Programs running as you on the same computer can use it, as they could read `.env` anyway.
+
+## On your home network (`AUTH_MODE=lan`)
+
+No key and no sign-in, for a server on a home network that only household devices reach (for example a
+Proxmox container at `http://10.0.0.43`). Set `LAN_HOSTS` to the addresses people open, as plain host names or
+IPv4 addresses, comma separated: `LAN_HOSTS=10.0.0.43,backscatter.lan`. The service answers only when all of
+these hold:
+
+- the `Host` is one of `LAN_HOSTS` or a localhost name (a page on another site cannot reach it through DNS
+  rebinding; anything else gets `421 host_not_allowed`, naming the addresses to use);
+- the connection comes from a private address: loopback, 10.x, 172.16-31.x, 192.168.x, link-local or IPv6
+  unique-local. A public address gets `403 not_lan`;
+- it is not a state-changing request from another site's page (`Sec-Fetch-Site` / `Origin`); scripts and the
+  CLI on the network, which send neither, are fine.
+
+It cannot be combined with `TRUST_PROXY=true`, and `CORS_ORIGINS` may only name localhost or `LAN_HOSTS`
+(https in production). Rate limits count per device address. **Anyone on the network can use it, including the
+AI features on your provider account**: never publish its port to the internet, put it behind a tunnel, or run
+it on a network guests share unless that is what you want.
 
 ## Keys (`AUTH_MODE=apikey`)
 

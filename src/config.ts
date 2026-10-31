@@ -28,9 +28,12 @@ export interface Config {
     /**
      * apikey: API_KEYS. proxy: signed in by a gate (Entra ID / Google via ALB, Cloudflare Access, IAP,
      * oauth2-proxy, App Service), API_KEYS optional for scripts and MCP. local: no key, this machine only.
-     * disabled: no key, loopback only (development).
+     * lan: no key, devices on the home network only, at the LAN_HOSTS names. disabled: no key, loopback only
+     * (development).
      */
-    mode: 'apikey' | 'disabled' | 'proxy' | 'local';
+    mode: 'apikey' | 'disabled' | 'proxy' | 'local' | 'lan';
+    /** AUTH_MODE=lan: the Host names (lower case, no port) the service answers to besides localhost. */
+    lanHosts: string[];
     gate: GateSettings | null;
     /** sha256 digests of the configured keys (the plain keys are not kept). */
     keyHashes: Buffer[];
@@ -138,7 +141,8 @@ const EnvSchema = z.object({
   PORT: intStr(8080, 1, 65535),
   HOST: z.string().trim().optional().transform((v) => v || '127.0.0.1'),
   ENVIRONMENT: z.enum(['development', 'production']).optional().default('development'),
-  AUTH_MODE: z.enum(['apikey', 'disabled', 'proxy', 'local']).optional().default('apikey'),
+  AUTH_MODE: z.enum(['apikey', 'disabled', 'proxy', 'local', 'lan']).optional().default('apikey'),
+  LAN_HOSTS: listStr,
   AUTH_PROXY: z.enum(['alb', 'cloudflare', 'iap', 'oidc']).optional(),
   AUTH_PROXY_HEADER: listStr,
   AUTH_ALLOWED_DOMAINS: listStr,
@@ -294,6 +298,25 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
         /* reported below */
       }
     }
+  } else if (e.AUTH_MODE === 'lan') {
+    // No key on a home network: the peer must be a private address, Host must be one of LAN_HOSTS (or
+    // localhost), and cross-site writes are refused. The names stop DNS rebinding the way localhost does in
+    // local mode. For a server on the LAN, never behind a proxy or published to the internet.
+    if (!e.LAN_HOSTS.length) issues.push('AUTH_MODE=lan needs LAN_HOSTS: the addresses people open, e.g. LAN_HOSTS=10.0.0.43,backscatter.lan');
+    for (const h of e.LAN_HOSTS) {
+      const ok = h.length <= 253 && h.split('.').every((l) => /^[a-z0-9-]{1,63}$/i.test(l) && !l.startsWith('-') && !l.endsWith('-'));
+      if (!ok) issues.push(`LAN_HOSTS entry "${h}" must be a host name or IPv4 address (no scheme, port, path or wildcard)`);
+    }
+    if (e.TRUST_PROXY) issues.push('AUTH_MODE=lan cannot be used with TRUST_PROXY=true: a reverse proxy in front hides who is asking; use AUTH_MODE=proxy or apikey');
+    const lanHosts = new Set(e.LAN_HOSTS.map((h) => h.toLowerCase()));
+    for (const o of e.CORS_ORIGINS) {
+      try {
+        const hn = new URL(o).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+        if (!isLoopbackHost(hn) && !lanHosts.has(hn)) issues.push(`AUTH_MODE=lan allows only CORS_ORIGINS on localhost or LAN_HOSTS, not "${o}"`);
+      } catch {
+        /* reported below */
+      }
+    }
   } else if (e.AUTH_MODE === 'apikey' || e.AUTH_MODE === 'proxy') {
     // The variable wins when both are set (the file is not opened). A source that is set but parses to no
     // keys (only commas, blank lines or # comment lines) fails startup in both modes: it names the setting,
@@ -411,6 +434,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       keyHashes: withKeys ? keys.map((k) => hashKey(k.key)) : [],
       keyIds: withKeys ? keys.map((k) => keyIdOf(k.key)) : [],
       keyScopes: withKeys ? keys.map((k) => k.scopes) : [],
+      lanHosts: e.AUTH_MODE === 'lan' ? [...new Set(e.LAN_HOSTS.map((h) => h.toLowerCase()))] : [],
     },
     defaultUnits: e.DEFAULT_UNITS,
     maxUploadMb: e.MAX_UPLOAD_MB,
@@ -624,7 +648,7 @@ export type AuthResult = { ok: true; keyId: string; scopes: Scope[] } | { ok: fa
  * timingSafeEqual, no early exit, so timing does not reveal which key or how many keys matched).
  */
 export function verifyApiKey(config: Config, presented: string | null | undefined): AuthResult {
-  if (config.auth.mode === 'disabled' || config.auth.mode === 'local') return { ok: true, keyId: 'anon', scopes: [...SCOPES] };
+  if (config.auth.mode === 'disabled' || config.auth.mode === 'local' || config.auth.mode === 'lan') return { ok: true, keyId: 'anon', scopes: [...SCOPES] };
   if (typeof presented !== 'string' || presented.length === 0 || presented.length > 512) return { ok: false };
   const h = hashKey(presented);
   let match = -1;
@@ -660,6 +684,7 @@ export function redactedConfig(c: Config): Record<string, unknown> {
     auth: {
       mode: c.auth.mode,
       keys: c.auth.keyIds.length,
+      ...(c.auth.mode === 'lan' ? { lanHosts: c.auth.lanHosts } : {}),
       ...(c.auth.gate
         ? {
             gate: c.auth.gate.preset,

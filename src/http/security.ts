@@ -81,25 +81,26 @@ export function corsHeaders(config: Config, origin: string | undefined): Record<
 }
 
 /**
- * Without a key (AUTH_MODE=disabled or local) the service must only answer to loopback Host names, so a
- * web page on another site cannot reach it through DNS rebinding. ALLOW_INSECURE relaxes this for
- * `disabled` only; `local` always enforces it.
+ * Without a key (AUTH_MODE=disabled, local or lan) the service must only answer to Host names it knows, so a
+ * web page on another site cannot reach it through DNS rebinding: loopback names, plus LAN_HOSTS in lan mode.
+ * ALLOW_INSECURE relaxes this for `disabled` only; `local` and `lan` always enforce it.
  */
 export function hostAllowed(config: Config, hostHeader: string | undefined): boolean {
   const mode = config.auth.mode;
-  if (mode !== 'disabled' && mode !== 'local') return true;
+  if (mode !== 'disabled' && mode !== 'local' && mode !== 'lan') return true;
   if (mode === 'disabled' && config.allowInsecure) return true;
   if (!hostHeader) return false;
   let host = hostHeader.trim().toLowerCase();
   if (host.startsWith('[')) host = host.slice(1, host.indexOf(']'));
   else host = host.replace(/:\d+$/, '');
-  return isLoopbackHost(host);
+  return isLoopbackHost(host) || (mode === 'lan' && config.auth.lanHosts.includes(host));
 }
 
 /**
  * AUTH_MODE=local: the TCP peer must be this machine: loopback, or the private address a container
  * runtime uses to forward a port published on the host (Docker Desktop, a Linux bridge). A public address
- * means the port is reachable from outside, which local mode must never serve.
+ * means the port is reachable from outside, which local mode must never serve. AUTH_MODE=lan uses the same
+ * test for "a device on the home network": loopback, RFC 1918, link-local and IPv6 unique-local addresses.
  */
 export function peerIsLocal(addr: string | undefined): boolean {
   if (!addr) return false;

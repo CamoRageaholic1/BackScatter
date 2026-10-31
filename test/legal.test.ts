@@ -113,9 +113,12 @@ describe('Legal dialog', () => {
     assert.ok(!/<li><b>Who can get in\.<\/b>[^<]*access key/.test(gate), 'no key talk behind a gate');
     const local = dialogOf(await pageWith({ AUTH_MODE: 'local' }));
     assert.match(local, /This server runs in local mode: it answers only this computer/);
+    const lan = dialogOf(await pageWith({ AUTH_MODE: 'lan', LAN_HOSTS: 'localhost' }));
+    assert.match(lan, /No sign-in: this server answers only devices on this home network/);
+    assert.match(lan, /Anyone on the network can use it, including the AI features\./);
     const open = dialogOf(await pageWith({ AUTH_MODE: 'disabled' }));
     assert.match(open, /set up without sign-in, for testing only\. Do not upload real data to it\./);
-    for (const d of [key, gate, local, open]) assert.equal(d.match(/<b>Who can get in\.<\/b>/g)?.length, 1);
+    for (const d of [key, gate, local, lan, open]) assert.equal(d.match(/<b>Who can get in\.<\/b>/g)?.length, 1);
   });
 
   it('reads the facts from the configuration', () => {
@@ -145,7 +148,7 @@ describe('Legal dialog', () => {
   });
 
   it('has no em dashes in any version of the text', async () => {
-    const envs: Array<Record<string, string>> = [{}, ANTHROPIC, { ...ANTHROPIC, REVIEW_ENABLED: 'true' }, BEDROCK, GATE, { AUTH_MODE: 'local' }, { AUTH_MODE: 'disabled' }];
+    const envs: Array<Record<string, string>> = [{}, ANTHROPIC, { ...ANTHROPIC, REVIEW_ENABLED: 'true' }, BEDROCK, GATE, { AUTH_MODE: 'local' }, { AUTH_MODE: 'lan', LAN_HOSTS: 'localhost' }, { AUTH_MODE: 'disabled' }];
     for (const env of envs) {
       assert.ok(!dialogOf(await pageWith(env)).includes('—'), JSON.stringify(env));
     }

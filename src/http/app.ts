@@ -179,8 +179,12 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     if (mode === 'local' && !peerIsLocal(req.socket?.remoteAddress)) {
       return reply.code(403).send(errBody('not_local', 'AUTH_MODE=local only serves this machine. Publish the port on 127.0.0.1 only, or use AUTH_MODE=proxy or apikey.', req.id));
     }
+    if (mode === 'lan' && !peerIsLocal(req.socket?.remoteAddress)) {
+      return reply.code(403).send(errBody('not_lan', 'This server only serves devices on its home network.', req.id));
+    }
     if (!hostAllowed(config, req.headers.host)) {
-      return reply.code(421).send(errBody('host_not_allowed', 'Without an API key this server only answers to localhost (open http://127.0.0.1:<port>).', req.id));
+      const where = mode === 'lan' ? `This server only answers at ${config.auth.lanHosts.map((h) => `http://${h}`).join(' or ')}.` : 'Without an API key this server only answers to localhost (open http://127.0.0.1:<port>).';
+      return reply.code(421).send(errBody('host_not_allowed', where, req.id));
     }
     const cors = corsHeaders(config, req.headers.origin);
     if (cors) for (const [k, v] of Object.entries(cors)) reply.header(k, v);
