@@ -15,7 +15,12 @@
 <style>/*__CSS__*/</style>
 </head>
 <body>
-<a class="skip" href="#main">Skip to content</a>
+<nav class="skips" aria-label="Skip links">
+  <a class="skip" href="#main">Skip to content</a>
+  <a class="skip" href="#trace-h">Skip to trace</a>
+  <a class="skip" href="#traces-h">Skip to traces</a>
+  <a class="skip" href="#tools">Skip to tools</a>
+</nav>
 <header class="appbar">
   <div class="bar-inner">
     <div class="brand">
@@ -23,16 +28,20 @@
       <span>OTDR analysis and reporting</span>
     </div>
     <div class="bar-tools">
-      <span class="bar-label" id="units-label">Units</span>
-      <div class="seg" role="group" aria-labelledby="units-label">
-        <button type="button" id="u-ft" data-unit="ft" aria-pressed="true">Feet</button>
-        <button type="button" id="u-m" data-unit="m" aria-pressed="false">Meters</button>
+      <div class="bar-group">
+        <span class="bar-label" id="units-label">Units</span>
+        <div class="seg" role="group" aria-labelledby="units-label">
+          <button type="button" id="u-ft" data-unit="ft" aria-pressed="true">Feet</button>
+          <button type="button" id="u-m" data-unit="m" aria-pressed="false">Meters</button>
+        </div>
       </div>
-      <span class="bar-label" id="theme-label">Theme</span>
-      <div class="seg" role="group" aria-labelledby="theme-label">
-        <button type="button" id="t-system" data-theme-choice="system" aria-pressed="true">System</button>
-        <button type="button" id="t-light" data-theme-choice="light" aria-pressed="false">Light</button>
-        <button type="button" id="t-dark" data-theme-choice="dark" aria-pressed="false">Dark</button>
+      <div class="bar-group">
+        <span class="bar-label" id="theme-label">Theme</span>
+        <div class="seg" role="group" aria-labelledby="theme-label">
+          <button type="button" id="t-system" data-theme-choice="system" aria-pressed="true">System</button>
+          <button type="button" id="t-light" data-theme-choice="light" aria-pressed="false">Light</button>
+          <button type="button" id="t-dark" data-theme-choice="dark" aria-pressed="false">Dark</button>
+        </div>
       </div>
       <details class="status" id="status">
         <summary id="status-sum" aria-label="Status: checking">Status: <span class="state" id="status-text">Checking</span>
@@ -78,7 +87,7 @@
 
     <section class="panel scope" aria-labelledby="trace-h">
       <div class="panel-head">
-        <h2 id="trace-h">Trace</h2>
+        <h2 id="trace-h" tabindex="-1">Trace</h2>
         <span class="file-pick" id="trace-file"></span>
         <div class="trace-meta aside" id="trace-meta"></div>
       </div>
@@ -105,7 +114,7 @@
         </div>
       </div>
       <div class="chart">
-        <div class="screen" id="screen" tabindex="0" role="toolbar" aria-roledescription="trace plot" aria-label="OTDR trace plot. Load a .sor file to see it." aria-describedby="scope-help">
+        <div class="screen" id="screen" tabindex="0" role="slider" aria-orientation="horizontal" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-valuetext="No cursor placed" aria-roledescription="trace plot" aria-label="OTDR trace plot. Load a .sor file to see it." aria-describedby="scope-help">
           <canvas id="plot"></canvas>
           <div class="empty" id="plot-empty">
             <div class="empty-box" id="plot-idle">
@@ -152,6 +161,14 @@
         <p class="cur-status" id="cur-status" aria-live="polite">Load a trace to use the cursors.</p>
         <dl class="cur-vals" id="cur-vals"></dl>
         <div id="cur-more"></div>
+        <details class="terms" id="terms">
+          <summary>What do LSA, ORL and FDP mean?</summary>
+          <dl class="meta">
+            <dt>LSA</dt><dd>Least-squares approximation: a straight line fitted to the trace, used to read the loss per km of a section and the loss of a splice.</dd>
+            <dt>ORL</dt><dd>Optical return loss: how much of the light comes back to the OTDR between A and B. A bigger number means less light comes back.</dd>
+            <dt>FDP</dt><dd>Fiber distribution point: the patch panel where the fiber under test starts, just past the launch cable.</dd>
+          </dl>
+        </details>
       </div>
       <div class="quality" id="quality" aria-live="polite" hidden></div>
       <details class="file-details" id="file-details" hidden>
@@ -165,7 +182,7 @@
       <div id="ev-msg"></div>
       <div class="table-wrap">
         <table class="ev-table" id="ev-table">
-          <caption class="sr-only">Trace events. Press Enter on a row to zoom the trace to that event. Use the What it is list to say what an event is.</caption>
+          <caption class="sr-only">Trace events. Press Enter on a row to zoom the trace to that event. The table is one tab stop: use the up and down arrow keys to move between rows. Use the What it is list to say what an event is.</caption>
           <thead><tr><th scope="col">Event</th><th scope="col" class="c-src">Source</th><th scope="col">What it is</th><th scope="col" class="num-h">Distance</th><th scope="col" class="num-h">Loss (dB)</th><th scope="col" class="num-h">Reflectance (dB)</th><th scope="col" class="c-grade">Result</th><th scope="col" class="c-flags">Flags</th><th scope="col" class="c-act"><span class="sr-only">Actions</span></th></tr></thead>
           <tbody id="ev-body"><tr><td class="muted" colspan="9">No trace loaded. Load a .sor file and its events are listed here.</td></tr></tbody>
         </table>
@@ -185,9 +202,9 @@
 
   <aside class="col side" aria-label="Traces and tools">
     <section class="panel traces" aria-labelledby="traces-h">
-      <div class="panel-head"><h2 id="traces-h">Traces</h2><span class="aside" id="file-hint"></span><button type="button" class="btn btn-primary" id="add-files">Add .sor files</button></div>
+      <div class="panel-head"><h2 id="traces-h" tabindex="-1">Traces</h2><span class="aside" id="file-hint"></span><button type="button" class="btn btn-primary" id="add-files">Add .sor files</button></div>
       <label class="drop" id="drop">
-        <input type="file" id="file" accept=".sor,application/octet-stream" multiple>
+        <input type="file" id="file" accept=".sor,application/octet-stream" multiple tabindex="-1">
         <span class="spinner" id="drop-spin" aria-hidden="true" hidden></span>
         <strong>Drop several .sor files here</strong>
         <span class="muted" id="drop-sub" role="status">or press to choose. Traces stay in memory on the server and expire.</span>
@@ -201,7 +218,7 @@
       </div>
     </section>
 
-    <section class="panel inspector" aria-label="Inspector">
+    <section class="panel inspector" id="tools" aria-label="Inspector">
       <div class="tabs" role="tablist" aria-label="Tools">
         <button type="button" class="tab" role="tab" id="tab-fault" aria-selected="true" aria-controls="pane-fault">Fault finding</button>
         <button type="button" class="tab" role="tab" id="tab-grade" aria-selected="false" aria-controls="pane-grade" tabindex="-1">Grade settings</button>
@@ -226,8 +243,8 @@
       <div class="panel-body" role="tabpanel" id="pane-grade" aria-labelledby="tab-grade" tabindex="0" hidden>
         <form class="form" id="grade-form" autocomplete="off">
           <div class="form-grid">
-            <div class="field"><label for="gr-profile">Limits</label><select id="gr-profile"><option value="">Loading limits...</option></select></div>
-            <div class="field"><label for="gr-conn">Connectors</label><select id="gr-conn"><option value="upc">UPC</option><option value="apc">APC</option><option value="multimode">Multimode</option></select></div>
+            <div class="field field-wide"><label for="gr-profile">Limits</label><select id="gr-profile" aria-describedby="gr-profile-full"><option value="">Loading limits...</option></select><span class="hint" id="gr-profile-full"></span></div>
+            <div class="field field-wide"><label for="gr-conn">Connectors</label><select id="gr-conn"><option value="upc">UPC</option><option value="apc">APC</option><option value="multimode">Multimode</option></select></div>
           </div>
           <label class="check"><input type="checkbox" id="gr-ref"> Reference-grade launch and receive cords</label>
           <div class="field">

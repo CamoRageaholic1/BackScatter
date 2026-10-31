@@ -82,3 +82,48 @@ describe('page files and the CSP rules', () => {
     assert.ok(!/border-radius:\s*50%/.test(css));
   });
 });
+
+describe('page unit conversion of kept text', () => {
+  let convert: (text: string, from: 'ft' | 'm', to: 'ft' | 'm') => string;
+  before(() => {
+    const f = /\/\/ <format>([\s\S]*?)\/\/ <\/format>/.exec(js);
+    const c = /\/\/ <convert>([\s\S]*?)\/\/ <\/convert>/.exec(js);
+    assert.ok(f && c, 'format and convert markers in app.js');
+    convert = new Function(`${f[1]}\n${c[1]}\nreturn convertText;`)() as typeof convert;
+  });
+  it('rewrites a number followed by ft, m or km, and nothing else', () => {
+    assert.equal(convert('Added man-1 at 2,251.6 m (0.19 dB/km, 1550 nm)', 'm', 'ft'), 'Added man-1 at 7,387 ft (0.19 dB/km, 1550 nm)');
+    assert.equal(convert('range 12.346 km, 1,000.0 m', 'm', 'm'), 'range 12.346 km, 1,000.0 m');
+    assert.equal(convert('the end at 45,933 ft (8.70 mi), 100 ns', 'ft', 'm'), 'the end at 14.000 km, 100 ns');
+    assert.equal(convert('3,281 ft past 1,640 ft', 'ft', 'm'), '1,000.0 m past 499.9 m');
+    assert.equal(convert('x', undefined as never, 'm'), 'x');
+  });
+  it('a long run of digits takes linear time', () => {
+    const t0 = performance.now();
+    const s = '1'.repeat(50_000) + ',1'.repeat(25_000);
+    assert.equal(convert(s, 'm', 'ft'), s);
+    assert.ok(performance.now() - t0 < 500);
+  });
+});
+
+describe('page keyboard and accessibility structure', () => {
+  const html = readFileSync(join(process.cwd(), 'src/web/static/index.html'), 'utf8');
+  it('has skip links to the content, trace, traces and tools, and each target exists', () => {
+    for (const [text, id] of [['Skip to content', 'main'], ['Skip to trace', 'trace-h'], ['Skip to traces', 'traces-h'], ['Skip to tools', 'tools']]) {
+      assert.match(html, new RegExp(`<a class="skip" href="#${id}">${text}</a>`));
+      assert.match(html, new RegExp(`id="${id}"`));
+    }
+  });
+  it('the plot is a slider (S6845) with a name, range and text, and nothing else is a positive tab stop', () => {
+    const screen = /<div class="screen" id="screen"[^>]*>/.exec(html)![0];
+    for (const a of ['role="slider"', 'aria-label=', 'aria-valuemin=', 'aria-valuemax=', 'aria-valuenow=', 'aria-valuetext=', 'tabindex="0"']) assert.ok(screen.includes(a), a);
+    assert.ok(!/role="toolbar"[^>]*id="screen"|id="screen"[^>]*role="toolbar"/.test(html));
+    assert.deepEqual([...html.matchAll(/tabindex="([^"]+)"/g)].map((m) => m[1]).filter((v) => v !== '0' && v !== '-1'), []);
+  });
+  it('one tab stop for adding files, and jargon is explained', () => {
+    assert.match(html, /<input type="file" id="file"[^>]*tabindex="-1"/);
+    for (const t of ['LSA', 'ORL', 'FDP']) assert.ok(html.includes(`<dt>${t}</dt>`), t);
+    assert.ok(!/engine: /.test(js), 'no "engine: nonreflective" style labels');
+    assert.ok(!/MAX_UPLOAD_MB|AUTH_MODE|AUTH_USER_SCOPES/.test(js + html), 'no setting names in the page');
+  });
+});

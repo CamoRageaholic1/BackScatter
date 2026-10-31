@@ -56,8 +56,10 @@ a { color: var(--accent); }
 .muted { color: var(--ink-3); }
 .t-ok { color: var(--ok); } .t-warn { color: var(--warn); } .t-bad { color: var(--bad); }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
-.skip { position: absolute; left: 8px; top: -48px; background: var(--accent); color: var(--accent-ink); padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-sm); z-index: 20; }
-.skip:focus { top: 8px; }
+/* Skip links: hidden until focused, then a button at the bottom left of the window (never over the logo). */
+.skip { position: absolute; left: -10000px; top: auto; width: 1px; height: 1px; overflow: hidden; background: var(--accent); color: var(--accent-ink); font-weight: 500; text-decoration: none; border-radius: var(--radius-sm); z-index: 30; }
+.skip:focus { position: fixed; left: 8px; bottom: 8px; width: auto; height: auto; overflow: visible; padding: var(--sp-2) var(--sp-3); box-shadow: var(--shadow); outline-color: var(--accent-ink); outline-offset: -4px; }
+h2[tabindex="-1"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 
 /* Product bar */
 .appbar { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 6; background: var(--surface); border-bottom: 1px solid var(--line); }
@@ -71,6 +73,7 @@ a { color: var(--accent); }
 @media (max-width: 520px) { .brand span { display: none; } .brand-logo { height: 28px; } }
 .bar-tools { margin-left: auto; display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; }
 .bar-label { color: var(--ink-3); font-size: var(--fs-2); }
+.bar-group { display: inline-flex; align-items: center; gap: var(--sp-2); flex-wrap: nowrap; }
 .seg { display: inline-flex; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); overflow: hidden; background: var(--surface); }
 .seg button { border: 0; background: transparent; color: var(--ink-2); font-size: var(--fs-2); font-weight: 500; padding: 5px 11px; cursor: pointer; }
 .seg button + button { border-left: 1px solid var(--line-strong); }
@@ -174,7 +177,7 @@ details.status[open] > summary svg { transform: rotate(180deg); }
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-4); padding: 10px var(--sp-4); border-bottom: 1px solid var(--line); background: var(--surface-2); }
 .toolbar .group { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
 .check { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-2); color: var(--ink-2); cursor: pointer; }
-.check input { accent-color: var(--accent); margin: 0; }
+.check input, .radio-list input { accent-color: var(--accent); margin: 0; width: 16px; height: 16px; flex: 0 0 auto; }
 .legend { margin-left: auto; display: flex; gap: var(--sp-1) var(--sp-3); align-items: center; font-size: var(--fs-1); color: var(--ink-3); flex-wrap: wrap; }
 /* the legend markers match what the plot draws: line, triangle, diamond, square, bars */
 .legend .lg::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: var(--sp-1); vertical-align: -1px; background: currentColor; }
@@ -242,11 +245,11 @@ select:disabled { opacity: .55; }
 textarea { resize: vertical; min-height: 76px; line-height: 1.4; }
 .form { display: grid; gap: var(--sp-3); }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-3); }
+.field-wide { grid-column: 1 / -1; }
 @media (max-width: 480px) { .form-grid { grid-template-columns: 1fr; } }
 .radio-list { display: grid; gap: 6px; font-size: var(--fs-2); border: 0; margin: 0; padding: 0; min-width: 0; }
 .radio-list legend { margin-bottom: 6px; padding: 0; }
 .radio-list label { display: flex; gap: 8px; align-items: baseline; cursor: pointer; }
-.radio-list input { accent-color: var(--accent); }
 .kicker { font-size: var(--fs-1); font-weight: 600; color: var(--ink-3); letter-spacing: .04em; text-transform: uppercase; }
 
 /* Events table */
@@ -276,6 +279,9 @@ td.num, td.r { text-align: right; font-family: var(--mono); font-variant-numeric
 .rolebox { display: flex; align-items: center; gap: var(--sp-2); }
 .rolebox select { width: 15.5em; padding: 3px 6px; font-size: var(--fs-2); }
 .c-act { width: 1%; }
+.terms { margin-top: var(--sp-3); }
+.terms .meta { margin-top: var(--sp-2); }
+abbr.term { text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }
 .ev-note { margin: 0; padding: var(--sp-2) var(--sp-4); font-size: var(--fs-2); color: var(--ink-2); border-bottom: 1px solid var(--line); background: var(--surface-2); }
 #ev-msg .errbox { margin: var(--sp-2) var(--sp-4); }
 .export-row { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; padding: var(--sp-3) var(--sp-4); }
@@ -423,31 +429,22 @@ table.cable tr.is-sel td { background: var(--accent-weak); }
 .foot { max-width: 1440px; margin: 0 auto; color: var(--ink-2); font-size: var(--fs-1);
   padding-block: 0 var(--sp-6); padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
 
-@media (max-width: 699px) {
-  .appbar { position: static; }
-  .bar-inner { gap: var(--sp-2) var(--sp-3); padding-block: 8px; }
-  .bar-tools { margin-left: 0; width: 100%; gap: var(--sp-2) var(--sp-3); }
-  details.status { position: static; }
-  .status-panel { left: 16px; right: 16px; width: auto; max-width: none; }
-  .screen { height: 260px; }
-  .help { display: none; }
-  .legend { margin-left: 0; }
-  .cur-in { flex: 1 1 100%; min-width: 0; }
-  .cur-in .unit-input { flex: 1 1 auto; width: auto; }
-  .cur-act { margin-left: 0; flex: 1 1 100%; }
-  .cur-act .btn { flex: 1 1 auto; justify-content: center; }
-  .cur-vals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .btn { min-height: 36px; }
-  .btn.small { min-height: 32px; }
-  select, textarea, .unit-input input { font-size: var(--fs-4); }
-  .rolebox select { font-size: var(--fs-3); }
-  /* events: two lines per row (what it is, then the numbers), no sideways scrolling */
-  .events .c-src, .events .c-flags { display: none; }
+/* A medium window: the same table with the Source column gone, tighter cells and a shorter list, so Result stays on screen. */
+@media (max-width: 1439px) {
+  .events .c-src { display: none; }
+  .ev-table th, .ev-table td { padding-inline: 8px; }
+  .rolebox select { width: 13em; }
+  .ev-table .flag { min-width: 9ch; }
+}
+/* Under 820px, and in the narrow main column of a 1101 to 1279px window, the events table and the cable table become stacked rows: Result stays on screen. */
+@media (max-width: 819px), (min-width: 1101px) and (max-width: 1279px) {
+  /* events: two lines per row (what it is, then the numbers), a third for the flags: no sideways scrolling */
+  .events .c-src { display: none; }
   .events .panel-head .aside { order: 3; flex-basis: 100%; margin-left: 0; }
   #ev-reset { margin-left: auto; }
   .ev-table, .ev-table tbody { display: block; }
   .ev-table thead { display: none; }
-  .ev-table tbody tr { display: grid; grid-template-columns: minmax(4.8em, auto) repeat(2, minmax(0, 1fr)) auto; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-bottom: 1px solid var(--line); }
+  .ev-table tbody tr { display: grid; grid-template-columns: 8.4em repeat(2, minmax(0, 1fr)) auto; align-items: center; gap: var(--sp-3) var(--sp-3); padding: var(--sp-3) var(--sp-4); border-bottom: 1px solid var(--line); }
   .ev-table tbody td { display: block; padding: 0; border: 0; text-align: left; white-space: nowrap; }
   .ev-table td.c-id { grid-column: 1; grid-row: 1; }
   .ev-table td.c-role { grid-column: 2 / span 2; grid-row: 1; }
@@ -462,6 +459,8 @@ table.cable tr.is-sel td { background: var(--accent-weak); }
   .ev-table tbody tr.is-fault { background: var(--bad-bg); box-shadow: inset 3px 0 0 var(--bad); }
   .ev-table tbody tr.is-sel { background: var(--accent-weak); }
   .ev-table tr.is-sel td { background: transparent; }
+  .ev-table td.c-flags { grid-column: 1 / -1; grid-row: 3; white-space: normal; min-width: 0; }
+  .ev-table td.c-flags:empty { display: none; }
   .ev-table td[colspan] { grid-column: 1 / -1; }
   .rolebox select { width: 100%; }
   .rolebox { gap: var(--sp-2); }
@@ -481,6 +480,38 @@ table.cable tr.is-sel td { background: var(--accent-weak); }
   table.cable td.k-loss:not(.nil)::after { content: " dB"; }
   table.cable tr.in-cluster td:first-child { box-shadow: none; }
   table.cable tbody tr.in-cluster { box-shadow: inset 4px 0 0 var(--bad); }
+}
+/* Phones: the event row is four short lines (name and result, what it is, the numbers, flags), so nothing is cut off. */
+@media (max-width: 519px) {
+  .ev-table tbody tr { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .ev-table td.c-id { grid-column: 1 / span 2; grid-row: 1; }
+  .ev-table td.c-grade { grid-column: 3; grid-row: 1; justify-self: end; }
+  .ev-table td.c-role { grid-column: 1 / -1; grid-row: 2; }
+  .ev-table td.c-x { grid-column: 1; grid-row: 3; }
+  .ev-table td.c-loss { grid-column: 2; grid-row: 3; }
+  .ev-table td.c-refl { grid-column: 3; grid-row: 3; }
+  .ev-table td.c-flags { grid-column: 1 / span 2; grid-row: 4; }
+  .ev-table td.c-act { grid-column: 3; grid-row: 4; justify-self: end; }
+  .ev-table td.c-act:empty { display: none; }
+}
+@media (max-width: 699px) {
+  .appbar { position: static; }
+  .bar-inner { gap: var(--sp-2) var(--sp-3); padding-block: 8px; }
+  .bar-tools { margin-left: 0; width: 100%; gap: var(--sp-2) var(--sp-3); }
+  details.status { position: static; }
+  .status-panel { left: 16px; right: 16px; width: auto; max-width: none; }
+  .screen { height: 260px; }
+  .help { display: none; }
+  .legend { margin-left: 0; }
+  .cur-in { flex: 1 1 100%; min-width: 0; }
+  .cur-in .unit-input { flex: 1 1 auto; width: auto; }
+  .cur-act { margin-left: 0; flex: 1 1 100%; }
+  .cur-act .btn { flex: 1 1 auto; justify-content: center; }
+  .cur-vals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .btn { min-height: 36px; }
+  .btn.small { min-height: 32px; }
+  select, textarea, .unit-input input { font-size: var(--fs-4); }
+  .rolebox select { font-size: var(--fs-3); }
 }
 @media (pointer: coarse) {
   .btn { min-height: 40px; }
