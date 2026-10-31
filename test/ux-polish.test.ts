@@ -1,0 +1,129 @@
+// The server side of the page polish: the caller's own trace list, Retry-After on every 429 and 503, and the
+// bidirectional compare guard for traces that are not the same fiber. Simulated plant only.
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { loadConfig } from '../src/config.js';
+import { buildApp } from '../src/http/app.js';
+import { reverseLink, simShot } from '../src/multi/sim.js';
+import { ServiceError } from '../src/tools/service.js';
+import { defaultDeps } from '../src/tools/deps.js';
+
+const KEY = 'polish-key-0123456789abcdef';
+const KEY2 = 'polish-key2-0123456789abcdef';
+const RO = 'polish-readonly-0123456789abcdef';
+const bearer = (k: string) => ({ authorization: `Bearer ${k}` });
+
+const link = (len: number) => ({ elements: [
+  { t: 'fiber', len: 500 }, { t: 'connector', loss: 0.3, refl: -50 },
+  { t: 'fiber', len }, { t: 'splice', loss: 0.1 },
+  { t: 'fiber', len: 1000 }, { t: 'end', refl: -14.7 },
+] });
+
+async function app(extra: Record<string, string> = {}, depsPatch: Record<string, unknown> = {}) {
+  const config = loadConfig({ AUTH_MODE: 'apikey', API_KEYS: `${KEY},${KEY2},${RO}:read`, LOG_LEVEL: 'silent', RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000', ...extra });
+  return buildApp({ config, deps: { ...defaultDeps(config), ...depsPatch }, logger: false });
+}
+type App = Awaited<ReturnType<typeof app>>;
+const up = (a: App, key: string, bytes: Uint8Array, name = 'shot.sor') =>
+  a.inject({ method: 'POST', url: `/v1/traces?name=${name}`, headers: { ...bearer(key), 'content-type': 'application/octet-stream' }, payload: Buffer.from(bytes) });
+
+describe('GET /v1/traces (the caller\'s own list)', () => {
+  it('lists only the caller\'s traces, oldest first, with the fields the page needs', async () => {
+    const a = await app();
+    try {
+      const one = (await up(a, KEY, simShot(link(3000), { lambda: 1550, seed: 1 }).bytes, 'a.sor')).json();
+      const two = (await up(a, KEY, simShot(link(3000), { lambda: 1310, seed: 2 }, { fiberId: '2' }).bytes, 'b.sor')).json();
+      const theirs = (await up(a, KEY2, simShot(link(2000), { lambda: 1550, seed: 3 }).bytes, 'theirs.sor')).json();
+      const r = await a.inject({ method: 'GET', url: '/v1/traces', headers: bearer(KEY) });
+      assert.equal(r.statusCode, 200, r.body);
+      const j = r.json();
+      assert.equal(j.count, 2);
+      assert.deepEqual(j.traces.map((t: { id: string }) => t.id), [one.id, two.id]);
+      assert.ok(!j.traces.some((t: { id: string }) => t.id === theirs.id), 'never another key\'s trace');
+      const t = j.traces[0];
+      assert.equal(t.file_name, 'a.sor');
+      assert.equal(t.wavelength_nm, 1550);
+      assert.equal(t.cable_id, 'NF-TEST');
+      assert.equal(j.traces[1].fiber_id, '2');
+      assert.ok(t.length_m > 3000 && t.length_m < 6000, String(t.length_m));
+      assert.equal(t.graded, null);
+      assert.ok(Date.parse(t.expires_at) > Date.now());
+      assert.ok(!('trace' in t) && !('bytes' in t), 'a summary, not the trace');
+      const other = (await a.inject({ method: 'GET', url: '/v1/traces', headers: bearer(KEY2) })).json();
+      assert.deepEqual(other.traces.map((x: { id: string }) => x.id), [theirs.id]);
+    } finally {
+      await a.close();
+    }
+  });
+
+  it('needs a key, works with the read scope, and remembers the last pass / fail until a label changes it', async () => {
+    const a = await app();
+    try {
+      assert.equal((await a.inject({ method: 'GET', url: '/v1/traces' })).statusCode, 401);
+      const none = await a.inject({ method: 'GET', url: '/v1/traces', headers: bearer(RO) });
+      assert.equal(none.statusCode, 200);
+      assert.deepEqual(none.json(), { traces: [], count: 0 });
+      const t = (await up(a, KEY, simShot(link(3000), { lambda: 1550, seed: 1 }).bytes)).json();
+      const g = (await a.inject({ method: 'POST', url: `/v1/traces/${t.id}/grade`, headers: bearer(KEY), payload: {} })).json();
+      const listed = () => a.inject({ method: 'GET', url: '/v1/traces', headers: bearer(KEY) }).then((r) => r.json().traces[0]);
+      assert.deepEqual((await listed()).graded, { pass: !!g.grade.pass });
+      const ev = t.trace.events.find((e: { type: string }) => e.type !== 'front');
+      await a.inject({ method: 'POST', url: `/v1/traces/${t.id}/labels`, headers: bearer(KEY), payload: { event_id: ev.id, role: 'ghost' } });
+      assert.equal((await listed()).graded, null, 'a label makes the old answer stale');
+      await a.inject({ method: 'DELETE', url: `/v1/traces/${t.id}`, headers: bearer(KEY) });
+      assert.equal((await a.inject({ method: 'GET', url: '/v1/traces', headers: bearer(KEY) })).json().count, 0);
+    } finally {
+      await a.close();
+    }
+  });
+});
+
+describe('Retry-After on every 429 and 503', () => {
+  const sor = simShot(link(3000), { lambda: 1550, seed: 1 }).bytes;
+  for (const [status, code] of [[429, 'too_many_analyses'], [503, 'analyzer_busy'], [503, 'shutting_down']] as const) {
+    it(`${status} ${code}`, async () => {
+      const a = await app({}, { analyzeAsync: async () => { throw new ServiceError(status, code, 'x'); } });
+      try {
+        const r = await up(a, KEY, sor);
+        assert.equal(r.statusCode, status);
+        assert.equal(r.json().error.code, code);
+        assert.ok(Number(r.headers['retry-after']) >= 1, String(r.headers['retry-after']));
+      } finally {
+        await a.close();
+      }
+    });
+  }
+  it('the rate limit and failed-sign-in limit already do', async () => {
+    const a = await app({ RATE_LIMIT_BURST: '1', RATE_LIMIT_PER_MIN: '1' });
+    try {
+      await a.inject({ method: 'GET', url: '/v1/status', headers: bearer(KEY) });
+      const r = await a.inject({ method: 'GET', url: '/v1/status', headers: bearer(KEY) });
+      assert.equal(r.statusCode, 429);
+      assert.ok(Number(r.headers['retry-after']) >= 1);
+    } finally {
+      await a.close();
+    }
+  });
+});
+
+describe('compare "the other end" on traces that are not the same fiber', () => {
+  it('answers 422 with the length difference, and still compares the real other end', async () => {
+    const a = await app();
+    try {
+      const ab = (await up(a, KEY, simShot(link(3000), { lambda: 1550, seed: 1 }).bytes, 'ab.sor')).json();
+      const ba = (await up(a, KEY, simShot(reverseLink(link(3000)), { lambda: 1550, seed: 2 }).bytes, 'ba.sor')).json();
+      const longer = (await up(a, KEY, simShot(link(9000), { lambda: 1550, seed: 3 }).bytes, 'long.sor')).json();
+      const cmp = (b: string, units = 'm') => a.inject({ method: 'POST', url: `/v1/compare?units=${units}`, headers: bearer(KEY), payload: { kind: 'bidirectional', a: ab.id, b } });
+      const bad = await cmp(longer.id);
+      assert.equal(bad.statusCode, 422, bad.body);
+      assert.equal(bad.json().error.code, 'not_same_fiber');
+      assert.match(bad.json().error.message, /^These traces are not the same fiber: their lengths differ by [\d,.]+ (m|km)\./);
+      assert.match((await cmp(longer.id, 'ft')).json().error.message, /differ by [\d,]+ ft \([\d.]+ mi\)/);
+      const good = await cmp(ba.id);
+      assert.equal(good.statusCode, 200, good.body);
+      assert.equal(good.json().result.length.agree, true);
+    } finally {
+      await a.close();
+    }
+  });
+});

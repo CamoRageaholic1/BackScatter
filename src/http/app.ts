@@ -198,6 +198,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
         }
         if (code === 'unauthorized') reply.header('www-authenticate', 'Bearer realm="backscatter"');
       }
+      if (status === 503) reply.header('retry-after', '5');
       return reply.code(status).send(errBody(code, message, req.id));
     };
     let auth: { keyId: string; scopes: Scope[] };
@@ -235,7 +236,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     req.scopes = auth.scopes;
     const need = scopeFor(req.method, (req.url ?? '').split('?')[0]);
     if (!auth.scopes.includes(need)) {
-      return reply.code(403).send(errBody('forbidden', req.via === 'gate' ? `Signed-in users do not have the "${need}" scope here (AUTH_USER_SCOPES).` : `This API key does not have the "${need}" scope.`, req.id));
+      return reply.code(403).send(errBody('forbidden', req.via === 'gate' ? `Your account is not allowed to do this here (it needs the "${need}" permission). Ask the administrator.` : `This API key does not have the "${need}" scope.`, req.id));
     }
     const cost = /^POST \/v1\/traces\/[^/]+\/review$/.test(route) ? 6
       : route.startsWith('POST /v1/ask') ? 5
@@ -268,6 +269,8 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   // ── errors ──
   app.setErrorHandler((err: Error & { statusCode?: number; code?: string; validation?: unknown }, req, reply) => {
     if (err instanceof ServiceError) {
+      // Every 429 and 503 says when to come back (the page and scripts pause for it).
+      if ((err.status === 429 || err.status === 503) && !reply.hasHeader('retry-after')) reply.header('retry-after', '5');
       return reply.code(err.status).send(errBody(err.code, err.message, req.id));
     }
     if (err instanceof ZodError) {
@@ -279,7 +282,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     if (err.code === 'FST_PARTS_LIMIT' || err.code === 'FST_FIELDS_LIMIT') return reply.code(400).send(errBody('too_many_parts', 'Too many form fields in the upload.', req.id));
     if (err.code === 'FST_PROTO_VIOLATION' || err.code === 'FST_INVALID_MULTIPART_CONTENT_TYPE') return reply.code(400).send(errBody('bad_multipart', 'The multipart body is malformed.', req.id));
     if (status === 413 || err.code === 'FST_REQ_FILE_TOO_LARGE' || err.code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
-      return reply.code(413).send(errBody('payload_too_large', `The upload is larger than MAX_UPLOAD_MB (${config.maxUploadMb} MB).`, req.id));
+      return reply.code(413).send(errBody('payload_too_large', `The file is over the ${config.maxUploadMb} MB limit.`, req.id));
     }
     if (status === 415) return reply.code(415).send(errBody('unsupported_media_type', 'Unsupported Content-Type.', req.id));
     if (status >= 400 && status < 500) {
@@ -340,7 +343,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
             throw new ServiceError(400, 'invalid_request', 'Send one file per request.');
           }
           const buf = await part.toBuffer();
-          if (part.file.truncated) throw new ServiceError(413, 'payload_too_large', `The upload is larger than MAX_UPLOAD_MB (${config.maxUploadMb} MB).`);
+          if (part.file.truncated) throw new ServiceError(413, 'payload_too_large', `The file is over the ${config.maxUploadMb} MB limit.`);
           bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
           fileName = cleanFileName(part.filename);
         } else if (wantFields.includes(part.fieldname)) {
@@ -375,6 +378,32 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     req.log.info({ trace: stored.id, size: stored.size, reused }, 'trace analyzed');
     auditFor(req)({ action: 'upload', trace_id: stored.id, trace_sha: stored.sha256 });
     return reply.code(201).send({ id: stored.id, trace: publicTrace(stored.trace), fault, expires_at: new Date(stored.expiresAt).toISOString(), ...(reused ? { reused: true } : {}) });
+  });
+
+  // The caller's own traces (never another key's): enough to rebuild the page's list after a reload. The full trace is
+  // GET /v1/traces/:id.
+  app.get('/v1/traces', async (req) => {
+    const rows = store.list(req.keyId).map((s) => {
+      const m = s.trace.meta;
+      const lc = s.trace.launch;
+      const launchM = lc && lc.detected && lc.xM !== null ? lc.xM : 0;
+      return {
+        id: s.id,
+        file_name: cleanFileName(s.trace.fileName),
+        wavelength_nm: m.wavelengthNm,
+        cable_id: cleanText(m.cableId, 80),
+        fiber_id: cleanText(m.fiberId, 80),
+        location_a: cleanText(m.locationA, 120),
+        location_b: cleanText(m.locationB, 120),
+        points: m.n,
+        end_m: typeof s.trace.endM === 'number' ? s.trace.endM : null,
+        length_m: typeof s.trace.endM === 'number' ? Math.max(0, s.trace.endM - launchM) : null,
+        graded: typeof s.graded === 'boolean' ? { pass: s.graded } : null,
+        last_used_at: new Date(s.lastAccess).toISOString(),
+        expires_at: new Date(s.expiresAt).toISOString(),
+      };
+    });
+    return { traces: rows, count: rows.length };
   });
 
   app.get('/v1/traces/:id', async (req) => {
@@ -452,6 +481,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   app.post('/v1/traces/:id/grade', async (req) => {
     const { id } = parse(TraceIdParam, req.params);
     const g = await gradeTrace(ctxFor(req), id, parse(GradeBody, req.body ?? {}));
+    store.setGraded(req.keyId, g.stored.id, !!g.grade.pass);
     return { trace_id: g.stored.id, profile: g.grade.profile, span: g.span, grade: g.grade, quality: g.quality };
   });
   app.get('/v1/traces/:id/quality', async (req) => {
@@ -468,6 +498,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   app.post('/v1/cable', async (req) => {
     const b = parse(CableBody, req.body);
     const c = await cable(ctxFor(req), b);
+    for (const [tid, gr] of Object.entries(c.grades)) if (!('error' in gr)) store.setGraded(req.keyId, tid, !!gr.pass);
     return { summary: c.summary, grades: c.grades };
   });
 

@@ -36,6 +36,8 @@ export interface StoredTrace {
   labels?: Labels;
   /** Events a person added at a cursor (ids man-1, man-2, ...), measured from the samples. */
   added?: ManualEventRecord[];
+  /** The last pass / fail answer for this trace (memory only; cleared when labels or hand-added events change). */
+  graded?: boolean;
 }
 
 /** A hand-added event as stored (and persisted): the measured values, never recomputed on reload. */
@@ -232,8 +234,26 @@ export class TraceStore {
     if (!e) return false;
     if (Object.keys(labels).length) e.labels = { ...labels };
     else delete e.labels;
+    delete e.graded;
     if (this.opts.persistDir) this.persist(e);
     return true;
+  }
+
+  /** Remember the last pass / fail answer for a trace, so a reloaded page can show it. False when the trace is gone. */
+  setGraded(owner: string, id: string, pass: boolean): boolean {
+    const e = this.get(owner, id);
+    if (!e) return false;
+    e.graded = pass;
+    return true;
+  }
+
+  /** This owner's traces that are held now (expired ones left out), oldest upload first. Does not touch the LRU order. */
+  list(owner: string): StoredTrace[] {
+    if (!OWNER_RE.test(owner)) return [];
+    const now = this.opts.now();
+    const mine: StoredTrace[] = [];
+    for (const e of this.map.values()) if (e.owner === owner && e.expiresAt > now) mine.push(e);
+    return mine.sort((a, b) => a.createdAt - b.createdAt);
   }
 
   /** Replace this trace's hand-added events (and optionally its labels in the same write). */
@@ -246,6 +266,7 @@ export class TraceStore {
       if (Object.keys(labels).length) e.labels = { ...labels };
       else delete e.labels;
     }
+    delete e.graded;
     if (this.opts.persistDir) this.persist(e);
     return true;
   }

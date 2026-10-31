@@ -296,7 +296,7 @@ describe('tools', () => {
       }
       assert.equal(messages.size, 1, 'the same error whatever the reason: no existence oracle');
       await assert.rejects(readSorConfined(null, 'sub/a.sor', max), /not available/);
-      await assert.rejects(readSorConfined(root, 'sub/a.sor', 10), /larger than/);
+      await assert.rejects(readSorConfined(root, 'sub/a.sor', 10), /over the 1 MB limit/);
       const stdio = { ...testCtx({ MCP_FILE_ROOT: root }), fileAccess: true };
       assert.ok((await callTool('analyze_trace', { file_path: 'sub/a.sor' }, stdio, 'mcp')).ok);
       const http = testCtx({ MCP_FILE_ROOT: root });
@@ -408,6 +408,7 @@ describe('HTTP API', () => {
     const r1 = await app.inject({ method: 'POST', url: '/v1/traces', headers: { ...auth, ...m.headers }, payload: m.body });
     assert.equal(r1.statusCode, 413, r1.body);
     assert.equal(r1.json().error.code, 'payload_too_large');
+    assert.equal(r1.json().error.message, 'The file is over the 1 MB limit.', 'plain words, no setting names');
     const r2 = await app.inject({ method: 'POST', url: '/v1/traces', headers: { ...auth, 'content-type': 'application/octet-stream' }, payload: Buffer.from(big) });
     assert.equal(r2.statusCode, 413);
     const m3 = multipart({}, { name: 'x.sor', data: new TextEncoder().encode('this is not an OTDR file at all') });
