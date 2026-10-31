@@ -1,10 +1,10 @@
 # Local or single-host deployment. Put a TLS reverse proxy in front for anything beyond localhost.
-#   cp .env.example .env        set API_KEYS (and the optional VETRO / Drive / AI settings)
-#   mkdir -p secrets config routes   secrets: token and key files (never committed); config: overrides
+#   cp .env.example .env        set API_KEYS (and the optional Drive / AI settings)
+#   mkdir -p secrets            token and key files (never committed)
 #   docker compose up -d --build
 #   open http://127.0.0.1:8080  (no key: AUTH_MODE defaults to local, which answers this computer only)
 # The CLI in the same image:
-#   docker compose run --rm backscatter-api bsx vetro status
+#   docker compose run --rm backscatter-api bsx help
 # Google Drive login (writes secrets/gdrive-token.json):
 #   docker compose run --rm --service-ports drive-login
 # More: docs/docker.md
@@ -33,13 +33,9 @@ services:
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
-      # token and key files, read-only: VETRO_TOKEN_FILE=/run/secrets/vetro-token,
+      # token and key files, read-only: ANTHROPIC_API_KEY_FILE=/run/secrets/anthropic-key,
       # GDRIVE_SERVICE_ACCOUNT_FILE=/run/secrets/gdrive-sa.json, GDRIVE_OAUTH_CLIENT_FILE / GDRIVE_TOKEN_FILE=/run/secrets/...
       - ./secrets:/run/secrets:ro
-      # VETRO_ROUTE_OVERRIDES=/config/vetro-overrides.json and other config files
-      - ./config:/config:ro
-      # your own as-built routes (*.route.json, or GeoJSON + mapping pairs): ROUTES_DIR=/routes
-      - ./routes:/routes:ro
     mem_limit: 1g
     restart: unless-stopped
     healthcheck:

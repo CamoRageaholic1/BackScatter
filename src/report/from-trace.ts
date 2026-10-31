@@ -1,7 +1,7 @@
 /**
  * The part of a FiberReportInput that comes straight from an analysis (src/contract.ts AnalyzedTrace,
  * with labels applied: src/trace/labels.ts applyLabels / service viewOf) and its parsed file. Grading
- * (checks, verdict, span), the located fault, job details and notes come from the other modules and
+ * (checks, verdict, span), job details and notes come from the other modules and
  * are added by the caller.
  */
 import type { AnalyzedTrace, SorFile } from '../contract.js';

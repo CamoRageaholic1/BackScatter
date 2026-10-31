@@ -190,13 +190,13 @@ describe('store', () => {
 });
 
 describe('tools', () => {
-  it('one definition set: MCP gets 10 tools (12 with Google Drive), the agent 6 (report_location only for the agent, never Drive or the workbench)', () => {
+  it('one definition set: MCP gets 8 tools (10 with Google Drive), the agent 4 (report_finding only for the agent, never Drive or the workbench)', () => {
     const c = testConfig();
     const mcp = toolsFor('mcp', c).map((t) => t.name).sort();
     const agent = toolsFor('agent', c).map((t) => t.name).sort();
-    const core = ['analyze_trace', 'find_route', 'get_route', 'locate_event', 'locate_fault'];
+    const core = ['analyze_trace', 'describe_event', 'find_fault'];
     assert.deepEqual(mcp, [...core, 'cable_summary', 'compare_traces', 'grade_trace', 'measure_trace', 'trace_quality'].sort());
-    assert.deepEqual(agent, [...core, 'report_location'].sort());
+    assert.deepEqual(agent, [...core, 'report_finding'].sort());
     assert.deepEqual(toolsFor('mcp').map((t) => t.name).filter((n) => n.startsWith('drive_')).sort(), ['drive_import', 'drive_list'], 'defined, offered only when Drive is configured');
     assert.deepEqual(toolsFor('agent').filter((t) => t.name.startsWith('drive_')), []);
     for (const t of toolsFor('agent')) {
@@ -215,8 +215,8 @@ describe('tools', () => {
     assert.ok(!('file_path' in overHttp.properties), 'never over HTTP MCP, even with a file root');
     const overStdio = jsonSchemaFor(an2, 'mcp', rootCfg, true) as { properties: Record<string, unknown> };
     assert.ok('file_path' in overStdio.properties, 'stdio MCP with a file root');
-    const le = jsonSchemaFor(toolsFor('agent').find((t) => t.name === 'locate_event')!, 'agent', c) as { properties: Record<string, unknown>; required: string[] };
-    assert.ok(!('display_m' in le.properties) && le.required.includes('event_id'), 'the agent locates trace events only');
+    const de = jsonSchemaFor(toolsFor('agent').find((t) => t.name === 'describe_event')!, 'agent', c) as { properties: Record<string, unknown>; required: string[] };
+    assert.ok(!('display_m' in de.properties) && de.required.includes('event_id'), 'the agent names trace events only, never a distance');
   });
 
   it('wraps .sor text as untrusted data and keeps outputs compact', async () => {
@@ -232,24 +232,35 @@ describe('tools', () => {
     assert.ok(toolResultText(r).length < 6000);
   });
 
-  it('locate_fault matches the route from the file and returns report_location_args', async () => {
+  it('find_fault reports the fault along the fiber with report_finding_args', async () => {
     const ctx = testCtx();
     const up = await callTool('analyze_trace', { sor_base64: Buffer.from(fakeSor()).toString('base64') }, ctx, 'mcp');
     assert.ok(up.ok);
     const id = up.ok ? (up.output.data.trace_id as string) : '';
-    const r = await callTool('locate_fault', { trace_id: id }, ctx, 'agent');
+    const r = await callTool('find_fault', { trace_id: id }, ctx, 'agent');
     assert.ok(r.ok, r.ok ? '' : r.error);
     if (!r.ok) return;
     const d = r.output.data as Record<string, any>;
-    assert.equal(d.route_id, 'test:route-1');
-    assert.equal(d.report_location_args.route_id, 'test:route-1');
-    assert.ok(Array.isArray(d.math) && d.math.length >= 3);
-    assert.match(r.output.summary, /report_location/);
+    assert.equal(d.finding.event_id, 'sor-3');
+    assert.equal(d.finding.display_m, 1400);
+    assert.equal(d.finding.launch_m, 1000);
+    assert.equal(d.finding.past_launch_m, 400);
+    assert.ok(d.finding.plus_minus_m >= 2, 'the sample spacing at least');
+    assert.deepEqual(d.report_finding_args, { trace_id: id, event_id: 'sor-3' });
+    assert.ok(Array.isArray(d.next_steps) && d.next_steps.length >= 1);
+    assert.equal(d.confidence, 'medium', 'an end with no expected length could be the far end');
+    assert.match(r.output.summary, /report_finding/);
+    const de = await callTool('describe_event', { trace_id: id, event_id: 'sor-2' }, ctx, 'agent');
+    assert.ok(de.ok);
+    if (de.ok) assert.deepEqual((de.output.data as Record<string, any>).report_finding_args, { trace_id: id, event_id: 'sor-2' });
+    const nope = await callTool('describe_event', { trace_id: id, event_id: 'sor-99' }, ctx, 'agent');
+    assert.equal(nope.ok, false);
+    if (!nope.ok) assert.equal(nope.code, 'event_not_found');
   });
 
   it('returns validation errors as data, never throws', async () => {
     const ctx = testCtx();
-    const bad = await callTool('locate_event', { trace_id: 42 }, ctx, 'agent');
+    const bad = await callTool('describe_event', { trace_id: 42 }, ctx, 'agent');
     assert.equal(bad.ok, false);
     if (!bad.ok) {
       assert.equal(bad.invalidArgs, true);
@@ -257,9 +268,9 @@ describe('tools', () => {
     }
     const unknown = await callTool('rm_rf', {}, ctx, 'agent');
     assert.equal(unknown.ok, false);
-    const agentOnly = await callTool('report_location', {}, ctx, 'mcp');
-    assert.equal(agentOnly.ok, false, 'report_location is not an MCP tool');
-    const extra = await callTool('get_route', { route_id: 'test:route-1', evil: true }, ctx, 'agent');
+    const agentOnly = await callTool('report_finding', {}, ctx, 'mcp');
+    assert.equal(agentOnly.ok, false, 'report_finding is not an MCP tool');
+    const extra = await callTool('find_fault', { trace_id: '0123456789abcdef', evil: true }, ctx, 'agent');
     assert.equal(extra.ok, false, 'unknown keys are rejected');
   });
 
@@ -333,7 +344,7 @@ describe('HTTP API', () => {
   });
 
   it('requires an API key everywhere else', async () => {
-    for (const url of ['/v1/status', '/v1/routes', '/openapi.json', '/v1/traces/0123456789abcdef']) {
+    for (const url of ['/v1/status', '/openapi.json', '/v1/traces/0123456789abcdef']) {
       const r = await app.inject({ method: 'GET', url });
       assert.equal(r.statusCode, 401, url);
       assert.equal(r.json().error.code, 'unauthorized');
@@ -345,12 +356,12 @@ describe('HTTP API', () => {
     assert.equal(x.statusCode, 200);
   });
 
-  it('GET /v1/status reports providers, AI and version without secrets', async () => {
+  it('GET /v1/status reports AI and version without secrets', async () => {
     const r = await app.inject({ method: 'GET', url: '/v1/status', headers: auth });
     assert.equal(r.statusCode, 200);
     const s = r.json();
     assert.equal(s.ai.provider, 'off');
-    assert.deepEqual(s.providers.map((p: { name: string; ready: boolean }) => [p.name, p.ready]), [['file', true], ['vetro', false]]);
+    assert.equal(s.providers, undefined, 'no plant providers any more');
     assert.ok(s.version);
     assert.ok(!r.body.includes(KEY));
   });
@@ -418,44 +429,15 @@ describe('HTTP API', () => {
     assert.equal(inv.statusCode, 400);
   });
 
-  it('routes: list, get, find', async () => {
-    const l = await app.inject({ method: 'GET', url: '/v1/routes?q=route', headers: auth });
-    assert.equal(l.statusCode, 200);
-    assert.equal(l.json().routes.length, 2);
-    const g = await app.inject({ method: 'GET', url: '/v1/routes/test:route-1', headers: auth });
-    assert.equal(g.statusCode, 200);
-    assert.equal(g.json().route.structures.length, 11);
-    const nf = await app.inject({ method: 'GET', url: '/v1/routes/nope', headers: auth });
-    assert.equal(nf.statusCode, 404);
-    assert.equal(nf.json().error.code, 'route_not_found');
-    const f = await app.inject({ method: 'POST', url: '/v1/routes/find', headers: auth, payload: { cable_id: 'TC1', location_a: 'Test hut' } });
-    assert.equal(f.statusCode, 200);
-    assert.equal(f.json().candidates[0].id, 'test:route-1');
-    const empty = await app.inject({ method: 'POST', url: '/v1/routes/find', headers: auth, payload: {} });
-    assert.equal(empty.statusCode, 400);
-    const extra = await app.inject({ method: 'POST', url: '/v1/routes/find', headers: auth, payload: { cable: 'x' } });
-    assert.equal(extra.statusCode, 400);
-    assert.equal(extra.json().error.code, 'invalid_request');
-  });
-
-  it('POST /v1/locate and /v1/locate-fault', async () => {
-    const l = await app.inject({ method: 'POST', url: '/v1/locate', headers: auth, payload: { trace_id: traceId, route_id: 'test:route-1', event_id: 'sor-2' } });
-    assert.equal(l.statusCode, 200, l.body);
-    assert.equal(l.json().event.id, 'sor-2');
-    assert.equal(l.json().result.where.kind, 'span');
-    const d = await app.inject({ method: 'POST', url: '/v1/locate', headers: auth, payload: { trace_id: traceId, route_id: 'test:route-1', display_m: 1500 } });
-    assert.equal(d.statusCode, 200);
-    const ne = await app.inject({ method: 'POST', url: '/v1/locate', headers: auth, payload: { trace_id: traceId, route_id: 'test:route-1', event_id: 'sor-99' } });
-    assert.equal(ne.statusCode, 404);
-    const f = await app.inject({ method: 'POST', url: '/v1/locate-fault', headers: auth, payload: { trace_id: traceId } });
-    assert.equal(f.statusCode, 200, f.body);
-    const fj = f.json();
-    assert.equal(fj.route_id, 'test:route-1');
-    assert.equal(fj.route_choice.how, 'matched');
-    assert.ok(fj.answer.length > 20);
-    assert.ok(!fj.answer.includes('\u2014'));
-    assert.ok(fj.result.corrections.length >= 3);
-    assert.equal(fj.alternatives.length, 1);
+  it('the route and locate endpoints are gone, and no /v1 path answers without a key', async () => {
+    for (const [method, url] of [['GET', '/v1/routes'], ['GET', '/v1/routes/test:route-1'], ['POST', '/v1/routes/find'], ['POST', '/v1/locate'], ['POST', '/v1/locate-fault']] as const) {
+      const r = await app.inject({ method, url, headers: auth, payload: method === 'POST' ? {} : undefined });
+      assert.equal(r.statusCode, 404, `${method} ${url}`);
+    }
+    for (const url of ['/v1/webhook/abcdefghijklmnopqrstuvwxyz0123456789', '/v1/anything/at/all', '/v1/ask']) {
+      const noKey = await app.inject({ method: 'POST', url, payload: [] });
+      assert.equal(noKey.statusCode, 401, `${url}: every path but the page shell and /healthz needs a key`);
+    }
   });
 
   it('POST /v1/ask is deterministic when AI is off (JSON and multipart)', async () => {
@@ -465,12 +447,22 @@ describe('HTTP API', () => {
     assert.equal(j.deterministic, true);
     assert.equal(j.fallback, false);
     assert.equal(j.model, null);
-    assert.equal(j.location.route_id, 'test:route-1');
-    assert.equal(j.toolTrace[0].tool, 'locate_fault');
-    const m = multipart({ note: 'Customers down past pole 5', route_id: 'test:route-2' }, { name: 'a.sor', data: fakeSor({ comment: 'ask' }) });
+    assert.equal(j.finding.event_id, 'sor-3');
+    assert.equal(j.finding.past_launch_m, 400);
+    assert.equal(j.finding.source, 'deterministic');
+    assert.equal(j.fault.report_finding_args.event_id, 'sor-3');
+    assert.ok(Array.isArray(j.nextSteps) && j.nextSteps.length);
+    assert.equal(j.routeId, undefined);
+    assert.equal(j.location, undefined);
+    assert.equal(j.toolTrace[0].tool, 'find_fault');
+    assert.ok(!j.answer.includes('\u2014'));
+    const m = multipart({ note: 'Customers down', expected_length_m: '400' }, { name: 'a.sor', data: fakeSor({ comment: 'ask' }) });
     const r2 = await app.inject({ method: 'POST', url: '/v1/ask', headers: { ...auth, ...m.headers }, payload: m.body });
     assert.equal(r2.statusCode, 200, r2.body);
-    assert.equal(r2.json().location.route_id, 'test:route-2');
+    assert.match(r2.json().toolTrace[0].args, /expected_length_m/);
+    const bad = multipart({ expected_length_m: 'far' }, { name: 'b.sor', data: fakeSor({ comment: 'ask2' }) });
+    const r3 = await app.inject({ method: 'POST', url: '/v1/ask', headers: { ...auth, ...bad.headers }, payload: bad.body });
+    assert.equal(r3.statusCode, 400);
   });
 
   it('DELETE /v1/traces/:id', async () => {
@@ -487,16 +479,18 @@ describe('HTTP API', () => {
     assert.equal(r.statusCode, 200);
     const doc = r.json();
     assert.equal(doc.openapi, '3.1.0');
-    for (const p of ['/v1/traces', '/v1/traces/{id}/samples', '/v1/locate', '/v1/locate-fault', '/v1/ask', '/mcp']) assert.ok(doc.paths[p], p);
-    const body = doc.paths['/v1/locate'].post.requestBody.content['application/json'].schema;
-    assert.deepEqual(body.required.sort(), ['route_id', 'trace_id']);
+    for (const p of ['/v1/traces', '/v1/traces/{id}/samples', '/v1/ask', '/mcp']) assert.ok(doc.paths[p], p);
+    for (const p of Object.keys(doc.paths)) assert.ok(!/routes|locate|webhook/.test(p), p);
+    const body = doc.paths['/v1/ask'].post.requestBody.content['application/json'].schema;
+    assert.deepEqual(body.required, ['trace_id']);
+    assert.ok('expected_length_m' in body.properties);
   });
 
   it('consistent JSON errors for unknown routes and bad JSON', async () => {
     const r = await app.inject({ method: 'GET', url: '/v1/nothing', headers: auth });
     assert.equal(r.statusCode, 404);
     assert.equal(r.json().error.code, 'not_found');
-    const j = await app.inject({ method: 'POST', url: '/v1/locate-fault', headers: { ...auth, 'content-type': 'application/json' }, payload: '{"trace_id":' });
+    const j = await app.inject({ method: 'POST', url: '/v1/ask', headers: { ...auth, 'content-type': 'application/json' }, payload: '{"trace_id":' });
     assert.equal(j.statusCode, 400);
     assert.ok(j.json().error.code);
   });
@@ -714,7 +708,7 @@ describe('review fixes', () => {
     }
   });
 
-  it('append-only audit log: who, which trace, which span; no file text', async () => {
+  it('append-only audit log: who, which trace, which event; no file text', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'bsx-audit-'));
     const path = join(dir, 'audit.jsonl');
     try {
@@ -723,21 +717,21 @@ describe('review fixes', () => {
       const m = multipart({}, { name: 'SECRET-NAME.sor', data: fakeSor({ comment: 'SECRET-COMMENT', cableId: 'TC1' }) });
       const t = await app.inject({ method: 'POST', url: '/v1/traces', headers: { ...auth, ...m.headers }, payload: m.body });
       const id = t.json().id;
-      await app.inject({ method: 'POST', url: '/v1/locate-fault', headers: auth, payload: { trace_id: id } });
       await app.inject({ method: 'POST', url: '/v1/ask', headers: auth, payload: { trace_id: id, note: 'SECRET-NOTE' } });
       await app.inject({ method: 'DELETE', url: `/v1/traces/${id}`, headers: auth });
       await app.close();
       const raw = readFileSync(path, 'utf8');
       const lines = raw.trim().split('\n').map((l) => JSON.parse(l));
-      assert.deepEqual(lines.map((l) => l.action), ['upload', 'locate_fault', 'ask', 'delete']);
+      assert.deepEqual(lines.map((l) => l.action), ['upload', 'ask', 'delete']);
       for (const l of lines) {
         assert.match(l.key_id, /^k[0-9a-f]{10}$/);
         assert.ok(l.ts && l.request_id);
       }
       assert.match(lines[0].trace_sha, /^[0-9a-f]{64}$/);
-      assert.equal(lines[1].route_id, 'test:route-1');
-      assert.ok(lines[1].span.from);
-      assert.equal(lines[2].source, 'deterministic');
+      assert.equal(lines[1].event_id, 'sor-3');
+      assert.equal(lines[1].display_m, 1400);
+      assert.equal(lines[1].source, 'deterministic');
+      assert.ok(!Object.keys(lines[1]).some((k) => k.startsWith('route') || k === 'span'), 'no plant fields');
       for (const secret of ['SECRET-COMMENT', 'SECRET-NAME', 'SECRET-NOTE', KEY]) assert.ok(!raw.includes(secret), secret);
       assert.equal(statSync(path).mode & 0o777, 0o600);
     } finally {

@@ -1,6 +1,6 @@
 /**
  * Environment configuration, validated with zod. Every setting the service reads comes through here.
- * Secrets (API_KEYS, BEDROCK_API_KEY, ANTHROPIC_API_KEY, VETRO_WEBHOOK_SECRET; each also from a mounted file via its _FILE twin) are never logged: use redactedConfig() for anything printed.
+ * Secrets (API_KEYS, BEDROCK_API_KEY, ANTHROPIC_API_KEY; each also from a mounted file via its _FILE twin) are never logged: use redactedConfig() for anything printed.
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { parseIdList } from './drive/refs.js';
@@ -12,7 +12,7 @@ import { z } from 'zod';
 
 export type Environment = 'development' | 'production';
 
-/** Per-key scopes: read (status, routes, own traces), locate (upload, locate, MCP tools), ask (the AI agent). */
+/** Per-key scopes: read (status, own traces, grading, exports), locate (upload, labels, hand-added events, MCP tools; the name is kept so existing keys keep working), ask (the AI agent). */
 export const SCOPES = ['read', 'locate', 'ask'] as const;
 export type Scope = (typeof SCOPES)[number];
 
@@ -48,8 +48,6 @@ export interface Config {
   analyze: { workers: number; timeoutMs: number; queue: number; perKey: number };
   ask: { deadlineMs: number; maxConcurrent: number; maxPerKey: number };
   auditLog: string | null;
-  plantProviders: string[];
-  routesDir: string | null;
   ai: {
     provider: 'bedrock_mantle' | 'anthropic' | 'off';
     /** the selected provider's base URL, key and model (Bedrock Mantle's unless AI_PROVIDER=anthropic) */
@@ -67,8 +65,6 @@ export interface Config {
   mcpFileRoot: string | null;
   corsOrigins: string[];
   rateLimit: { perMin: number; burst: number };
-  /** POST /v1/vetro/webhook/<secret>: sha256 of the secret, or null when the receiver is off. */
-  vetroWebhook: { secretHash: Buffer | null };
   drive: DriveSettings;
 }
 
@@ -169,11 +165,6 @@ const EnvSchema = z.object({
   ASK_MAX_CONCURRENT: intStr(4, 1, 1000),
   ASK_MAX_PER_KEY: intStr(2, 1, 1000),
   AUDIT_LOG: optStr,
-  PLANT_PROVIDERS: z.string().optional().transform((v) => {
-    const list = (v ?? 'backscatter,file,vetro').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
-    return list.length ? list : ['backscatter', 'file', 'vetro'];
-  }),
-  ROUTES_DIR: optStr,
   AI_PROVIDER: z.enum(['bedrock_mantle', 'anthropic', 'off']).optional().default('off'),
   BEDROCK_MANTLE_BASE_URL: z.string().trim().optional().transform((v) => v || DEFAULT_BEDROCK_BASE_URL),
   BEDROCK_API_KEY: optStr,
@@ -194,8 +185,6 @@ const EnvSchema = z.object({
   CORS_ORIGINS: listStr,
   RATE_LIMIT_PER_MIN: intStr(120, 1, 100000),
   RATE_LIMIT_BURST: intStr(60, 1, 100000),
-  VETRO_WEBHOOK_SECRET: optStr,
-  VETRO_WEBHOOK_SECRET_FILE: optStr,
   GDRIVE_SERVICE_ACCOUNT_FILE: optStr,
   GDRIVE_IMPERSONATE: optStr,
   GDRIVE_OAUTH_CLIENT_FILE: optStr,
@@ -390,19 +379,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const mcpFileRoot = absOrNull(e.MCP_FILE_ROOT);
   if (mcpFileRoot && (mcpFileRoot === '/' || mcpFileRoot === resolve('/'))) issues.push('MCP_FILE_ROOT must not be the filesystem root');
 
-  for (const p of e.PLANT_PROVIDERS) if (!/^[a-z0-9_-]{1,32}$/.test(p)) issues.push(`PLANT_PROVIDERS entry "${p}" is not a provider name`);
-
   const keys = apiKeys.map(parseKeyEntry);
   const withKeys = e.AUTH_MODE === 'apikey' || e.AUTH_MODE === 'proxy';
   if (new Set(keys.map((k) => k.key)).size !== keys.length) issues.push('API_KEYS has a duplicate key');
   const auditLog = absOrNull(e.AUDIT_LOG);
-
-  // VETRO webhook receiver: the secret is the only thing protecting it (the Guides describe no signature)
-  if (!e.VETRO_WEBHOOK_SECRET && e.VETRO_WEBHOOK_SECRET_FILE) e.VETRO_WEBHOOK_SECRET = secretFromFile('VETRO_WEBHOOK_SECRET_FILE', e.VETRO_WEBHOOK_SECRET_FILE, issues);
-  if (e.VETRO_WEBHOOK_SECRET !== null) {
-    if (e.VETRO_WEBHOOK_SECRET.length < 32) issues.push('VETRO_WEBHOOK_SECRET must be at least 32 characters (e.g. `openssl rand -hex 24`)');
-    if (!/^[A-Za-z0-9_-]+$/.test(e.VETRO_WEBHOOK_SECRET)) issues.push('VETRO_WEBHOOK_SECRET must be URL safe: letters, digits, _ and - only (it is a path segment)');
-  }
 
   // Google Drive (read-only source of .sor files)
   const drive = driveSettings(e, prod, absOrNull, issues);
@@ -434,8 +414,6 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     analyze: { workers: e.ANALYZE_WORKERS, timeoutMs: e.ANALYZE_TIMEOUT_MS, queue: e.ANALYZE_QUEUE, perKey: e.ANALYZE_PER_KEY },
     ask: { deadlineMs: e.AGENT_DEADLINE_MS, maxConcurrent: e.ASK_MAX_CONCURRENT, maxPerKey: e.ASK_MAX_PER_KEY },
     auditLog,
-    plantProviders: e.PLANT_PROVIDERS,
-    routesDir: absOrNull(e.ROUTES_DIR),
     ai: {
       provider: e.AI_PROVIDER,
       ...(e.AI_PROVIDER === 'anthropic'
@@ -452,7 +430,6 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     mcpFileRoot,
     corsOrigins: cors,
     rateLimit: { perMin: e.RATE_LIMIT_PER_MIN, burst: e.RATE_LIMIT_BURST },
-    vetroWebhook: { secretHash: e.VETRO_WEBHOOK_SECRET ? hashKey(e.VETRO_WEBHOOK_SECRET) : null },
     drive,
   };
 }
@@ -472,7 +449,7 @@ function parseKeyList(text: string): string[] {
 }
 
 /**
- * Read a secret from the file named by an `*_FILE` setting (a mounted secret, as with VETRO_TOKEN_FILE).
+ * Read a secret from the file named by an `*_FILE` setting (a mounted secret, e.g. API_KEYS_FILE).
  * The text is trimmed, so a trailing newline is harmless. An unreadable or empty file records an issue and
  * returns null; the issue names the setting, never the path or the contents. Callers read a file only when
  * the plain variable is empty (the variable wins when both are set).
@@ -490,7 +467,7 @@ function secretFromFile(setting: string, file: string, issues: string[]): string
 
 /**
  * AI_PROVIDER=anthropic: the Anthropic Messages API. The key comes from ANTHROPIC_API_KEY, or from the
- * file named by ANTHROPIC_API_KEY_FILE (a mounted secret, as with VETRO_TOKEN_FILE); either can be
+ * file named by ANTHROPIC_API_KEY_FILE (a mounted secret); either can be
  * filled from AWS Secrets Manager or another secrets manager by the platform, no code change. The base
  * URL must be https; plain http is accepted only on a loopback address with AGENT_ALLOW_NON_AWS=true
  * (local test doubles, refused in production).
@@ -692,11 +669,9 @@ export function redactedConfig(c: Config): Record<string, unknown> {
     maxUploadMb: c.maxUploadMb,
     traceTtlMin: Math.round(c.traceTtlMs / 60000),
     persist: c.persistDir ? 'disk' : 'memory',
-    plantProviders: c.plantProviders,
     ai: { provider: c.ai.provider, model: c.ai.model, api: agentApi(c), maxSteps: c.ai.maxSteps, keySet: !!c.ai.apiKey },
     mcpFileRoot: c.mcpFileRoot ? 'set' : 'unset',
     corsOrigins: c.corsOrigins,
-    vetroWebhook: c.vetroWebhook.secretHash ? 'on' : 'off',
     drive: { mode: c.drive.mode, folders: c.drive.folderIds.length, sharedDrives: c.drive.driveIds.length },
   };
 }

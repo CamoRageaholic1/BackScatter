@@ -1,8 +1,8 @@
 # backscatter-api: multi-stage build, non-root, runs with a read-only root filesystem.
 #   docker build -t backscatter-api .
 #   docker run --rm -p 127.0.0.1:8080:8080 --read-only --tmpfs /tmp -e API_KEYS=... backscatter-api
-# The CLI is in the image as `bsx`:  docker run --rm ... backscatter-api bsx routes
-# Local use with secrets, Drive login and VETRO: see docker-compose.yml and docs/docker.md.
+# The CLI is in the image as `bsx`:  docker run --rm ... backscatter-api bsx help
+# Local use with secrets and Drive login: see docker-compose.yml and docs/docker.md.
 # Behind a TLS-inspecting proxy, pass its CA as a build secret (used for npm ci only, never stored in a layer):
 #   docker build --secret id=build_ca,src=/path/to/corp-ca.pem -t backscatter-api .
 
@@ -20,7 +20,7 @@ RUN npx tsc -p tsconfig.json \
 
 FROM node:22-alpine AS runtime
 LABEL org.opencontainers.image.title="backscatter-api" \
-      org.opencontainers.image.description="OTDR .sor in, pole and span out. Deterministic locator with an optional Bedrock Mantle agent."
+      org.opencontainers.image.description="OTDR .sor in, the fault along the fiber out. Deterministic trace analysis with an optional AI agent (Bedrock Mantle or the Anthropic API)."
 ENV NODE_ENV=production \
     ENVIRONMENT=production \
     HOST=0.0.0.0 \
@@ -30,11 +30,9 @@ COPY --from=build --chown=root:root /app/package.json ./package.json
 COPY --from=build --chown=root:root /app/node_modules ./node_modules
 COPY --from=build --chown=root:root /app/dist ./dist
 # Runtime assets next to the compiled modules that load them:
-#   dist/src/engine.js requires ../vendor/*.cjs, the page loads dist/src/web/static,
-#   the file provider serves examples/routes from the package root when ROUTES_DIR is unset.
+#   dist/src/engine.js requires ../vendor/*.cjs, the page loads dist/src/web/static.
 COPY --chown=root:root vendor ./dist/vendor
 COPY --chown=root:root src/web/static ./dist/src/web/static
-COPY --chown=root:root examples ./examples
 # `bsx` on the PATH for `docker compose run --rm backscatter-api bsx ...`
 RUN printf '#!/bin/sh\nexec node /app/dist/src/cli.js "$@"\n' > /usr/local/bin/bsx && chmod 0755 /usr/local/bin/bsx
 # Code and assets are root-owned and read-only to the service user (node, uid/gid 1000; numeric so

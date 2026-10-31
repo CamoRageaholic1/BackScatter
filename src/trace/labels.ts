@@ -10,7 +10,7 @@
  *   splice    graded against the splice limit (0.3 dB), matched only to splice cases
  *   splitter  known plant: not a fault candidate
  *   bend      a real loss that is not a splice or connector: stays a fault candidate, never a calibration point
- *   fault     the fault: locate_fault uses it (the automatic pick becomes an alternative)
+ *   fault     the fault: find_fault uses it (the automatic pick becomes an alternative)
  *   end       the far end of the fiber: events past it are beyond the end
  *   ghost     not a real event: ignored by the fault pick and calibration
  *

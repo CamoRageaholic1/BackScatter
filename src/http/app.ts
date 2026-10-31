@@ -1,9 +1,10 @@
 /**
  * Fastify app: REST API, the web page, OpenAPI, and the MCP Streamable HTTP endpoint.
- * Auth (API key) on everything except GET /healthz and the page shell. Consistent JSON errors,
+ * Auth (API key, sign-in gate, or local only) on everything except GET /healthz, the page shell and the
+ * favicon: there is no other unauthenticated path. Consistent JSON errors,
  * request ids, security headers, per-key rate limit, and no secrets or file contents in logs.
  */
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import multipart from '@fastify/multipart';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
@@ -11,24 +12,16 @@ import type Anthropic from '@anthropic-ai/sdk';
 import type OpenAI from 'openai';
 import { ZodError, type z } from 'zod';
 import { ask } from '../agent/index.js';
-import { templateAnswer } from '../agent/deterministic.js';
 import type { Config, Scope } from '../config.js';
-import { agentApi, hashKey, redactedConfig, verifyApiKey } from '../config.js';
+import { agentApi, redactedConfig, verifyApiKey } from '../config.js';
 import { createMcpServer } from '../mcp/server.js';
 import { TraceStore } from '../store.js';
-import { reportArgs } from '../tools/compact.js';
 import { cleanFileName, cleanText } from '../tools/sanitize.js';
 import {
   analyzeBytes,
   decimate,
-  findRoutes,
-  getRoute,
   getStored,
-  listRoutes,
-  locateEvent,
-  locateFault,
   makeAnalyzer,
-  providerStatus,
   publicTrace,
   safePick,
   ServiceError,
@@ -41,7 +34,7 @@ import type { AuditEvent, Deps, ServiceCtx } from '../tools/types.js';
 import { openAudit } from './audit.js';
 import { loadPage } from '../web/page.js';
 import { buildOpenApi } from './openapi.js';
-import { AskJsonBody, CableBody, CableReportBody, CompareBody, DriveFilesQuery, DriveImportBody, EventAddBody, EventParam, FindRouteBody, GradeBody, LabelBody, LocateBody, LocateFaultBody, MeasureBody, QualityQuery, ReportQuery, RouteIdParam, RoutesQuery, SamplesQuery, TraceIdParam, UploadQuery } from './schemas.js';
+import { AskJsonBody, CableBody, CableReportBody, CompareBody, DriveFilesQuery, DriveImportBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, QualityQuery, ReportQuery, SamplesQuery, TraceIdParam, UploadQuery } from './schemas.js';
 import { driveList, driveReady, driveStatus, importDriveTrace } from '../drive/index.js';
 import { corsHeaders, crossSiteWrite, hostAllowed, JSON_CSP, peerIsLocal, presentedKey, RateLimiter, securityHeaders } from './security.js';
 import { Gate, looksLikeJwt, type FetchText } from './gate.js';
@@ -71,36 +64,25 @@ declare module 'fastify' {
   }
 }
 
-/** The scope a route needs: read (status, routes, own traces), locate (upload, locate, delete, MCP), ask (AI). */
+/**
+ * The scope a route needs: read (status, own traces, measuring, grading, exports), locate (upload, labels,
+ * hand-added events, delete, MCP; the name is kept so existing keys keep working), ask (AI).
+ */
 export function scopeFor(method: string, path: string): Scope {
   if (path === '/v1/ask') return 'ask';
   if (path === '/mcp') return 'locate';
   if (method === 'DELETE') return 'locate';
   // Labels and hand-added events change what the fault answer rests on.
   if (method === 'POST' && /^\/v1\/traces\/[a-f0-9]{16}\/(labels|events)$/.test(path)) return 'locate';
-  if (method === 'POST' && (path === '/v1/traces' || path === '/v1/locate' || path === '/v1/locate-fault' || path === '/v1/drive/import')) return 'locate';
+  if (method === 'POST' && (path === '/v1/traces' || path === '/v1/drive/import')) return 'locate';
   return 'read';
 }
 
 const PUBLIC = new Set(['GET /healthz', 'HEAD /healthz', 'GET /', 'HEAD /', 'GET /favicon.svg', 'HEAD /favicon.svg']);
 
-/** VETRO webhook deliveries: POST /v1/vetro/webhook/<VETRO_WEBHOOK_SECRET>. VETRO sends no API key and no signature. */
-const WEBHOOK_PREFIX = '/v1/vetro/webhook';
-const WEBHOOK_RE = /^\/v1\/vetro\/webhook\/([A-Za-z0-9_-]{1,256})$/;
-const WEBHOOK_MAX_EVENTS = 10_000;
-
-/** The request path as it may be logged or echoed: never the webhook secret, never the query string. */
+/** The request path as it may be logged or echoed: never the query string. */
 export function safePath(url: string | undefined): string {
-  const p = (url ?? '').split('?')[0];
-  return p.startsWith(WEBHOOK_PREFIX + '/') ? WEBHOOK_PREFIX + '/[redacted]' : p;
-}
-
-/** Constant-time check of the path secret against VETRO_WEBHOOK_SECRET (sha256 digests). */
-export function webhookSecretOk(config: Config, url: string | undefined): boolean {
-  const want = config.vetroWebhook.secretHash;
-  const m = WEBHOOK_RE.exec((url ?? '').split('?')[0]);
-  if (!want || !m) return false;
-  return timingSafeEqual(hashKey(m[1]), want);
+  return (url ?? '').split('?')[0];
 }
 const REQ_ID_RE = /^[A-Za-z0-9._:-]{8,64}$/;
 
@@ -164,8 +146,6 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   const audit = openAudit(config.auditLog, (obj) => app.log.info(obj, 'audit'));
   const auditFor = (req: FastifyRequest) => (e: AuditEvent) => audit.write({ key_id: req.keyId, ...(req.user?.email ? { user: req.user.email } : {}), request_id: req.id, ...e });
   const ctxFor = (req: FastifyRequest): ServiceCtx => ({ config, store, deps, owner: req.keyId, audit: auditFor(req) });
-  const spanOf = (a: { span_from?: string; span_to?: string | null; offset_ft?: number | null; structure?: string } | null | undefined): AuditEvent['span'] =>
-    a ? { from: a.span_from ?? '', to: a.span_to ?? null, offset_ft: a.offset_ft ?? null, ...(a.structure ? { structure: a.structure } : {}) } : null;
 
   await app.register(multipart, {
     limits: { fileSize: config.maxUploadBytes, files: 1, fields: 8, fieldSize: 16 * 1024, parts: 12, headerPairs: 200 },
@@ -201,25 +181,6 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       return;
     }
     const ip = req.ip || 'unknown';
-    // VETRO webhook: the path secret instead of an API key. A wrong or missing secret looks like any unknown path.
-    if ((req.url ?? '').split('?')[0].startsWith(WEBHOOK_PREFIX)) {
-      req.keyId = 'vetro-webhook';
-      req.scopes = [];
-      if (req.method !== 'POST' || !webhookSecretOk(config, req.url)) {
-        const t = authFails.take('ip:' + ip);
-        if (!t.ok) {
-          reply.header('retry-after', String(t.retryAfterS));
-          return reply.code(429).send(errBody('rate_limited', 'Too many failed attempts. Try again later.', req.id));
-        }
-        return reply.code(404).send(errBody('not_found', `No route ${req.method} ${safePath(req.url)}.`, req.id));
-      }
-      const rl = limiter.take('vetro-webhook', 1);
-      if (!rl.ok) {
-        reply.header('retry-after', String(rl.retryAfterS));
-        return reply.code(429).send(errBody('rate_limited', `Rate limit exceeded. Retry after ${rl.retryAfterS} s.`, req.id));
-      }
-      return;
-    }
     const fail = (status: 401 | 403 | 503, code: string, message: string) => {
       if (status === 401) {
         const t = authFails.take('ip:' + ip);
@@ -329,14 +290,12 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
 
   // ── status / docs ──
   app.get('/v1/status', async (req) => {
-    const ctx = ctxFor(req);
     const s = store.stats();
     return {
       service: 'backscatter-api',
       version: config.version,
       environment: config.environment,
       auth: { mode: config.auth.mode, via: req.via, key_id: req.keyId, scopes: req.scopes, user: req.user?.email ?? null, name: req.user?.name ?? null, gate: config.auth.gate?.preset ?? null },
-      providers: providerStatus(ctx),
       ai: { provider: config.ai.provider, model: config.ai.provider === 'off' ? null : config.ai.model, api: agentApi(config), max_steps: config.ai.maxSteps },
       store: { entries: s.entries, persist: s.persist ? 'disk' : 'memory', ttl_min: Math.round(s.ttlMs / 60000) },
       limits: { max_upload_mb: config.maxUploadMb, rate_limit_per_min: config.rateLimit.perMin },
@@ -486,32 +445,26 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   app.get('/v1/traces/:id/quality', async (req) => {
     const { id } = parse(TraceIdParam, req.params);
     const q = parse(QualityQuery, req.query);
-    const r = await traceQuality(ctxFor(req), id, { route_id: q.route_id, expected_length_m: q.expected_length_m, other_wavelengths_nm: q.other_wavelengths_nm?.split(',').map(Number) });
+    const r = await traceQuality(ctxFor(req), id, { expected_length_m: q.expected_length_m, other_wavelengths_nm: q.other_wavelengths_nm?.split(',').map(Number) });
     return { trace_id: r.stored.id, worst: r.worst, findings: r.findings };
   });
   app.get('/v1/profiles', async () => ({ default: DEFAULT_PROFILE_ID, profiles: listProfiles() }));
-  // Placing a result on the route is a locate: it needs the locate scope, like /v1/locate.
-  const needLocate = (req: FastifyRequest, asked: boolean | undefined) => {
-    if (asked && !req.scopes.includes('locate')) throw new ServiceError(403, 'forbidden', 'Placing the result on the route needs the "locate" scope.');
-  };
   app.post('/v1/compare', async (req) => {
     const b = parse(CompareBody, req.body);
-    needLocate(req, b.locate);
-    return compareTraces(ctxFor(req), b.kind, b.a, b.b, { locate: b.locate, route_id: b.route_id });
+    return compareTraces(ctxFor(req), b.kind, b.a, b.b);
   });
   app.post('/v1/cable', async (req) => {
     const b = parse(CableBody, req.body);
-    needLocate(req, b.locate);
     const c = await cable(ctxFor(req), b);
-    return { summary: c.summary, grades: c.grades, ...(c.locate ? { locate: c.locate } : {}) };
+    return { summary: c.summary, grades: c.grades };
   });
 
   const reportArgsOf = (req: FastifyRequest) => {
     const q = parse(ReportQuery, req.query);
     const end = (v: string | undefined) => (v === undefined ? undefined : /^\d+(\.\d+)?$/.test(v) ? Number(v) : v);
     return {
-      profile: q.profile, route_id: q.route_id, launch_end: end(q.launch_end), receive_start: end(q.receive_start), receive_cable_m: q.receive_cable_m,
-      connector_kind: q.connector_kind, fault: q.fault === '1', bom: q.bom === '1',
+      profile: q.profile, launch_end: end(q.launch_end), receive_start: end(q.receive_start), receive_cable_m: q.receive_cable_m,
+      connector_kind: q.connector_kind, bom: q.bom === '1',
       job: { title: q.title, company: q.company, tech: q.tech ?? req.user?.name ?? req.user?.email ?? undefined, date: new Date().toISOString().slice(0, 10) },
     };
   };
@@ -519,7 +472,6 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     app.get(`/v1/traces/:id/${suffix}`, async (req, reply) => {
       const { id } = parse(TraceIdParam, req.params);
       const ra = reportArgsOf(req);
-      needLocate(req, ra.fault);
       const f = await fiberFile(ctxFor(req), id, format, ra);
       auditFor(req)({ action: 'export', trace_id: id, format });
       return sendFile(reply, f);
@@ -533,73 +485,6 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       return sendFile(reply, f);
     });
   }
-
-  // ── routes ──
-  app.get('/v1/routes', async (req) => {
-    const { q } = parse(RoutesQuery, req.query);
-    return { routes: await listRoutes(ctxFor(req), q) };
-  });
-
-  app.get('/v1/routes/:id', async (req) => {
-    const { id } = parse(RouteIdParam, req.params);
-    return { route: await getRoute(ctxFor(req), id) };
-  });
-
-  app.post('/v1/routes/find', async (req) => {
-    const b = parse(FindRouteBody, req.body);
-    const candidates = await findRoutes(ctxFor(req), { cableId: b.cable_id, fiberId: b.fiber_id, locationA: b.location_a, locationB: b.location_b, text: b.text });
-    return { candidates };
-  });
-
-  // ── locate ──
-  app.post('/v1/locate', async (req) => {
-    const b = parse(LocateBody, req.body);
-    const o = await locateEvent(ctxFor(req), {
-      traceId: b.trace_id,
-      routeId: b.route_id,
-      eventId: b.event_id,
-      displayM: b.display_m,
-      direction: b.direction,
-      launchM: b.launch_m,
-      helixFactorPct: b.helix_factor_pct,
-      calibrate: b.calibrate,
-    });
-    auditFor(req)({ action: 'locate', trace_id: o.stored.id, trace_sha: o.stored.sha256, route_id: o.route.id, span: spanOf(reportArgs(o.route, o.result) as never), source: 'deterministic' });
-    return {
-      trace_id: o.stored.id,
-      route_id: o.route.id,
-      event: o.event,
-      display_m: o.displayM,
-      input: o.input,
-      direction_why: o.directionWhy,
-      result: o.result,
-      notes: o.notes,
-      ...(o.labeled ? { marked_by_hand: o.labeled } : {}),
-      report_location_args: reportArgs(o.route, o.result),
-    };
-  });
-
-  app.post('/v1/locate-fault', async (req) => {
-    const b = parse(LocateFaultBody, req.body);
-    const o = await locateFault(ctxFor(req), { traceId: b.trace_id, routeId: b.route_id });
-    auditFor(req)({ action: 'locate_fault', trace_id: o.stored.id, trace_sha: o.stored.sha256, route_id: o.route.id, span: spanOf(reportArgs(o.route, o.result) as never), source: 'deterministic' });
-    return {
-      trace_id: o.stored.id,
-      route_id: o.route.id,
-      route_name: o.route.name,
-      answer: templateAnswer(o),
-      confidence: o.confidence,
-      fault: o.fault,
-      route_choice: o.routeChoice,
-      input: o.input,
-      direction_why: o.directionWhy,
-      result: o.result,
-      alternatives: o.alternatives,
-      warnings: o.warnings,
-      ...(o.labeled ? { marked_by_hand: o.labeled } : {}),
-      report_location_args: reportArgs(o.route, o.result),
-    };
-  });
 
   // ── ask ──
   app.post('/v1/ask', { bodyLimit: config.maxUploadBytes + 64 * 1024 }, async (req, reply) => {
@@ -624,29 +509,32 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     try {
       let traceId: string;
       let note = '';
-      let routeId: string | undefined;
+      let expectedLengthM: number | undefined;
       if (req.isMultipart()) {
-        const up = await readUpload(req, ['note', 'route_id', 'launch_m']);
+        const up = await readUpload(req, ['note', 'expected_length_m', 'launch_m']);
         note = (up.fields.note ?? '').slice(0, 4000);
-        routeId = up.fields.route_id?.trim() || undefined;
-        if (routeId && routeId.length > 200) throw new ServiceError(400, 'invalid_request', 'route_id is too long.');
+        const el = up.fields.expected_length_m?.trim();
+        if (el) {
+          expectedLengthM = Number(el);
+          if (!Number.isFinite(expectedLengthM) || expectedLengthM < 1 || expectedLengthM > 400000) throw new ServiceError(400, 'invalid_request', 'expected_length_m must be 1 to 400000 meters.');
+        }
         traceId = (await analyzeBytes(ctx, up.bytes, up.fileName, { launchM: launchFrom({}, up.fields.launch_m) })).stored.id;
       } else {
         const b = parse(AskJsonBody, req.body);
         traceId = b.trace_id;
         note = b.note;
-        routeId = b.route_id;
+        expectedLengthM = b.expected_length_m;
       }
-      const result = await ask(ctx, { traceId, note, routeId }, { ...(opts.modelClient ? { client: opts.modelClient } : {}), signal: ac.signal });
+      const result = await ask(ctx, { traceId, note, expectedLengthM }, { ...(opts.modelClient ? { client: opts.modelClient } : {}), signal: ac.signal });
       req.log.info({ trace: traceId, deterministic: result.deterministic, fallback: result.fallback, disagreement: !!result.disagreement, steps: result.steps, ms: result.latencyMs }, 'ask answered');
       const st = store.get(req.keyId, traceId);
       auditFor(req)({
         action: 'ask',
         trace_id: traceId,
         trace_sha: st?.sha256,
-        route_id: result.location?.route_id ?? null,
-        span: spanOf(result.location),
-        source: result.location?.source ?? (result.deterministic ? 'deterministic' : 'model'),
+        event_id: result.finding?.event_id,
+        display_m: result.finding?.display_m ?? null,
+        source: result.finding?.source ?? (result.deterministic ? 'deterministic' : 'model'),
         fallback: result.fallback,
       });
       return result;
@@ -688,36 +576,6 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   };
   app.post('/mcp', { bodyLimit: mcpBodyLimit }, mcpHandler);
 
-  // ── VETRO webhook receiver ──
-  // VETRO POSTs an array of minimal events ({meta:{eventType}, data:{vetro_id}}) and retries non-2xx with
-  // backoff, so this answers at once. It fetches nothing: it drops the cached feature pages, and the next
-  // route build reads the current features from VETRO (within the client-side rate budget).
-  app.post('/v1/vetro/webhook/:secret', async (req, reply) => {
-    const body = req.body as unknown;
-    const events = Array.isArray(body) ? body : body && typeof body === 'object' ? [body] : null;
-    if (!events) return reply.code(400).send(errBody('invalid_request', 'Expected a JSON array of VETRO webhook events.', req.id));
-    if (events.length > WEBHOOK_MAX_EVENTS) return reply.code(413).send(errBody('payload_too_large', `More than ${WEBHOOK_MAX_EVENTS} events in one delivery.`, req.id));
-    const counts: Record<string, number> = {};
-    let plantChanged = false;
-    for (const ev of events) {
-      const raw = (ev as { meta?: { eventType?: unknown } } | null)?.meta?.eventType;
-      const type = typeof raw === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(raw) ? raw : 'unknown';
-      if (Object.keys(counts).length < 20 || type in counts) counts[type] = (counts[type] ?? 0) + 1;
-      // feature and change set events change the plant; so might anything this receiver does not recognize
-      if (type === 'unknown' || /^(feature|changeSet)\./.test(type)) plantChanged = true;
-    }
-    let invalidated = 0;
-    if (plantChanged) {
-      for (const p of deps.providers()) {
-        if (typeof p.invalidate === 'function') {
-          p.invalidate();
-          invalidated++;
-        }
-      }
-    }
-    audit.write({ key_id: 'vetro-webhook', request_id: req.id, action: 'vetro_webhook', events: counts, invalidated, ok: true });
-    return { ok: true, received: events.length, events: counts, invalidated };
-  });
   const mcpNotAllowed = async (_req: FastifyRequest, reply: FastifyReply) =>
     reply.code(405).header('allow', 'POST').send({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed: this MCP endpoint is stateless, use POST.' }, id: null });
   app.get('/mcp', mcpNotAllowed);

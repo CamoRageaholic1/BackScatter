@@ -226,18 +226,19 @@ describe('workbench: review fixes', () => {
     }
   });
 
-  it('placing on the route needs the locate scope; a bad cable profile is a 400; a fiber that ends short fails', async () => {
+  it('locate fields are refused; another key\'s traces are not found; a bad cable profile is a 400; a fiber that ends short fails', async () => {
     const config = loadConfig({ AUTH_MODE: 'apikey', API_KEYS: `${KEY},${RO}:read`, LOG_LEVEL: 'silent', RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000' });
     const a = await buildApp({ config, deps: defaultDeps(config), logger: false });
     try {
       const x = await upload(a, simShot(apcLink, { lambda: 1550, seed: 3 }).bytes);
       const y = await upload(a, simShot(apcLink, { lambda: 1550, seed: 4 }).bytes);
       const ro = { authorization: `Bearer ${RO}` };
-      const c = await post(a, '/v1/compare', { kind: 'baseline', a: x.id, b: y.id, locate: true }, ro);
-      assert.equal(c.statusCode, 403);
-      assert.match(c.json().error.message, /locate/);
-      assert.equal((await a.inject({ method: 'GET', url: `/v1/traces/${x.id}/report.pdf?fault=1`, headers: ro })).statusCode, 403);
-      assert.equal((await post(a, '/v1/cable', { trace_ids: [x.id, y.id], locate: true }, ro)).statusCode, 403);
+      assert.equal((await post(a, '/v1/compare', { kind: 'baseline', a: x.id, b: y.id }, ro)).statusCode, 404, 'another key\'s traces are not found');
+      assert.equal((await post(a, '/v1/compare', { kind: 'baseline', a: x.id, b: y.id })).statusCode, 200);
+      const c = await post(a, '/v1/compare', { kind: 'baseline', a: x.id, b: y.id, locate: true });
+      assert.equal(c.statusCode, 400, 'no placing on a route any more: unknown field');
+      assert.equal((await a.inject({ method: 'GET', url: `/v1/traces/${x.id}/report.pdf`, headers: auth })).statusCode, 200);
+      assert.equal((await post(a, '/v1/cable', { trace_ids: [x.id, y.id], locate: true })).statusCode, 400);
       assert.equal((await post(a, '/v1/cable', { trace_ids: [x.id, y.id], profile: 'no-such-profile' })).json().error.code, 'invalid_profile');
 
       const broken = { elements: [...apcLink.elements.slice(0, 3), { t: 'fiber', len: 1000 }, { t: 'break', refl: null }] };
@@ -247,7 +248,7 @@ describe('workbench: review fixes', () => {
       assert.ok(shortRow, 'the broken fiber is short of the others');
       assert.equal(k.grades[shortRow.traceId].pass, false);
       assert.match(k.grades[shortRow.traceId].reasons[0], /short/);
-      assert.equal(k.locate, undefined, 'no placement unless asked');
+      assert.equal(k.locate, undefined, 'no placement on a route');
     } finally {
       await a.close();
     }

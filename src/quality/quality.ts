@@ -21,7 +21,7 @@
  *
  * Owner: quality module. Pure and deterministic (dead zones come from the Backscatter engine model).
  */
-import type { AnalyzedTrace, PlantRoute, SorFile, TraceEvent } from '../contract.js';
+import type { AnalyzedTrace, SorFile, TraceEvent } from '../contract.js';
 import { BSEngine } from '../engine.js';
 import { timeToM } from '../sor/parse.js';
 import { modeForWavelength, type FiberMode } from '../span/profiles.js';
@@ -42,11 +42,11 @@ export interface Finding {
 }
 
 export interface QualityOptions {
-  /** expected far end of the fiber, display m (as-built), e.g. PickOptions.expectedEndM */
+  /** expected far end of the fiber, display m (from records), e.g. PickOptions.expectedEndM */
   expectedLengthM?: number;
-  /** the as-built route: its cable fiber type and group index by wavelength */
-  route?: PlantRoute;
-  /** true group index of the cable at this wavelength (overrides the route's) */
+  /** the cable's fiber type from its record (e.g. G652D, OM3), checked against the wavelength and the file */
+  cableFiberType?: string;
+  /** true group index of the cable at this wavelength, from its spec sheet */
   cableGroupIndex?: number;
   /** other wavelengths shot on this fiber (nm), for the second-wavelength check */
   otherWavelengthsNm?: number[];
@@ -283,7 +283,7 @@ export function shotQuality(t: AnalyzedTrace, sor: SorFile | null, opts: Quality
     if (ratio < 1.0) {
       add({
         code: 'range-too-short', severity: 'fail', value: ratio, unit: 'x', source: 'huawei-otdr + afl-otdr-faq',
-        message: `The range (${fkm(recordM)}) is shorter than the fiber (${fkm(fiberLen)}${exp !== null ? ', from the as-built' : ''}): the trace stops before the far end.`,
+        message: `The range (${fkm(recordM)}) is shorter than the fiber (${fkm(fiberLen)}${exp !== null ? ', as expected' : ''}): the trace stops before the far end.`,
         suggestion: `Set the range to 1.5 to 2 times the fiber length (${fkm(1.5 * fiberLen)} to ${fkm(2 * fiberLen)}), counting the launch and receive cables.`,
       });
     } else if (ratio < 1.5) {
@@ -296,8 +296,7 @@ export function shotQuality(t: AnalyzedTrace, sor: SorFile | null, opts: Quality
   }
 
   // ── IOR on the unit vs the cable's group index
-  const giRoute = opts.route?.cable?.groupIndex ? (opts.route.cable.groupIndex as Record<number, number | undefined>)[Math.round(lam)] : undefined;
-  const gi = opts.cableGroupIndex ?? giRoute;
+  const gi = opts.cableGroupIndex;
   if (gi !== undefined && gi !== null && Number.isFinite(gi) && gi > 1.3 && gi < 1.7 && ior > 1.3 && ior < 1.7) {
     const d = ior - gi;
     const perKm = 1000 * (1 - ior / gi);
@@ -305,7 +304,7 @@ export function shotQuality(t: AnalyzedTrace, sor: SorFile | null, opts: Quality
       const atEnd = endM !== null ? endM * (1 - ior / gi) : null;
       add({
         code: 'ior-mismatch', severity: Math.abs(d) >= 0.001 ? 'warn' : 'info', value: d, unit: 'IOR', source: 'huawei-otdr',
-        message: `The unit was set to IOR ${ior.toFixed(4)}; the cable spec gives ${gi.toFixed(4)} at ${lam} nm${opts.cableGroupIndex === undefined && opts.route ? ` (${opts.route.cable.name})` : ''}. Every distance on the screen reads ${f1(Math.abs(perKm))} m per km ${perKm > 0 ? 'long' : 'short'}${atEnd !== null ? ` (about ${f1(Math.abs(atEnd))} m at the ${fm(endM!)} end)` : ''}. The locate step corrects for it; reading the screen does not.`,
+        message: `The unit was set to IOR ${ior.toFixed(4)}; the cable spec gives ${gi.toFixed(4)} at ${lam} nm. Every distance on the screen reads ${f1(Math.abs(perKm))} m per km ${perKm > 0 ? 'long' : 'short'}${atEnd !== null ? ` (about ${f1(Math.abs(atEnd))} m at the ${fm(endM!)} end)` : ''}, and so does every distance read from this trace.`,
         suggestion: `Set the IOR on the unit to ${gi.toFixed(4)} for this cable at ${lam} nm before the next shot.`,
       });
     }
@@ -313,15 +312,15 @@ export function shotQuality(t: AnalyzedTrace, sor: SorFile | null, opts: Quality
 
   // ── wavelength vs fiber type
   const lamMode = modeForWavelength(lam);
-  const routeMode = modeOfFiberType(opts.route?.cable?.fiberType);
+  const recordMode = modeOfFiberType(opts.cableFiberType);
   const fileMode = sor ? modeOfSorFiberType(sor.general.fiberType) : null;
   const wlWord = (m: FiberMode) => (m === 'multimode' ? 'a multimode wavelength (850 / 1300 nm)' : 'a single-mode wavelength (1310 / 1550 / 1625 nm)');
   const fixFor = (m: FiberMode) => (m === 'multimode' ? 'Shoot multimode fiber with a multimode OTDR module at 850 and 1300 nm and a multimode launch cable of the same core size.' : 'Shoot single-mode fiber with a single-mode module at 1310 and 1550 nm (1625 nm for bends) and a single-mode launch cable.');
-  if (routeMode && routeMode !== lamMode) {
+  if (recordMode && recordMode !== lamMode) {
     add({
       code: 'wavelength-fiber-mismatch', severity: 'fail', source: 'default',
-      message: `The trace was shot at ${lam} nm, ${wlWord(lamMode)}, but the route says the cable is ${opts.route!.cable.fiberType} (${routeMode}). Losses and the end on this trace do not mean what they would on the right fiber.`,
-      suggestion: fixFor(routeMode) + ' If the route is wrong, fix the fiber type in the as-built.',
+      message: `The trace was shot at ${lam} nm, ${wlWord(lamMode)}, but the cable record says the fiber is ${opts.cableFiberType} (${recordMode}). Losses and the end on this trace do not mean what they would on the right fiber.`,
+      suggestion: fixFor(recordMode) + ' If the record is wrong, fix the fiber type there.',
     });
   } else if (fileMode && fileMode !== lamMode) {
     add({
@@ -330,11 +329,11 @@ export function shotQuality(t: AnalyzedTrace, sor: SorFile | null, opts: Quality
       suggestion: fixFor(fileMode) + ' If the fiber type in the file is just the unit default, set it correctly on the unit.',
     });
   }
-  if (routeMode && fileMode && routeMode !== fileMode) {
+  if (recordMode && fileMode && recordMode !== fileMode) {
     add({
       code: 'fiber-type-conflict', severity: 'warn', source: 'sor-fiber-type',
-      message: `The file says the fiber is ${fileMode} (SR-4731 fiber type ${sor!.general.fiberType}); the route says ${opts.route!.cable.fiberType} (${routeMode}). Many units write G.652 by default.`,
-      suggestion: 'Check which fiber this is and set the fiber type on the unit (or in the as-built) so they agree.',
+      message: `The file says the fiber is ${fileMode} (SR-4731 fiber type ${sor!.general.fiberType}); the cable record says ${opts.cableFiberType} (${recordMode}). Many units write G.652 by default.`,
+      suggestion: 'Check which fiber this is and set the fiber type on the unit (or in the record) so they agree.',
     });
   }
 

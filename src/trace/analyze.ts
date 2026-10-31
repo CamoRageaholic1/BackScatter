@@ -10,7 +10,7 @@
  */
 import type { AnalyzedTrace, FaultPick, SorFile, SorKeyEvent, SorWriteInput, TraceEvent, TraceEventType } from '../contract.js';
 import { BSEngine } from '../engine.js';
-import { atLambdaInClass, BSC_PLAUSIBLE_DB, MM_CABLED_MAX_ATT_DBKM, MM_OTDR_BSC_DB, MULTIMODE_FIBER, wavelengthClass } from '../plant/fiber.js';
+import { atLambdaInClass, BSC_PLAUSIBLE_DB, MM_CABLED_MAX_ATT_DBKM, MM_OTDR_BSC_DB, MULTIMODE_FIBER, wavelengthClass } from './fiber.js';
 import { timeToM } from '../sor/parse.js';
 import { writeSor } from '../sor/write.js';
 import { estimateBackscatterStart, estimateDetectionNoise, estimateEndTail, estimateFloor, estimateSaturation, floorClip, median, paddingAtEnd, type DetectionNoise, type TailEstimate } from './levels.js';
@@ -31,7 +31,7 @@ const f2 = (v: number) => v.toFixed(2);
 const fm = (v: number) => (Math.abs(v) >= 100 ? Math.round(v).toLocaleString('en-US') : f1(v)) + ' m';
 
 /**
- * Multimode wavelengths (850 / 1300 nm; see wavelengthClass in src/plant/fiber.ts). The engine's own
+ * Multimode wavelengths (850 / 1300 nm; see wavelengthClass in src/trace/fiber.ts). The engine's own
  * tables are singlemode (1310 to 1650 nm): read at 850 nm they extrapolate (IOR 1.4665, backscatter
  * coefficient -75.0 dB), so the defaults below come from the multimode tables instead.
  */

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <meta name="referrer" content="no-referrer">
-<title>Backscatter: trace to pole</title>
+<title>Backscatter: OTDR trace to fault</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>/*__CSS__*/</style>
 </head>
@@ -14,7 +14,7 @@
 <header class="top">
   <div class="brand">
     <h1>Back<span>scatter</span></h1>
-    <span class="sub">Trace to pole</span>
+    <span class="sub">OTDR trace to fault</span>
   </div>
   <details class="status" id="status">
     <summary id="status-sum"><span class="dot" id="status-dot" aria-hidden="true"></span><span>Status</span><span class="sr-only" id="status-sr">: checking</span></summary>
@@ -65,7 +65,7 @@
             <span class="empty-h">No trace loaded</span>
             <p>Drop a .sor file anywhere on this page, or choose one. The trace appears here with its events marked.</p>
             <button class="btn primary" type="button" id="plot-choose">Choose a .sor file</button>
-            <ol class="empty-steps"><li>1. Load a file (or several fibers of one cable)</li><li>2. Check the located fault and the events</li><li>3. Place cursors to measure, then grade pass or fail</li></ol>
+            <ol class="empty-steps"><li>1. Load a file (or several fibers of one cable)</li><li>2. Find the fault and check the events</li><li>3. Place cursors to measure, then grade pass or fail</li></ol>
           </div>
           <div class="empty-box" id="plot-busy" role="status" hidden>
             <span class="spinner lg" aria-hidden="true"></span>
@@ -117,17 +117,28 @@
     <div class="quality" id="quality" aria-live="polite" hidden></div>
   </section>
 
-  <section class="card located" aria-labelledby="loc-h" aria-live="polite">
-      <header><h2 id="loc-h">Located</h2><span class="hint" id="loc-hint"></span></header>
-      <div class="answer" id="located"><p class="muted">Load a trace to see where the fault is. The span, offset, uncertainty and expected jacket mark show here, with the math behind them.</p></div>
+  <section class="card fault-card ask" aria-labelledby="fault-h">
+      <header><h2 id="fault-h">Fault</h2><span class="hint" id="ai-hint"></span></header>
+      <div class="body">
+        <label for="note" class="sr-only">Tech note</label>
+        <textarea id="note" maxlength="4000" placeholder="What you know: ticket, strand, where you shot from. e.g. Customers down on Rt 186 past Prospect Harbor, shot strand 1 from the Gouldsboro hut."></textarea>
+        <div class="row">
+          <label class="exp" for="expected">Fiber length</label>
+          <span class="with-unit"><input class="field" id="expected" type="number" inputmode="decimal" min="1" max="400000" step="1" placeholder="optional" aria-describedby="exp-help"><span class="unit" aria-hidden="true">m</span></span>
+          <button class="btn primary" type="button" id="ask" disabled>Find the fault</button>
+        </div>
+        <p class="field-help" id="exp-help">The expected length past the launch cable, from the records, if you know it. With it a loss is checked against the far end; without it the end of the light is taken as the break.</p>
+        <p class="muted" id="ask-note">The AI only calls the same tools; every distance comes from the trace analysis.</p>
+      </div>
+      <div class="answer" id="ai-out" aria-live="polite"><p class="muted">Load a trace to see where the fault is along the fiber: the event, how far past the launch cable it is, the verdict and what to do next.</p></div>
   </section>
 
   <section class="events card" aria-labelledby="ev-h">
-    <header><h2 id="ev-h">Events</h2><span class="hint" id="ev-hint">Select a row to locate that event</span><button class="btn small" type="button" id="ev-reset" disabled>Reset labels</button></header>
+    <header><h2 id="ev-h">Events</h2><span class="hint" id="ev-hint">Select a row to zoom to that event</span><button class="btn small" type="button" id="ev-reset" disabled>Reset labels</button></header>
     <div id="ev-msg"></div>
     <div class="tablewrap">
       <table class="ev-table" role="table">
-        <caption class="sr-only">Trace events. Press Enter on a row to place that event on the route. Use the What it is list to say what an event is.</caption>
+        <caption class="sr-only">Trace events. Press Enter on a row to zoom the trace to that event. Use the What it is list to say what an event is.</caption>
         <thead role="rowgroup"><tr role="row"><th class="l" scope="col" role="columnheader">Event</th><th class="l c-src" scope="col" role="columnheader">Source</th><th class="l" scope="col" role="columnheader">What it is</th><th scope="col" role="columnheader">Distance m</th><th scope="col" role="columnheader">Loss dB</th><th scope="col" role="columnheader">Refl dB</th><th class="l" scope="col" role="columnheader">Grade</th><th class="l c-flags" scope="col" role="columnheader">Flags</th><th class="l" scope="col" role="columnheader"><span class="sr-only">Actions</span></th></tr></thead>
         <tbody id="ev-body" role="rowgroup"><tr><td class="l muted" colspan="9">No trace loaded. Load a .sor file and its events are listed here.</td></tr></tbody>
       </table>
@@ -157,10 +168,6 @@
     </div>
   </details>
 
-  <details class="math card" id="math-card">
-    <summary><h2 id="math-h">Math trail</h2><span class="hint" id="math-hint"></span></summary>
-    <div class="body" id="math"><p class="muted">Every correction from the OTDR display distance to the ground offset, in order. It fills in once a fault is located.</p></div>
-  </details>
  </div>
 
   <div class="col col-right side">
@@ -215,40 +222,16 @@
             <label><input type="radio" name="cmp-kind" value="wavelengths" checked> <span>Another wavelength <span class="muted">(bend check)</span></span></label>
             <label><input type="radio" name="cmp-kind" value="baseline"> <span>A baseline <span class="muted">(this trace is today's shot)</span></span></label>
           </fieldset>
-          <label class="check"><input type="checkbox" id="cmp-locate"> Place the result on the route</label>
           <div class="row"><button class="btn primary" type="submit" id="cmp-go" disabled>Compare</button></div>
         </form>
         <div id="cmp-out" aria-live="polite"></div>
       </div>
     </section>
 
-    <section class="card route-card" aria-labelledby="rt-h">
-      <header><h2 id="rt-h">Route</h2><span class="hint" id="rt-hint"></span></header>
-      <div class="body">
-        <ul class="routes" id="routes"><li class="muted">Matched from the file's cable ID and locations.</li></ul>
-        <form class="search" id="route-search">
-          <label for="rq" class="sr-only">Search routes</label>
-          <input id="rq" type="search" placeholder="Search routes: cable, town, cabinet" maxlength="120">
-          <button class="btn" type="submit">Search</button>
-        </form>
-      </div>
-    </section>
 
-    <section class="card ask" aria-labelledby="ask-h">
-      <header><h2 id="ask-h">Ask the AI</h2><span class="hint" id="ai-hint"></span></header>
-      <div class="body">
-        <label for="note" class="sr-only">Tech note</label>
-        <textarea id="note" maxlength="4000" placeholder="What you know: ticket, strand, where you shot from, launch cable. e.g. Customers down on Rt 186 past Prospect Harbor. Shot strand 1 from the Gouldsboro hut, 1 km launch."></textarea>
-        <div class="row">
-          <button class="btn primary" type="button" id="ask" disabled>Ask</button>
-          <span class="muted" id="ask-note">The AI only calls the same tools; the numbers come from the locator.</span>
-        </div>
-        <div id="ai-out" aria-live="polite"></div>
-      </div>
-    </section>
   </div>
 </main>
-<footer>backscatter-api <span id="ver"></span>. The locator is deterministic; the AI is advisory. Verify before dispatching.</footer>
+<footer>backscatter-api <span id="ver"></span>. The fault finding is deterministic; the AI is advisory. Verify before sending a crew.</footer>
 <script>/*__JS__*/</script>
 </body>
 </html>

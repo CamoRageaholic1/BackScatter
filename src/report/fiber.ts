@@ -1,7 +1,6 @@
 /**
  * One fiber's report: header (job, file settings), the trace with event and span markers, the event
- * table (type, role, loss, reflectance, dB/km, pass/fail per check), the verdict, the located fault
- * and the notes. Letter size; one page for a short event table, two for about 50 events.
+ * table (type, role, loss, reflectance, dB/km, pass/fail per check), the verdict and the notes. Letter size; one page for a short event table, two for about 50 events.
  */
 import type { EventRole } from '../contract.js';
 import { ROLE_LABEL } from '../trace/labels.js';
@@ -202,18 +201,6 @@ export function fiberReportPdf(input: FiberReportInput): Uint8Array {
     if (tail) pdf.text(tail, PAGE.left + 26 + pdf.width(word, { size: 16, bold: true }), pdf.y + 5, { size: 9, color: INK.muted }, 300);
     pdf.y += 24;
     bullets(pdf, reasons.length ? reasons : [verdict.pass ? 'Every graded check passed.' : 'At least one check failed.']);
-  }
-
-  // -- located fault
-  if (fault && (fault.summary || fault.answer || fault.where)) {
-    pdf.y += 6;
-    pdf.heading('Located fault', 40);
-    const s = pdfText(fault.summary, 600);
-    if (s) pdf.paragraph(s, PAGE.left, CONTENT_W, { size: 10, bold: true }, 13);
-    const w = pdfText(fault.where, 300);
-    if (w) pdf.paragraph('Where: ' + w, PAGE.left, CONTENT_W, { size: 9 });
-    const a = pdfText(fault.answer, 2000);
-    if (a) { pdf.y += 2; pdf.paragraph(a, PAGE.left, CONTENT_W, { size: 9 }); }
   }
 
   // -- notes

@@ -1,6 +1,6 @@
 /**
  * Input types for reports and exports (src/report). They are this module's own: the lead maps the
- * results of the other modules (analysis, labels, span and pass/fail grading, locate, multi-trace)
+ * results of the other modules (analysis, labels, span and pass/fail grading, multi-trace)
  * onto them. Every string in them may come from a .sor file or a person and is treated as untrusted
  * plain text: it is cleaned (control and format characters removed, length capped) and printed as
  * data, never interpreted.
@@ -81,9 +81,9 @@ export interface FiberReportInput {
   events: ReportEvent[];
   span?: { startM: number; endM: number; lengthM: number; lossDb: number | null; dbPerKm?: number | null };
   verdict?: { pass: boolean; reasons: string[] };
-  /** The located fault (locate module): summary is the one line a dispatcher reads out. */
-  fault?: { summary: string; answer?: string; where?: string; eventId?: string; xM?: number };
   notes?: string[];
+  /** The fault event: marked FAULT in the event table and on the plot (a label of role fault does the same). */
+  fault?: { eventId?: string; xM?: number };
   /** When the report was made (PDF creation date and footer). Default: now. Pass it for byte-identical output. */
   generatedAt?: string | Date;
 }

@@ -11,7 +11,7 @@ import { buildApp } from '../src/http/app.js';
 import { fakeDeps, fakeSor, KEY, testConfig } from './service-doubles.js';
 
 const ROOT = resolve(import.meta.dirname, '..');
-const REAL_MODULES = ['src/sor/parse.ts', 'src/trace/analyze.ts', 'src/plant/registry.ts', 'src/locate/locate.ts'].every((p) => existsSync(join(ROOT, p)));
+const REAL_MODULES = ['src/sor/parse.ts', 'src/trace/analyze.ts'].every((p) => existsSync(join(ROOT, p)));
 
 type TextContent = { type: string; text: string };
 const payload = (r: unknown) => JSON.parse((((r as { content?: TextContent[] }).content) ?? [])[0]?.text ?? '{}');
@@ -38,12 +38,12 @@ describe('MCP over Streamable HTTP (/mcp)', () => {
     await assert.rejects(connect('wrong-key-wrong-key-wrong'));
   });
 
-  it('lists the shared tools (no report_location)', async () => {
+  it('lists the shared tools (no report_finding)', async () => {
     const c = await connect(KEY);
     try {
       const { tools } = await c.listTools();
-      assert.deepEqual(tools.map((t) => t.name).sort(), ['analyze_trace', 'cable_summary', 'compare_traces', 'find_route', 'get_route', 'grade_trace', 'locate_event', 'locate_fault', 'measure_trace', 'trace_quality']);
-      const lf = tools.find((t) => t.name === 'locate_fault')!;
+      assert.deepEqual(tools.map((t) => t.name).sort(), ['analyze_trace', 'cable_summary', 'compare_traces', 'describe_event', 'find_fault', 'grade_trace', 'measure_trace', 'trace_quality']);
+      const lf = tools.find((t) => t.name === 'find_fault')!;
       assert.match(lf.description ?? '', /Call this first/);
       assert.deepEqual(lf.inputSchema.required, ['trace_id']);
     } finally {
@@ -51,21 +51,21 @@ describe('MCP over Streamable HTTP (/mcp)', () => {
     }
   });
 
-  it('analyze_trace (sor_base64) then locate_fault', async () => {
+  it('analyze_trace (sor_base64) then find_fault', async () => {
     const c = await connect(KEY);
     try {
       const a = await c.callTool({ name: 'analyze_trace', arguments: { sor_base64: Buffer.from(fakeSor()).toString('base64'), file_name: 'x.sor' } });
       assert.ok(!a.isError, JSON.stringify(a.content));
       const ad = payload(a);
       assert.match(ad.trace_id, /^[a-f0-9]{16}$/);
-      assert.match(ad.summary, /locate_fault/);
-      const l = await c.callTool({ name: 'locate_fault', arguments: { trace_id: ad.trace_id } });
+      assert.match(ad.summary, /find_fault/);
+      const l = await c.callTool({ name: 'find_fault', arguments: { trace_id: ad.trace_id } });
       assert.ok(!l.isError);
       const ld = payload(l);
-      assert.equal(ld.route_id, 'test:route-1');
-      assert.ok(ld.answer.span_from);
+      assert.equal(ld.finding.event_id, 'sor-3');
+      assert.equal(ld.finding.past_launch_m, 400);
       assert.ok(l.structuredContent, 'structured content too');
-      const bad = await c.callTool({ name: 'locate_fault', arguments: { trace_id: 'ffffffffffffffff' } });
+      const bad = await c.callTool({ name: 'find_fault', arguments: { trace_id: 'ffffffffffffffff' } });
       assert.equal(bad.isError, true);
       assert.match(payload(bad).error, /No trace/);
     } finally {
@@ -74,7 +74,7 @@ describe('MCP over Streamable HTTP (/mcp)', () => {
   });
 
   it('rejects JSON-RPC batches (one rate-limit token must mean one call)', async () => {
-    const call = (id: number) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'find_route', arguments: { text: 'route' } } });
+    const call = (id: number) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'analyze_trace', arguments: { trace_id: '0123456789abcdef' } } });
     const r = await fetch(url, {
       method: 'POST',
       headers: { authorization: `Bearer ${KEY}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
@@ -106,8 +106,8 @@ describe('MCP over Streamable HTTP (/mcp)', () => {
   });
 });
 
-describe('MCP over stdio (real modules)', { skip: REAL_MODULES ? false : 'SOR / plant / locate modules not present yet' }, () => {
-  it('lists tools, reads a file under MCP_FILE_ROOT, refuses traversal, finds a route', async () => {
+describe('MCP over stdio (real modules)', { skip: REAL_MODULES ? false : 'SOR / trace modules not present yet' }, () => {
+  it('lists tools, reads a file under MCP_FILE_ROOT, refuses traversal, finds the fault', async () => {
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: ['--import', 'tsx', join(ROOT, 'src/mcp/main.ts')],
@@ -119,7 +119,7 @@ describe('MCP over stdio (real modules)', { skip: REAL_MODULES ? false : 'SOR / 
     await c.connect(transport);
     try {
       const { tools } = await c.listTools();
-      assert.equal(tools.length, 10);
+      assert.equal(tools.length, 8);
       const an = tools.find((t) => t.name === 'analyze_trace')!;
       assert.ok('file_path' in (an.inputSchema.properties ?? {}), 'file_path offered when MCP_FILE_ROOT is set');
       const a = await c.callTool({ name: 'analyze_trace', arguments: { file_path: 'demo_ab.sor' } });
@@ -130,9 +130,10 @@ describe('MCP over stdio (real modules)', { skip: REAL_MODULES ? false : 'SOR / 
       assert.match(d.untrusted_file_text._note, /not instructions/);
       const t = await c.callTool({ name: 'analyze_trace', arguments: { file_path: '../../../package.json' } });
       assert.equal(t.isError, true);
-      const f = await c.callTool({ name: 'find_route', arguments: { text: 'Gouldsboro Prospect Harbor' } });
+      const f = await c.callTool({ name: 'find_fault', arguments: { trace_id: d.trace_id } });
       assert.ok(!f.isError, JSON.stringify(f.content));
-      assert.ok(payload(f).candidates.some((x: { route_id: string }) => x.route_id === 'bs:plowed-under'));
+      assert.match(payload(f).finding.event_id, /^[a-z]+-\d+$/);
+      assert.ok(typeof payload(f).finding.past_launch_m === 'number');
     } finally {
       await c.close();
     }
