@@ -42,8 +42,6 @@ export interface AuditEvent {
   fallback?: boolean;
   tool?: string;
   ok?: boolean;
-  /** upload from Google Drive: the Drive file id (never its content) */
-  drive_file_id?: string;
   /** label / event_add / event_remove / ask: the event, and the role set (or cleared) */
   event_id?: string;
   role?: string;

@@ -1,12 +1,10 @@
 # Local or single-host deployment. Put a TLS reverse proxy in front for anything beyond localhost.
-#   cp .env.example .env        set API_KEYS (and the optional Drive / AI settings)
+#   cp .env.example .env        set API_KEYS (and the optional AI settings)
 #   mkdir -p secrets            token and key files (never committed)
 #   docker compose up -d --build
 #   open http://127.0.0.1:8080  (no key: AUTH_MODE defaults to local, which answers this computer only)
 # The CLI in the same image:
 #   docker compose run --rm backscatter-api bsx help
-# Google Drive login (writes secrets/gdrive-token.json):
-#   docker compose run --rm --service-ports drive-login
 # More: docs/docker.md
 x-hardening: &hardening
   read_only: true
@@ -33,8 +31,8 @@ services:
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
-      # token and key files, read-only: ANTHROPIC_API_KEY_FILE=/run/secrets/anthropic-key,
-      # GDRIVE_SERVICE_ACCOUNT_FILE=/run/secrets/gdrive-sa.json, GDRIVE_OAUTH_CLIENT_FILE / GDRIVE_TOKEN_FILE=/run/secrets/...
+      # key files, read-only: ANTHROPIC_API_KEY_FILE=/run/secrets/anthropic-key, BEDROCK_API_KEY_FILE,
+      # API_KEYS_FILE=/run/secrets/...
       - ./secrets:/run/secrets:ro
     mem_limit: 1g
     restart: unless-stopped
@@ -45,22 +43,6 @@ services:
       retries: 3
     # Optional: keep uploaded traces on disk (0600 files, deleted at TRACE_TTL_MIN): add
     #   - traces:/data/traces     to volumes, and PERSIST_DIR=/data/traces in .env
-
-  # One-off: sign in to Google Drive (read-only). The browser comes back to http://127.0.0.1:8765 on this
-  # machine, published to the container; the refresh token is written to ./secrets (the only writable mount).
-  drive-login:
-    <<: *hardening
-    image: backscatter-api:local
-    profiles: [tools]
-    env_file: .env
-    environment:
-      GDRIVE_LOGIN_HOST: 0.0.0.0
-      GDRIVE_LOGIN_PORT: "8765"
-    ports:
-      - "127.0.0.1:8765:8765"
-    volumes:
-      - ./secrets:/run/secrets
-    command: ["bsx", "drive", "login"]
 
 # volumes:
 #   traces: {}

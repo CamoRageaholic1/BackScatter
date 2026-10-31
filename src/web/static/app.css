@@ -342,25 +342,10 @@ details.card > summary:hover h2 { color: var(--ink); }
 .search { display: flex; gap: var(--sp-2); margin-top: var(--sp-3); }
 .search input { flex: 1; min-width: 0; padding: var(--sp-2) var(--sp-2); border-radius: var(--r-1); border: 1px solid var(--rule); background: var(--ground-2); }
 
-/* ── Google Drive ── */
-.drive { padding: var(--sp-3) var(--sp-3) var(--sp-3); border-top: 1px solid var(--rule-2); }
-.drive-head { display: flex; gap: var(--sp-2); align-items: baseline; }
-.drive-head strong { font: 700 var(--fs-3)/1 var(--f-display); letter-spacing: .08em; text-transform: uppercase; }
-.drive-head .muted { font: var(--t-small); margin-left: auto; text-align: right; }
-.drive .search { margin-top: var(--sp-2); }
-.drive-note { margin-top: var(--sp-2); color: var(--muted); font-size: var(--fs-3); }
-.drive-note p { margin: 0 0 var(--sp-2); }
-.drive-note code { font: var(--fs-2)/1.5 var(--f-mono); color: var(--ink-2); background: var(--ground-2); border: 1px solid var(--rule-2); border-radius: var(--r-1); padding: 1px var(--sp-1); overflow-wrap: anywhere; }
-.drive-note ol { margin: var(--sp-1) 0 0; padding-left: var(--sp-4); }
-.drive-note li + li { margin-top: 3px; }
-.crumbs { display: flex; flex-wrap: wrap; gap: var(--sp-1); margin: var(--sp-3) 0 var(--sp-2); font: var(--t-small); color: var(--muted); }
-.crumbs button { background: none; border: 0; padding: 0; color: var(--asbuilt); cursor: pointer; font: inherit; }
-.crumbs button:hover { text-decoration: underline; }
-.drive-list { max-height: 300px; overflow: auto; }
-.drive-list .route { align-items: center; }
-.drive-list .kind { font: 600 var(--fs-1)/1 var(--f-mono); letter-spacing: .05em; text-transform: uppercase; color: var(--muted); min-width: 44px; }
-.drive-list .route.sor .kind { color: var(--accent); }
-.drive-list .rn { overflow-wrap: anywhere; }
+/* ── sub-section heads (the files loaded in this tab) ── */
+.sub-head { display: flex; gap: var(--sp-2); align-items: baseline; }
+.sub-head strong { font: 700 var(--fs-3)/1 var(--f-display); letter-spacing: .08em; text-transform: uppercase; }
+.sub-head .muted { font: var(--t-small); margin-left: auto; text-align: right; }
 
 /* ── ask ── */
 .ask textarea {

@@ -179,24 +179,6 @@
         <strong>Drop a .sor file</strong>
         <span class="muted" id="drop-sub" role="status">or several fibers of one cable, or press to choose. Traces stay in memory on the server and expire.</span>
       </label>
-      <div class="drive" id="drive">
-        <div class="drive-head"><strong>Google Drive</strong><span class="muted" id="drive-hint"></span></div>
-        <div class="drive-note" id="drive-note" role="status"><p>Checking the server...</p></div>
-        <div id="drive-ui" hidden>
-        <form class="search" id="drive-link" autocomplete="off">
-          <label for="dlink" class="sr-only">Google Drive link or file id of a .sor file</label>
-          <input id="dlink" type="text" placeholder="Paste a Drive link to a .sor file" maxlength="2048" spellcheck="false">
-          <button class="btn" type="submit">Load</button>
-        </form>
-        <form class="search" id="drive-search" autocomplete="off">
-          <label for="dq" class="sr-only">Search the Drive folders by file name</label>
-          <input id="dq" type="search" placeholder="Search by name: cable ID, job" maxlength="80">
-          <button class="btn" type="submit">Search</button>
-        </form>
-        <nav class="crumbs" id="drive-crumbs" aria-label="Drive folder"></nav>
-        <ul class="routes drive-list" id="drive-list" aria-live="polite"></ul>
-        </div>
-      </div>
       <div class="body" id="file-meta" hidden></div>
       <div class="dl" id="downloads" hidden>
         <span class="dl-h">Download</span>
@@ -206,7 +188,7 @@
         <div class="dl-msg" id="dl-msg" role="status"></div>
       </div>
       <div class="session" id="session" hidden>
-        <div class="drive-head"><strong>This tab</strong><span class="muted" id="session-hint"></span></div>
+        <div class="sub-head"><strong>This tab</strong><span class="muted" id="session-hint"></span></div>
         <ul class="routes session-list" id="session-list"></ul>
       </div>
     </section>
