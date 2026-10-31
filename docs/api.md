@@ -153,6 +153,7 @@ What the numbers mean: `display_m` is the distance on the OTDR's display; `past_
   | `no_clear_fault` | no expected length, no end of the light, nothing near a limit | `No clear fault: ...` |
 
   `finding.reaches_expected` is true or false when an expected length was given (null without one), and `finding.concern` names the check, value and limit for `event_of_concern`. A position-only answer (the model's pick could not be cross-checked or rebuilt) has `outcome: null`.
+- Distance basis in the text: every distance in the headline, verdict, grade reasons, warnings and next steps is past the end of the launch cable, and the OTDR's own reading is labeled (`the OTDR reads ...`, `from the OTDR port`). With no detected launch cable there is one plain number. The ends-short verdict reads, for example, `FAIL: the fiber ends at 11,775 ft past the end of the launch cable (the OTDR reads 12,268 ft), short of the expected length (26,247 ft past the end of the launch cable): no continuity (break).` JSON fields stay in meters under their existing names.
 - Concurrency: at most `ASK_MAX_PER_KEY` asks per key (429 `too_many_asks`) and `ASK_MAX_CONCURRENT` in total (503 `busy`), both with `Retry-After`. An ask stops when the client disconnects. The AI second opinion shares these slots.
 
 ### POST /v1/traces/:id/review

@@ -145,6 +145,12 @@ export function shotQuality(t: AnalyzedTrace, sor: SorFile | null, opts: Quality
   const front = events.find((e) => e.type === 'front') ?? null;
   const uoM = sor ? timeToM(sor.general.userOffset, sor.fixed.groupIndex >= 1.3 && sor.fixed.groupIndex <= 1.7 ? sor.fixed.groupIndex : 1.4682) : 0;
   const frontX = front ? front.xM : uoM > 1 ? -uoM : 0;
+  // Positions here are OTDR readings (from the OTDR port). With a launch cable the text says so; the one
+  // distance that is compared with the answer's (the expected end) is also given past the launch cable.
+  const launchEnd0 = (events.find((e) => e.role === 'launch') ?? null)?.xM ?? (t.launch?.detected && t.launch.xM !== null ? t.launch.xM : null);
+  const L0 = launchEnd0 !== null && launchEnd0 > 0.5 ? launchEnd0 : 0;
+  const otdr = L0 > 0 ? 'OTDR readings: ' : '';
+  const fp = (x: number) => (L0 > 0 ? `${fm(x)} from the OTDR port` : fm(x));
 
   // ── pulse vs event spacing
   const pairsEdz: Array<[TraceEvent, TraceEvent, number]> = [];
@@ -161,7 +167,7 @@ export function shotQuality(t: AnalyzedTrace, sor: SorFile | null, opts: Quality
     const p = pulseToSeparate(dmin, lam, 'edz');
     add({
       code: 'pulse-too-wide', severity: 'warn', value: dmin, unit: 'm', source: 'exfo-an142', eventIds: pairsEdz.flatMap(([a, b]) => [a.id, b.id]),
-      message: `The ${pulse} ns pulse is too wide to separate ${pairsEdz.length === 1 ? 'two events' : 'some events'}: ${pairsEdz.slice(0, 5).map(([a, b, d]) => `${fm(a.xM)} and ${fm(b.xM)} are ${fm(d)} apart`).join('; ')}, closer than its event dead zone of about ${fm(dz.edz)}. Their loss and reflectance read as one event.`,
+      message: `${otdr}The ${pulse} ns pulse is too wide to separate ${pairsEdz.length === 1 ? 'two events' : 'some events'}: ${pairsEdz.slice(0, 5).map(([a, b, d]) => `${fm(a.xM)} and ${fm(b.xM)} are ${fm(d)} apart`).join('; ')}, closer than its event dead zone of about ${fm(dz.edz)}. Their loss and reflectance read as one event.`,
       suggestion: p ? `Shoot again with a ${p} ns pulse or shorter (event dead zone about ${fm(deadZonesFor(p, lam).edz)}), with the range just long enough for the fiber.` : 'The events are closer than any pulse can separate: grade them together, or shoot from the other end.',
     });
   }
@@ -170,7 +176,7 @@ export function shotQuality(t: AnalyzedTrace, sor: SorFile | null, opts: Quality
     const p = pulseToSeparate(dmin, lam, 'adz');
     add({
       code: 'event-in-dead-zone', severity: 'warn', value: dmin, unit: 'm', source: 'exfo-an142', eventIds: pairsAdz.map(([, b]) => b.id),
-      message: `${pairsAdz.slice(0, 5).map(([a, b, d]) => `The event at ${fm(b.xM)} is ${fm(d)} after the reflection at ${fm(a.xM)}`).join('; ')}: inside its attenuation dead zone (about ${fm(pairsAdz[0][0].saturated ? dz.adzSat : dz.adz)} at ${pulse} ns), so that loss cannot be measured on its own.`,
+      message: `${otdr}${pairsAdz.slice(0, 5).map(([a, b, d]) => `The event at ${fm(b.xM)} is ${fm(d)} after the reflection at ${fm(a.xM)}`).join('; ')}: inside its attenuation dead zone (about ${fm(pairsAdz[0][0].saturated ? dz.adzSat : dz.adz)} at ${pulse} ns), so that loss cannot be measured on its own.`,
       suggestion: p ? `Shoot again with a ${p} ns pulse or shorter (attenuation dead zone about ${fm(deadZonesFor(p, lam).adz)}), or measure it from the other end.` : 'Measure it from the other end: no pulse is short enough to clear that dead zone.',
     });
   }
@@ -178,7 +184,7 @@ export function shotQuality(t: AnalyzedTrace, sor: SorFile | null, opts: Quality
   if (merged.length) {
     add({
       code: 'merged-events', severity: 'info', source: 'default',
-      message: `The OTDR marked ${merged.length === 1 ? 'an event' : `${merged.length} events`} as several events merged into one (${merged.slice(0, 5).map((e) => fm(e.distanceM)).join(', ')}): the loss shown is for the group.`,
+      message: `${otdr}The OTDR marked ${merged.length === 1 ? 'an event' : `${merged.length} events`} as several events merged into one (${merged.slice(0, 5).map((e) => fm(e.distanceM)).join(', ')}): the loss shown is for the group.`,
       suggestion: 'Shoot that part again with a shorter pulse to see the events one by one.',
     });
   }
@@ -191,7 +197,7 @@ export function shotQuality(t: AnalyzedTrace, sor: SorFile | null, opts: Quality
   if (launchX !== null) {
     const lenM = launchX > 0.5 ? launchX - frontX : uoM > 1 ? uoM : null;
     if (lenM !== null) {
-      const how = launchX > 0.5 ? `The launch cable ends at ${fm(launchX)}` : `The unit's launch compensation (user offset) is ${fm(uoM)}`;
+      const how = launchX > 0.5 ? `The launch cable ends at ${fm(launchX)} on the OTDR` : `The unit's launch compensation (user offset) is ${fm(uoM)}`;
       if (lenM < rec.deadZoneM) {
         add({
           code: 'launch-too-short', severity: 'fail', value: lenM, unit: 'm', source: 'viavi-launch',
@@ -222,7 +228,7 @@ export function shotQuality(t: AnalyzedTrace, sor: SorFile | null, opts: Quality
       if (lenR < r.minM) {
         add({
           code: 'receive-too-short', severity: lenR < r.deadZoneM ? 'fail' : 'warn', value: lenR, unit: 'm', source: 'viavi-launch',
-          message: `The receive cable is ${fm(lenR)} (from ${fm(span.end.xM)} to the far end at ${fm(farEnd)}), shorter than recommended for a ${pulse} ns pulse (${fm(r.minM)}): the backscatter after the last connector is ${lenR < r.deadZoneM ? 'inside its dead zone, so it cannot be measured' : 'too short for a clean reading'}.`,
+          message: `${otdr}The receive cable is ${fm(lenR)} (from ${fm(span.end.xM)} to the far end at ${fm(farEnd)}), shorter than recommended for a ${pulse} ns pulse (${fm(r.minM)}): the backscatter after the last connector is ${lenR < r.deadZoneM ? 'inside its dead zone, so it cannot be measured' : 'too short for a clean reading'}.`,
           suggestion: `Use a receive cable of at least ${fm(r.minM)} for this pulse, or a shorter pulse.`,
         });
       }
@@ -244,17 +250,18 @@ export function shotQuality(t: AnalyzedTrace, sor: SorFile | null, opts: Quality
     const tolEnd = exp !== null ? Math.max(0.02 * exp, 50, 2 * W) : 0;
     const short = exp !== null && endM < exp - tolEnd;
     if (snr !== null) {
-      const where = `${fm(endM)}${short ? `, ${fm(exp! - endM)} short of the expected ${fm(exp!)}` : ''}`;
+      const basis = L0 > 0 ? ' past the end of the launch cable' : '';
+      const where = `${fm(endM - L0)}${basis}${short ? `, ${fm(exp! - endM)} short of the expected length (${fm(exp! - L0)}${basis})` : ''}`;
       if (snr < 2 || (short && snr < 5)) {
         add({
           code: 'end-in-noise', severity: 'fail', value: snr, unit: 'dB', source: 'exfo-an142',
-          message: `The far end is in the noise: just before the end at ${where} (OTDR readings, from the OTDR port) the backscatter is only ${f1(snr)} dB above the noise floor. ${short ? 'The trace fades out there, so this may be where the signal ran out, not a break.' : 'The end position and the loss near it are not reliable.'}`,
+          message: `The far end is in the noise: just before the end at ${where} the backscatter is only ${f1(snr)} dB above the noise floor. ${short ? 'The trace fades out there, so this may be where the signal ran out, not a break.' : 'The end position and the loss near it are not reliable.'}`,
           suggestion: 'Shoot again with a wider pulse and a longer averaging time (4 times the time lowers the noise about 1.5 dB), or shoot from the other end. The OTDR needs about 5 to 8 dB more dynamic range than the fiber loss (EXFO).',
         });
       } else if (snr < 5) {
         add({
           code: 'low-snr-at-end', severity: 'warn', value: snr, unit: 'dB', source: 'exfo-an142',
-          message: `Little dynamic range is left at the far end: the backscatter just before ${fm(endM)} is ${f1(snr)} dB above the noise floor (5 to 8 dB is the usual margin). Losses near the end are noisy.`,
+          message: `Little dynamic range is left at the far end: the backscatter just before ${fp(endM)} is ${f1(snr)} dB above the noise floor (5 to 8 dB is the usual margin). Losses near the end are noisy.`,
           suggestion: 'Use a wider pulse or a longer averaging time for the far part of the fiber, or shoot it from the other end.',
         });
       }
@@ -271,7 +278,7 @@ export function shotQuality(t: AnalyzedTrace, sor: SorFile | null, opts: Quality
       const ok = snr !== null && snr >= 5;
       add({
         code: 'short-averaging', severity: ok ? 'info' : 'warn', value: at, unit: 's', source: 'huawei-otdr',
-        message: `Averaging time ${at < 1 ? f1(at) : Math.round(at)} s is short for a ${fkm(L)} fiber (at least ${minS} s here)${ok ? ', though the far end is still clear of the noise' : ': small events and the far end can be lost in the noise'}.`,
+        message: `Averaging time ${at < 1 ? f1(at) : Math.round(at)} s is short for a ${fkm(L)}${L0 > 0 ? ' (from the OTDR port)' : ''} fiber (at least ${minS} s here)${ok ? ', though the far end is still clear of the noise' : ': small events and the far end can be lost in the noise'}.`,
         suggestion: `Average for ${minS} s or more (Huawei recommends 20 to 30 s). Each doubling of the averaging time lowers the noise by about 0.75 dB; 4 times as long, about 1.5 dB.`,
       });
     }
@@ -284,13 +291,13 @@ export function shotQuality(t: AnalyzedTrace, sor: SorFile | null, opts: Quality
     if (ratio < 1.0) {
       add({
         code: 'range-too-short', severity: 'fail', value: ratio, unit: 'x', source: 'huawei-otdr + afl-otdr-faq',
-        message: `The range (${fkm(recordM)}) is shorter than the fiber (${fkm(fiberLen)}${exp !== null ? ', as expected' : ''}): the trace stops before the far end.`,
+        message: `The range (${fkm(recordM)}) is shorter than the fiber (${fkm(fiberLen)}${L0 > 0 ? ' from the OTDR port, launch cable included' : ''}${exp !== null ? ', as expected' : ''}): the trace stops before the far end.`,
         suggestion: `Set the range to 1.5 to 2 times the fiber length (${fkm(1.5 * fiberLen)} to ${fkm(2 * fiberLen)}), counting the launch and receive cables.`,
       });
     } else if (ratio < 1.5) {
       add({
         code: 'range-too-short', severity: 'warn', value: ratio, unit: 'x', source: 'huawei-otdr',
-        message: `The range (${fkm(recordM)}) is only ${f2(ratio)} times the fiber length (${fkm(fiberLen)}): ghosts of the far end from the previous pulse can fold into the trace, and the noise floor is hard to measure.`,
+        message: `The range (${fkm(recordM)}) is only ${f2(ratio)} times the fiber length (${fkm(fiberLen)}${L0 > 0 ? ' from the OTDR port, launch cable included' : ''}): ghosts of the far end from the previous pulse can fold into the trace, and the noise floor is hard to measure.`,
         suggestion: `Use the next range up: 1.5 to 2 times the fiber length (${fkm(1.5 * fiberLen)} to ${fkm(2 * fiberLen)}).`,
       });
     }
@@ -305,7 +312,7 @@ export function shotQuality(t: AnalyzedTrace, sor: SorFile | null, opts: Quality
       const atEnd = endM !== null ? endM * (1 - ior / gi) : null;
       add({
         code: 'ior-mismatch', severity: Math.abs(d) >= 0.001 ? 'warn' : 'info', value: d, unit: 'IOR', source: 'huawei-otdr',
-        message: `The unit was set to IOR ${ior.toFixed(4)}; the cable spec gives ${gi.toFixed(4)} at ${lam} nm. Every distance on the screen reads ${fm(Math.abs(perKm))} per km ${perKm > 0 ? 'long' : 'short'}${atEnd !== null ? ` (about ${fm(Math.abs(atEnd))} at the ${fm(endM!)} end)` : ''}, and so does every distance read from this trace.`,
+        message: `The unit was set to IOR ${ior.toFixed(4)}; the cable spec gives ${gi.toFixed(4)} at ${lam} nm. Every distance on the screen reads ${fm(Math.abs(perKm))} per km ${perKm > 0 ? 'long' : 'short'}${atEnd !== null ? ` (about ${fm(Math.abs(atEnd))} at the ${fp(endM!)} end)` : ''}, and so does every distance read from this trace.`,
         suggestion: `Set the IOR on the unit to ${gi.toFixed(4)} for this cable at ${lam} nm before the next shot.`,
       });
     }
@@ -350,7 +357,7 @@ export function shotQuality(t: AnalyzedTrace, sor: SorFile | null, opts: Quality
   if (satEv.length) {
     add({
       code: 'saturated-events', severity: 'warn', source: 'exfo-an142', eventIds: satEv.map((e) => e.id),
-      message: `${satEv.length === 1 ? 'The reflection' : 'Reflections'} at ${satEv.slice(0, 5).map((e) => fm(e.xM)).join(', ')} saturate${satEv.length === 1 ? 's' : ''} the receiver: reflectance cannot be measured there, and about ${fm(dz.adzSat)} after each one is blind (attenuation dead zone). A saturated connector inside a fiber is usually dirty, open or damaged.`,
+      message: `${otdr}${satEv.length === 1 ? 'The reflection' : 'Reflections'} at ${satEv.slice(0, 5).map((e) => fm(e.xM)).join(', ')} saturate${satEv.length === 1 ? 's' : ''} the receiver: reflectance cannot be measured there, and about ${fm(dz.adzSat)} after each one is blind (attenuation dead zone). A saturated connector inside a fiber is usually dirty, open or damaged.`,
       suggestion: 'Inspect and clean those connectors, reseat them, and re-shoot with a shorter pulse to measure their reflectance.',
     });
   }
@@ -361,7 +368,7 @@ export function shotQuality(t: AnalyzedTrace, sor: SorFile | null, opts: Quality
     const unlabeled = ghosts.filter((e) => e.role !== 'ghost');
     add({
       code: 'ghosts', severity: unlabeled.length ? 'warn' : 'info', source: 'default', eventIds: ghosts.map((e) => e.id),
-      message: `${ghosts.length === 1 ? 'A ghost' : `${ghosts.length} ghosts`} at ${ghosts.slice(0, 5).map((e) => { const g = e.flags.find((f) => f.startsWith('ghost-at ')); return fm(e.xM) + (g ? ` (${reunitText(g.slice(9))})` : ''); }).join(', ')}: a double bounce between strong reflections, not a real event. It is left out of the fault pick and the span.`,
+      message: `${otdr}${ghosts.length === 1 ? 'A ghost' : `${ghosts.length} ghosts`} at ${ghosts.slice(0, 5).map((e) => { const g = e.flags.find((f) => f.startsWith('ghost-at ')); return fm(e.xM) + (g ? ` (${reunitText(g.slice(9))})` : ''); }).join(', ')}: a double bounce between strong reflections, not a real event. It is left out of the fault pick and the span.`,
       suggestion: 'Clean or cap the strong reflections that make it (often the far-end connector: put it on a receive cable or index-match it), use an APC launch cable, or change the range so the ghost moves; a real event stays put.',
     });
   }

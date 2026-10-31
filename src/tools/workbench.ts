@@ -282,7 +282,10 @@ export async function cable(ctx: ServiceCtx, a: CableArgs): Promise<{ summary: R
   for (const r of summary.rows) {
     if (r.status !== 'short') continue;
     const g = grades[r.traceId];
-    const why = `Ends at ${fmtDist(r.endM, true)}, short of the other fibers${summary.expected.lengthM ? ` (about ${fmtDist(summary.expected.lengthM, true)})` : ''}: no continuity to the far end.`;
+    // Fiber lengths and the expected length are past the launch cable; the OTDR's own reading is labeled.
+    const launched = r.startM > 0.5 && r.endM !== null;
+    const ends = r.lengthM !== null ? fmtDist(r.lengthM, true) : fmtDist(r.endM, true);
+    const why = `Ends at ${ends}${launched ? ` past the end of the launch cable (the OTDR reads ${fmtDist(r.endM, true)})` : ''}, short of the other fibers${summary.expected.lengthM ? ` (about ${fmtDist(summary.expected.lengthM, true)}${launched ? ' past the end of the launch cable' : ''})` : ''}: no continuity to the far end.`;
     grades[r.traceId] = { pass: false, summary: 'FAIL: the fiber ends short (break).', reasons: [why, ...(g && 'reasons' in g ? g.reasons : [])].slice(0, 5) };
   }
   return { summary, grades, stored };
