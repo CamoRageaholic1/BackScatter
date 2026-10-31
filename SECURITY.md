@@ -8,6 +8,8 @@ Email **security@osisekfamily.com** with the details. Please do not open a publi
 
 The web page shows the same contact, with a plain-language summary of the controls below, in its Legal dialog (the footer's **Security** link, or `/#security`). Keep that summary in step with this file.
 
+The contact is also published at `/.well-known/security.txt` (RFC 9116: Contact, Expires, Preferred-Languages, and Canonical when `PUBLIC_URL` is set). It is public by design, including on EKS, where the ALB lets that one exact path through without sign-in. It is fixed text built at startup; its `Expires` date (`SECURITY_TXT_EXPIRES` in `src/web/security-txt.ts`) must be moved forward before it passes.
+
 Include:
 
 - the affected version, or the commit (the ID Git gives a snapshot of the code, shown by `git rev-parse HEAD`);
@@ -98,7 +100,7 @@ Off by default (`REVIEW_ENABLED=false`) and Anthropic only (`AI_PROVIDER=anthrop
 
 ### Web page
 
-- One self-contained page: no external scripts, styles or fonts. CSP allows exactly the inlined script and style by sha256 hash (`default-src 'none'`, `connect-src 'self'`, `font-src 'self'`, `img-src 'self' data:`, `frame-ancestors 'none'`, no `unsafe-inline`). The logo and fonts are served from a fixed allowlist (`src/web/assets.ts`, looked up in a table, so a traversal path is just a 404) at fingerprinted `?v=<hash>` URLs; those files, the favicon, the page shell and `GET /healthz` are the only paths without a credential.
+- One self-contained page: no external scripts, styles or fonts. CSP allows exactly the inlined script and style by sha256 hash (`default-src 'none'`, `connect-src 'self'`, `font-src 'self'`, `img-src 'self' data:`, `frame-ancestors 'none'`, no `unsafe-inline`). The logo and fonts are served from a fixed allowlist (`src/web/assets.ts`, looked up in a table, so a traversal path is just a 404) at fingerprinted `?v=<hash>` URLs; those files, the favicon, the page shell, `GET /healthz` and `GET /.well-known/security.txt` are the only paths without a credential.
 - All data is written with `textContent`; the page never uses `innerHTML` for server data.
 - The API key box appears only when the server asks for a key (`AUTH_MODE=apikey`). The key is kept in a JavaScript variable for the life of the tab; it is not written to `localStorage`, `sessionStorage` or cookies. The only things kept in `localStorage` are the display unit and the theme, both optional. Behind a gate the page sends same-origin credentials (the gate's cookie) and treats a redirect as an ended sign-in.
 - Every response carries `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, COOP/CORP same-origin, a restrictive `Permissions-Policy`, `Cache-Control: no-store` (except the fingerprinted logo and font files, which are cacheable), and HSTS in production.

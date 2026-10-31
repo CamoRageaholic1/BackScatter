@@ -47,6 +47,8 @@ export interface Config {
   traceMaxBytes: number;
   traceMaxPerKey: number;
   persistDir: string | null;
+  /** PUBLIC_URL: the https origin people open (no path), or null. Used for the Canonical line of /.well-known/security.txt. */
+  publicUrl: string | null;
   analyze: { workers: number; timeoutMs: number; queue: number; perKey: number };
   ask: { deadlineMs: number; maxConcurrent: number; maxPerKey: number };
   auditLog: string | null;
@@ -194,6 +196,7 @@ const EnvSchema = z.object({
   REVIEW_EFFORT: z.enum(['low', 'medium', 'high']).optional().default('medium'),
   MCP_FILE_ROOT: optStr,
   CORS_ORIGINS: listStr,
+  PUBLIC_URL: optStr,
   RATE_LIMIT_PER_MIN: intStr(120, 1, 100000),
   RATE_LIMIT_BURST: intStr(60, 1, 100000),
 });
@@ -363,6 +366,19 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     }
   }
 
+  // The public origin (security.txt Canonical): https, origin only; plain http only on a loopback host.
+  let publicUrl: string | null = null;
+  if (e.PUBLIC_URL) {
+    try {
+      const u = new URL(e.PUBLIC_URL);
+      if (u.protocol !== 'https:' && !(u.protocol === 'http:' && isLoopbackHost(u.hostname))) issues.push(`PUBLIC_URL "${e.PUBLIC_URL}" must use https`);
+      else if (u.username || u.password || (u.pathname !== '/' && u.pathname !== '') || u.search || u.hash) issues.push(`PUBLIC_URL "${e.PUBLIC_URL}" must be an origin like https://backscatter.example.com (no path, query or user)`);
+      else publicUrl = u.origin;
+    } catch {
+      issues.push(`PUBLIC_URL "${e.PUBLIC_URL}" is not a URL`);
+    }
+  }
+
   // Paths
   const absOrNull = (p: string | null) => (p ? (isAbsolute(p) ? p : resolve(process.cwd(), p)) : null);
   const persistDir = absOrNull(e.PERSIST_DIR);
@@ -404,6 +420,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     traceMaxBytes: e.TRACE_MAX_MB * 1024 * 1024,
     traceMaxPerKey: e.TRACE_MAX_PER_KEY,
     persistDir,
+    publicUrl,
     analyze: { workers: e.ANALYZE_WORKERS, timeoutMs: e.ANALYZE_TIMEOUT_MS, queue: e.ANALYZE_QUEUE, perKey: e.ANALYZE_PER_KEY },
     ask: { deadlineMs: e.AGENT_DEADLINE_MS, maxConcurrent: e.ASK_MAX_CONCURRENT, maxPerKey: e.ASK_MAX_PER_KEY },
     auditLog,
@@ -658,6 +675,7 @@ export function redactedConfig(c: Config): Record<string, unknown> {
     maxUploadMb: c.maxUploadMb,
     traceTtlMin: Math.round(c.traceTtlMs / 60000),
     persist: c.persistDir ? 'disk' : 'memory',
+    publicUrl: c.publicUrl,
     ai: { provider: c.ai.provider, model: c.ai.model, api: agentApi(c), maxSteps: c.ai.maxSteps, keySet: !!c.ai.apiKey },
     mcpFileRoot: c.mcpFileRoot ? 'set' : 'unset',
     corsOrigins: c.corsOrigins,

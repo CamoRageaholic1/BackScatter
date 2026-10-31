@@ -38,6 +38,7 @@ import type { AuditEvent, Deps, ServiceCtx } from '../tools/types.js';
 import { openAudit } from './audit.js';
 import { loadPage } from '../web/page.js';
 import { fillLegal, legalFacts } from '../web/legal.js';
+import { SECURITY_TXT_EXPIRES, SECURITY_TXT_PATH, securityTxt, securityTxtNeedsRenewal } from '../web/security-txt.js';
 import { PUBLIC_ASSET_ROUTES, registerAssets } from '../web/assets.js';
 import { buildOpenApi } from './openapi.js';
 import { AskJsonBody, PlotQuery, ReviewBody, CableBody, CableReportBody, CompareBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, QualityQuery, ReportQuery, SamplesQuery, TraceIdParam, UploadQuery } from './schemas.js';
@@ -85,7 +86,7 @@ export function scopeFor(method: string, path: string): Scope {
   return 'read';
 }
 
-const PUBLIC = new Set(['GET /healthz', 'HEAD /healthz', 'GET /', 'HEAD /', 'GET /favicon.svg', 'HEAD /favicon.svg', ...PUBLIC_ASSET_ROUTES]);
+const PUBLIC = new Set(['GET /healthz', 'HEAD /healthz', 'GET /', 'HEAD /', 'GET /favicon.svg', 'HEAD /favicon.svg', `GET ${SECURITY_TXT_PATH}`, `HEAD ${SECURITY_TXT_PATH}`, ...PUBLIC_ASSET_ROUTES]);
 
 /** The request path as it may be logged or echoed: never the query string. */
 export function safePath(url: string | undefined): string {
@@ -313,6 +314,13 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   app.get('/favicon.svg', async (_req, reply) => {
     reply.header('cache-control', 'public, max-age=86400');
     return reply.type('image/svg+xml').send(page.favicon);
+  });
+  // RFC 9116: where to report a security problem. Public by design (non-negotiable 6).
+  const secTxt = securityTxt(config);
+  if (securityTxtNeedsRenewal()) app.log.warn({ expires: SECURITY_TXT_EXPIRES }, 'security.txt Expires is under 30 days away or past: move SECURITY_TXT_EXPIRES forward');
+  app.get(SECURITY_TXT_PATH, async (_req, reply) => {
+    reply.header('cache-control', 'public, max-age=86400');
+    return reply.type('text/plain; charset=utf-8').send(secTxt);
   });
 
   // ── status / docs ──

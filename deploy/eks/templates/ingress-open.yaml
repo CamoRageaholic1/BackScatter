@@ -1,6 +1,7 @@
 # Paths that must work without a browser sign-in, on the same ALB. Evaluated before the signed-in rule
-# (lower group.order). Only /mcp (OPEN_MCP=true); the service still checks it by API key (API_KEYS in
-# secrets.env). No path is served without a credential.
+# (lower group.order). Always /.well-known/security.txt (RFC 9116: the security contact, public by design,
+# fixed text with no data). /mcp only with OPEN_MCP=true; the service still checks it by API key (API_KEYS
+# in secrets.env). Nothing else is served without a credential.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:

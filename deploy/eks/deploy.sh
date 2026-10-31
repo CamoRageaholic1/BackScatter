@@ -86,7 +86,15 @@ render() {
     echo "No ALB_ARN yet: rendering with 0 replicas. After this apply creates the ALB, run ./deploy.sh arn, then ./deploy.sh apply again."
   fi
 
-  local open_paths="" open_resource=""
+  # /.well-known/security.txt (RFC 9116) is always open: researchers must reach it without signing in.
+  local open_paths="          - path: /.well-known/security.txt
+            pathType: Exact
+            backend:
+              service:
+                name: backscatter-api
+                port:
+                  name: http
+" open_resource=""
   if [ "${OPEN_MCP:-false}" = "true" ]; then
     open_paths="${open_paths}          - path: /mcp
             pathType: Exact
@@ -173,6 +181,9 @@ case "${1:-}" in
     code=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "https://$PUBLIC_HOST/v1/status" || true)
     echo "Signed-out browser, https://$PUBLIC_HOST/v1/status: $code"
     case "$code" in 302\ https://login.microsoftonline.com/*|302\ https://accounts.google.com/*) echo "  ok: the ALB sends it to sign-in" ;; *) echo "  NOT OK: expected a 302 to the sign-in page" ;; esac
+    code=$(curl -s -o /dev/null -w '%{http_code}' "https://$PUBLIC_HOST/.well-known/security.txt" || true)
+    echo "Signed-out browser, https://$PUBLIC_HOST/.well-known/security.txt: $code"
+    case "$code" in 200) echo "  ok: the security contact is public" ;; *) echo "  NOT OK: expected 200 without sign-in" ;; esac
     kubectl -n "$NAMESPACE" port-forward deploy/backscatter-api 18080:8080 >/dev/null 2>&1 &
     pf=$!
     trap 'kill $pf 2>/dev/null || true' EXIT

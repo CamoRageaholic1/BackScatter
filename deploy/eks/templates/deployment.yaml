@@ -60,6 +60,9 @@ spec:
               value: alb
             - name: TRUST_PROXY
               value: "true"
+            # The origin people open: the Canonical line of /.well-known/security.txt.
+            - name: PUBLIC_URL
+              value: "https://@HOSTNAME@"
           readinessProbe:
             httpGet:
               path: /healthz
