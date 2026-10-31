@@ -294,7 +294,62 @@
     </section>
   </aside>
 </main>
-<footer class="foot">BackScatteR <span id="ver"></span>. The fault finding is deterministic; the AI is advisory. Verify before sending a crew.</footer>
+<footer class="foot">BackScatteR <span id="ver"></span>. The fault finding is deterministic; the AI is advisory. Verify before sending a crew. &copy; 2026 David Osisek. <a href="#legal" id="legal-open">Legal</a></footer>
+<dialog class="legal" id="legal" aria-labelledby="legal-h">
+  <div class="legal-head"><h2 id="legal-h">Legal</h2><button type="button" class="btn" id="legal-close">Close</button></div>
+  <div class="legal-body">
+    <p class="muted">Last updated October 31, 2026. Questions about these terms or your data: <a href="mailto:security@osisekfamily.com">security@osisekfamily.com</a>.</p>
+
+    <section aria-labelledby="legal-terms">
+      <h3 id="legal-terms">1. Terms of use</h3>
+      <p>By using BackScatteR you agree to these terms.</p>
+      <p><b>A tool, not a technician.</b> BackScatteR reads OTDR trace files (.sor) and helps you find events, measure them and grade a fiber. Its results support the judgment of a trained fiber technician; they do not replace it.</p>
+      <p><b>Verify before you dig, cut or dispatch.</b> Confirm every fault location, loss and pass or fail result with your own test equipment, records and site checks before any excavation, repair, splice, cut or truck roll (sending a crew). Distances depend on settings in the file, such as the index of refraction (the fiber setting that turns the light's travel time into distance), on the launch cable, and on cable slack (extra cable stored in loops), so the spot on the ground can differ from the distance on the screen.</p>
+      <p><b>The AI is advisory.</b> Text marked AI is written by an AI model and can be wrong. It never changes the fault, the verdict or the next steps, which the code works out.</p>
+      <p><b>Your files.</b> Upload only files you have the right to use, and only information you may share with the services listed under Privacy. You are responsible for the files you upload and for how you use the results.</p>
+      <p><b>Access.</b> Use only the access you were given. Do not try to get around the sign-in, the rate limits or other security controls, and do not overload the service.</p>
+      <p><strong>No warranty. BackScatteR is provided "as is" and "as available", without warranties of any kind, express or implied, including warranties of accuracy, merchantability, fitness for a particular purpose and non-infringement.</strong></p>
+      <p><strong>Limit of liability. To the fullest extent the law allows, David Osisek is not liable for any indirect, incidental, special, consequential or punitive damages, or for lost profits, lost data, repair or excavation costs, truck rolls or service outages, arising from your use of BackScatteR or your reliance on its results. Where liability cannot be excluded, it is limited to the amount you paid to use BackScatteR, if any.</strong></p>
+      <p><b>Changes and governing law.</b> These terms may change; the date above shows the current version. They are governed by the laws of the State of Maine, USA. If any part of them cannot be enforced, the rest still applies.</p>
+    </section>
+
+    <section aria-labelledby="legal-privacy">
+      <h3 id="legal-privacy">2. Privacy</h3>
+      <p><b>No cookies, no tracking, no ads, no analytics.</b> BackScatteR does not sell your data, does not use it for advertising, and shares it with no one except the AI service described below, and only when you use the AI.</p>
+      <h4>On your device</h4>
+      <p>The page remembers two choices in your browser's local storage (a small storage area on your device): the distance unit (feet or meters) and the theme (light, dark or system). It saves a choice only after you pick it. The unit is also sent with each request so answers come back in that unit; the server does not keep it. To remove both, clear this site's data in your browser. Your browser may also keep copies of the page's fonts and logo so the page loads faster.</p>
+      <h4>On the server</h4>
+      <!--legal:retention-->
+      <p>The server's log records each request's method, path, result code and a request ID. It also keeps an activity record (an audit log) of uploads, AI questions, labels, added events, exports and deletions: who did it (an access key's ID, or the email of the signed-in account), what (a fingerprint of the trace, and the event picked with its distance) and when. Logs never contain IP addresses, file names, file text, notes or keys. Your IP address is used only in memory, to limit how fast requests can be sent. How long logs are kept depends on how this server is run.</p>
+      <h4>AI service</h4>
+      <!--legal:ai-->
+      <h4>Questions and requests</h4>
+      <p>To ask what is held about you, or to have it removed sooner, email <a href="mailto:security@osisekfamily.com">security@osisekfamily.com</a>. BackScatteR is a work tool and is not meant for children under 13.</p>
+    </section>
+
+    <section aria-labelledby="legal-oss">
+      <h3 id="legal-oss">3. Open-source software</h3>
+      <p>BackScatteR is built with open-source software. Thank you to its authors.</p>
+      <ul class="legal-oss">
+        <li><b>IBM Plex Sans and IBM Plex Mono</b> fonts, &copy; 2017 IBM Corp., under the <a href="/fonts/IBM-Plex-OFL.txt">SIL Open Font License 1.1</a>.</li>
+        <li><span class="pkg" data-pkg="@anthropic-ai/sdk">@anthropic-ai/sdk</span>: Apache-2.0</li>
+        <li><span class="pkg" data-pkg="@fastify/multipart">@fastify/multipart</span>: MIT</li>
+        <li><span class="pkg" data-pkg="@modelcontextprotocol/sdk">@modelcontextprotocol/sdk</span>: MIT</li>
+        <li><span class="pkg" data-pkg="fastify">fastify</span>: MIT</li>
+        <li><span class="pkg" data-pkg="openai">openai</span>: Apache-2.0</li>
+        <li><span class="pkg" data-pkg="pdfkit">pdfkit</span>: MIT</li>
+        <li><span class="pkg" data-pkg="zod">zod</span>: MIT</li>
+      </ul>
+      <p>These packages, and the packages they rely on, use permissive licenses such as MIT, ISC, BSD and Apache-2.0; none is a copyleft license. The full list, with every license text, is in THIRD-PARTY-NOTICES.txt, which ships with the server.</p>
+      <p>Telcordia SR-4731 is the standard behind the .sor file format. BackScatteR is not affiliated with or endorsed by Telcordia, Anthropic, Amazon or any OTDR maker. Other product names belong to their owners.</p>
+    </section>
+
+    <section aria-labelledby="legal-copy">
+      <h3 id="legal-copy">4. Copyright</h3>
+      <p>&copy; 2026 David Osisek. All rights reserved. BackScatteR, its name, its logo and its source code are private and are not licensed for copying, changing or sharing without written permission. The open-source parts in section 3 keep their own licenses.</p>
+    </section>
+  </div>
+</dialog>
 <script>/*__JS__*/</script>
 </body>
 </html>

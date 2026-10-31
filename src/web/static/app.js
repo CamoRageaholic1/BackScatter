@@ -3367,6 +3367,25 @@ $('t-ai').addEventListener('change', function () { state.showAi = $('t-ai').chec
   setTheme(savedTheme === 'light' || savedTheme === 'dark' ? savedTheme : 'system', false);
   $('result-h').setAttribute('aria-live', 'polite');
 
+  /* Legal: terms, privacy, open-source credits and copyright in a modal dialog, from the footer link or #legal. */
+  var legal = $('legal');
+  var legalFrom = null;
+  function openLegal() {
+    if (legal.open) return;
+    legalFrom = document.activeElement;
+    legal.showModal();
+  }
+  $('legal-open').addEventListener('click', function (e) { e.preventDefault(); openLegal(); });
+  $('legal-close').addEventListener('click', function () { legal.close(); });
+  legal.addEventListener('click', function (e) { if (e.target === legal) legal.close(); }); // a click on the backdrop
+  legal.addEventListener('close', function () {
+    if (location.hash === '#legal') history.replaceState(null, '', location.pathname + location.search);
+    if (legalFrom && legalFrom.focus) legalFrom.focus();
+    legalFrom = null;
+  });
+  window.addEventListener('hashchange', function () { if (location.hash === '#legal') openLegal(); });
+  if (location.hash === '#legal') openLegal();
+
   renderCursors();
   renderGrade();
   renderSession();

@@ -37,6 +37,7 @@ import { badUnitsMessage, parseUnits, withUnits } from '../units.js';
 import type { AuditEvent, Deps, ServiceCtx } from '../tools/types.js';
 import { openAudit } from './audit.js';
 import { loadPage } from '../web/page.js';
+import { fillLegal, legalFacts } from '../web/legal.js';
 import { PUBLIC_ASSET_ROUTES, registerAssets } from '../web/assets.js';
 import { buildOpenApi } from './openapi.js';
 import { AskJsonBody, PlotQuery, ReviewBody, CableBody, CableReportBody, CompareBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, QualityQuery, ReportQuery, SamplesQuery, TraceIdParam, UploadQuery } from './schemas.js';
@@ -113,6 +114,8 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       analyze: makeAnalyzer(deps),
     });
   const page = loadPage();
+  // The Legal dialog's privacy text states this server's own settings (retention, disk, AI service).
+  const pageHtml = fillLegal(page.html, legalFacts(config));
   const asksByKey = new Map<string, number>();
   let asksTotal = 0;
   const limiter = new RateLimiter(config.rateLimit.perMin, config.rateLimit.burst);
@@ -304,7 +307,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   app.get('/', async (_req, reply) => {
     reply.header('content-security-policy', page.csp);
     reply.header('cache-control', 'no-store');
-    return reply.type('text/html; charset=utf-8').send(page.html);
+    return reply.type('text/html; charset=utf-8').send(pageHtml);
   });
   registerAssets(app);
   app.get('/favicon.svg', async (_req, reply) => {
