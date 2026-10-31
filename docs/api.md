@@ -17,7 +17,7 @@ Base URL: wherever the service listens (default `http://127.0.0.1:8080`). The Op
 - **Request ids**: every response has `X-Request-Id`. Send your own (`X-Request-Id`, 8 to 64 of `A-Za-z0-9._:-`) to correlate logs.
 - **Rate limit**: per key token bucket (`RATE_LIMIT_PER_MIN`, `RATE_LIMIT_BURST`); `429 rate_limited` with `Retry-After`. Uploads, `/v1/compare` and the fiber PDF cost 2 tokens, `/v1/cable` and the cable reports 4, `/v1/ask` 5.
 - **Units**: JSON numbers are meters for OTDR distances (`*_m`: display distance with the IOR set on the unit), dB for loss, negative dB for reflectance. The words and files the server writes for a person (the `/v1/ask` answer, next steps and warnings, grading, comparison and cable text, worked steps, the CSV and PDF) follow `units=ft|m`: a query parameter on any `/v1` request, or `units` in a JSON body. Feet show 0 decimals with thousands separators (1 decimal under 100 ft) and add `(x.xx mi)` at one mile or more in the long style; meters show 1 decimal, and kilometers with 3 decimals from 10 km. The default is `DEFAULT_UNITS` (`ft`). Anything else is `400 invalid_units`. The CSV headers name the unit (`distance_ft`, `length_ft`, `worst_event_ft`, `fault_ft`, or the `_m` names). The `.sor` export keeps its data whatever the unit. Request fields that are distances (`expected_length_m`, `launch_m`, `x_m`, `a_m`, `b_m`, `receive_cable_m`) are always meters.
-- **Traces** are scoped to the API key (or signed-in account) that uploaded them and expire `TRACE_TTL_MIN` minutes after upload. Another key's trace id is `404 trace_not_found`, on every route that takes one.
+- **Traces** are scoped to the API key (or signed-in account) that uploaded them and expire `TRACE_TTL_MIN` minutes after upload. A key holds at most `TRACE_MAX_PER_KEY` (default 200) traces; the oldest of its own goes first. Another key's trace id is `404 trace_not_found`, on every route that takes one.
 
 Common error codes: `invalid_request`, `invalid_units`, `invalid_json`, `too_many_files` / `too_many_parts`, `invalid_label`, `invalid_profile`, `too_many_events` (400), `unauthorized` (401), `signin_required` (401, behind a gate: no valid sign-in, the message says why), `forbidden` (403, missing scope), `account_not_allowed` (403, not in `AUTH_ALLOWED_DOMAINS` / `AUTH_ALLOWED_EMAILS`), `cross_site` (403, a state-changing request from another site's page), `not_local` (403, `AUTH_MODE=local` reached from outside this computer), `host_not_allowed` (421), `auth_unavailable` (503, the gate's signing keys cannot be fetched), `rate_limited` / `too_many_asks` / `too_many_analyses` (429), `payload_too_large` (413), `unsupported_media_type` / `not_sor` (415), `unreadable_sor` / `analysis_failed` / `analysis_timeout` (422), `trace_not_found`, `route_not_found`, `event_not_found` (404), `no_route_match` / `no_route_hint` (422, pass `route_id`), `locate_failed`, `span_invalid` (422), `analyzer_busy` / `busy` (503, retry shortly), `internal_error` (500).
 
@@ -39,11 +39,13 @@ Common error codes: `invalid_request`, `invalid_units`, `invalid_json`, `too_man
     { "name": "vetro", "ready": true, "status": "VETRO v3 (Integrations API) at https://api.vetro.io: token set (personal class, budget 10 requests per 10 s), read-only endpoints only. ..." }
   ],
   "ai": { "provider": "bedrock_mantle", "model": "openai.gpt-oss-20b", "api": "chat", "max_steps": 8 },
-  "store": { "entries": 3, "persist": "memory", "ttl_min": 60 },
-  "limits": { "max_upload_mb": 20, "rate_limit_per_min": 120 },
+  "store": { "entries": 3, "held": 2, "persist": "memory", "ttl_min": 60 },
+  "limits": { "max_upload_mb": 20, "trace_max_per_key": 200, "rate_limit_per_min": 120 },
   "mcp": { "http": "/mcp", "file_root": false }
 }
 ```
+
+`store.held` is how many traces the calling key holds now and `limits.trace_max_per_key` is `TRACE_MAX_PER_KEY` (default 200): past it, that key's oldest trace is dropped for each new one. The page reads both to warn before a big upload. Neither carries a secret.
 
 ### POST /v1/traces
 

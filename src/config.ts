@@ -157,7 +157,7 @@ const EnvSchema = z.object({
   TRACE_TTL_MIN: intStr(60, 1, 7 * 24 * 60),
   TRACE_MAX: intStr(200, 1, 100000),
   TRACE_MAX_MB: intStr(512, 16, 65536),
-  TRACE_MAX_PER_KEY: intStr(50, 1, 100000),
+  TRACE_MAX_PER_KEY: intStr(200, 1, 100000),
   PERSIST_DIR: optStr,
   ANALYZE_WORKERS: intStr(2, 1, 32),
   ANALYZE_TIMEOUT_MS: intStr(10000, 500, 120000),

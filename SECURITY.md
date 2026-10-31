@@ -124,7 +124,7 @@ The GenParams comment, operator, cable ID, locations, supplier strings and event
 - Per-key token bucket (`RATE_LIMIT_PER_MIN`, `RATE_LIMIT_BURST`); uploads, `/v1/compare` and the fiber PDF cost 2 tokens, `/v1/cable` and the cable reports 4, `/v1/ask` 5.
 - Bounded work per request: at most 100 hand-added events per trace, 2 to 432 traces per cable batch (and 5 clusters located), and the report caps above.
 - The agent has a step limit (`AGENT_MAX_STEPS`), a per-call timeout (`AGENT_TIMEOUT_MS`), a total deadline per ask (`AGENT_DEADLINE_MS`, default 90 s), abort when the client disconnects, bounded retries with full jitter on 429 / 5xx / network errors only, at most 4 tool calls per turn, and a repeat-call guard. Concurrent asks are capped per key (`ASK_MAX_PER_KEY`, 429) and in total (`ASK_MAX_CONCURRENT`, 503).
-- The trace store is bounded by count (`TRACE_MAX`), bytes (`TRACE_MAX_MB`) and per key (`TRACE_MAX_PER_KEY`): a key that uploads a lot pushes out its own oldest traces, not other keys'.
+- The trace store is bounded by count (`TRACE_MAX`), bytes (`TRACE_MAX_MB`) and per key (`TRACE_MAX_PER_KEY`, default 200): a key that uploads a lot pushes out its own oldest traces, not other keys'.
 
 ## Audit log
 

@@ -244,6 +244,10 @@
       var who = s.ai.provider === 'anthropic' ? 'Claude' : s.ai.provider === 'bedrock_mantle' ? 'Bedrock' : String(s.ai.provider);
       rows.push({ label: 'AI', value: who + (model ? ' (' + model + ')' : ''), level: 'ok' });
     }
+    if (s.store && typeof s.store.held === 'number' && s.limits && typeof s.limits.trace_max_per_key === 'number') {
+      var full = s.store.held >= s.limits.trace_max_per_key;
+      rows.push({ label: 'Your traces', value: s.store.held + ' of ' + s.limits.trace_max_per_key, level: full ? 'warn' : '', why: full ? 'At the limit: a new upload pushes out your oldest trace.' : '' });
+    }
     return rows;
   }
   function renderStatus() {
@@ -299,7 +303,8 @@
       statusView.failed = false;
       renderStatus();
       $('ai-hint').textContent = s.ai.provider === 'off' ? 'deterministic' : 'AI: ' + String(s.ai.model || '').replace(/^openai\./, '');
-      $('file-hint').textContent = 'max ' + s.limits.max_upload_mb + ' MB';
+      $('file-hint').textContent = 'max ' + s.limits.max_upload_mb + ' MB per file';
+      renderDrop();
       loadProfiles();
     }).catch(function (err) {
       var t = err.code === 'signin_required' ? 'Signed out' : err.status === 401 ? 'API key needed' : err.code === 'account_not_allowed' ? 'Not allowed' : err.status === 503 ? 'Sign-in unavailable' : 'Offline';
@@ -317,100 +322,314 @@
   });
 
   // ───────────────────────── upload ─────────────────────────
-  var drop = $('drop');
-  var DROP_SUB = 'or press to choose. Traces stay in memory on the server and expire.';
-  // fetch() reports no upload progress, so the wait is shown as a spinner with what is being read, not a byte count.
-  function setDropBusy(on, text) {
-    drop.classList.toggle('busy', !!on);
-    $('drop-spin').hidden = !on;
-    drop.setAttribute('aria-busy', on ? 'true' : 'false');
-    $('drop-sub').textContent = text || DROP_SUB;
-    if (on && !state.samples) setPlot('busy', text);
-    else if (!on && !state.traceId) setPlot('idle');
+  // <queue>
+  // The upload queue. At most opts.max uploads run at once (default 2, under the server's ANALYZE_PER_KEY of 4). A 429, or a 503
+  // "analyzer busy", pauses the queue for the server's Retry-After and the file goes again, up to 6 times. Every file keeps its own
+  // state: queued, uploading, analyzing, done, error, canceled or skipped. Cancel aborts an upload in flight; Retry puts an error
+  // or a canceled file back in the line. No page code in here: opts.send(item, ctx) does the request, opts.setTimer / clearTimer
+  // default to the globals, opts.onChange(items) draws, opts.onIdle(doneItems) runs when the line empties.
+  function makeUploadQueue(opts) {
+    var max = opts.max || 2, maxTries = opts.maxTries === undefined ? 6 : opts.maxTries;
+    var setT = opts.setTimer || function (f, ms) { return setTimeout(f, ms); };
+    var clearT = opts.clearTimer || function (t) { clearTimeout(t); };
+    var items = [], seq = 0, pauseTimer = null, finished = [], idlePending = false;
+    function live(it) { return it.state === 'uploading' || it.state === 'analyzing'; }
+    function active() { return items.filter(live).length; }
+    function waiting() { return items.filter(function (it) { return it.state === 'queued'; }).length; }
+    function notify() { if (opts.onChange) opts.onChange(items); }
+    function retriable(err) {
+      return !!err && (err.status === 429 || (err.status === 503 && (err.code === 'analyzer_busy' || err.code === 'busy')));
+    }
+    function pause(ms) {
+      if (pauseTimer !== null) clearT(pauseTimer);
+      pauseTimer = setT(function () {
+        pauseTimer = null;
+        items.forEach(function (it) { if (it.state === 'queued') it.note = ''; });
+        pump();
+        notify();
+        checkIdle();
+      }, ms);
+    }
+    function settle(it) {
+      if (it.state === 'done') {
+        finished.push(it);
+        items.splice(items.indexOf(it), 1);
+      }
+      pump();
+      notify();
+      checkIdle();
+    }
+    function fail(it, err) {
+      if (err && err.name === 'AbortError') { it.state = 'canceled'; it.note = ''; it.err = null; return settle(it); }
+      if (retriable(err) && it.tries < maxTries) {
+        var s = Math.max(1, Math.min(30, Math.ceil(err.retryAfter || 2)));
+        it.tries++;
+        it.state = 'queued';
+        it.progress = 0;
+        it.note = 'The server asked for a pause. Trying again in ' + s + ' s.';
+        pause(s * 1000);
+        return settle(it);
+      }
+      it.state = 'error';
+      it.note = '';
+      it.err = (err && err.message) || String(err);
+      if (err && err.status === 401) {
+        if (opts.onAuthError) opts.onAuthError(err);
+        items.forEach(function (o) { if (o.state === 'queued') { o.state = 'error'; o.err = 'Not uploaded: a key or sign-in is needed.'; o.note = ''; } });
+      }
+      settle(it);
+    }
+    function start(it) {
+      var ctl = opts.makeController ? opts.makeController() : new AbortController();
+      it.state = 'uploading';
+      it.err = null;
+      it.note = '';
+      it.progress = 0;
+      it.ctl = ctl;
+      var ctx = {
+        signal: ctl.signal,
+        progress: function (f) { if (it.ctl === ctl && it.state === 'uploading') { it.progress = f; notify(); } },
+        analyzing: function () { if (it.ctl === ctl && it.state === 'uploading') { it.state = 'analyzing'; it.progress = 1; notify(); } }
+      };
+      var p;
+      try { p = Promise.resolve(opts.send(it, ctx)); } catch (e) { p = Promise.reject(e); }
+      p.then(function (r) {
+        if (it.ctl !== ctl) return;
+        it.ctl = null;
+        it.state = 'done';
+        it.result = r;
+        settle(it);
+      }, function (err) {
+        if (it.ctl !== ctl) return;
+        it.ctl = null;
+        fail(it, err);
+      });
+    }
+    function pump() {
+      if (pauseTimer !== null) return;
+      while (active() < max) {
+        var next = null;
+        for (var i = 0; i < items.length && !next; i++) if (items[i].state === 'queued') next = items[i];
+        if (!next) break;
+        start(next);
+      }
+    }
+    function checkIdle() {
+      if (!idlePending) return;
+      if (items.some(function (it) { return it.state === 'queued' || live(it); })) return;
+      idlePending = false;
+      var d = finished;
+      finished = [];
+      if (opts.onIdle) opts.onIdle(d);
+    }
+    return {
+      items: items,
+      active: active,
+      waiting: waiting,
+      pending: function () { return active() + waiting(); },
+      add: function (file) {
+        var it = { qid: ++seq, file: file, fileName: file.name, state: 'queued', err: null, note: '', progress: 0, tries: 0, ctl: null, result: null, final: false, open: false };
+        var why = opts.check ? opts.check(file) : null;
+        if (why) { it.state = 'skipped'; it.err = why; it.final = true; }
+        items.push(it);
+        idlePending = true;
+        pump();
+        notify();
+        checkIdle();
+        return it;
+      },
+      cancel: function (it) {
+        if (it.state !== 'queued' && !live(it)) return;
+        var c = it.ctl;
+        it.ctl = null;
+        it.state = 'canceled';
+        it.note = '';
+        it.err = null;
+        if (c) c.abort();
+        pump();
+        notify();
+        checkIdle();
+      },
+      cancelAll: function () {
+        items.slice().forEach(function (it) { if (it.state === 'queued' || live(it)) { var c = it.ctl; it.ctl = null; it.state = 'canceled'; it.note = ''; if (c) c.abort(); } });
+        notify();
+        checkIdle();
+      },
+      retry: function (it) {
+        if ((it.state !== 'error' && it.state !== 'canceled') || it.final) return;
+        it.state = 'queued';
+        it.err = null;
+        it.note = '';
+        it.tries = 0;
+        it.progress = 0;
+        idlePending = true;
+        pump();
+        notify();
+      },
+      remove: function (it) {
+        this.cancel(it);
+        var i = items.indexOf(it);
+        if (i >= 0) items.splice(i, 1);
+        notify();
+        checkIdle();
+      }
+    };
   }
+  // </queue>
+
+  var drop = $('drop');
   function sizeText(n) { return n >= 1048576 ? fmt(n / 1048576, 1) + ' MB' : fmt(Math.max(1, n / 1024), 0) + ' KB'; }
   function maxMb() { return state.status && state.status.limits ? state.status.limits.max_upload_mb : 20; }
-  function postFile(file) {
-    var fd = new FormData();
-    fd.append('file', file, file.name);
-    return api('/v1/traces', { form: fd });
+  function capInfo() {
+    var s = state.status;
+    if (!s || !s.limits || typeof s.limits.trace_max_per_key !== 'number' || !s.store || typeof s.store.held !== 'number') return null;
+    return { held: s.store.held, cap: s.limits.trace_max_per_key };
   }
+  // The text under "Drop several .sor files here": how many are held, or what the queue is doing.
+  function dropText() {
+    var q = uploadQ, act = q.active(), wt = q.waiting();
+    if (act || wt) return act + ' uploading or analyzing, ' + wt + ' waiting. Two at a time.';
+    var c = capInfo();
+    return 'or press to choose. Up to ' + maxMb() + ' MB each' + (c ? ', ' + c.held + ' of ' + c.cap + ' traces held' : '') + '. Traces stay in memory on the server and expire.';
+  }
+  // fetch() reports no upload progress, so the upload runs through XMLHttpRequest, which does. The error carries the same
+  // status, code and retryAfter as send(), so the queue and needKey() treat both alike.
+  function postFile(file, ctx) {
+    return new Promise(function (resolve, reject) {
+      function bad(msg, status, code) { var e = new Error(msg); if (status) e.status = status; if (code) e.code = code; return e; }
+      if (ctx.signal.aborted) { var a = new Error('Canceled'); a.name = 'AbortError'; reject(a); return; }
+      var xhr = new XMLHttpRequest();
+      var fd = new FormData();
+      fd.append('file', file, file.name);
+      xhr.open('POST', withUnit('/v1/traces'));
+      xhr.setRequestHeader('accept', 'application/json');
+      if (state.key) xhr.setRequestHeader('authorization', 'Bearer ' + state.key);
+      xhr.upload.onprogress = function (e) { if (e.lengthComputable && e.total > 0) ctx.progress(e.loaded / e.total); };
+      xhr.upload.onload = function () { ctx.analyzing(); };
+      xhr.onerror = function () { reject(bad('Could not reach the server. If your sign-in ended, reload the page.')); };
+      xhr.onabort = function () { var e = new Error('Canceled'); e.name = 'AbortError'; reject(e); };
+      xhr.ontimeout = function () { reject(bad('The upload timed out.')); };
+      xhr.onload = function () {
+        var data = null;
+        try { data = JSON.parse(xhr.responseText); } catch (e) { data = null; }
+        var path = '';
+        try { path = new URL(xhr.responseURL || '', location.href).pathname; } catch (e) { path = ''; }
+        if (path && path !== '/v1/traces') { reject(bad('Your sign-in has ended. Reload the page to sign in again.', 401, 'signin_required')); return; }
+        if (xhr.status >= 200 && xhr.status < 300 && data) { resolve(data); return; }
+        var err = bad((data && data.error && data.error.message) || ('HTTP ' + xhr.status), xhr.status, data && data.error && data.error.code);
+        var ra = Number(xhr.getResponseHeader('retry-after'));
+        if (ra > 0) err.retryAfter = ra;
+        reject(err);
+      };
+      ctx.signal.addEventListener('abort', function () { xhr.abort(); });
+      xhr.send(fd);
+    });
+  }
+  var uploadQ = makeUploadQueue({
+    max: 2,
+    check: function (f) {
+      if (!/\.sor$/i.test(f.name || '')) return 'Skipped: this is not a .sor file.';
+      if (f.size > maxMb() * 1024 * 1024) return 'Skipped: ' + fmt(f.size / 1048576, 1) + ' MB is over the ' + maxMb() + ' MB limit.';
+      return null;
+    },
+    send: function (it, ctx) {
+      return postFile(it.file, ctx).then(function (r) {
+        addSession(r, null, it);
+        // The first trace to arrive opens by itself; a single file always opens.
+        if (it.open || !state.traceId) { it.open = false; openLoaded(r, null).catch(function () { /* the panels show their own errors */ }); }
+        return r;
+      });
+    },
+    onChange: function () { renderSoon(); },
+    onAuthError: function (err) { needKey(err); },
+    onIdle: batchDone
+  });
+  // Redraw the list at most every 120 ms: progress events come much faster than that and a list can hold 200 rows.
+  var renderTimer = null;
+  function renderSoon() {
+    if (renderTimer !== null) return;
+    renderTimer = setTimeout(function () { renderTimer = null; renderSession(); renderDrop(); }, 120);
+  }
+  function renderDrop() {
+    var busy = uploadQ.pending() > 0;
+    drop.classList.toggle('busy', busy);
+    $('drop-spin').hidden = !busy;
+    drop.setAttribute('aria-busy', busy ? 'true' : 'false');
+    $('drop-sub').textContent = dropText();
+    if (busy && !state.samples && !state.traceId) setPlot('busy', 'Uploading ' + uploadQ.pending() + (uploadQ.pending() === 1 ? ' file' : ' files'));
+    else if (!busy && !state.traceId) setPlot('idle');
+  }
+  // The files chosen or dropped. Look at the cap first: a key past its trace limit loses its oldest traces to the new ones.
   function handleFiles(list) {
     var files = Array.prototype.slice.call(list || []);
     if (!files.length) return;
     clear($('file-msg'));
-    if (files.length === 1) upload(files[0]);
-    else uploadBatch(files);
-  }
-  // A line in the trace list for a file that is being read or could not be read. It becomes a real trace on success.
-  var pendingSeq = 0;
-  function addPending(file) {
-    var p = { pid: 'p' + (++pendingSeq), id: undefined, fileName: file.name, state: 'busy', err: null, file: file, pf: null };
-    state.session.push(p);
-    renderSession();
-    return p;
-  }
-  function dropPending(p) {
-    var i = state.session.indexOf(p);
-    if (i >= 0) state.session.splice(i, 1);
-    renderSession();
-  }
-  function failPending(p, msg) { p.state = 'error'; p.err = msg; renderSession(); }
-  function upload(file, existing) {
-    if (!file) return;
-    var p = existing || addPending(file);
-    p.state = 'busy'; p.err = null; renderSession();
-    if (file.size > maxMb() * 1024 * 1024) { failPending(p, 'That file is ' + fmt(file.size / 1048576, 1) + ' MB; the limit is ' + maxMb() + ' MB.'); return; }
-    setDropBusy(true, 'Uploading ' + file.name + ' (' + sizeText(file.size) + ') and reading it');
-    postFile(file).then(function (r) { return traceLoaded(r, p); }).catch(function (err) {
-      setDropBusy(false);
-      if (needKey(err)) { failPending(p, 'A key is needed to upload.'); return; }
-      failPending(p, err.message);
+    api('/v1/status').then(function (s) { state.status = s; }, function () { /* keep the numbers from the last look */ }).then(function () {
+      var c = capInfo();
+      var sor = files.filter(function (f) { return /\.sor$/i.test(f.name || ''); });
+      var free = c ? Math.max(0, c.cap - c.held - uploadQ.pending()) : Infinity;
+      if (c && sor.length > free) { askCap(files, sor, free, c); return; }
+      queueFiles(files);
     });
   }
-  // Several files at once: the fibers of one cable. Upload each, then the whole-cable summary.
-  function uploadBatch(files) {
-    var ok = [], bad = [], i = 0;
-    var pend = files.map(addPending);
-    function next() {
-      if (i >= files.length) return Promise.resolve();
-      var f = files[i++], p = pend[i - 1];
-      setDropBusy(true, 'Uploading ' + i + ' of ' + files.length + ': ' + f.name + ' (' + sizeText(f.size) + ')');
-      if (f.size > maxMb() * 1024 * 1024) { bad.push(f.name + ': larger than the ' + maxMb() + ' MB limit.'); failPending(p, 'Larger than the ' + maxMb() + ' MB limit.'); return next(); }
-      return withRetry(function () { return postFile(f); }, 3).then(function (r) {
-        ok.push(r);
-        addSession(r, null, p);
-      }, function (err) {
-        if (err.status === 401) throw err;
-        bad.push(f.name + ': ' + err.message);
-        failPending(p, err.message);
-      }).then(next);
+  function queueFiles(files) {
+    files.forEach(function (f) {
+      var it = uploadQ.add(f);
+      it.open = files.length === 1;
+      state.session.push(it);
+    });
+    renderSession();
+    renderDrop();
+  }
+  // Tell the person what the cap means before anything is sent, and let them send only what fits.
+  function askCap(files, sor, free, c) {
+    var box = clear($('file-msg'));
+    var pushed = Math.min(c.held, sor.length - free);
+    var actions = h('div', { class: 'btn-row' });
+    if (free > 0) {
+      actions.appendChild(h('button', { type: 'button', class: 'btn btn-primary small', text: 'Upload only the ' + free + ' that fit', onclick: function () {
+        // The first `free` .sor files go; the others are left out and not listed. Non-.sor files still get their "Skipped" row.
+        var keep = 0;
+        queueFiles(files.filter(function (f) { if (!/\.sor$/i.test(f.name || '')) return true; return keep++ < free; }));
+        clear($('file-msg'));
+      } }));
     }
-    next().then(function () {
-      setDropBusy(false);
-      if (!ok.length) return null;
-      if (ok.length === 1) {
-        if (bad.length) state.cable = { body: null, res: null, err: null, bad: bad, busy: false };
-        renderCable();
-        return traceLoaded(ok[0]);
+    actions.appendChild(h('button', { type: 'button', class: 'btn small', text: 'Upload all ' + sor.length + ' anyway', onclick: function () { clear($('file-msg')); queueFiles(files); } }));
+    actions.appendChild(h('button', { type: 'button', class: 'btn small', text: 'Cancel', onclick: function () { clear($('file-msg')); } }));
+    box.appendChild(h('div', { class: 'callout warn', role: 'alert' },
+      h('strong', { text: 'This is more than your trace limit' }),
+      h('p', { text: 'Your key holds ' + c.held + ' of ' + c.cap + ' traces and you chose ' + sor.length + ' .sor ' + (sor.length === 1 ? 'file' : 'files') + '. ' +
+        (free > 0 ? 'Only ' + free + ' fit. Uploading all of them would drop your ' + pushed + ' oldest ' + (pushed === 1 ? 'trace' : 'traces') + ' without asking.'
+          : 'Nothing fits. Uploading would drop your ' + pushed + ' oldest ' + (pushed === 1 ? 'trace' : 'traces') + ' without asking. Traces expire after ' + (state.status && state.status.store ? state.status.store.ttl_min : 60) + ' minutes.') }),
+      actions));
+  }
+  // The line is empty. Open the first trace if none is open, and when two or more of the new fibers share a cable ID, summarize that cable.
+  function batchDone(done) {
+    renderSession();
+    renderDrop();
+    if (!done.length) return;
+    api('/v1/status').then(function (s) { state.status = s; renderDrop(); }, function () { });
+    var group = cableGroup(done.map(function (it) { return it.result; }).filter(Boolean).map(function (r) { return r.id; }));
+    if (group.length < 2) return;
+    var autoOpened = state.traceId;
+    runCable(group, []).then(function (openId) {
+      if (!autoOpened || autoOpened === state.traceId) {
+        var ent = sessionEntry(openId);
+        if (ent && openId !== state.traceId) return openTrace(openId);
       }
-      setDropBusy(true, 'Summarizing ' + ok.length + ' fibers');
-      return runCable(ok.map(function (r) { return r.id; }), bad).then(function (openId) {
-        setDropBusy(false);
-        var pick = ok.filter(function (r) { return r.id === openId; })[0] || ok[0];
-        return traceLoaded(pick);
-      });
-    }).catch(function (err) {
-      setDropBusy(false);
-      pend.forEach(function (p) { if (state.session.indexOf(p) >= 0 && p.state === 'busy') failPending(p, 'Not uploaded.'); });
-      if (!needKey(err)) showFileError(err.message, function () { uploadBatch(files); });
     });
   }
-  // A trace from an upload: the same view from here on.
-  function traceLoaded(r, pending) {
-    setDropBusy(false);
-    addSession(r, null, pending);
-    return openLoaded(r, null);
+  // The ids, out of `ids`, that share the most common non-empty cable ID (all of them when none is named twice, none when fewer than two).
+  function cableGroup(ids) {
+    var by = {};
+    ids.forEach(function (id) {
+      var e = sessionEntry(id);
+      var k = e ? norm(e.cableId) : '';
+      if (k !== '') (by[k] = by[k] || []).push(id);
+    });
+    var best = [];
+    Object.keys(by).forEach(function (k) { if (by[k].length > best.length) best = by[k]; });
+    return best.length >= 2 ? best : [];
   }
   function openLoaded(r, src) {
     state.source = src || null;
@@ -557,31 +776,47 @@
     return out.slice(0, 6);
   }
   // The trace list: every file in this tab with its own state, in words.
+  var PENDING_WORD = { queued: 'Queued', uploading: 'Uploading', analyzing: 'Analyzing', error: 'Error', canceled: 'Canceled', skipped: 'Skipped' };
   function renderSession() {
+    var keepFocus = document.activeElement && document.activeElement.getAttribute ? document.activeElement.getAttribute('data-k') : null;
     var ul = clear($('session-list'));
     if (!state.session.length) ul.appendChild(h('li', { class: 'tlist-empty muted', text: 'No traces yet. Add .sor files above.' }));
     var n = { pass: 0, fail: 0, ok: 0, busy: 0, error: 0 };
     state.session.forEach(function (x) {
-      var cur = !!x.id && x.id === state.traceId, busy = x.state === 'busy', err = x.state === 'error';
-      var badge, sub;
-      if (err) { n.error++; badge = h('span', { class: 'badge b-bad', text: 'Error' }); sub = x.err; }
-      else if (busy) { n.busy++; badge = h('span', { class: 'badge b-neutral', text: 'Analyzing' }); }
-      else {
+      var cur = !!x.id && x.id === state.traceId, pending = !x.id;
+      var live = x.state === 'queued' || x.state === 'uploading' || x.state === 'analyzing';
+      var stuck = x.state === 'error' || x.state === 'canceled' || x.state === 'skipped';
+      var badge, sub, bar = null;
+      if (pending) {
+        if (live) n.busy++; else if (x.state === 'error') n.error++;
+        badge = h('span', { class: 'badge ' + (x.state === 'error' ? 'b-bad' : x.state === 'skipped' || x.state === 'canceled' ? 'b-warn' : 'b-neutral'), text: PENDING_WORD[x.state] || 'Queued' });
+        var size = x.file ? sizeText(x.file.size) : '';
+        if (x.state === 'uploading') {
+          sub = size + ', ' + Math.round((x.progress || 0) * 100) + '%';
+          bar = h('progress', { class: 'prog', max: '100', value: String(Math.round((x.progress || 0) * 100)), 'aria-label': 'Uploading ' + x.fileName });
+        } else if (x.state === 'analyzing') {
+          sub = size + ', the server is reading it';
+          bar = h('span', { class: 'bar', 'aria-hidden': 'true' }, h('i'));
+        } else if (x.state === 'queued') sub = x.note || (size + ', waiting its turn');
+        else if (x.state === 'canceled') sub = 'Canceled. Nothing was kept.';
+        else sub = x.err;
+      } else {
         if (x.pf === true) { n.pass++; badge = h('span', { class: 'badge b-ok', text: 'Pass' }); }
         else if (x.pf === false) { n.fail++; badge = h('span', { class: 'badge b-bad', text: 'Fail' }); }
-        else { n.ok++; badge = h('span', { class: 'badge b-neutral', text: 'Analyzed' }); }
+        else { n.ok++; badge = h('span', { class: 'badge b-neutral', text: 'Done' }); }
         sub = [x.nm + ' nm', [x.cableId, x.fiberId].filter(Boolean).join(' / '), typeof x.endM === 'number' ? 'ends at ' + D(x.endM) : ''].filter(Boolean).join(', ');
       }
-      var b = h('button', { type: 'button', class: 'trow', 'aria-current': cur ? 'true' : null, disabled: busy || err },
+      var b = h('button', { type: 'button', class: 'trow', 'aria-current': cur ? 'true' : null, disabled: pending },
         h('span', { class: 'tname', text: x.fileName, title: x.fileName }), badge,
-        sub ? h('span', { class: 'tsub' + (err ? ' t-bad' : ''), text: sub }) : null,
-        busy ? h('span', { class: 'bar', 'aria-hidden': 'true' }, h('i')) : null);
-      if (!busy && !err) b.addEventListener('click', function () { if (x.id !== state.traceId) openTrace(x.id); });
+        sub ? h('span', { class: 'tsub' + (x.state === 'error' ? ' t-bad' : ''), text: sub }) : null,
+        bar);
+      if (!pending) b.addEventListener('click', function () { if (x.id !== state.traceId) openTrace(x.id); });
       var li = h('li', null, b);
-      if (err) {
+      if (pending) {
         li.appendChild(h('div', { class: 'tlist-act btn-row' },
-          x.file ? h('button', { type: 'button', class: 'btn small', text: 'Retry', onclick: function () { upload(x.file, x); } }) : null,
-          h('button', { type: 'button', class: 'btn small', text: 'Remove from the list', onclick: function () { dropPending(x); } })));
+          live ? h('button', { type: 'button', class: 'btn small', text: 'Cancel', 'data-k': 'c' + x.qid, 'aria-label': 'Cancel ' + x.fileName, onclick: function () { uploadQ.cancel(x); } }) : null,
+          (x.state === 'error' || x.state === 'canceled') && !x.final ? h('button', { type: 'button', class: 'btn small', text: 'Retry', 'data-k': 'r' + x.qid, 'aria-label': 'Retry ' + x.fileName, onclick: function () { uploadQ.retry(x); } }) : null,
+          stuck ? h('button', { type: 'button', class: 'btn small', text: 'Remove from the list', 'data-k': 'x' + x.qid, 'aria-label': 'Remove ' + x.fileName + ' from the list', onclick: function () { dropPending(x); } }) : null));
       }
       ul.appendChild(li);
     });
@@ -595,12 +830,26 @@
       if (n.busy) tally.appendChild(h('span', null, h('b', { text: n.busy }), ' in progress'));
       if (n.error) tally.appendChild(h('span', null, h('b', { class: 't-bad', text: n.error }), ' with errors'));
     }
-    var real = realSession().length;
-    $('tl-cable').disabled = real < 2 || (state.cable && state.cable.busy);
-    $('tl-cable').title = real < 2 ? 'Add at least two fibers of one cable to summarize it' : '';
+    $('tl-cancel').hidden = uploadQ.pending() < 2;
+    // Summarize cable: only when two or more traces share a cable ID.
+    var ids = cableGroup(realSession().map(function (x) { return x.id; }));
+    $('tl-cable').hidden = ids.length < 2;
+    $('tl-cable').disabled = !!(state.cable && state.cable.busy);
+    if (keepFocus) {
+      var again = ul.querySelector('[data-k="' + keepFocus + '"]');
+      if (again) again.focus();
+    }
   }
+  function dropPending(p) {
+    uploadQ.remove(p);
+    var i = state.session.indexOf(p);
+    if (i >= 0) state.session.splice(i, 1);
+    renderSession();
+    renderDrop();
+  }
+  $('tl-cancel').addEventListener('click', function () { uploadQ.cancelAll(); });
   $('tl-cable').addEventListener('click', function () {
-    var ids = realSession().map(function (x) { return x.id; });
+    var ids = cableGroup(realSession().map(function (x) { return x.id; }));
     if (ids.length < 2) return;
     runCable(ids, []).then(function () { $('cable-card').scrollIntoView({ block: 'nearest' }); });
     $('cable-card').scrollIntoView({ block: 'nearest' });
@@ -1444,7 +1693,7 @@
     var sel = $('cmp-with'), keep = sel.value;
     clear(sel);
     var me = sessionEntry(state.traceId);
-    var others = state.session.filter(function (x) { return x.id !== state.traceId; });
+    var others = realSession().filter(function (x) { return x.id !== state.traceId; });
     if (!state.traceId || !others.length) {
       sel.appendChild(h('option', { value: '', text: state.traceId ? 'Load another trace of this fiber' : 'Load a trace first' }));
       sel.disabled = true;

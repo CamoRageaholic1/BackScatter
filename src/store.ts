@@ -275,6 +275,14 @@ export class TraceStore {
     }
   }
 
+  /** How many traces this owner holds now (expired ones are not counted). */
+  heldBy(owner: string): number {
+    const now = this.opts.now();
+    let n = 0;
+    for (const e of this.map.values()) if (e.owner === owner && e.expiresAt > now) n++;
+    return n;
+  }
+
   stats(): { entries: number; bytes: number; persist: boolean; ttlMs: number } {
     return { entries: this.map.size, bytes: this.bytesInUse, persist: !!this.opts.persistDir, ttlMs: this.opts.ttlMs };
   }
