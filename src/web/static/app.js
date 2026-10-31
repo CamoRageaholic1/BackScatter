@@ -1,4 +1,5 @@
-/* backscatter-api web page. Plain JS, no dependencies, no storage: the API key lives in a variable. */
+/* BackScatteR web page. Plain JS, no dependencies. The API key lives in a variable and is never stored; the only things kept
+   in localStorage are the display unit and the theme choice (both optional, both wrapped in try / catch). */
 (function () {
   'use strict';
 
@@ -32,7 +33,11 @@
     compareErr: null,
     cable: null,
     connTouched: false,
-    flashEvent: null
+    flashEvent: null,
+    finding: null,
+    ask: null,                             // last /v1/ask answer, kept so a unit change can redraw it
+    unit: 'ft',                            // display unit: ft | m (everything stays in meters inside)
+    theme: 'system'                        // system | light | dark
   };
 
   // Chart colors and fonts live in PAL, in the trace plot section below.
@@ -73,8 +78,36 @@
     if (Math.abs(v) < 0.5 * Math.pow(10, -d)) v = 0;
     return v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
   }
-  function kmOrM(m) { return Math.abs(m) >= 10000 ? fmt(m / 1000, 3) + ' km' : fmt(m, 1) + ' m'; }
-  function mText(x) { return fmt(x, 1) + ' m'; }
+  // <format>
+  // Distances. Everything inside the page is meters; these turn meters into the chosen display unit and back.
+  // Feet: 0 decimals with thousands separators, 1 decimal under 100 ft, "(x.xx mi)" appended at 1 mile or more when asked.
+  // Meters: 1 decimal, kilometers with 3 decimals from 10 km.
+  var M_PER_FT = 0.3048, FT_PER_MI = 5280;
+  function fixedNum(v, d) {
+    var s = v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+    return /^-0(\.0+)?$/.test(s) ? s.slice(1) : s;
+  }
+  function formatDistance(m, unit, withMiles) {
+    if (typeof m !== 'number' || !isFinite(m)) return '-';
+    if (unit === 'm') return Math.abs(m) >= 10000 ? fixedNum(m / 1000, 3) + ' km' : fixedNum(m, 1) + ' m';
+    var ft = m / M_PER_FT, a = Math.abs(ft);
+    var s = (Math.round(a * 10) / 10 < 100 ? fixedNum(ft, 1) : fixedNum(ft, 0)) + ' ft';
+    if (withMiles && a >= FT_PER_MI) s += ' (' + fixedNum(ft / FT_PER_MI, 2) + ' mi)';
+    return s;
+  }
+  function toDisplay(m, unit) { return unit === 'ft' ? m / M_PER_FT : m; }
+  function fromDisplay(v, unit) { return unit === 'ft' ? v * M_PER_FT : v; }
+  // The number for an input box: one decimal at most, no trailing zeros.
+  function inputValue(m, unit) { return String(Math.round(toDisplay(m, unit) * 10) / 10); }
+  // </format>
+  function D(m) { return formatDistance(m, state.unit, false); }
+  function DM(m) { return formatDistance(m, state.unit, true); }
+  function toDisp(m) { return toDisplay(m, state.unit); }
+  function fromDisp(v) { return fromDisplay(v, state.unit); }
+  function unitWord() { return state.unit === 'ft' ? 'feet' : 'meters'; }
+  var kmOrM = D, mText = D;
+  // A pass / fail / not graded badge.
+  function pfBadge(pass, wordNg) { return h('span', { class: 'badge ' + (pass === null ? 'b-neutral' : pass ? 'b-ok' : 'b-bad'), text: pass === null ? (wordNg || 'Not graded') : pass ? 'Pass' : 'Fail' }); }
   function plural(n, one, many) { return n + ' ' + (n === 1 ? one : (many || one + 's')); }
   function round1(x) { return Math.round(x * 10) / 10; }
   function inkOf(nm) { return PAL.lambda[nm] || PAL.trace; }
@@ -101,7 +134,8 @@
   function stepList(steps) {
     var ol = h('ol', { class: 'math' });
     (steps || []).forEach(function (s) {
-      ol.appendChild(h('li', null, h('strong', { text: s.step }), ': ' + (s.value === null || s.value === undefined ? '-' : stepNum(s.value) + ' ' + (s.unit || '')), s.note ? h('span', { class: 'n', text: ' (' + s.note + ')' }) : null));
+      var val = s.value === null || s.value === undefined ? '-' : s.unit === 'm' ? D(s.value) : stepNum(s.value) + ' ' + (s.unit || '');
+      ol.appendChild(h('li', null, h('strong', { text: s.step }), ': ' + val, s.note ? h('span', { class: 'n', text: ' (' + s.note + ')' }) : null));
     });
     return ol;
   }
@@ -210,24 +244,28 @@
     var v = statusView, panel = clear($('status-panel')), rows = v.rows || [], level, label;
     if (v.signedOut) rows = [{ label: 'Signed in', value: 'Signed out', level: 'bad', why: v.signedOut, reload: true }].concat(rows.filter(function (r) { return r.label !== 'Signed in'; }));
     if (!rows.length) {
-      panel.appendChild(h('p', { class: 'st-note', text: 'Checking the server...' }));
+      panel.appendChild(h('p', { class: 'note-line', text: 'Checking the server...' }));
     } else {
-      panel.appendChild(h('ul', { class: 'st-list' }, rows.map(function (r) {
-        return h('li', { class: 'st-row ' + r.level },
-          h('span', { class: 'st-k', text: r.label }),
-          h('span', { class: 'st-v', text: r.value }),
-          r.why ? h('p', { class: 'st-why', text: r.why }) : null,
-          r.reload ? h('button', { class: 'btn small st-act', type: 'button', text: 'Reload to sign in', onclick: function () { location.reload(); } }) : null);
-      })));
+      var dl = h('dl');
+      rows.forEach(function (r) {
+        dl.appendChild(h('div', { class: 'status-row' },
+          h('dt', { text: r.label }),
+          h('dd', { class: r.level ? 't-' + r.level : null, text: r.value }),
+          r.why ? h('span', { class: 'note', text: r.why }) : null,
+          r.reload ? h('button', { class: 'btn small', type: 'button', text: 'Reload to sign in', onclick: function () { location.reload(); } }) : null));
+      });
+      panel.appendChild(dl);
     }
     var bad = rows.filter(function (r) { return r.level === 'bad'; }).length;
     var warn = rows.filter(function (r) { return r.level === 'warn'; }).length;
-    if (!rows.length) { level = ''; label = 'checking'; }
-    else if (v.failed || bad) { level = 'bad'; label = v.signedOut ? 'signed out' : 'unavailable'; }
+    if (!rows.length) { level = ''; label = 'Checking'; }
+    else if (v.failed || bad) { level = 'bad'; label = v.signedOut ? 'Signed out' : 'Unavailable'; }
     else if (warn) { level = 'warn'; label = warn + (warn === 1 ? ' item not ready' : ' items not ready'); }
-    else { level = 'ok'; label = 'all ready'; }
-    $('status-dot').className = 'dot ' + level;
-    $('status-sr').textContent = ': ' + label;
+    else { level = 'ok'; label = 'Ready'; }
+    var st = $('status-text');
+    st.className = 'state' + (level ? ' t-' + level : '');
+    st.textContent = label;
+    $('status-sum').setAttribute('aria-label', 'Status: ' + label.toLowerCase());
   }
   function closeStatus(refocus) {
     var d = $('status');
@@ -272,13 +310,13 @@
 
   // ───────────────────────── upload ─────────────────────────
   var drop = $('drop');
-  var DROP_SUB = 'or several fibers of one cable, or press to choose. Traces stay in memory on the server and expire.';
+  var DROP_SUB = 'or press to choose. Traces stay in memory on the server and expire.';
   // fetch() reports no upload progress, so the wait is shown as a spinner with what is being read, not a byte count.
   function setDropBusy(on, text) {
     drop.classList.toggle('busy', !!on);
     $('drop-spin').hidden = !on;
     drop.setAttribute('aria-busy', on ? 'true' : 'false');
-    $('drop-sub').textContent = text || (drop.classList.contains('compact') ? '' : DROP_SUB);
+    $('drop-sub').textContent = text || DROP_SUB;
     if (on && !state.samples) setPlot('busy', text);
     else if (!on && !state.traceId) setPlot('idle');
   }
@@ -292,37 +330,57 @@
   function handleFiles(list) {
     var files = Array.prototype.slice.call(list || []);
     if (!files.length) return;
+    clear($('file-msg'));
     if (files.length === 1) upload(files[0]);
     else uploadBatch(files);
   }
-  function upload(file) {
+  // A line in the trace list for a file that is being read or could not be read. It becomes a real trace on success.
+  var pendingSeq = 0;
+  function addPending(file) {
+    var p = { pid: 'p' + (++pendingSeq), id: undefined, fileName: file.name, state: 'busy', err: null, file: file, pf: null };
+    state.session.push(p);
+    renderSession();
+    return p;
+  }
+  function dropPending(p) {
+    var i = state.session.indexOf(p);
+    if (i >= 0) state.session.splice(i, 1);
+    renderSession();
+  }
+  function failPending(p, msg) { p.state = 'error'; p.err = msg; renderSession(); }
+  function upload(file, existing) {
     if (!file) return;
-    if (file.size > maxMb() * 1024 * 1024) { showFileError('That file is ' + fmt(file.size / 1048576, 1) + ' MB; the limit is ' + maxMb() + ' MB.'); return; }
+    var p = existing || addPending(file);
+    p.state = 'busy'; p.err = null; renderSession();
+    if (file.size > maxMb() * 1024 * 1024) { failPending(p, 'That file is ' + fmt(file.size / 1048576, 1) + ' MB; the limit is ' + maxMb() + ' MB.'); return; }
     setDropBusy(true, 'Uploading ' + file.name + ' (' + sizeText(file.size) + ') and reading it');
-    postFile(file).then(traceLoaded).catch(function (err) {
+    postFile(file).then(function (r) { return traceLoaded(r, p); }).catch(function (err) {
       setDropBusy(false);
-      if (!needKey(err)) showFileError(err.message, function () { upload(file); });
+      if (needKey(err)) { failPending(p, 'A key is needed to upload.'); return; }
+      failPending(p, err.message);
     });
   }
   // Several files at once: the fibers of one cable. Upload each, then the whole-cable summary.
   function uploadBatch(files) {
     var ok = [], bad = [], i = 0;
+    var pend = files.map(addPending);
     function next() {
       if (i >= files.length) return Promise.resolve();
-      var f = files[i++];
+      var f = files[i++], p = pend[i - 1];
       setDropBusy(true, 'Uploading ' + i + ' of ' + files.length + ': ' + f.name + ' (' + sizeText(f.size) + ')');
-      if (f.size > maxMb() * 1024 * 1024) { bad.push(f.name + ': larger than the ' + maxMb() + ' MB limit.'); return next(); }
+      if (f.size > maxMb() * 1024 * 1024) { bad.push(f.name + ': larger than the ' + maxMb() + ' MB limit.'); failPending(p, 'Larger than the ' + maxMb() + ' MB limit.'); return next(); }
       return withRetry(function () { return postFile(f); }, 3).then(function (r) {
         ok.push(r);
-        addSession(r, null);
+        addSession(r, null, p);
       }, function (err) {
         if (err.status === 401) throw err;
         bad.push(f.name + ': ' + err.message);
+        failPending(p, err.message);
       }).then(next);
     }
     next().then(function () {
       setDropBusy(false);
-      if (!ok.length) { showFileError(bad.join(' ') || 'No file could be read.', function () { uploadBatch(files); }); return null; }
+      if (!ok.length) return null;
       if (ok.length === 1) {
         if (bad.length) state.cable = { body: null, res: null, err: null, bad: bad, busy: false };
         renderCable();
@@ -336,22 +394,19 @@
       });
     }).catch(function (err) {
       setDropBusy(false);
+      pend.forEach(function (p) { if (state.session.indexOf(p) >= 0 && p.state === 'busy') failPending(p, 'Not uploaded.'); });
       if (!needKey(err)) showFileError(err.message, function () { uploadBatch(files); });
     });
   }
   // A trace from an upload: the same view from here on.
-  function traceLoaded(r) {
+  function traceLoaded(r, pending) {
     setDropBusy(false);
-    drop.classList.add('compact');
-    drop.querySelector('strong').textContent = 'Load another .sor';
-    $('drop-sub').textContent = '';
-    addSession(r, null);
+    addSession(r, null, pending);
     return openLoaded(r, null);
   }
   function openLoaded(r, src) {
     state.source = src || null;
     state.traceId = r.id;
-    document.body.classList.add('has-trace');
     state.trace = r.trace;
     state.fault = r.fault;
     state.selEvent = null;
@@ -374,6 +429,8 @@
     clear($('ai-out')).appendChild(h('p', { class: 'muted', text: 'Press Find the fault for the event, how far past the launch cable it is, the verdict and what to do next.' }));
     clear($('ev-msg'));
     clear($('dl-msg'));
+    clear($('file-msg'));
+    state.ask = null;
     renderFile();
     renderEvents();
     renderSession();
@@ -384,6 +441,9 @@
     renderCursors();
     renderQuality();
     if (state.cable) renderCable();
+    // A trace graded before is graded again with the current settings, so the bar and the list agree.
+    var was = sessionEntry(r.id);
+    if (was && was.pf !== null && was.pf !== undefined) runGrade();
     return Promise.all([loadSamples(), autoFind(), loadQuality()]);
   }
   // Open a trace already loaded in this tab (session list, cable table).
@@ -399,14 +459,10 @@
     });
   }
 
-  // An error in the File card. Retry runs the failed action again; the box goes first (the open trace's details return if it works or not).
+  // An error in the Traces panel. Retry runs the failed action again.
   function showFileError(msg, retry) {
-    var m = clear($('file-meta'));
-    m.hidden = false;
-    m.appendChild(errBox(msg, retry ? function () {
-      if (state.trace) renderFile(); else { clear($('file-meta')); $('file-meta').hidden = true; }
-      retry();
-    } : null));
+    var m = clear($('file-msg'));
+    m.appendChild(errBox(msg, retry ? function () { clear($('file-msg')); retry(); } : null));
   }
   function refreshTrace() {
     var id = state.traceId;
@@ -433,34 +489,42 @@
 
   function renderFile() {
     var t = state.trace, m = t.meta;
+    $('trace-file').textContent = t.fileName;
+    var tm = clear($('trace-meta'));
+    tm.appendChild(h('span', null, h('b', { text: m.wavelengthNm }), ' nm'));
+    tm.appendChild(h('span', null, h('b', { text: fmt(m.pulseNs) }), ' ns pulse'));
+    tm.appendChild(h('span', null, 'IOR ', h('b', { text: m.ior })));
+    tm.appendChild(h('span', null, 'Range ', h('b', { text: D(m.rangeM) })));
     var box = clear($('file-meta'));
-    box.hidden = false;
+    $('file-details').hidden = false;
     var dl = h('dl', { class: 'meta' });
     function row(k, v, cls) { dl.appendChild(h('dt', { text: k })); dl.appendChild(h('dd', { class: cls || null, text: v === '' || v === null || v === undefined ? '-' : String(v) })); }
     row('File', t.fileName);
     if (state.source) row('Source', state.source);
-    row('Settings', m.wavelengthNm + ' nm, ' + fmt(m.pulseNs) + ' ns, IOR ' + m.ior + ', range ' + kmOrM(m.rangeM));
     row('Cable', m.cableId, 'untrusted');
     row('Fiber', m.fiberId, 'untrusted');
     row('A / B', (m.locationA || '-') + ' / ' + (m.locationB || '-'), 'untrusted');
     if (m.comment) row('Comment', m.comment, 'untrusted');
-    row('End', t.endM !== null ? kmOrM(t.endM) : 'not found');
-    row('Launch', t.launch && t.launch.detected ? kmOrM(t.launch.xM) : 'none detected');
+    row('End', t.endM !== null ? D(t.endM) : 'not found');
+    row('Launch', t.launch && t.launch.detected ? D(t.launch.xM) : 'none detected');
     var unit = m.mainframe && m.supplier && m.mainframe.indexOf(m.supplier) === 0 ? m.mainframe : [m.supplier, m.mainframe].filter(Boolean).join(' ');
     row('Unit', unit || '-');
     box.appendChild(dl);
     if (t.warnings && t.warnings.length) box.appendChild(warnList(t.warnings.slice(0, 4)));
     renderLegend();
-    $('screen').setAttribute('aria-label', 'OTDR trace at ' + m.wavelengthNm + ' nm, ' + (t.events || []).length + ' events, end at ' + (t.endM !== null ? fmt(t.endM, 1) + ' m' : 'unknown') + '. The event table below lists the same events. Click or press A and B to place cursors.');
+    $('screen').setAttribute('aria-label', 'OTDR trace at ' + m.wavelengthNm + ' nm, ' + (t.events || []).length + ' events, end at ' + (t.endM !== null ? D(t.endM) : 'unknown') + '. The event table below lists the same events. Click or press A and B to place cursors.');
     renderDownloads();
   }
 
   // ───────────────────────── this tab's traces ─────────────────────────
-  function sessionEntry(id) { return state.session.filter(function (x) { return x.id === id; })[0] || null; }
-  function addSession(r, source) {
+  function sessionEntry(id) { return id ? state.session.filter(function (x) { return x.id === id; })[0] || null : null; }
+  function realSession() { return state.session.filter(function (x) { return !!x.id && x.state === 'ok'; }); }
+  function addSession(r, source, pending) {
     var t = r.trace, m = t.meta, old = sessionEntry(r.id);
-    var ent = { id: r.id, fileName: t.fileName, nm: m.wavelengthNm, n: m.n, cableId: m.cableId, fiberId: m.fiberId, locationA: m.locationA, locationB: m.locationB, source: source || (old && old.source) || null };
-    if (old) state.session[state.session.indexOf(old)] = ent;
+    var ent = { id: r.id, state: 'ok', fileName: t.fileName, nm: m.wavelengthNm, n: m.n, endM: t.endM, cableId: m.cableId, fiberId: m.fiberId, locationA: m.locationA, locationB: m.locationB, source: source || (old && old.source) || null, pf: old ? old.pf : null };
+    var at = pending ? state.session.indexOf(pending) : -1;
+    if (at >= 0) { if (old) state.session.splice(state.session.indexOf(old), 1); state.session[state.session.indexOf(pending)] = ent; }
+    else if (old) state.session[state.session.indexOf(old)] = ent;
     else state.session.push(ent);
     renderSession();
     renderCompareForm();
@@ -470,38 +534,77 @@
     renderSession();
     renderCompareForm();
   }
+  function setTracePf(id, pass) {
+    var ent = sessionEntry(id);
+    if (!ent) return;
+    ent.pf = pass;
+    renderSession();
+  }
   function sameFiber(x, y) { return !!x && !!y && norm(x.cableId) !== '' && norm(x.cableId) === norm(y.cableId) && norm(x.fiberId) === norm(y.fiberId); }
   function otherWavelengths() {
     var me = sessionEntry(state.traceId), out = [];
-    state.session.forEach(function (x) {
+    realSession().forEach(function (x) {
       if (x.id !== state.traceId && sameFiber(x, me) && x.nm !== me.nm && out.indexOf(x.nm) < 0 && x.nm >= 100 && x.nm <= 9999) out.push(x.nm);
     });
     return out.slice(0, 6);
   }
+  // The trace list: every file in this tab with its own state, in words.
   function renderSession() {
-    var box = $('session'), ul = clear($('session-list'));
-    box.hidden = !state.session.length;
-    $('session-hint').textContent = plural(state.session.length, 'trace') + ', kept until they expire';
+    var ul = clear($('session-list'));
+    if (!state.session.length) ul.appendChild(h('li', { class: 'tlist-empty muted', text: 'No traces yet. Add .sor files above.' }));
+    var n = { pass: 0, fail: 0, ok: 0, busy: 0, error: 0 };
     state.session.forEach(function (x) {
-      var cur = x.id === state.traceId;
-      var sw = h('span', { class: 'swatch', 'aria-hidden': 'true' });
-      sw.style.background = inkOf(x.nm);
-      var b = h('button', { type: 'button', class: 'route sess', 'aria-current': cur ? 'true' : null },
-        sw,
-        h('div', null,
-          h('div', { class: 'rn', text: x.fileName }),
-          h('div', { class: 'rs', text: [x.nm + ' nm', [x.cableId, x.fiberId].filter(Boolean).join(' / '), x.id].filter(Boolean).join(' | ') })),
-        cur ? h('span', { class: 'score', text: 'open' }) : null);
-      b.addEventListener('click', function () { if (x.id !== state.traceId) openTrace(x.id); });
-      ul.appendChild(h('li', null, b));
+      var cur = !!x.id && x.id === state.traceId, busy = x.state === 'busy', err = x.state === 'error';
+      var badge, sub;
+      if (err) { n.error++; badge = h('span', { class: 'badge b-bad', text: 'Error' }); sub = x.err; }
+      else if (busy) { n.busy++; badge = h('span', { class: 'badge b-neutral', text: 'Analyzing' }); }
+      else {
+        if (x.pf === true) { n.pass++; badge = h('span', { class: 'badge b-ok', text: 'Pass' }); }
+        else if (x.pf === false) { n.fail++; badge = h('span', { class: 'badge b-bad', text: 'Fail' }); }
+        else { n.ok++; badge = h('span', { class: 'badge b-neutral', text: 'Analyzed' }); }
+        sub = [x.nm + ' nm', [x.cableId, x.fiberId].filter(Boolean).join(' / '), typeof x.endM === 'number' ? 'ends at ' + D(x.endM) : ''].filter(Boolean).join(', ');
+      }
+      var b = h('button', { type: 'button', class: 'trow', 'aria-current': cur ? 'true' : null, disabled: busy || err },
+        h('span', { class: 'tname', text: x.fileName, title: x.fileName }), badge,
+        sub ? h('span', { class: 'tsub' + (err ? ' t-bad' : ''), text: sub }) : null,
+        busy ? h('span', { class: 'bar', 'aria-hidden': 'true' }, h('i')) : null);
+      if (!busy && !err) b.addEventListener('click', function () { if (x.id !== state.traceId) openTrace(x.id); });
+      var li = h('li', null, b);
+      if (err) {
+        li.appendChild(h('div', { class: 'tlist-act btn-row' },
+          x.file ? h('button', { type: 'button', class: 'btn small', text: 'Retry', onclick: function () { upload(x.file, x); } }) : null,
+          h('button', { type: 'button', class: 'btn small', text: 'Remove from the list', onclick: function () { dropPending(x); } })));
+      }
+      ul.appendChild(li);
     });
+    var tally = clear($('tl-tally'));
+    var total = state.session.length;
+    if (!total) tally.appendChild(document.createTextNode('No traces'));
+    else {
+      if (n.pass) tally.appendChild(h('span', null, h('b', { class: 't-ok', text: n.pass }), ' pass'));
+      if (n.fail) tally.appendChild(h('span', null, h('b', { class: 't-bad', text: n.fail }), ' fail'));
+      if (n.ok) tally.appendChild(h('span', null, h('b', { text: n.ok }), ' not graded'));
+      if (n.busy) tally.appendChild(h('span', null, h('b', { text: n.busy }), ' in progress'));
+      if (n.error) tally.appendChild(h('span', null, h('b', { class: 't-bad', text: n.error }), ' with errors'));
+    }
+    var real = realSession().length;
+    $('tl-cable').disabled = real < 2 || (state.cable && state.cable.busy);
+    $('tl-cable').title = real < 2 ? 'Add at least two fibers of one cable to summarize it' : '';
   }
+  $('tl-cable').addEventListener('click', function () {
+    var ids = realSession().map(function (x) { return x.id; });
+    if (ids.length < 2) return;
+    runCable(ids, []).then(function () { $('cable-card').scrollIntoView({ block: 'nearest' }); });
+    $('cable-card').scrollIntoView({ block: 'nearest' });
+  });
+  $('add-files').addEventListener('click', function () { $('file').click(); });
 
   // ───────────────────────── downloads for the open trace ─────────────────────────
   function renderDownloads() {
     var t = state.trace;
-    $('downloads').hidden = !t;
-    if (!t) return;
+    $('dl-pdf').disabled = !t;
+    $('dl-csv').disabled = !t;
+    if (!t) { $('dl-sor').hidden = true; return; }
     var edited = (t.labels && t.labels.length) || (t.events || []).some(function (e) { return e.source === 'manual'; });
     $('dl-sor').hidden = !edited;
   }
@@ -556,24 +659,25 @@
     var fid = state.fault && state.fault.event ? state.fault.event.id : null;
     var labels = (state.trace && state.trace.labels) || [];
     var marks = gradeMarks();
+    $('ev-table').classList.toggle('graded', !!gradeNow());
     $('ev-reset').disabled = !labels.length;
     if (!evs.length) {
-      var emptyCell = h('td', { class: 'l muted', colspan: '9', role: 'cell' });
+      var emptyCell = h('td', { class: 'muted', colspan: '9' });
       if (state.trace) emptyCell.textContent = 'No events were found on this trace.';
       else emptyCell.textContent = 'No trace loaded. Load a .sor file and its events are listed here.';
-      tb.appendChild(h('tr', { role: 'row' }, emptyCell));
+      tb.appendChild(h('tr', null, emptyCell));
       return;
     }
     $('ev-hint').textContent = evs.length + ' events' + (labels.length ? ', ' + labels.length + ' labeled by hand' : '') + '. Select a row to zoom to it';
     evs.forEach(function (e) {
       var lab = labelOf(e.id), mk = marks[e.id], man = e.source === 'manual';
       var engType = lab ? lab.engineType : e.type;
-      var said = e.id + ', ' + (e.role ? ROLE_WORD[e.role] + ' (labeled by hand, engine: ' + engType + ')' : engType) + ' at ' + fmt(e.xM, 1) + ' meters' + (e.id === fid ? ', suggested fault' : '') + (mk && mk.pass !== null ? ', grade ' + (mk.pass ? 'pass' : 'fail') : '');
+      var said = e.id + ', ' + (e.role ? ROLE_WORD[e.role] + ' (labeled by hand, engine: ' + engType + ')' : engType) + ' at ' + D(e.xM) + (e.id === fid ? ', suggested fault' : '') + (mk && mk.pass !== null ? ', result ' + (mk.pass ? 'pass' : 'fail') : '');
       var tr = h('tr', { tabindex: '0', 'data-id': e.id, 'data-ev': e.id, 'data-k': 'row', class: [e.id === fid ? 'is-fault' : '', e.id === state.selEvent ? 'is-sel' : '', e.role === 'ghost' ? 'is-ghost' : '', e.id === state.flashEvent ? 'is-new' : ''].join(' ').trim() || null, 'aria-label': said });
-      var cellRole = h('td', { class: 'l c-role' });
+      var cellRole = h('td', { class: 'c-role' });
       if (e.type === 'front' && !lab) cellRole.appendChild(h('span', { class: 'muted', text: 'front panel' }));
       else {
-        var sel = h('select', { class: 'field role', 'data-ev': e.id, 'data-k': 'role', 'aria-label': 'What event ' + e.id + ' at ' + fmt(e.xM, 1) + ' m is' });
+        var sel = h('select', { class: 'role', name: 'role-' + e.id, 'data-ev': e.id, 'data-k': 'role', 'aria-label': 'What event ' + e.id + ' at ' + D(e.xM) + ' is' });
         sel.appendChild(h('option', { value: '', text: 'engine: ' + engType }));
         ROLES.forEach(function (r) { sel.appendChild(h('option', { value: r[0], text: r[1] })); });
         sel.value = e.role || '';
@@ -582,25 +686,24 @@
         sel.addEventListener('keydown', function (k) { if (k.key === 'Enter') { k.preventDefault(); flushLabel(e.id, sel); } });
         cellRole.appendChild(h('div', { class: 'rolebox' }, sel, e.role ? h('span', { class: 'tag hand', text: 'by hand', title: 'Labeled by hand. The engine read it as ' + engType + '.' }) : null));
       }
-      var cellGrade = h('td', { class: 'l c-grade' });
-      if (mk) cellGrade.appendChild(h('span', { class: 'pf ' + (mk.pass === null ? 'ng' : mk.pass ? 'pass' : 'fail'), text: mk.pass === null ? 'n/g' : mk.pass ? 'PASS' : 'FAIL', title: (mk.pass === null ? 'Not graded. ' : '') + mk.why }));
-      var cellAct = h('td', { class: 'l c-act' });
+      var cellGrade = h('td', { class: 'c-grade' });
+      if (mk) { var pb = pfBadge(mk.pass); pb.title = (mk.pass === null ? 'Not graded. ' : '') + mk.why; cellGrade.appendChild(pb); }
+      else cellGrade.appendChild(h('span', { class: 'muted', text: '-' }));
+      var cellAct = h('td', { class: 'c-act' });
       if (man) {
         cellAct.appendChild(h('button', { type: 'button', class: 'btn small', 'data-ev': e.id, 'data-k': 'rm', 'aria-label': 'Remove hand-added event ' + e.id, text: 'Remove', onclick: function () { removeEvent(e.id); } }));
       }
       add(tr, [
-        h('td', { class: 'l c-id' }, e.id, e.id === fid ? h('span', { class: 'tag', text: 'FAULT' }) : null),
-        h('td', { class: 'l c-src' }, h('span', { class: 'src ' + e.source, text: e.source === 'sor' ? 'OTDR' : man ? 'added' : 'engine' })),
+        h('td', { class: 'c-id' }, e.id, e.id === fid ? h('span', { class: 'tag', text: 'FAULT' }) : null),
+        h('td', { class: 'c-src' }, h('span', { class: 'src ' + e.source, text: e.source === 'sor' ? 'OTDR' : man ? 'added' : 'engine' })),
         cellRole,
-        h('td', { class: 'c-x', 'data-label': 'at ', text: fmt(e.xM, 1) }),
-        h('td', { class: 'c-loss' + (e.lossDb === null ? ' nil' : ''), 'data-label': 'loss ', text: e.lossDb === null ? '-' : fmt(e.lossDb, 2) }),
-        h('td', { class: 'c-refl', 'data-label': 'refl ', text: e.reflDb === null ? (e.saturated ? 'sat' : '-') : fmt(e.reflDb, 1) }),
+        h('td', { class: 'num c-x', 'data-label': 'at ', text: D(e.xM) }),
+        h('td', { class: 'num c-loss' + (e.lossDb === null ? ' nil' : ''), 'data-label': 'loss ', text: e.lossDb === null ? '-' : fmt(e.lossDb, 2) }),
+        h('td', { class: 'num c-refl', 'data-label': 'refl ', text: e.reflDb === null ? (e.saturated ? 'sat' : '-') : fmt(e.reflDb, 1) }),
         cellGrade,
-        h('td', { class: 'l flag c-flags', text: (e.flags || []).filter(function (f) { return f !== 'user-label'; }).join(', ') }),
+        h('td', { class: 'flag c-flags', text: (e.flags || []).filter(function (f) { return f !== 'user-label'; }).join(', ') }),
         cellAct
       ]);
-      Array.prototype.forEach.call(tr.children, function (td) { td.setAttribute('role', 'cell'); });
-      tr.setAttribute('role', 'row');
       // The list and the button do their own thing; only the row itself zooms.
       tr.addEventListener('click', function (ev) { if (ev.target.closest && ev.target.closest('select, button, input, a')) return; pickEvent(e); });
       tr.addEventListener('keydown', function (k) { if (k.target !== tr) return; if (k.key === 'Enter' || k.key === ' ') { k.preventDefault(); pickEvent(e); } });
@@ -707,8 +810,9 @@
     var v = $('expected').value.trim();
     if (!v) return undefined;
     var n = Number(v);
-    if (!isFinite(n) || n < 1 || n > 400000) throw new Error('Fiber length must be 1 to 400,000 m, or empty.');
-    return n;
+    var m = fromDisp(n);
+    if (!isFinite(n) || m < 1 || m > 400000) throw new Error('Fiber length must be ' + D(1) + ' to ' + D(400000) + ', or empty.');
+    return Math.round(m * 1000) / 1000;
   }
   function runAsk(quiet) {
     if (!state.traceId || state.busy) return Promise.resolve();
@@ -732,50 +836,59 @@
     }).then(function () { state.busy = false; btn.disabled = false; btn.classList.remove('busy'); $('ai-hint').classList.remove('busy'); });
   }
   var TYPE_WORD = { end: 'End of the light (break)', reflective: 'Reflective event', nonreflective: 'Loss (splice or bend)', launch: 'Launch-end connector', gain: 'Gain (gainer)', splitter: 'Splitter', front: 'OTDR port', unknown: 'Event' };
-  function renderAsk(r) {
+  var CONF_BADGE = { high: 'b-ok', medium: 'b-neutral', low: 'b-warn' };
+  function isGainerWarning(w) { return /^possible gainer/i.test(String(w || '')); }
+  // again: a redraw (a unit change), not a new answer, so the plot and the table are left alone.
+  function renderAsk(r, again) {
     var out = clear($('ai-out'));
     var f = r.finding;
+    state.ask = r;
     state.finding = f || null;
     if (f) {
       var ev = (state.trace && state.trace.events || []).filter(function (e) { return e.id === f.event_id; })[0];
-      if (ev) { state.fault = { event: ev, why: r.answer, alternatives: [] }; state.selEvent = ev.id; renderEvents(); draw(); }
-      var head = h('div', null, h('span', { class: 'badge ' + f.confidence, text: f.confidence + ' confidence' }), ' ', h('span', { class: 'badge', text: f.source === 'model' ? 'AI pick, checked' : 'deterministic' }));
-      out.appendChild(head);
-      out.appendChild(h('div', { class: 'big', text: fmt(f.past_launch_m, 1) + ' m' }));
-      out.appendChild(h('div', { class: 'off', text: (f.launch_m > 0 ? 'past the end of the launch cable' : 'from the OTDR port') + ', +/- ' + fmt(f.plus_minus_m, 1) + ' m' }));
-      var facts = h('div', { class: 'facts' });
-      var fact = function (k, v, sub) { facts.appendChild(h('div', { class: 'fact' }, h('div', { class: 'k', text: k }), h('div', { class: 'v', text: v }), sub ? h('div', { class: 'k', text: sub }) : null)); };
-      fact('Event', f.event_id, TYPE_WORD[f.type] || f.type);
-      fact('OTDR reads', fmt(f.display_m, 1) + ' m', f.launch_m > 0 ? 'launch ' + fmt(f.launch_m, 1) + ' m' : 'no launch cable');
+      if (ev && !again) { state.fault = { event: ev, why: r.answer, alternatives: [] }; state.selEvent = ev.id; renderEvents(); draw(); }
+      out.appendChild(h('div', null,
+        h('div', { class: 'kicker', text: 'Most likely fault' }),
+        h('div', { class: 'big', text: D(f.past_launch_m) }),
+        h('div', { class: 'muted', text: (f.launch_m > 0 ? 'past the end of the launch cable' : 'from the OTDR port') + ', plus or minus ' + D(f.plus_minus_m) })));
+      var facts = h('dl', { class: 'facts' });
+      var fact = function (k, v) { facts.appendChild(h('dt', { text: k })); facts.appendChild(h('dd', null, v)); };
+      fact('Event', f.event_id + ', ' + (TYPE_WORD[f.type] || f.type));
+      fact('Confidence', h('span', { class: 'badge ' + (CONF_BADGE[f.confidence] || 'b-neutral'), text: cap(f.confidence) }));
+      fact('Source', f.source === 'model' ? 'AI pick, checked' : 'Deterministic');
+      fact('OTDR reads', DM(f.display_m) + (f.launch_m > 0 ? ', launch cable ' + D(f.launch_m) : ', no launch cable'));
       if (f.loss_db !== null) fact('Loss', fmt(f.loss_db, 2) + ' dB');
       if (f.refl_db !== null) fact('Reflectance', fmt(f.refl_db, 1) + ' dB');
-      if (r.grade) fact('Verdict', r.grade.pass ? 'PASS' : 'FAIL', r.grade.profile);
+      if (r.grade) fact('Verdict', h('span', null, pfBadge(!!r.grade.pass), ' ' + r.grade.profile));
       out.appendChild(facts);
-      var b = ev ? h('button', { type: 'button', class: 'btn small', text: 'Show on the trace', onclick: function () { focusOn(ev.xM); } }) : null;
-      if (b) out.appendChild(h('div', { class: 'row' }, b));
+      if (ev) out.appendChild(h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn small', text: 'Show on the trace', onclick: function () { focusOn(ev.xM); } })));
     }
-    var box = h('div', { class: 'ai-answer' });
-    box.appendChild(h('p', { text: r.answer }));
+    out.appendChild(h('p', { class: 'answer-text', text: r.answer }));
+    var warns = (r.warnings || []).filter(function (w) { return r.answer.indexOf(String(w).slice(0, 60)) < 0 || isGainerWarning(w); });
+    warns.filter(isGainerWarning).forEach(function (w) {
+      out.appendChild(h('div', { class: 'callout warn', role: 'note' }, h('strong', { text: 'Possible gainer' }), h('span', { text: w })));
+    });
     if (r.nextSteps && r.nextSteps.length) {
-      box.appendChild(h('h3', { class: 'sub-h', text: 'Next steps' }));
+      var nsBox = h('div', null, h('div', { class: 'kicker', text: 'Next steps' }));
       var ns = h('ol', { class: 'steps' });
       r.nextSteps.forEach(function (x) { ns.appendChild(h('li', { text: x })); });
-      box.appendChild(ns);
+      nsBox.appendChild(ns);
+      out.appendChild(nsBox);
     }
     if (r.disagreement && r.alternative) {
       var a = r.alternative;
-      box.appendChild(h('div', { class: 'errbox', role: 'note', text: 'The AI picked ' + a.event_id + ' (' + (TYPE_WORD[a.type] || a.type) + ') at ' + fmt(a.display_m, 1) + ' m on the OTDR. That disagrees with the deterministic finding, so the deterministic answer is shown first. Confirm before sending a crew.' }));
+      out.appendChild(h('div', { class: 'errbox', role: 'note', text: 'The AI picked ' + a.event_id + ' (' + (TYPE_WORD[a.type] || a.type) + ') at ' + D(a.display_m) + ' on the OTDR. That disagrees with the deterministic finding, so the deterministic answer is shown first. Confirm before sending a crew.' }));
     }
+    var others = warns.filter(function (w) { return !isGainerWarning(w); });
+    if (others.length) out.appendChild(warnList(others));
     if (r.modelNoteWithheld) {
-      box.appendChild(h('p', { class: 'ai-meta', text: "The AI's own note was withheld: its pick disagreed with the deterministic finding or it reported a finding no tool produced." }));
+      out.appendChild(h('p', { class: 'ai-meta', text: "The AI's own note was withheld: its pick disagreed with the deterministic finding or it reported a finding no tool produced." }));
     } else if (r.modelNote) {
-      box.appendChild(h('details', null, h('summary', { text: "AI's own note (not checked)" }), h('p', { class: 'muted', text: r.modelNote })));
+      out.appendChild(h('details', null, h('summary', { text: "AI's own note (not checked)" }), h('p', { class: 'muted', text: r.modelNote })));
     }
     var meta = r.deterministic ? 'Deterministic answer (AI is off on this server).' :
       'Model ' + r.model + ' via ' + r.api + ', ' + r.steps + ' step' + (r.steps === 1 ? '' : 's') + (r.usage ? ', ' + fmt(r.usage.total_tokens) + ' tokens' : '') + ', ' + fmt(r.latencyMs / 1000, 1) + ' s.';
-    box.appendChild(h('div', { class: 'ai-meta', text: meta }));
-    var warns = (r.warnings || []).filter(function (w) { return r.answer.indexOf(w.slice(0, 60)) < 0; });
-    if (warns.length) box.appendChild(warnList(warns));
+    out.appendChild(h('div', { class: 'ai-line', text: meta }));
     if (r.toolTrace && r.toolTrace.length) {
       var det = h('details', null, h('summary', { text: 'Tool calls (' + r.toolTrace.length + ')' }));
       var ol = h('ol', { class: 'trace-list' });
@@ -783,9 +896,9 @@
         ol.appendChild(h('li', { class: t.ok ? null : 'bad' }, t.tool + (t.ok ? '' : ' (error)') + ': ' + (t.ok ? t.summary : (t.error || ''))));
       });
       det.appendChild(ol);
-      box.appendChild(det);
+      out.appendChild(det);
     }
-    out.appendChild(box);
+    renderResult();
   }
 
   // ───────────────────────── shot quality ─────────────────────────
@@ -836,7 +949,7 @@
     var ul = h('ul', { class: 'q-list' });
     f.forEach(function (x) {
       ul.appendChild(h('li', { class: 'q-item ' + x.severity },
-        h('span', { class: 'sev', text: x.severity === 'fail' ? 'FAIL' : x.severity === 'warn' ? 'WARN' : 'INFO' }),
+        h('span', { class: 'sev badge ' + (x.severity === 'fail' ? 'b-bad' : x.severity === 'warn' ? 'b-warn' : 'b-neutral'), text: x.severity === 'fail' ? 'Fail' : x.severity === 'warn' ? 'Warning' : 'Note' }),
         h('div', null, h('p', { class: 'q-msg', text: x.message }), x.suggestion ? h('p', { class: 'q-fix', text: 'Fix: ' + x.suggestion }) : null)));
     });
     box.appendChild(ul);
@@ -859,9 +972,9 @@
     sel.appendChild(h('option', { value: 'auto', text: autoText }));
     ((state.trace && state.trace.events) || []).forEach(function (e) {
       if (e.type === 'front') return;
-      sel.appendChild(h('option', { value: e.id, text: e.id + ' at ' + fmt(e.xM, 1) + ' m' + (e.role ? ' (' + ROLE_WORD[e.role] + ')' : '') }));
+      sel.appendChild(h('option', { value: e.id, text: e.id + ' at ' + D(e.xM) + (e.role ? ' (' + ROLE_WORD[e.role] + ')' : '') }));
     });
-    sel.appendChild(h('option', { value: 'm', text: 'At a distance (m)' }));
+    sel.appendChild(h('option', { value: 'm', text: 'At a distance (' + state.unit + ')' }));
     var found = false;
     for (var i = 0; i < sel.options.length; i++) if (sel.options[i].value === keep) found = true;
     sel.value = found ? keep : 'auto';
@@ -881,8 +994,8 @@
     if (v === '' || v === 'auto') return undefined;
     if (v === 'm') {
       var n = parseFloat($(id + '-m').value);
-      if (!isFinite(n) || n < 0) throw new Error('Enter the ' + what + ' distance in meters, or choose Automatic.');
-      return n;
+      if (!isFinite(n) || n < 0) throw new Error('Enter the ' + what + ' distance in ' + unitWord() + ', or choose Automatic.');
+      return Math.round(fromDisp(n) * 1000) / 1000;
     }
     return v;
   }
@@ -908,13 +1021,15 @@
     var btn = $('gr-go');
     btn.disabled = true;
     btn.classList.add('busy');
-    $('gr-hint').textContent = 'grading';
-    $('gr-hint').className = 'hint busy';
+    $('gr-hint').textContent = 'Grading';
+    $('gr-hint').className = 'hint';
+    renderResult();
     api('/v1/traces/' + id + '/grade', { json: body }).then(function (r) {
       if (id !== state.traceId) return;
       state.grade = r;
       state.gradeErr = null;
       state.quality = mergeQuality();
+      setTracePf(id, !!r.grade.pass);
     }).catch(function (err) {
       if (id !== state.traceId) return;
       if (needKey(err)) return;
@@ -933,17 +1048,102 @@
     });
   }
   function cap(s) { s = String(s || ''); return s.charAt(0).toUpperCase() + s.slice(1); }
+  function checkVal(v, c, d) {
+    if (v === null || v === undefined) return 'n/a';
+    return c.unit === 'm' ? D(v) : fmt(v, d === undefined ? 2 : d) + ' ' + c.unit;
+  }
   function checkLine(c) {
-    var where = c.eventId ? c.eventId + ' at ' + mText(c.xM) : c.xM !== undefined && c.xM !== null ? 'at ' + mText(c.xM) : 'span';
-    var val = c.value === null ? 'n/a' : fmt(c.value, c.unit === 'm' ? 1 : 2) + ' ' + c.unit;
-    var lim = c.limit === null ? '' : ' (limit ' + fmt(c.limit, c.unit === 'm' ? 1 : 2) + ' ' + c.unit + ')';
+    var where = c.eventId ? c.eventId + ' at ' + D(c.xM) : c.xM !== undefined && c.xM !== null ? 'at ' + D(c.xM) : 'span';
+    var val = checkVal(c.value, c);
+    var lim = c.limit === null ? '' : ' (limit ' + checkVal(c.limit, c) + ')';
     return { where: where, val: val, lim: lim };
   }
+  // One failing check as a plain sentence, in the display unit.
+  function failSentence(c) {
+    if (c.name === 'continuity' && c.value !== null && c.value !== undefined) return 'The fiber ends at ' + D(c.value) + (c.limit !== null && c.limit !== undefined ? ', short of the span end at ' + D(c.limit) : '') + '.';
+    var l = checkLine(c);
+    return cap(c.name) + ' ' + l.where + ': ' + l.val + l.lim + '.';
+  }
+  // The checks in the bar: one badge per kind of check, with the worst value.
+  function groupChecks(checks) {
+    var order = [], by = {};
+    checks.forEach(function (c) {
+      if (!by[c.name]) { by[c.name] = []; order.push(c.name); }
+      by[c.name].push(c);
+    });
+    return order.map(function (name) {
+      var list = by[name], failed = list.filter(function (c) { return c.pass === false; }), passed = list.filter(function (c) { return c.pass === true; });
+      var skipped = list.length - failed.length - passed.length, label = cap(name), val = '';
+      if (failed.length) {
+        var c0 = failed[0];
+        val = (c0.eventId ? c0.eventId + ' ' : '') + checkVal(c0.value, c0) + (failed.length > 1 ? ', ' + failed.length + ' fail' : '');
+        return { label: label, status: 'fail', val: val };
+      }
+      if (passed.length) {
+        var nums = passed.filter(function (c) { return typeof c.value === 'number'; });
+        if (nums.length) {
+          var best = nums.reduce(function (a, b) { return (name === 'event loss' || name === 'reflectance') && b.value > a.value ? b : a; });
+          val = (nums.length > 1 && (name === 'event loss' || name === 'reflectance') ? 'max ' : '') + checkVal(best.value, best);
+        }
+        if (skipped) val += (val ? ', ' : '') + skipped + ' not graded';
+        return { label: label, status: 'pass', val: val };
+      }
+      return { label: label, status: 'check', val: skipped + ' not graded' };
+    });
+  }
+  var GRADE_CHECK_CLASS = { pass: 'b-ok', fail: 'b-bad', check: 'b-warn' };
+  // The result bar: the overall verdict, why, each check, the length and the fault position. Empty until there is data.
+  function renderResult() {
+    var bar = $('result'), t = state.trace, g = gradeNow(), f = state.finding, ask = state.ask;
+    var word = $('res-word'), h2 = $('result-h'), why = $('res-why'), checks = clear($('res-checks'));
+    bar.classList.remove('is-pass', 'is-fail');
+    word.className = 'verdict-word';
+    $('res-file').textContent = t ? t.fileName : '';
+    $('res-act').hidden = !t || !!g;
+    $('res-grade').disabled = state.grading;
+    var items = [];
+    if (ask && (ask.warnings || []).some(isGainerWarning)) items.push({ label: 'Gainer', status: 'check', val: 'shoot the other end' });
+    if (!t) {
+      word.textContent = 'Not graded yet'; word.classList.add('v-none');
+      h2.textContent = 'No trace loaded';
+      why.textContent = 'Add a .sor file and the verdict, the checks, the length and the fault position appear here.';
+    } else if (!g) {
+      word.textContent = 'Not graded yet'; word.classList.add('v-none');
+      h2.textContent = state.gradeErr ? 'The trace could not be graded' : f ? 'Likely fault: ' + f.event_id + ' at ' + D(f.past_launch_m) + ' past ' + (f.launch_m > 0 ? 'the launch cable' : 'the OTDR port') : 'This trace has not been graded';
+      why.textContent = state.gradeErr ? state.gradeErr : 'Press Grade to check it against the limits in Grade settings. The result shows here and in the events table.';
+    } else {
+      var gr = g.grade, cs = gr.checks || [];
+      var graded = cs.filter(function (c) { return c.pass !== null; }), failed = graded.filter(function (c) { return c.pass === false; });
+      word.textContent = gr.pass ? 'Pass' : 'Fail';
+      word.classList.add(gr.pass ? 'v-pass' : 'v-fail');
+      bar.classList.add(gr.pass ? 'is-pass' : 'is-fail');
+      if (gr.pass) {
+        h2.textContent = 'All ' + graded.length + ' graded checks pass';
+        why.textContent = 'Graded against ' + gr.profile.name + ' at ' + gr.wavelengthNm + ' nm, ' + gr.connectorKind.toUpperCase() + ' connectors.';
+      } else {
+        h2.textContent = failed.length ? failSentence(failed[0]) : 'The trace fails';
+        why.textContent = failed.length + ' of ' + graded.length + ' graded checks fail against ' + gr.profile.name + '. Open Grade settings for every reason.';
+      }
+      items = groupChecks(cs).concat(items);
+    }
+    items.forEach(function (it) {
+      checks.appendChild(h('li', null, h('span', { text: it.label }), h('span', { class: 'badge ' + GRADE_CHECK_CLASS[it.status], text: it.status === 'pass' ? 'Pass' : it.status === 'fail' ? 'Fail' : 'Check' }), it.val ? h('span', { class: 'val', text: it.val }) : null));
+    });
+    // length, fault position, limits
+    var len = '-';
+    if (g && g.span) len = DM(g.span.lengthM);
+    else if (t && typeof t.endM === 'number') len = DM(Math.max(0, t.endM - (t.launch && t.launch.detected ? t.launch.xM : 0)));
+    $('rf-len').textContent = len;
+    $('rf-fault').textContent = f ? DM(f.display_m) : '-';
+    $('rf-prof').textContent = g ? g.grade.profile.name : '-';
+  }
+  $('res-grade').addEventListener('click', function () { runGrade(); });
   function renderGrade() {
+    renderResult();
     var out = clear($('grade-out'));
     var g = gradeNow();
-    $('gr-hint').textContent = g ? (g.grade.pass ? 'PASS' : 'FAIL') : state.gradeErr ? 'error' : 'not graded yet';
-    $('gr-hint').className = 'hint' + (g ? (g.grade.pass ? ' pass' : ' fail') : '');
+    $('gr-hint').textContent = g ? (g.grade.pass ? 'Pass' : 'Fail') : state.gradeErr ? 'Error' : 'Not graded yet';
+    $('gr-hint').className = 'hint' + (g ? (g.grade.pass ? ' t-ok' : ' t-bad') : state.gradeErr ? ' t-bad' : '');
     if (state.gradeErr) { out.appendChild(errBox(state.gradeErr, runGrade)); return; }
     if (!g) {
       out.appendChild(h('p', { class: 'muted', text: state.traceId ? 'Pick the limits and press Grade: every event, section and the span loss against the profile, with the reason for each fail.' : 'Load a trace to grade it.' }));
@@ -952,11 +1152,7 @@
     var gr = g.grade, checks = gr.checks || [];
     var graded = checks.filter(function (c) { return c.pass !== null; });
     var failed = graded.filter(function (c) { return c.pass === false; });
-    out.appendChild(h('div', { class: 'verdict ' + (gr.pass ? 'pass' : 'fail'), role: 'status' },
-      h('span', { class: 'word', text: gr.pass ? 'PASS' : 'FAIL' }),
-      h('span', { class: 'vs' },
-        h('strong', { text: gr.pass ? 'All ' + graded.length + ' graded checks pass' : failed.length + ' of ' + graded.length + ' checks fail' }),
-        h('span', { text: gr.profile.name + ' at ' + gr.wavelengthNm + ' nm, ' + gr.connectorKind.toUpperCase() + ' connectors' }))));
+    out.appendChild(h('p', { class: 'answer-text', role: 'status' }, h('strong', { text: (gr.pass ? 'Pass: all ' + graded.length + ' graded checks pass' : 'Fail: ' + failed.length + ' of ' + graded.length + ' checks fail') }), ' (' + gr.profile.name + ' at ' + gr.wavelengthNm + ' nm, ' + gr.connectorKind.toUpperCase() + ' connectors)'));
     if (!gr.pass) {
       out.appendChild(h('h3', { class: 'sub-h', text: 'Why it fails' }));
       var ol = h('ol', { class: 'fails' });
@@ -973,9 +1169,9 @@
       var loss = sp.loss || {};
       var dl = h('dl', { class: 'meta' });
       var row = function (k, v) { dl.appendChild(h('dt', { text: k })); dl.appendChild(h('dd', { text: v })); };
-      row('Start', mText(sp.start.xM) + (sp.start.eventId ? ' (' + sp.start.eventId + ')' : '') + (sp.start.cable ? ', launch cable end' : ', no launch cable'));
-      row('End', mText(sp.end.xM) + (sp.end.eventId ? ' (' + sp.end.eventId + ')' : '') + (sp.end.cable ? ', receive cable start' : ', far end'));
-      row('Length', mText(sp.lengthM) + (sp.fiberLengthM ? ' display, ' + mText(sp.fiberLengthM) + ' fiber' : ' display'));
+      row('Start', D(sp.start.xM) + (sp.start.eventId ? ' (' + sp.start.eventId + ')' : '') + (sp.start.cable ? ', launch cable end' : ', no launch cable'));
+      row('End', D(sp.end.xM) + (sp.end.eventId ? ' (' + sp.end.eventId + ')' : '') + (sp.end.cable ? ', receive cable start' : ', far end'));
+      row('Length', DM(sp.lengthM) + (sp.fiberLengthM ? ' display, ' + DM(sp.fiberLengthM) + ' fiber' : ' display'));
       row('Loss', (loss.levelDb !== null && loss.levelDb !== undefined ? fmt(loss.levelDb, 3) + ' dB level method' : '-') + (loss.sumDb !== null && loss.sumDb !== undefined ? ', ' + fmt(loss.sumDb, 3) + ' dB sum' : ''));
       out.appendChild(dl);
       var sn = [sp.start.note, sp.end.note].filter(Boolean);
@@ -987,10 +1183,10 @@
       out.appendChild(h('h3', { class: 'sub-h', text: 'Loss budget' }));
       var tb = h('tbody');
       gr.budget.steps.forEach(function (s) {
-        tb.appendChild(h('tr', { class: s.step === 'Loss budget' ? 'total' : null }, h('td', { class: 'l', text: s.step }), h('td', { text: fmt(s.value, 2) + ' dB' }), h('td', { class: 'l muted', text: s.note })));
+        tb.appendChild(h('tr', { class: s.step === 'Loss budget' ? 'total' : null }, h('td', { text: s.step }), h('td', { class: 'r', text: fmt(s.value, 2) + ' dB' }), h('td', { class: 'muted', text: s.note })));
       });
-      tb.appendChild(h('tr', { class: 'total' }, h('td', { class: 'l', text: 'Span loss' }), h('td', { text: fmt(gr.budget.lossDb, 2) + ' dB' }),
-        h('td', { class: 'l' }, bc && bc.pass !== null ? h('span', { class: 'pf ' + (bc.pass ? 'pass' : 'fail'), text: bc.pass ? 'WITHIN' : 'OVER' }) : h('span', { class: 'muted', text: 'not graded' }))));
+      tb.appendChild(h('tr', { class: 'total' }, h('td', { text: 'Span loss' }), h('td', { class: 'r', text: fmt(gr.budget.lossDb, 2) + ' dB' }),
+        h('td', null, bc && bc.pass !== null ? h('span', { class: 'badge ' + (bc.pass ? 'b-ok' : 'b-bad'), text: bc.pass ? 'Within' : 'Over' }) : h('span', { class: 'muted', text: 'not graded' }))));
       out.appendChild(h('div', { class: 'tablewrap' }, h('table', { class: 'budget' }, h('caption', { class: 'sr-only', text: 'Loss budget' }), tb)));
     }
     if (gr.pass && gr.reasons && gr.reasons[0]) out.appendChild(h('p', { class: 'muted', text: gr.reasons[0] }));
@@ -1000,11 +1196,11 @@
     var tbody = h('tbody');
     checks.forEach(function (c) {
       var l = checkLine(c);
-      tbody.appendChild(h('tr', { title: c.why }, h('td', { class: 'l', text: cap(c.name) }), h('td', { class: 'l', text: l.where }), h('td', { text: l.val }), h('td', { text: c.limit === null ? '-' : fmt(c.limit, c.unit === 'm' ? 1 : 2) }),
-        h('td', { class: 'l' }, h('span', { class: 'pf ' + (c.pass === null ? 'ng' : c.pass ? 'pass' : 'fail'), text: c.pass === null ? 'n/g' : c.pass ? 'PASS' : 'FAIL' }))));
+      tbody.appendChild(h('tr', { title: c.why }, h('td', { text: cap(c.name) }), h('td', { text: l.where }), h('td', { class: 'r', text: l.val }), h('td', { class: 'r', text: c.limit === null ? '-' : checkVal(c.limit, c) }),
+        h('td', null, pfBadge(c.pass, 'Not graded'))));
     });
     det.appendChild(h('div', { class: 'tablewrap' }, h('table', { class: 'checks' },
-      h('thead', null, h('tr', null, h('th', { class: 'l', scope: 'col', text: 'Check' }), h('th', { class: 'l', scope: 'col', text: 'Where' }), h('th', { scope: 'col', text: 'Value' }), h('th', { scope: 'col', text: 'Limit' }), h('th', { class: 'l', scope: 'col', text: 'Result' }))), tbody)));
+      h('thead', null, h('tr', null, h('th', { scope: 'col', text: 'Check' }), h('th', { scope: 'col', text: 'Where' }), h('th', { scope: 'col', class: 'num-h', text: 'Value' }), h('th', { scope: 'col', class: 'num-h', text: 'Limit' }), h('th', { scope: 'col', text: 'Result' }))), tbody)));
     out.appendChild(det);
   }
 
@@ -1061,7 +1257,7 @@
   function syncCursorInputs() {
     ['a', 'b'].forEach(function (w) {
       var inp = $('cur-' + w);
-      if (document.activeElement !== inp) inp.value = state.cur[w] === null ? '' : String(state.cur[w]);
+      if (document.activeElement !== inp) inp.value = state.cur[w] === null ? '' : inputValue(state.cur[w], state.unit);
     });
   }
   function renderCursors() {
@@ -1072,7 +1268,7 @@
       $('cur-' + w).disabled = !has;
       $('cur-' + w + '-dn').disabled = !has;
       $('cur-' + w + '-up').disabled = !has;
-      $('cur-' + w).max = has ? String(round1(curMax())) : '';
+      $('cur-' + w).max = has ? String(Math.round(toDisp(curMax()) * 10) / 10) : '';
     });
     syncCursorInputs();
     $('cur-clear').disabled = c.a === null && c.b === null;
@@ -1215,6 +1411,7 @@
     $('cur-' + w).addEventListener('change', function () {
       var n = parseFloat($('cur-' + w).value);
       if (!isFinite(n)) { if ($('cur-' + w).value === '') { state.cur[w] = null; renderCursors(); draw(); } return; }
+      n = fromDisp(n);
       setCursor(w, n);
       if (state.view && (n < state.view.x0 || n > state.view.x1)) focusOn(n);
     });
@@ -1318,8 +1515,8 @@
   var PLACE_WORD = { 'a-connector': 'A connector', 'b-connector': 'B connector', event: 'event' };
   function nameOf(id) { var e = sessionEntry(id); return e ? e.fileName : id; }
   function table(cls, cols, rows) {
-    var thead = h('thead', { role: 'rowgroup' }, h('tr', { role: 'row' }, cols.map(function (c) { return h('th', { class: c[1] ? 'l' : null, scope: 'col', role: 'columnheader', text: c[0] }); })));
-    return h('div', { class: 'tablewrap' }, h('table', { class: cls, role: 'table' }, thead, h('tbody', { role: 'rowgroup' }, rows)));
+    var thead = h('thead', null, h('tr', null, cols.map(function (c) { return h('th', { class: c[1] ? null : 'num-h', scope: 'col', text: c[0] }); })));
+    return h('div', { class: 'tablewrap' }, h('table', { class: cls }, thead, h('tbody', null, rows)));
   }
   // A distance in the comparison's frame, on the open trace (to jump the plot there).
   function jumpRow(tr, x, frameId) {
@@ -1365,12 +1562,12 @@
     var rows = (res.events || []).map(function (e) {
       var hot = /bend/.test(e.verdict) && e.verdict !== 'no-bend';
       var tr = h('tr', { class: hot ? 'hot' : null, title: e.work || null },
-        h('td', { text: fmt(e.xM, 1) }), h('td', { text: fmt(e.lossShortDb, 2) }), h('td', { text: fmt(e.lossLongDb, 2) }), h('td', { text: fmt(e.diffDb, 2) }),
-        h('td', { class: 'l' }, hot ? h('span', { class: 'pf fail', text: 'BEND' }) : null, hot ? h('span', { class: 's', text: BEND_WORD[e.verdict] || e.verdict }) : (BEND_WORD[e.verdict] || e.verdict)));
+        h('td', { class: 'r', text: D(e.xM) }), h('td', { class: 'r', text: fmt(e.lossShortDb, 2) }), h('td', { class: 'r', text: fmt(e.lossLongDb, 2) }), h('td', { class: 'r', text: fmt(e.diffDb, 2) }),
+        h('td', null, hot ? h('span', { class: 'badge b-bad', text: 'Bend' }) : null, hot ? h('span', { class: 's', text: BEND_WORD[e.verdict] || e.verdict }) : (BEND_WORD[e.verdict] || e.verdict)));
       jumpRow(tr, e.xM, r.short);
       return tr;
     });
-    out.appendChild(table('cmp', [['Distance m'], [wl.short + ' dB'], [wl.long + ' dB'], ['Diff dB'], ['Verdict', 1]], rows));
+    out.appendChild(table('cmp', [['Distance', 1], [wl.short + ' dB'], [wl.long + ' dB'], ['Diff dB'], ['Verdict', 1]], rows));
     var flagged = (res.sections || []).filter(function (s) { return s.flagged; });
     if (flagged.length) out.appendChild(warnList(flagged.map(function (s) { return 'Section ' + mText(s.fromM) + ' to ' + mText(s.toM) + ': ' + fmt(s.excessDbPerKm, 3) + ' dB/km more than expected at ' + wl.long + ' nm (' + s.work + ').'; })));
     if (res.end && res.end.note) out.appendChild(h('p', { class: 'muted', text: res.end.note }));
@@ -1379,12 +1576,12 @@
     if (r.swap_note) out.appendChild(h('p', { class: 'muted', text: r.swap_note }));
     out.appendChild(h('h3', { class: 'sub-h', text: 'Both ends: ' + (res.valid ? 'average of the two directions (true loss)' : res.averaging === 'multimode-reference-only' ? 'multimode: averages are for reference only' : 'different wavelengths: not averaged') }));
     var L = res.length || {};
-    if (L.fromAM !== null && L.fromAM !== undefined) out.appendChild(h('p', { class: 'muted', text: 'Fiber length ' + mText(L.fromAM) + ' from this end, ' + mText(L.fromBM) + ' from the other' + (L.agree === true ? ': they agree' : L.agree === false ? ': they do not agree' : '') + ' (' + fmt(L.differenceM, 1) + ' m apart, tolerance ' + fmt(L.toleranceM, 1) + ' m).' }));
+    if (L.fromAM !== null && L.fromAM !== undefined) out.appendChild(h('p', { class: 'muted', text: 'Fiber length ' + mText(L.fromAM) + ' from this end, ' + mText(L.fromBM) + ' from the other' + (L.agree === true ? ': they agree' : L.agree === false ? ': they do not agree' : '') + ' (' + D(L.differenceM) + ' apart, tolerance ' + D(L.toleranceM) + ').' }));
     var rows = (res.events || []).map(function (e) {
       var tr = h('tr', { title: e.work || null },
-        h('td', { class: 'l' }, h('strong', { text: fmt(e.fiberM, 1) + ' m' }), h('span', { class: 's', text: (PLACE_WORD[e.place] || e.place) + (e.note ? ': ' + e.note : '') })),
-        h('td', { text: fmt(e.lossAbDb, 2) }), h('td', { text: fmt(e.lossBaDb, 2) }),
-        h('td', null, h('strong', { text: fmt(e.lossDb, 2) })));
+        h('td', null, h('strong', { text: D(e.fiberM) }), h('span', { class: 's', text: (PLACE_WORD[e.place] || e.place) + (e.note ? ': ' + e.note : '') })),
+        h('td', { class: 'r', text: fmt(e.lossAbDb, 2) }), h('td', { class: 'r', text: fmt(e.lossBaDb, 2) }),
+        h('td', { class: 'r' }, h('strong', { text: fmt(e.lossDb, 2) })));
       jumpRow(tr, e.xM, r.a);
       return tr;
     });
@@ -1403,13 +1600,13 @@
     if (ch.length) {
       var rows = ch.map(function (c) {
         var tr = h('tr', { class: c.likelyFault ? 'hot' : null, title: c.work || null },
-          h('td', { text: String(c.rank) }),
-          h('td', { class: 'l' }, c.likelyFault ? h('span', { class: 'pf fail', text: 'LIKELY FAULT' }) : null, c.likelyFault ? ' ' : null, h('strong', { text: CHANGE_WORD[c.kind] || c.kind }), h('span', { class: 's', text: c.note })),
-          h('td', { text: fmt(c.xM, 1) }), h('td', { text: c.deltaLossDb === null ? '-' : (c.deltaLossDb > 0 ? '+' : '') + fmt(c.deltaLossDb, 2) }));
+          h('td', { class: 'r', text: String(c.rank) }),
+          h('td', null, c.likelyFault ? h('span', { class: 'badge b-bad', text: 'Likely fault' }) : null, c.likelyFault ? ' ' : null, h('strong', { text: CHANGE_WORD[c.kind] || c.kind }), h('span', { class: 's', text: c.note })),
+          h('td', { class: 'r', text: D(c.xM) }), h('td', { class: 'r', text: c.deltaLossDb === null ? '-' : (c.deltaLossDb > 0 ? '+' : '') + fmt(c.deltaLossDb, 2) }));
         jumpRow(tr, c.xM, r.b);
         return tr;
       });
-      out.appendChild(table('cmp', [['#'], ['Change', 1], ['Today m'], ['Loss change dB']], rows));
+      out.appendChild(table('cmp', [['#'], ['Change', 1], ['Today'], ['Loss change dB']], rows));
     }
     out.appendChild(h('p', { class: 'muted', text: [res.end && res.end.note, plural(res.unchanged || 0, 'event') + ' unchanged.'].filter(Boolean).join(' ') }));
   }
@@ -1436,7 +1633,7 @@
   }
   var STATUS_WORD = { 'reaches-end': 'reaches the end', short: 'ends short', long: 'longer than expected', 'no-end': 'no end found', unknown: '-' };
   function clusterHead(k, total) {
-    var at = 'about ' + fmt(k.fiberM, 0) + ' m from the fiber start';
+    var at = 'about ' + D(k.fiberM) + ' from the fiber start';
     var n = 'Several fibers (' + k.fiberCount + ' of ' + total + ')';
     if (k.kind === 'cut') return n + ' end at ' + at + ': likely cable cut there';
     if (k.kind === 'damage') return n + ' lose light at ' + at + ': likely cable damage there';
@@ -1445,7 +1642,7 @@
   function renderCable() {
     var card = $('cable-card'), out = clear($('cable-out')), c = state.cable;
     card.hidden = !c;
-    document.body.classList.toggle('has-cable', !!c);
+    renderSession();
     if (!c) return;
     if (c.busy) { $('cable-hint').textContent = 'working'; out.appendChild(waitLine('Grading each fiber and looking for places where several fibers end')); return; }
     if (c.err) out.appendChild(errBox(c.err, c.body && c.body.trace_ids ? function () { runCable(c.body.trace_ids, c.bad); } : null));
@@ -1470,33 +1667,33 @@
     var trs = rows.map(function (row) {
       var g = r.grades ? r.grades[row.traceId] : null;
       var k = inCluster[row.traceId];
-      var pf = !g ? h('span', { class: 'muted', text: '-' }) : g.error ? h('span', { class: 'pf ng', text: 'n/g', title: g.error }) : h('span', { class: 'pf ' + (g.pass ? 'pass' : 'fail'), text: g.pass ? 'PASS' : 'FAIL', title: (g.reasons || []).join(' ') });
+      var pf = !g ? h('span', { class: 'muted', text: '-' }) : g.error ? h('span', { class: 'badge b-neutral', text: 'Not graded', title: g.error }) : h('span', { class: 'badge ' + (g.pass ? 'b-ok' : 'b-bad'), text: g.pass ? 'Pass' : 'Fail', title: (g.reasons || []).join(' ') });
+      if (g && !g.error && row.traceId) { var ce = sessionEntry(row.traceId); if (ce) ce.pf = !!g.pass; }
       if (g && g.pass === false) fails.push(row.fiberId + ': ' + (g.reasons || []).join(' '));
       var cur = row.traceId === state.traceId;
-      var said = 'Fiber ' + row.fiberId + ', ' + row.wavelengthNm + ' nm, ' + (STATUS_WORD[row.status] || row.status) + (k ? ', in the group that ends at about ' + fmt(k.fiberM, 0) + ' m' : '') + (g && !g.error ? ', ' + (g.pass ? 'pass' : 'fail') : '') + '. Press Enter to open it.';
+      var said = 'Fiber ' + row.fiberId + ', ' + row.wavelengthNm + ' nm, ' + (STATUS_WORD[row.status] || row.status) + (k ? ', in the group that ends at about ' + D(k.fiberM) : '') + (g && !g.error ? ', ' + (g.pass ? 'pass' : 'fail') : '') + '. Press Enter to open it.';
       var tr = h('tr', { tabindex: '0', class: [k ? 'in-cluster' : '', cur ? 'is-sel' : ''].join(' ').trim() || null, 'aria-label': said, 'aria-current': cur ? 'true' : null },
-        h('td', { class: 'l k-f' }, row.fiberId, cur ? h('span', { class: 'tag open', text: 'open' }) : null),
-        h('td', { class: 'k-nm', 'data-label': 'nm ', text: String(row.wavelengthNm) }),
-        h('td', { class: 'k-len' + (row.lengthM === null ? ' nil' : ''), 'data-label': 'length ', text: fmt(row.lengthM, 1) }),
-        h('td', { class: 'k-loss' + (row.totalLossDb === null ? ' nil' : ''), 'data-label': 'loss ', text: fmt(row.totalLossDb, 2) }),
-        h('td', { class: 'l k-worst', 'data-label': 'worst ', text: row.worstEvent ? fmt(row.worstEvent.lossDb, 2) + ' dB at ' + fmt(row.worstEvent.xM, 0) + ' m' : '-' }),
-        h('td', { class: 'l k-end' }, STATUS_WORD[row.status] || row.status, k ? h('span', { class: 'tag cut', text: (k.kind === 'cut' ? 'cut' : 'damage') + ' ~' + fmt(k.fiberM, 0) + ' m' }) : null),
-        h('td', { class: 'l k-pf' }, pf));
-      tr.setAttribute('role', 'row');
-      Array.prototype.forEach.call(tr.children, function (td) { td.setAttribute('role', 'cell'); });
+        h('td', { class: 'k-f' }, row.fiberId, cur ? h('span', { class: 'tag open', text: 'open' }) : null),
+        h('td', { class: 'num k-nm', 'data-label': 'nm ', text: String(row.wavelengthNm) }),
+        h('td', { class: 'num k-len' + (row.lengthM === null ? ' nil' : ''), 'data-label': 'length ', text: row.lengthM === null ? '-' : D(row.lengthM) }),
+        h('td', { class: 'num k-loss' + (row.totalLossDb === null ? ' nil' : ''), 'data-label': 'loss ', text: fmt(row.totalLossDb, 2) }),
+        h('td', { class: 'k-worst', 'data-label': 'worst ', text: row.worstEvent ? fmt(row.worstEvent.lossDb, 2) + ' dB at ' + D(row.worstEvent.xM) : '-' }),
+        h('td', { class: 'k-end' }, STATUS_WORD[row.status] || row.status, k ? h('span', { class: 'tag cut', text: (k.kind === 'cut' ? 'cut' : 'damage') + ' ~' + D(k.fiberM) }) : null),
+        h('td', { class: 'k-pf' }, pf));
       var open = function () { openTrace(row.traceId); };
       tr.addEventListener('click', open);
       tr.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); open(); } });
       return tr;
     });
-    out.appendChild(table('cable', [['Fiber', 1], ['nm'], ['Length m'], ['Loss dB'], ['Worst event', 1], ['Ends', 1], ['Pass / fail', 1]], trs));
+    renderSession();
+    out.appendChild(table('cable', [['Fiber', 1], ['nm'], ['Length'], ['Loss dB'], ['Worst event', 1], ['Ends', 1], ['Result', 1]], trs));
     var shortPass = rows.filter(function (row) { var g = r.grades ? r.grades[row.traceId] : null; return row.status === 'short' && g && g.pass === true; });
     if (shortPass.length) out.appendChild(h('p', { class: 'caveat', text: 'Note: ' + shortPass.map(function (x) { return x.fiberId; }).join(', ') + (shortPass.length === 1 ? ' ends' : ' end') + ' short but ' + (shortPass.length === 1 ? 'grades' : 'grade') + ' PASS: without a receive cable a fiber is graded only up to where its trace ends, so the PASS does not clear the break.' }));
     if (fails.length) out.appendChild(h('details', null, h('summary', { text: 'Why fibers fail (' + fails.length + ')' }), warnList(fails)));
     if (sm.outliers && sm.outliers.length) out.appendChild(h('details', null, h('summary', { text: 'Stand-out fibers (' + sm.outliers.length + ')' }), warnList(sm.outliers.map(function (o) { return o.fiberId + ': ' + o.note; }))));
     if (sm.warnings && sm.warnings.length) out.appendChild(warnList(sm.warnings));
     var msg = h('div', { class: 'dl-msg', role: 'status' });
-    var dl = h('div', { class: 'dl cable-dl' }, h('span', { class: 'dl-h', text: 'Download' }));
+    var dl = h('div', { class: 'cable-dl' }, h('span', { class: 'dl-h', text: 'Export' }));
     [['Cable PDF', 'report.pdf'], ['Cable CSV', 'report.csv']].forEach(function (x) {
       var b = h('button', { type: 'button', class: 'btn', text: x[0] });
       b.addEventListener('click', function () {
@@ -1516,34 +1713,53 @@
 
   // ───────────────────────── trace plot ─────────────────────────
   var screen = $('screen'), cv = $('plot'), g = cv.getContext('2d');
-  // Every canvas color and font in one place. Contrast on PAL.bg: axis 10.0:1, axis titles 12.6:1, labels 12.9:1.
-  var PAL = {
-    lambda: { 850: '#E879F9', 1300: '#A3E635', 1310: '#58A6FF', 1550: '#FF8C42', 1625: '#4CD18C', 1650: '#C79BFF' },
-    trace: '#FF8C42',
-    bg: '#071116',
-    grid: '#14252D',
-    frame: '#1C323C',
-    axis: '#A9C0C7',
-    axisTitle: '#C9D9DE',
-    labelBg: 'rgba(7,17,22,.88)',
-    labelInk: '#DCE7EA',
-    sor: '#6FE0E8', sorLine: 'rgba(111,224,232,.45)',
-    eng: '#F4D35E', engLine: 'rgba(244,211,94,.4)',
-    manual: '#FF9ED2', manualLine: 'rgba(255,158,210,.6)',
-    fault: '#FF7536',
-    selected: '#F4D35E',
-    span: '#5CCB8E', spanShade: 'rgba(0,0,0,.42)',
-    cursor: '#F2F5F6', cursorBand: 'rgba(242,245,246,.06)',
-    overlay: '#C9D4D8'
-  };
-  var MONO = 'ui-monospace, Menlo, Consolas, monospace';
+  // Every canvas color comes from the page's CSS tokens (so light and dark follow the theme) and is read again when the theme changes.
+  var PAL = {};
+  var LAMBDA_LIGHT = { 850: '#A21CAF', 1300: '#4D7C0F', 1310: '#1D4ED8', 1550: '#C2410C', 1625: '#047857', 1650: '#6D28D9' };
+  var LAMBDA_DARK = { 850: '#E879F9', 1300: '#A3E635', 1310: '#58A6FF', 1550: '#FF8C42', 1625: '#4CD18C', 1650: '#C79BFF' };
+  function themeIsDark() {
+    var t = document.documentElement.getAttribute('data-theme');
+    return t === 'dark' || (t !== 'light' && !!window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  }
+  function rgba(hex, a) {
+    var m = /^#([0-9a-f]{6})$/i.exec(String(hex).trim());
+    if (!m) return hex;
+    var n = parseInt(m[1], 16);
+    return 'rgba(' + (n >> 16) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')';
+  }
+  function readPalette() {
+    var cs = getComputedStyle(document.documentElement);
+    var tok = function (n) { return cs.getPropertyValue(n).trim(); };
+    var dark = themeIsDark();
+    PAL = {
+      lambda: dark ? LAMBDA_DARK : LAMBDA_LIGHT,
+      trace: tok('--trace'),
+      bg: tok('--surface'),
+      grid: tok('--grid'),
+      frame: tok('--line-strong'),
+      axis: tok('--axis'),
+      axisTitle: tok('--ink-3'),
+      labelBg: rgba(tok('--surface'), 0.9),
+      labelInk: tok('--ink'),
+      sor: tok('--ink-2'), sorLine: rgba(tok('--ink-2'), 0.5),
+      eng: tok('--accent'), engLine: rgba(tok('--accent'), 0.5),
+      manual: tok('--manual'), manualLine: rgba(tok('--manual'), 0.7),
+      fault: tok('--bad'),
+      selected: tok('--warn'),
+      span: tok('--ok'), spanShade: dark ? 'rgba(0,0,0,.4)' : 'rgba(23,32,42,.08)',
+      cursor: tok('--cursor'), cursorBand: rgba(tok('--cursor'), 0.1),
+      overlay: tok('--ink-3')
+    };
+  }
+  readPalette();
+  var MONO = '"IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace';
   var FONT = {
-    tick: '12px ' + MONO, title: 'bold 12px ' + MONO,
-    label: '12px ' + MONO, labelBold: 'bold 12px ' + MONO,
-    small: 'bold 11px ' + MONO
+    tick: '11px ' + MONO, title: '500 12px ' + MONO,
+    label: '11px ' + MONO, labelBold: '500 12px ' + MONO,
+    small: '500 11px ' + MONO
   };
-  // room for the axis numbers and titles: left for dB, bottom for metres
-  var M = { l: 64, r: 12, t: 22, b: 44 };
+  // room for the axis numbers and titles: left for dB, bottom for the distance
+  var M = { l: 58, r: 22, t: 24, b: 44 };
   // O1 for OTDR event sor-1, E1 for engine event eng-1, M1 for hand-added man-1; other ids as they are
   function shortId(e) {
     var m = /^(sor|eng|man)-(\d+)$/.exec(e.id || '');
@@ -1668,10 +1884,11 @@
     // grid + ticks (numbers in metres and dB; the axis titles say so)
     g.font = FONT.tick;
     g.fillStyle = PAL.axis;
-    var xs = niceStep(v.x1 - v.x0, Math.max(3, Math.floor(pw / 110)));
+    var dx0 = toDisp(v.x0), dx1 = toDisp(v.x1);
+    var xs = niceStep(dx1 - dx0, Math.max(3, Math.floor(pw / 110)));
     g.textAlign = 'center'; g.textBaseline = 'top';
-    for (var tx = Math.ceil(v.x0 / xs) * xs; tx <= v.x1 + 1e-9; tx += xs) {
-      var px = Math.round(X(tx)) + .5;
+    for (var tx = Math.ceil(dx0 / xs) * xs; tx <= dx1 + 1e-9; tx += xs) {
+      var px = Math.round(X(fromDisp(tx))) + .5;
       g.strokeStyle = PAL.grid; g.beginPath(); g.moveTo(px, M.t); g.lineTo(px, M.t + ph); g.stroke();
       g.fillText(fmt(tx, xs < 1 ? 1 : 0), px, M.t + ph + 6);
     }
@@ -1686,7 +1903,7 @@
     g.font = FONT.title;
     g.fillStyle = PAL.axisTitle;
     g.textAlign = 'center'; g.textBaseline = 'bottom';
-    g.fillText('Distance (m)', M.l + pw / 2, H - 4);
+    g.fillText('Distance (' + state.unit + ')', M.l + pw / 2, H - 4);
     g.save();
     g.translate(14, M.t + ph / 2); g.rotate(-Math.PI / 2); g.textBaseline = 'middle'; g.fillText('Level (dB)', 0, 0);
     g.restore();
@@ -1708,7 +1925,7 @@
     }
 
     // trace: per-column min/max envelope
-    var ink = inkOf(state.trace.meta.wavelengthNm);
+    var ink = PAL.trace;
     var cols = Math.max(1, Math.floor(pw)), top = new Array(cols), bot = new Array(cols);
     for (var c = 0; c < cols; c++) {
       var xa = v.x0 + (v.x1 - v.x0) * c / cols, xb = v.x0 + (v.x1 - v.x0) * (c + 1) / cols;
@@ -1766,7 +1983,7 @@
       if (m.kind === 'sor') {
         g.fillStyle = PAL.sor; g.beginPath(); g.moveTo(ex - 6, M.t); g.lineTo(ex + 6, M.t); g.lineTo(ex, M.t + 10); g.closePath(); g.fill();
       } else if (m.kind === 'eng') {
-        g.fillStyle = PAL.eng; g.beginPath(); g.moveTo(ex, eyc - 6); g.lineTo(ex + 6, eyc); g.lineTo(ex, eyc + 6); g.lineTo(ex - 6, eyc); g.closePath(); g.fill();
+        g.fillStyle = e.type === 'gain' ? PAL.selected : PAL.eng; g.beginPath(); g.moveTo(ex, eyc - 6); g.lineTo(ex + 6, eyc); g.lineTo(ex, eyc + 6); g.lineTo(ex - 6, eyc); g.closePath(); g.fill();
       } else {
         g.fillStyle = PAL.manual; g.fillRect(ex - 5, M.t, 10, 10);
         g.strokeStyle = PAL.bg; g.strokeRect(ex - 4.5, M.t + .5, 9, 9);
@@ -1812,7 +2029,7 @@
     // span start / end
     if (sp) {
       g.lineWidth = 1.5;
-      [[sp.s, 'SPAN START', 1], [sp.e, 'SPAN END', -1]].forEach(function (m) {
+      [[sp.s, 'Span start', 1], [sp.e, 'Span end', -1]].forEach(function (m) {
         if (m[0] < v.x0 || m[0] > v.x1) return;
         vline(m[0], PAL.span);
         g.font = FONT.small;
@@ -1831,7 +2048,7 @@
       vline(e.xM, k === 0 ? PAL.fault : PAL.selected, k === 0 ? [] : [6, 3]);
       g.lineWidth = 1;
       g.font = FONT.labelBold;
-      var lx = X(e.xM) + 6, label = (k === 0 ? 'FAULT ' : '') + e.id + ' ' + fmt(e.xM, 1) + ' m';
+      var lx = X(e.xM) + 6, label = (k === 0 ? 'Fault ' : '') + e.id + ' ' + D(e.xM);
       var tw = g.measureText(label).width;
       if (lx + tw > M.l + pw) lx = X(e.xM) - 6 - tw;
       plate(label, lx, M.t + 54 + k * 20, k === 0 ? PAL.fault : PAL.selected, FONT.labelBold, 17);
@@ -1852,10 +2069,10 @@
       var x = Math.round(X(q[1])), act = state.cur.active === q[0];
       g.fillStyle = PAL.cursor;
       g.fillRect(x - 8, 1, 16, M.t - 3);
-      if (act) { g.strokeStyle = PAL.fault; g.lineWidth = 2; g.strokeRect(x - 9, 0.5, 18, M.t - 2); g.lineWidth = 1; }
+      if (act) { g.strokeStyle = PAL.labelInk; g.lineWidth = 2; g.strokeRect(x - 9, 0.5, 18, M.t - 2); g.lineWidth = 1; }
       g.fillStyle = PAL.bg; g.textAlign = 'center'; g.textBaseline = 'middle';
       g.fillText(q[0].toUpperCase(), x, M.t / 2);
-      var label = fmt(q[1], 1) + ' m', tw = g.measureText(label).width;
+      var label = D(q[1]), tw = g.measureText(label).width;
       var other = q[2] !== null && q[2] >= v.x0 && q[2] <= v.x1 ? X(q[2]) : null;
       var right = x + 12, left = x - 12 - tw;
       var lx = (other !== null && other > x && other - x < tw + 30) || right + tw > W - 2 ? left : right;
@@ -1911,7 +2128,7 @@
     var x = xAt(e.clientX);
     var s = state.samples, bi = Math.max(0, Math.min(s.min.length - 1, Math.floor(x / s.bin_m)));
     var ro = $('readout'); ro.hidden = false;
-    ro.textContent = kmOrM(Math.max(0, x)) + '  ' + fmt((s.min[bi] + s.max[bi]) / 2, 2) + ' dB';
+    ro.textContent = D(Math.max(0, x)) + '  ' + fmt((s.min[bi] + s.max[bi]) / 2, 2) + ' dB';
     screen.classList.toggle('on-cursor', !!cursorAt(e.clientX, e.pointerType === 'touch' ? 24 : 10) || !!(drag && drag.cursor));
   });
   screen.addEventListener('pointerup', function (e) {
@@ -1953,25 +2170,114 @@
   $('zfault').addEventListener('click', function () { if (state.fault) focusOn(state.fault.event.xM); });
   function toggle(id, key) {
     var b = $(id);
-    b.addEventListener('click', function () { state[key] = !state[key]; b.setAttribute('aria-pressed', String(state[key])); draw(); });
+    b.addEventListener('change', function () { state[key] = b.checked; draw(); });
   }
   toggle('t-sor', 'showSor');
   toggle('t-eng', 'showEng');
   function renderLegend() {
     var t = state.trace, ov = ovNow();
-    if (t) { $('lg-trace').style.color = inkOf(t.meta.wavelengthNm); $('lg-trace').textContent = t.meta.wavelengthNm + ' nm'; }
+    if (t) $('lg-trace').textContent = t.meta.wavelengthNm + ' nm';
     $('lg-ovl').hidden = !ov;
     if (ov) { $('lg-ovl').style.color = ov.color; $('lg-ovl').textContent = ov.label; $('lg-ovl').classList.toggle('dashed', !!ov.dash); }
     $('lg-man').hidden = !(t && (t.events || []).some(function (e) { return e.source === 'manual'; }));
     $('lg-cur').hidden = state.cur.a === null && state.cur.b === null;
     $('lg-span').hidden = !spanNow();
-    $('lg-measure').hidden = $('lg-cur').hidden && $('lg-span').hidden;
   }
   if (window.ResizeObserver) new ResizeObserver(function () { draw(); }).observe(screen);
   else window.addEventListener('resize', draw);
 
+
+  // ───────────────────────── tabs ─────────────────────────
+  var tabs = Array.prototype.slice.call(document.querySelectorAll('[role="tab"]'));
+  function selectTab(tab, focus) {
+    tabs.forEach(function (t) {
+      var on = t === tab;
+      t.setAttribute('aria-selected', String(on));
+      t.tabIndex = on ? 0 : -1;
+      $(t.getAttribute('aria-controls')).hidden = !on;
+    });
+    if (focus) tab.focus();
+  }
+  tabs.forEach(function (t, i) {
+    t.addEventListener('click', function () { selectTab(t, false); });
+    t.addEventListener('keydown', function (e) {
+      var j = e.key === 'ArrowRight' ? (i + 1) % tabs.length : e.key === 'ArrowLeft' ? (i - 1 + tabs.length) % tabs.length : e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : -1;
+      if (j >= 0) { e.preventDefault(); selectTab(tabs[j], true); }
+    });
+  });
+
+  // ───────────────────────── units and theme ─────────────────────────
+  function store(key, v) { try { localStorage.setItem(key, v); } catch (e) { /* private window or blocked storage: the choice just is not remembered */ } }
+  function recall(key) { try { return localStorage.getItem(key); } catch (e) { return null; } }
+  function syncUnitLabels() {
+    document.querySelectorAll('.unit-suffix').forEach(function (n) { n.textContent = state.unit; });
+    document.querySelectorAll('.unit-name').forEach(function (n) { n.textContent = ' distance in ' + unitWord(); });
+    $('gr-launch-mw').querySelector('label').textContent = 'Launch end distance in ' + unitWord();
+    $('gr-recv-mw').querySelector('label').textContent = 'Receive cable start distance in ' + unitWord();
+    document.querySelectorAll('[data-unit]').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-unit') === state.unit)); });
+  }
+  function setUnit(u) {
+    if (u !== 'ft' && u !== 'm') return;
+    if (u === state.unit) { syncUnitLabels(); return; }
+    // Typed numbers keep their length: the box shows the same distance in the new unit.
+    var typed = {};
+    ['expected', 'gr-launch-m', 'gr-recv-m'].forEach(function (id) {
+      var el = $(id), n = parseFloat(el.value);
+      // The meters this box was filled from, while the person has not changed the text: no rounding drift on a round trip.
+      typed[id] = el.dataset.shown === el.value && el.dataset.m ? Number(el.dataset.m) : isFinite(n) ? fromDisp(n) : null;
+    });
+    state.unit = u;
+    store('bs-units', u);
+    syncUnitLabels();
+    Object.keys(typed).forEach(function (id) {
+      if (typed[id] === null) return;
+      var el = $(id);
+      el.value = inputValue(typed[id], u);
+      el.dataset.m = String(typed[id]);
+      el.dataset.shown = el.value;
+    });
+    if (state.trace) renderFile();
+    renderEvents();
+    renderSession();
+    renderGradeForm();
+    renderGrade();
+    renderCursors();
+    renderCompare();
+    renderCable();
+    if (state.ask) renderAsk(state.ask, true);
+    renderResult();
+    draw();
+  }
+  function setTheme(choice, persist) {
+    if (choice !== 'light' && choice !== 'dark') choice = 'system';
+    state.theme = choice;
+    if (choice === 'system') document.documentElement.removeAttribute('data-theme');
+    else document.documentElement.setAttribute('data-theme', choice);
+    if (persist) store('bs-theme', choice);
+    document.querySelectorAll('[data-theme-choice]').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-theme-choice') === choice)); });
+    readPalette();
+    draw();
+  }
+  document.querySelectorAll('[data-unit]').forEach(function (b) { b.addEventListener('click', function () { setUnit(b.getAttribute('data-unit')); }); });
+  document.querySelectorAll('[data-theme-choice]').forEach(function (b) { b.addEventListener('click', function () { setTheme(b.getAttribute('data-theme-choice'), true); }); });
+  if (window.matchMedia) {
+    var mq = window.matchMedia('(prefers-color-scheme: dark)');
+    var onScheme = function () { if (state.theme === 'system') { readPalette(); draw(); } };
+    if (mq.addEventListener) mq.addEventListener('change', onScheme); else if (mq.addListener) mq.addListener(onScheme);
+  }
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(draw);
+
+  var savedUnit = recall('bs-units');
+  if (savedUnit === 'm') state.unit = 'm';
+  syncUnitLabels();
+  var savedTheme = recall('bs-theme');
+  setTheme(savedTheme === 'light' || savedTheme === 'dark' ? savedTheme : 'system', false);
+  $('result-h').setAttribute('aria-live', 'polite');
+
   renderCursors();
   renderGrade();
+  renderSession();
+  renderDownloads();
   draw();
   loadStatus();
 })();

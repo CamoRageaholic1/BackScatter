@@ -336,8 +336,16 @@ describe('HTTP API', () => {
     const csp = String(r.headers['content-security-policy']);
     assert.match(csp, /script-src 'sha256-[A-Za-z0-9+/=]+'/);
     assert.ok(!csp.includes('unsafe-inline'));
-    assert.match(r.body, /Drop a \.sor file/);
-    assert.ok(!r.body.includes('localStorage.setItem'), 'no key storage');
+    assert.match(csp, /font-src 'self'/);
+    assert.match(csp, /img-src 'self' data:/);
+    assert.ok(!/https?:\/\//.test(csp), 'no external hosts in the CSP');
+    assert.match(r.body, /Drop several \.sor files here/);
+    assert.match(r.body, /<title>BackScatteR: OTDR analysis and reporting<\/title>/);
+    assert.ok(!/Backscatter[^-]/.test(r.body.replace(/<script>[\s\S]*<\/script>/, '').replace(/<style>[\s\S]*<\/style>/, '')), 'the product name is spelled BackScatteR');
+    assert.ok(!/\sstyle=/.test(r.body), 'no inline style attributes');
+    assert.ok(!/\son[a-z]+=/i.test(r.body.replace(/<script>[\s\S]*<\/script>/, '')), 'no inline event handlers');
+    assert.ok(!/(?:local|session)Storage[^;\n]*state\.key/.test(r.body) && !/store\([^)]*state\.key/.test(r.body), 'the API key is never stored');
+    assert.deepEqual([...r.body.matchAll(/\bstore\('(bs-[a-z]+)'/g)].map((x) => x[1]).sort(), ['bs-theme', 'bs-units'], 'only the unit and theme choices are kept');
     assert.ok(!/<script[^>]+src=/.test(r.body), 'no external scripts');
     assert.ok(!r.body.includes('\u2014'), 'no em dashes');
   });
