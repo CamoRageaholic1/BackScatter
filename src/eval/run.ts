@@ -1,11 +1,15 @@
 /**
- * Run eval cases through the service and score them with BSRoute.judge.
- *   mode 'baseline': deterministic locate_fault, no LLM (must hit every case, or the report says why)
+ * Run eval cases through the service and score the finding along the fiber.
+ * A case is a hit when both the display distance and the distance past the launch cable of the reported
+ * event are within the case's tolM of the truth (max of 10 m, the pulse width in meters, 0.5% of the
+ * distance; make-cases.ts). trap-ior cases are scored on the display distance the same way; whether the
+ * IOR was flagged is reported, not gated.
+ *   mode 'baseline': deterministic find_fault, no LLM (must hit every case, or the report says why)
  *   mode 'mock':     a scripted fake model over a local OpenAI-compatible server (exercises the loop, CI)
  *   mode 'agent':    real models on Bedrock Mantle (needs BEDROCK_API_KEY; the user runs this), or on the
  *                    Anthropic API with provider 'anthropic' (needs ANTHROPIC_API_KEY)
  * provider 'anthropic' runs mock and agent modes over the Anthropic Messages API instead.
- * Reports hit rate, mean |error| ft, steps, invalid tool calls, fallbacks, latency and tokens, as JSON
+ * Reports hit rate, mean |error| m and ft, steps, invalid tool calls, fallbacks, latency and tokens, as JSON
  * and a markdown table in eval/out/.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -20,7 +24,6 @@ import type { AskResult } from '../agent/types.js';
 import { createModelClient } from '../agent/client.js';
 import { startMockModelServer } from '../agent/mockServer.js';
 import { loadConfig, type Config } from '../config.js';
-import { BSRoute, BS_SCENARIOS } from '../engine.js';
 import { TraceStore } from '../store.js';
 import { defaultDeps } from '../tools/deps.js';
 import { analyzeBytes, makeAnalyzer } from '../tools/service.js';
@@ -35,10 +38,14 @@ export interface CaseResult {
   variant: string;
   model: string;
   hit: boolean;
-  routeOk: boolean;
-  errorFt: number | null;
-  judgeErrorFt: number | null;
+  /** |reported - truth| display distance, m */
+  errorM: number | null;
+  /** |reported - truth| distance past the launch cable, m */
+  pastLaunchErrorM: number | null;
+  tolM: number;
   verdict: string;
+  /** trap-ior: did the answer or the quality check flag the IOR (reported, not gated) */
+  iorFlagged?: boolean;
   where: string;
   expected: string;
   steps: number;
@@ -58,12 +65,12 @@ export interface ModelSummary {
   cases: number;
   hits: number;
   hitRate: number;
+  meanAbsErrorM: number | null;
   meanAbsErrorFt: number | null;
   meanSteps: number;
   invalidToolCalls: number;
   fallbacks: number;
   disagreements: number;
-  wrongRoute: number;
   errors: number;
   meanLatencyMs: number;
   p95LatencyMs: number;
@@ -97,18 +104,11 @@ export interface RunOptions {
   log?: (s: string) => void;
 }
 
-/** Map a reported location to a BSRoute.judge pick. */
-export function pickFor(loc: AskResult['location']): Record<string, unknown> | null {
-  if (!loc) return null;
-  if (loc.structure && (loc.span_from === loc.span_to || !loc.span_to)) return { structure: loc.structure };
-  if (loc.ground_ft !== null && loc.ground_ft !== undefined) return { groundFt: loc.ground_ft };
-  return { span: [loc.span_from, loc.span_to] };
-}
+const M_TO_FT = 1 / 0.3048;
 
-function whereText(loc: AskResult['location']): string {
-  if (!loc) return '-';
-  if (loc.structure && loc.span_from === loc.span_to) return `at ${loc.structure}`;
-  return `${loc.span_from} to ${loc.span_to} +${loc.offset_ft} ft`;
+function whereText(f: AskResult['finding']): string {
+  if (!f) return '-';
+  return `${f.type} ${f.event_id} at ${f.display_m ?? '?'} m (${f.past_launch_m ?? '?'} m past launch)`;
 }
 
 function loadCases(dir: string): EvalCase[] {
@@ -123,21 +123,21 @@ const p95 = (xs: number[]) => {
   const s = [...xs].sort((a, b) => a - b);
   return s[Math.min(s.length - 1, Math.floor(0.95 * (s.length - 1) + 0.5))];
 };
-const r0 = (v: number | null) => (v === null ? null : Math.round(v));
+const r1 = (v: number | null) => (v === null ? null : Math.round(v * 10) / 10);
 
 function summarize(model: string, rs: CaseResult[]): ModelSummary {
-  const errs = rs.map((r) => r.errorFt).filter((v): v is number => v !== null);
+  const errs = rs.map((r) => r.errorM).filter((v): v is number => v !== null);
   return {
     model,
     cases: rs.length,
     hits: rs.filter((r) => r.hit).length,
     hitRate: rs.length ? rs.filter((r) => r.hit).length / rs.length : 0,
-    meanAbsErrorFt: errs.length ? Math.round(mean(errs)) : null,
+    meanAbsErrorM: errs.length ? Math.round(mean(errs) * 10) / 10 : null,
+    meanAbsErrorFt: errs.length ? Math.round(mean(errs) * M_TO_FT) : null,
     meanSteps: Math.round(mean(rs.map((r) => r.steps)) * 10) / 10,
     invalidToolCalls: rs.reduce((a, r) => a + r.invalidToolCalls, 0),
     fallbacks: rs.filter((r) => r.fallback).length,
     disagreements: rs.filter((r) => r.disagreement).length,
-    wrongRoute: rs.filter((r) => !r.routeOk).length,
     errors: rs.filter((r) => r.error).length,
     meanLatencyMs: Math.round(mean(rs.map((r) => r.latencyMs))),
     p95LatencyMs: Math.round(p95(rs.map((r) => r.latencyMs))),
@@ -150,28 +150,28 @@ export function toMarkdown(rep: Omit<EvalReport, 'markdown' | 'files'>): string 
   const lines: string[] = [];
   lines.push(`# Eval: ${rep.mode}${rep.api ? ` (${rep.api} API)` : ''}`);
   lines.push('');
-  lines.push(`Generated ${rep.generated}. Scored with BSRoute.judge (hit = the crew finds it: within the walk radius or at the right structure).`);
+  lines.push(`Generated ${rep.generated}. Hit = the reported event's display distance and its distance past the launch cable are both within the case's tolerance (max of 10 m, the pulse width in meters, 0.5% of the distance).`);
   lines.push('');
   lines.push('Fallbacks: the returned answer is the deterministic one (the model did not finish, or disagreed). Disagreements: the model finished with a different pick, shown only as an alternative.');
   lines.push('');
-  lines.push('| model | cases | hit rate | mean abs error ft | mean steps | invalid tool calls | fallbacks | disagreements | wrong route | mean latency s | p95 latency s | tokens in / out (mean) |');
+  lines.push('| model | cases | hit rate | mean abs error m | mean abs error ft | mean steps | invalid tool calls | fallbacks | disagreements | mean latency s | p95 latency s | tokens in / out (mean) |');
   lines.push('|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|');
   for (const s of rep.summaries) {
     lines.push(
-      `| ${s.model} | ${s.cases} | ${(s.hitRate * 100).toFixed(1)}% (${s.hits}/${s.cases}) | ${s.meanAbsErrorFt ?? '-'} | ${s.meanSteps} | ${s.invalidToolCalls} | ${s.fallbacks} | ${s.disagreements} | ${s.wrongRoute} | ${(s.meanLatencyMs / 1000).toFixed(2)} | ${(s.p95LatencyMs / 1000).toFixed(2)} | ${s.meanInputTokens} / ${s.meanOutputTokens} |`,
+      `| ${s.model} | ${s.cases} | ${(s.hitRate * 100).toFixed(1)}% (${s.hits}/${s.cases}) | ${s.meanAbsErrorM ?? '-'} | ${s.meanAbsErrorFt ?? '-'} | ${s.meanSteps} | ${s.invalidToolCalls} | ${s.fallbacks} | ${s.disagreements} | ${(s.meanLatencyMs / 1000).toFixed(2)} | ${(s.p95LatencyMs / 1000).toFixed(2)} | ${s.meanInputTokens} / ${s.meanOutputTokens} |`,
     );
   }
   lines.push('');
-  lines.push('| case | model | hit | error ft | reported | truth | steps | fallback | note |');
-  lines.push('|---|---|:-:|---:|---|---|---:|:-:|---|');
+  lines.push('| case | model | hit | error m | past-launch error m | tol m | reported | truth | steps | fallback | note |');
+  lines.push('|---|---|:-:|---:|---:|---:|---|---|---:|:-:|---|');
   for (const r of rep.results) {
-    const note = [r.trap ? 'trap: ' + r.trap : '', r.error ? 'error: ' + r.error : '', !r.hit ? r.verdict : '', r.fallbackReason ?? ''].filter(Boolean).join('; ').replace(/\|/g, '/');
-    lines.push(`| ${r.case} | ${r.model} | ${r.hit ? 'yes' : 'NO'} | ${r.errorFt ?? '-'} | ${r.where} | ${r.expected} | ${r.steps} | ${r.fallback ? 'yes' : ''} | ${note} |`);
+    const note = [r.trap ? 'trap: ' + r.trap + (r.iorFlagged !== undefined ? (r.iorFlagged ? ' (IOR flagged)' : ' (IOR not flagged)') : '') : '', r.error ? 'error: ' + r.error : '', !r.hit ? r.verdict : '', r.fallbackReason ?? ''].filter(Boolean).join('; ').replace(/\|/g, '/');
+    lines.push(`| ${r.case} | ${r.model} | ${r.hit ? 'yes' : 'NO'} | ${r.errorM ?? '-'} | ${r.pastLaunchErrorM ?? '-'} | ${r.tolM} | ${r.where} | ${r.expected} | ${r.steps} | ${r.fallback ? 'yes' : ''} | ${note} |`);
   }
   const misses = rep.results.filter((r) => !r.hit);
   if (rep.mode === 'baseline') {
     lines.push('');
-    lines.push(misses.length ? `**${misses.length} baseline miss(es).** Each is listed above with the judge's verdict; see docs/models.md for what they mean.` : 'Baseline hit every case.');
+    lines.push(misses.length ? `**${misses.length} baseline miss(es).** Each is listed above with why it missed.` : 'Baseline hit every case.');
   }
   return lines.join('\n') + '\n';
 }
@@ -221,17 +221,17 @@ export async function runEval(o: RunOptions): Promise<EvalReport> {
   try {
     for (const model of runModels) {
       for (const c of cases) {
-        const scn = BS_SCENARIOS.find((s: any) => s.id === c.scenario);
-        const expected = c.expected.atStructure || c.expected.inSlack ? `at ${c.expected.spanFrom}` : `${c.expected.spanFrom} to ${c.expected.spanTo} +${c.expected.offsetFt} ft`;
+        const e = c.expected;
+        const expected = `${e.type} at ${e.displayM} m (${e.pastLaunchM} m past launch)`;
         const row: CaseResult = {
           case: c.id,
           scenario: c.scenario,
           variant: c.variant,
           model,
           hit: false,
-          routeOk: false,
-          errorFt: null,
-          judgeErrorFt: null,
+          errorM: null,
+          pastLaunchErrorM: null,
+          tolM: e.tolM,
           verdict: '',
           where: '-',
           expected,
@@ -250,8 +250,8 @@ export async function runEval(o: RunOptions): Promise<EvalReport> {
           const { stored } = await analyzeBytes(ctx, bytes, c.file);
           const r: AskResult =
             o.mode === 'baseline'
-              ? await deterministicAsk(ctx, { traceId: stored.id })
-              : await runAgent(ctx, { traceId: stored.id, note: c.note }, { client, model, ...(api === 'messages' ? {} : { api }) });
+              ? await deterministicAsk(ctx, { traceId: stored.id, expectedLengthM: c.expectedLengthM })
+              : await runAgent(ctx, { traceId: stored.id, note: c.note, expectedLengthM: c.expectedLengthM }, { client, model, ...(api === 'messages' ? {} : { api }) });
           row.latencyMs = r.latencyMs;
           row.steps = r.steps;
           row.invalidToolCalls = r.invalidToolCalls;
@@ -260,23 +260,25 @@ export async function runEval(o: RunOptions): Promise<EvalReport> {
           if (r.fallbackReason) row.fallbackReason = r.fallbackReason;
           row.inputTokens = r.usage?.input_tokens ?? 0;
           row.outputTokens = r.usage?.output_tokens ?? 0;
-          row.where = whereText(r.location);
-          row.routeOk = !!r.location && r.location.route_id === c.routeId;
-          if (r.location && row.routeOk) {
-            const j = BSRoute.judge(scn, pickFor(r.location));
-            row.hit = !!j.hit;
-            row.judgeErrorFt = j.errorFt ?? null;
-            row.verdict = String(j.verdict ?? '');
-            row.errorFt = r.location.ground_ft !== null ? r0(Math.abs(r.location.ground_ft - c.expected.groundFt)) : null;
+          row.where = whereText(r.finding);
+          const f = r.finding;
+          if (f && f.display_m !== null && f.past_launch_m !== null) {
+            row.errorM = r1(Math.abs(f.display_m - e.displayM));
+            row.pastLaunchErrorM = r1(Math.abs(f.past_launch_m - e.pastLaunchM));
+            row.hit = row.errorM! <= e.tolM && row.pastLaunchErrorM! <= e.tolM;
+            if (!row.hit) {
+              row.verdict = row.errorM! > e.tolM ? `display distance off by ${row.errorM} m (tolerance ${e.tolM} m)` : `past-launch distance off by ${row.pastLaunchErrorM} m (tolerance ${e.tolM} m): launch cable ${f.launch_m ?? 0} m used`;
+            }
           } else {
-            row.verdict = r.location ? `wrong route ${r.location.route_id}` : 'no location';
+            row.verdict = 'no finding';
           }
+          if (c.variant === 'trap-ior') row.iorFlagged = /\bIOR\b/.test(JSON.stringify([r.warnings, r.nextSteps]));
         } catch (err) {
           row.error = String((err as Error)?.message ?? err).slice(0, 200);
           row.latencyMs = Date.now() - t0;
         }
         results.push(row);
-        log(`${model} ${c.id}: ${row.hit ? 'hit' : 'MISS'} ${row.errorFt ?? '-'} ft ${row.error ?? ''}`);
+        log(`${model} ${c.id}: ${row.hit ? 'hit' : 'MISS'} ${row.errorM ?? '-'} m ${row.error ?? ''}`);
       }
     }
   } finally {
