@@ -27,7 +27,7 @@ Pick the gate that matches where it runs:
 For all of them:
 
 - Make the service reachable **only** through the gate (security group, private network, Cloudflare Tunnel, IAP-only ingress). The token check stops forged identities, but there is no reason to expose the port.
-- Let these paths through the gate without sign-in: `/healthz` (health checks) and, if you use it, `/v1/vetro/webhook/*` (VETRO cannot sign in; the path secret is its credential). `/mcp` too if MCP clients connect with an API key.
+- Let these paths through the gate without sign-in: `/healthz` (health checks), the page's brand and font files (`/brand/*`, `/fonts/*`) and the favicon. `/mcp` too if MCP clients connect with an API key.
 - `TRUST_PROXY=true`, so rate limits see client addresses.
 - Optional: `AUTH_ALLOWED_DOMAINS=yourcompany.com` and/or `AUTH_ALLOWED_EMAILS=a@yourcompany.com,...` as a second check after the gate's own policy (required for Google ID tokens, see below). `AUTH_USER_SCOPES=read+locate` to take `ask` (the AI) away from signed-in users.
 - `API_KEYS` stays optional: a request with an API key (`X-API-Key`, or `Authorization: Bearer <key>`) is checked as a key, everything else must carry the gate's token.
@@ -61,7 +61,7 @@ AUTH_CF_TEAM=<team name>            # or <team>.cloudflareaccess.com
 AUTH_CF_AUD=<AUD tag>
 ```
 
-Checked: `Cf-Access-Jwt-Assertion`, RS256 against `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs` (fetched, not hard-coded), `iss` is your team domain, `aud` contains the AUD tag, `exp`. Add a Bypass policy for `/healthz` and the webhook path if you use them.
+Checked: `Cf-Access-Jwt-Assertion`, RS256 against `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs` (fetched, not hard-coded), `iss` is your team domain, `aud` contains the AUD tag, `exp`. Add a Bypass policy for `/healthz` and the web page's `/brand` and `/fonts` files.
 
 ### Google Cloud IAP (`iap`)
 
@@ -91,7 +91,7 @@ AUTH_ALLOWED_DOMAINS=yourcompany.com
 # AUTH_PROXY_HEADER=x-ms-token-aad-id-token,x-ms-token-google-id-token
 ```
 
-- oauth2-proxy: `--pass-authorization-header` (passes the ID token as `Authorization: Bearer`), `--pass-host-header`, `--skip-auth-route` for `/healthz` (and the webhook), `--api-route=^/v1/` so API calls get a 401 instead of a login redirect. One provider per instance; for Entra and Google on one login page, Cloudflare Access is simpler.
+- oauth2-proxy: `--pass-authorization-header` (passes the ID token as `Authorization: Bearer`), `--pass-host-header`, `--skip-auth-route` for `/healthz`, `--api-route=^/v1/` so API calls get a 401 instead of a login redirect. One provider per instance; for Entra and Google on one login page, Cloudflare Access is simpler.
 - Entra ID: checked RS256 against `https://login.microsoftonline.com/<tenant>/discovery/v2.0/keys`, `iss` is your tenant (`.../<tenant>/v2.0`, or the v1 `https://sts.windows.net/<tenant>/`), `tid` is your tenant, `aud` is your app, `exp` / `nbf`. The account is `oid`. `common`, `organizations` and `consumers` are refused. Microsoft's guidance is that `email` and `preferred_username` must not be used for authorization, so the control is your tenant plus **Assignment required** on the enterprise app; `AUTH_ALLOWED_DOMAINS` on top only narrows it.
 - Google: checked RS256 against `https://www.googleapis.com/oauth2/v3/certs`, `iss` `https://accounts.google.com`, `aud` your client, `email_verified`, and `hd` (the Workspace domain) must be in `AUTH_ALLOWED_DOMAINS`, which is required: without it any Google account could sign in. Make the OAuth consent screen **Internal** as well.
 

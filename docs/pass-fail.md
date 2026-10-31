@@ -124,7 +124,7 @@ IEC 61300-3-35 is connector end-face inspection, not a loss or reflectance limit
 | Launch and tail cord minimum | 150 m SM, 75 m MM | same | TB004 |
 | Loss budget | length x attenuation + 0.75 dB per connection + 0.3 dB per splice | same | TB004 allowances |
 
-`DEFAULT_PROFILE_ID` is `tia-568.3-e-osp` (outside plant, the plant this service locates faults on).
+`DEFAULT_PROFILE_ID` is `tia-568.3-e-osp` (outside plant).
 
 ### A job's own profile
 
@@ -176,7 +176,7 @@ A **gain** (negative loss) on a one-way trace is not failed: the fiber after the
            + connectors x connector allowance (reference-grade end connections at their own value)
            + splices x splice allowance (+ splitters x splitter allowance) (+ margin)
 
-The counts come from the events the span grades (the end connectors only when they have a cable, so the counts match what `levelDb` includes), or from `budgetCounts` (the as-built). The span loss graded is `levelDb`, else `sumDb`. For the worked example above: 9.000 km x 0.40 + 3 x 0.75 + 1 x 0.30 = 3.60 + 2.25 + 0.30 = 6.15 dB against 3.41 dB measured: pass; the 0.90 dB connector at 7,300 m fails its own 0.75 dB limit, so the fiber fails.
+The counts come from the events the span grades (the end connectors only when they have a cable, so the counts match what `levelDb` includes), or from `budgetCounts` (the counts from the cable's records). The span loss graded is `levelDb`, else `sumDb`. For the worked example above: 9.000 km x 0.40 + 3 x 0.75 + 1 x 0.30 = 3.60 + 2.25 + 0.30 = 6.15 dB against 3.41 dB measured: pass; the 0.90 dB connector at 7,300 m fails its own 0.75 dB limit, so the fiber fails.
 
 **Continuity**: with a receive cable, the trace must reach it. When the trace ends before the receive start (an end event inside the span, or the far end short of it), `span.continuity` is `{ ok: false, brokenAtM }`, the span loss is not measured past the break, and the `continuity` check fails. Without a receive cable no continuity is claimed.
 
@@ -184,7 +184,7 @@ The counts come from the events the span grades (the end connectors only when th
 
 ## Shot quality
 
-`shotQuality(trace, sor | null, { expectedLengthM?, route?, cableGroupIndex?, otherWavelengthsNm?, span? })` returns findings `{ code, severity, message, value?, unit?, suggestion, source?, eventIds? }`, worst first. `fail`: the shot cannot answer its question; `warn`: a number on it is not trustworthy; `info`: a better way to shoot next time. Messages are for a field tech and always carry the fix.
+`shotQuality(trace, sor | null, { expectedLengthM?, cableGroupIndex?, cableFiberType?, otherWavelengthsNm?, span? })` returns findings `{ code, severity, message, value?, unit?, suggestion, source?, eventIds? }`, worst first. `fail`: the shot cannot answer its question; `warn`: a number on it is not trustworthy; `info`: a better way to shoot next time. Messages are for a field tech and always carry the fix.
 
 Dead zones come from the Backscatter engine's receiver model for the pulse and wavelength (`BSEngine.deadZones`: event dead zone, attenuation dead zone at a -45 dB reflection, and after a saturating one). At 850 / 1300 nm the engine's single-mode model is used (dead zones depend mostly on the pulse).
 
@@ -201,9 +201,9 @@ Dead zones come from the Backscatter engine's receiver model for the pulse and w
 | `low-snr-at-end` | warn | 2 to 5 dB above the noise at the end | EXFO AN142 |
 | `short-averaging` | warn / info | under 10 s up to 2 km, 20 s up to 20 km, 30 s beyond (info when the end is still 5 dB clear of the noise) | Huawei: 20 or 30 s recommended; the tiers are a default. Each doubling of the time lowers the noise about 0.75 dB (display dB, noise falls as the square root of the averages) |
 | `range-too-short` | fail / warn | record shorter than the fiber (fail), or under 1.5 times it (warn) | Huawei: 1.5 to 2 times the length; AFL: longer than launch + fiber + tail |
-| `ior-mismatch` | warn / info | IOR on the unit vs the cable group index at the wavelength (`cableGroupIndex` or `route.cable.groupIndex`): warn at 0.001 or more, info at 0.0003 or more; the message gives the distance error per km, (1 - IOR / group index) x 1000 m | Huawei: 0.001 is about 0.7 m/km; thresholds are a default |
-| `wavelength-fiber-mismatch` | fail | 850 / 1300 nm on single-mode, or 1310 / 1550 / 1625 nm on multimode, per the route's fiber type or the file's (SR-4731 fiber type 651 = multimode, 652 to 657 single-mode) | pubOTDR format notes |
-| `fiber-type-conflict` | warn | the route and the file disagree (many units write G.652 by default) | |
+| `ior-mismatch` | warn / info | IOR on the unit vs the cable group index at the wavelength (`cableGroupIndex`, the `group_index` field of `POST /v1/traces/:id/grade`): warn at 0.001 or more, info at 0.0003 or more; the message gives the distance error per km, (1 - IOR / group index) x 1000 m | Huawei: 0.001 is about 0.7 m/km; thresholds are a default |
+| `wavelength-fiber-mismatch` | fail | 850 / 1300 nm on single-mode, or 1310 / 1550 / 1625 nm on multimode, per the cable record's fiber type or the file's (SR-4731 fiber type 651 = multimode, 652 to 657 single-mode) | pubOTDR format notes |
+| `fiber-type-conflict` | warn | the cable record and the file disagree (many units write G.652 by default) | |
 | `saturated-front` | warn | the front reflection saturates (front dead zone grows) | |
 | `saturated-events` | warn | a reflection inside the fiber saturates | |
 | `ghosts` | warn / info | possible ghosts (info when all are labeled) | |

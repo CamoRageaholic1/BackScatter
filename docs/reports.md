@@ -2,12 +2,12 @@
 
 After a test, a tech hands over four things: a report per fiber, a summary per cable, the event tables as CSV, and the `.sor` file with the event table as a person corrected it.
 
-- Code: `src/report/`, pure, synchronous functions from plain inputs to bytes, and `src/tools/workbench.ts` (`fiberFile`, `cableFile`), which maps the analysis, labels, grading and locate onto them.
+- Code: `src/report/`, pure, synchronous functions from plain inputs to bytes, and `src/tools/workbench.ts` (`fiberFile`, `cableFile`), which maps the analysis, labels and grading onto them.
 - Tests: `test/report.test.ts`, `test/workbench-e2e.test.ts`.
 
 Nothing is written to disk and nothing goes over the network: each file is built in memory for its request.
 
-## Routes
+## Endpoints
 
 | Method | Path | File |
 |---|---|---|
@@ -17,8 +17,8 @@ Nothing is written to disk and nothing goes over the network: each file is built
 | POST | `/v1/cable/report.pdf` | cable report |
 | POST | `/v1/cable/report.csv` | the cable's summary table |
 
-- **Scope** `read`. `fault=1` places the fault on the route, and that needs the `locate` scope (`403 forbidden` without it). Only the caller's own traces: another key's trace id is `404 trace_not_found`.
-- **Audit**: every download writes an `export` record with the key id, the `format` (`pdf`, `csv`, `sor`, `cable-pdf`, `cable-csv`) and, for a fiber file, the trace id. A fault located for `fault=1` also writes a `locate` record. No file text.
+- **Scope** `read`. Only the caller's own traces: another key's trace id is `404 trace_not_found`.
+- **Audit**: every download writes an `export` record with the key id, the `format` (`pdf`, `csv`, `sor`, `cable-pdf`, `cable-csv`) and, for a fiber file, the trace id. No file text.
 - **Headers**: `Content-Disposition: attachment; filename="..."`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and the usual security headers. Content types: `application/pdf`, `text/csv; charset=utf-8; header=present`, `application/octet-stream`.
 - **Rate limit** (tokens per request): fiber PDF 2, either cable file 4, everything else 1.
 
@@ -29,18 +29,16 @@ All parameters are optional. The PDF and the CSV grade the fiber first (as `POST
 | Parameter | Meaning |
 |---|---|
 | `profile` | limit profile id (`GET /v1/profiles`), default `tia-568.3-e-osp`. An unknown id is `400 invalid_profile`. |
-| `route_id` | the as-built route: the cable group index for the span length, shot-quality checks, and the fault with `fault=1` |
 | `launch_end`, `receive_start` | span ends: an event id or a display distance in meters |
 | `receive_cable_m` | receive cable length (m) |
 | `connector_kind` | `upc`, `apc` or `multimode`, for the reflectance limits |
-| `fault=1` | locate the fault (as `locate_fault`, matching the route when `route_id` is not given) and print it; needs the `locate` scope |
 | `title`, `company`, `tech` | the report header. Behind a sign-in gate, `tech` defaults to the signed-in user's name or email. The job date is today (UTC). |
 | `bom=1` | CSV only: start with a UTF-8 byte order mark (for Excel) |
 
-When the span cannot be defined (for example, a `launch_end` that is not on the trace), the report is still made, but without a verdict. When `fault=1` cannot locate, the notes say why.
+When the span cannot be defined (for example, a `launch_end` that is not on the trace), the report is still made, but without a verdict.
 
 ```sh
-curl -s -OJ -H "Authorization: Bearer $KEY" "http://127.0.0.1:8080/v1/traces/$ID/report.pdf?fault=1&title=Acceptance%20test&tech=A.%20Tech"
+curl -s -OJ -H "Authorization: Bearer $KEY" "http://127.0.0.1:8080/v1/traces/$ID/report.pdf?title=Acceptance%20test&tech=A.%20Tech"
 curl -s -OJ -H "Authorization: Bearer $KEY" "http://127.0.0.1:8080/v1/traces/$ID/events.csv?bom=1"
 curl -s -OJ -H "Authorization: Bearer $KEY" "http://127.0.0.1:8080/v1/traces/$ID/labeled.sor"
 ```
@@ -58,7 +56,7 @@ The body is the `POST /v1/cable` body plus the job:
 - `profile`: an id, or a job's own profile object ([pass-fail.md](pass-fail.md)). A bad profile is `400 invalid_profile`.
 - A fiber that ends short of the others fails, whatever its events grade as (no continuity to the far end).
 - `job.tech` defaults to the signed-in user, and `job.date` to today.
-- The cable files list clusters as OTDR distances and do not locate them. To place the clusters on the route, use `POST /v1/cable` with `locate: true` (locate scope).
+- The cable files list clusters as OTDR display distances.
 
 ```sh
 curl -s -OJ -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
@@ -99,8 +97,7 @@ Letter size: one page for a short event table, two for about 50 events (about 35
   Labeled events print as `id*`. A long trace is decimated to two columns per point.
 - **Event table**: event, source (OTDR, engine, hand), type and role ("connector / patch, marked by hand", "added by hand"), distance, loss, reflectance, dB/km, each check with its value and limit, and the result. Failed rows are shaded.
 - **Verdict**: PASS or FAIL against the profile, with the reasons; "Not graded" when no span could be defined.
-- **Located fault** (with `fault=1`): the one-line summary and the route.
-- **Notes**: the labels (`Marked by hand: sor-3 as patch.`), the shot-quality findings of severity `warn` and `fail`, and why the fault could not be located.
+- **Notes**: the labels (`Marked by hand: sor-3 as patch.`), the shot-quality findings of severity `warn` and `fail`.
 
 The report is grey scale only. PASS and FAIL are words with a drawn check or cross, and markers differ by shape, so it prints and photocopies in black and white.
 
@@ -108,8 +105,8 @@ The report is grey scale only. PASS and FAIL are words with a drawn check or cro
 
 - **One row per fiber**: fiber, file, wavelength, length, loss, number of events, where the fault is (for fibers that end short), the worst event, and the result with up to three reasons. A 24-fiber cable fits on one page; larger counts continue onto the next pages.
 - **Badge**: ALL PASS, n FAIL, or n PASS.
-- **Totals**: pass, fail and not graded; loss min / average / max; lengths; events; faults located.
-- **Likely cable damage**: the clusters, meaning distances where several fibers break or lose light together ([multi-trace.md](multi-trace.md)). Cluster distances are OTDR display distances in the unit asked for (`units=ft|m`, default feet), and the page says to locate them on the as-built before digging.
+- **Totals**: pass, fail and not graded; loss min / average / max; lengths; events; faults found.
+- **Likely cable damage**: the clusters, meaning distances where several fibers break or lose light together ([multi-trace.md](multi-trace.md)). Cluster distances are OTDR display distances in the unit asked for (`units=ft|m`, default feet), and the page says to confirm them with a shot from the other end before digging.
 
 ## Event table (CSV)
 
@@ -203,4 +200,4 @@ A v1 file is written as Issue 2.
 
 ## Byte-identical output
 
-The report builders take a `generatedAt`. With the same input and the same `generatedAt`, a PDF is byte-identical. The routes use the current time, so two downloads of the same report differ in their creation date.
+The report builders take a `generatedAt`. With the same input and the same `generatedAt`, a PDF is byte-identical. The endpoints use the current time, so two downloads of the same report differ in their creation date.

@@ -2,14 +2,14 @@
 
 OTDRs shoot multimode fiber (OM1 62.5/125, OM2 to OM5 50/125) at 850 and 1300 nm and singlemode fiber at 1310, 1550, 1625 and 1650 nm (VIAVI (JDSU) *Reference Guide to Fiber Optic Testing* vol. 1, section 3.4.5). The service was singlemode only: the vendored engine's fiber tables stop at 1310 nm, and every lookup below 1310 nm was a linear extrapolation of singlemode values. This page lists every place that mattered, the multimode values now used and where each comes from, and what is and is not modeled.
 
-Code: `src/plant/fiber.ts` (tables, `wavelengthClass`, `fiberClassOf`, `pickGroupIndex`, `wavelengthFiberMismatch`, `engineFiberParams`), `src/plant/model.ts`, `src/plant/schema.ts`, `src/locate/locate.ts`, `src/trace/analyze.ts`, and a four-hunk engine patch (`docs/BUILD.md`). Tests: `test/multimode.test.ts`.
+Code: `src/trace/fiber.ts` (tables, `wavelengthClass`, `fiberClassOf`, `pickGroupIndex`, `wavelengthFiberMismatch`, `engineFiberParams`), `src/trace/analyze.ts`, `src/quality/quality.ts`, and a four-hunk engine patch (`docs/BUILD.md`). Tests: `test/multimode.test.ts`.
 
 ## Rules
 
 - **Wavelength class**: under 1000 nm (the 850 nm window) and 1295 to 1305 nm are multimode; 1305 nm and up are singlemode. 1300 nm is the multimode second window; singlemode ports are 1310 nm.
-- **The IOR in the file is authoritative for display distance.** Nothing re-scales the trace. Locate converts display to fiber length with the cable's group index at the trace wavelength: the route's `groupIndex` table first, then the typical table for the fiber type (now including OM1 to OM5), each fallback warned.
+- **The IOR in the file is authoritative for display distance.** Nothing re-scales the trace. Converting display distance to fiber length uses the cable's group index at the trace wavelength (the `group_index` field of the grade request), else the typical table for the fiber type (including OM1 to OM5), each fallback warned.
 - **Never extrapolate across classes.** A singlemode table read at 850 nm returns its 1310 nm value, a multimode table read at 1550 nm its 1300 nm value, with a note (`atLambdaInClass`). Same-class reads are exactly as before.
-- **Mismatch is warned, first.** A multimode wavelength on a singlemode cable, or the reverse, puts a `Wavelength and fiber type do not match: ...` warning at the top of `LocateResult.warnings` and a note in the IOR correction step. At 1300 nm on singlemode fiber the message allows for a singlemode OTDR that labels its port 1300 nm.
+- **Mismatch is warned, first.** A multimode wavelength on a singlemode cable, or the reverse, raises the `wavelength-fiber-mismatch` shot-quality finding (`Wavelength and fiber type do not match: ...`). At 1300 nm on singlemode fiber the message allows for a singlemode OTDR that labels its port 1300 nm.
 - **Helix and sag are unchanged.** They are sheath geometry and do not depend on the fiber class.
 
 ## Places a wavelength outside 1310 / 1550 / 1625 / 1650 was mishandled
@@ -29,7 +29,6 @@ Status: **fixed** (in this change), **routed** (handled from the service side, e
 | 7 | `inBandLive` | 850 / 1300 nm use the filtered-port rule (traffic within 15 nm) | noted: live-fiber simulation only |
 | 8 | Receiver model (`RX`, `rxModel`) | Pulse-width based, no wavelength term: multimode dead zones equal singlemode ones for the same pulse | noted: VIAVI Quad specifies 0.8 m / 4 m (multimode) vs 0.9 m / 4 m (singlemode) [13], close enough for a first model |
 | 9 | `deadZones`, `measureDeadZones`, `autoSettings`, `WAVELENGTHS` | Singlemode defaults | noted: not used by the service |
-| 10 | `route.cjs` `groupIndex` / `N_FALLBACK` / `BS_FALLBACK` | Singlemode only; unknown type falls to G.652.D | noted: used by `src/locate/bench.ts` and the Backscatter scenarios, which are all singlemode |
 
 ### Service
 
@@ -42,16 +41,10 @@ Status: **fixed** (in this change), **routed** (handled from the service side, e
 | 15 | `analyze.ts` IOR fallback 1.4682 when the file's IOR is implausible | Singlemode value | noted: kept equal to the parser's fallback (`src/sor/parse.ts`) so event distances and the engine frame agree; both warn |
 | 16 | `fiber.ts` `TYPICAL_GROUP_INDEX`, `fiberTypeKey` | No multimode types; `OM4` unknown, so G.652.D extrapolated to 850 nm: 1.46645 instead of 1.482, fiber length 1.1% long | **fixed**: OM1 to OM5, 50/125, 62.5/125, G.651, "multimode"; an unknown type at a multimode wavelength uses 50/125 typical and says so |
 | 17 | `fiber.ts` `pickGroupIndex` | Extrapolated any spec table across classes | **fixed**: nearest same-class rule above |
-| 18 | `model.ts` | No check of wavelength against fiber type | **fixed**: mismatch warning per cable section and per `fiberTypeAfter` |
-| 19 | `schema.ts` mark check | Built the model at 1550 nm for every route | **fixed**: 1300 nm for a multimode cable; new warnings for a strand that mixes classes, for a group index table with no wavelength of the cable's class, and for a `fiberType` whose class contradicts the cable's own spec text (a provider default such as G652D on a cable whose material says OM4). The group index range 1.40 to 1.55 already admits 1.477 to 1.496. |
-| 20 | `vetro-cli.ts` route summary | "fiber FDP to FDP at 1550 nm" | **fixed**: the class's wavelength |
-| 21 | `locate.ts` | Group index source not named as multimode; warnings order | **fixed**: the IOR step says "the OM4 multimode group index 1.4820 at 850 nm (source)"; a mismatch is the first warning. The 600 to 1700 nm input check already admits 850. |
 | 22 | TIA-568 limits in `pickFaultEvent` (0.75 dB connector, 0.3 dB splice) | Same for multimode and singlemode [8] [14] | no change needed |
 | 23 | `src/trace/levels.ts` `estimateEndTail`: "a tail decays faster than any fiber (> 3 dB/km)" | At 850 nm a 3.0 to 3.5 dB/km fiber slope is on the threshold; the other tail tests (6 dB fall, peak height) kept the simulated OM1 cases right | noted for the SOR module: raise to about 5 dB/km at 850 nm |
 | 24 | `src/sor/parse.ts` | GenParams fiber type (651 = G.651 multimode) is read but unused | noted: see integration notes |
 | 25 | `src/tools/deps.ts` `typicalBackscatter` | Engine table only: `null` for OM types, so no dissimilar-fiber correction between OM1 (62.5 um) and 50 um fiber | noted: all 50 um grades share the same default, so the correction would be 0 there; OM1 to 50 um needs a per-core backscatter value (see open questions) |
-| 26 | `src/plant/providers/vetro.ts` | Mapping fields `groupIndex1310/1550/1625/1650` only | noted for the locate module: add `groupIndex850`, `groupIndex1300` |
-| 27 | `src/plant/providers/vetro-v3.ts` | Fiber type read with a `G.65x` pattern only; an OM cable becomes the default (G652D) | noted: reuse `fiberTypeKey` / `fiberClassOf`; until then the mismatch warning fires on 850 / 1300 nm traces |
 | 28 | `src/web/static/app.js` `LAMBDA_INK` | No colors for 850 / 1300 (falls to the 1550 color) | noted for the page owner |
 | 29 | `src/eval/make-cases.ts` traffic rule, `unitIor` | Singlemode scenarios only | noted: no multimode scenario exists |
 
@@ -75,7 +68,7 @@ Other published values, for context:
 - Backscatter defaults vary by about 2 dB between vendors: Yokogawa AQ7280 presets -67 dB at 850 nm and -74 dB at 1300 nm [9]; VIAVI (JDSU) gives -70 / -75 dB for "standard multimode fiber" [10]; Fluke Networks OptiFiber uses -68 / -76 dB for both 50 and 62.5 um [7]. Fluke is used because it is the one source that states 50 and 62.5 um separately (and gives them the same value).
 - EXFO and Anritsu: their OTDR user guides say the unit sets a default per wavelength but do not print it (EXFO FTB-7000 guide [11]; Anritsu MT9083 guide gives only the -90 to -40 dB setting range). **Not verified.**
 - Prysmian lists attenuation at 850 nm as 2.2 to 2.4 dB/km depending on grade [4], 2.7 dB/km for OM1 [5]. VIAVI gives "typical" graded-index multimode attenuation of 3 dB/km at 850 nm and 1 dB/km at 1300 nm [10] (a cabled, legacy figure).
-- Older "typical" group indices differ from the current data sheets: Fluke lists 1.490 / 1.486 for 50 um [7], VIAVI 1.475 / 1.465 for 50 um and 1.49 for 62.5 um [10]. The data sheet value is used; a route should carry its own cable's values in `groupIndex`.
+- Older "typical" group indices differ from the current data sheets: Fluke lists 1.490 / 1.486 for 50 um [7], VIAVI 1.475 / 1.465 for 50 um and 1.49 for 62.5 um [10]. The data sheet value is used; the cable record should carry its own values in `groupIndex`.
 - IEC 60793-2-10 (categories A1-OM1 to A1-OM5): the maximum attenuation is in the standard's annexes, which the public preview does not include [12]. **Not verified**; the TIA values [6] [8] are used for the cabled maximum.
 
 Named defaults (a choice, not a published number):
@@ -88,7 +81,7 @@ Named defaults (a choice, not a published number):
 
 Modeled:
 
-- Multimode group index in locate, with the source named in the worked steps.
+- Multimode group index for the span length and the IOR check, with the source named in the worked steps.
 - Simulation of 850 / 1300 nm multimode traces with multimode attenuation, backscatter coefficient and group index per fiber element (`{ t: 'fiber', len, ...engineFiberParams('OM4') }`, `settings.ior`, `settings.bsc`), so multimode backscatter is about 11 dB (10 log) above singlemode at 850 nm. Connectors, splices, bends and ends are the engine's usual elements.
 - Analysis of multimode files: the multimode backscatter coefficient band and defaults, the 850 nm slope gate, multimode IOR checks and bend advice.
 - The wavelength / fiber class mismatch, both ways.
