@@ -43,8 +43,10 @@ describe('AI second opinion: availability and settings', () => {
     assert.equal(reviewAvailable(testConfig({ AI_PROVIDER: 'anthropic', ANTHROPIC_API_KEY: 'k', REVIEW_ENABLED: 'true' })).available, true);
   });
 
-  it('ANTHROPIC_REVIEW_MODEL defaults to ANTHROPIC_MODEL and gets the same name check', () => {
-    assert.equal(testConfig({ ANTHROPIC_MODEL: 'claude-opus-5-5' }).ai.review.model, 'claude-opus-5-5');
+  it('ANTHROPIC_REVIEW_MODEL defaults to claude-opus-5-5, apart from ANTHROPIC_MODEL, and gets the same name check', () => {
+    assert.equal(testConfig().ai.review.model, 'claude-opus-5-5');
+    assert.equal(testConfig({ ANTHROPIC_MODEL: 'claude-sonnet-5-5' }).ai.review.model, 'claude-opus-5-5');
+    assert.equal(testConfig({ AI_PROVIDER: 'anthropic', ANTHROPIC_API_KEY: 'k' }).ai.model, 'claude-sonnet-5-5', 'fault finding keeps ANTHROPIC_MODEL');
     assert.equal(testConfig({ ANTHROPIC_MODEL: 'claude-opus-5-5', ANTHROPIC_REVIEW_MODEL: 'claude-sonnet-5-5' }).ai.review.model, 'claude-sonnet-5-5');
     assert.throws(() => testConfig({ ANTHROPIC_REVIEW_MODEL: 'bad model; rm -rf' }), /ANTHROPIC_REVIEW_MODEL/);
     assert.equal(testConfig().ai.review.deadlineMs, 60000);

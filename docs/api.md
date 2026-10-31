@@ -183,14 +183,14 @@ With `AI_PROVIDER=bedrock_mantle` or `anthropic` the agent runs (tools, then `re
 
 ### POST /v1/traces/:id/review
 
-The AI second opinion: advisory notes from a vision model on the trace pictures. Off unless the operator sets `REVIEW_ENABLED=true`, and only with `AI_PROVIDER=anthropic` (with Bedrock Mantle or `AI_PROVIDER=off` it answers 409 `review_unavailable`, and `/v1/status` reports `ai.review.available: false`). Scope `ask`; rate-limit cost 6. It never runs by itself, never feeds `/v1/ask`, and never changes the fault, the verdict or the next steps.
+The AI second opinion: advisory notes from a vision model on the trace pictures. Off unless the operator sets `REVIEW_ENABLED=true`, and only with `AI_PROVIDER=anthropic` (with Bedrock Mantle or `AI_PROVIDER=off` it answers 409 `review_unavailable`, and `/v1/status` reports `ai.review.available: false`). Scope `ask`; rate-limit cost 6. The model is `ANTHROPIC_REVIEW_MODEL` (default `claude-opus-5-5`; `/v1/ask` keeps `ANTHROPIC_MODEL`). It never runs by itself, never feeds `/v1/ask`, and never changes the fault, the verdict or the next steps.
 
 Body (JSON, strict, at most 4 KB, all optional): `{ "units": "ft" | "m", "expected_length_m": 9000, "include_image": true }`. `expected_length_m` is context for the code's own answer only; `include_image` also returns the two pictures as base64 PNG.
 
 ```json
 {
   "trace_id": "33495250ceeb2f70", "advisory": true, "title": "AI second opinion",
-  "status": "ok", "model": "claude-sonnet-5-5", "units": "ft",
+  "status": "ok", "model": "claude-opus-5-5", "units": "ft",
   "observations": [
     {
       "id": "ai-1", "kind": "suspicious_splice", "x_m": 4150, "from_m": 4139.8, "to_m": 4160.2,
