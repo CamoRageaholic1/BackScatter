@@ -287,10 +287,12 @@ src/report           PDFs, CSVs, the .sor export, the PNG trace pictures
 
 ## Legal
 
-- The page's footer link **Legal** opens the terms of use, the privacy notice, the open-source credits and the
-  copyright. The privacy notice is filled from the running settings: how long traces are kept (`TRACE_TTL_MIN`),
-  whether they are written to disk (`PERSIST_DIR`), and which AI service receives data (`AI_PROVIDER`,
-  `REVIEW_ENABLED`). Open it directly with `/#legal`.
+- The page's footer links **Legal** and **Security** open one dialog: terms of use, privacy notice, security
+  (how to report a problem privately, and a plain summary of the controls in [SECURITY.md](SECURITY.md)),
+  open-source credits and copyright. It is filled from the running settings: how long traces are kept
+  (`TRACE_TTL_MIN`), whether they are written to disk (`PERSIST_DIR`), which AI service receives data
+  (`AI_PROVIDER`, `REVIEW_ENABLED`), and who can get in (`AUTH_MODE`). Open it directly with `/#legal` or
+  `/#security`.
 - No cookie banner is needed: the page sets no cookies and keeps only the unit and theme the user picked in
   local storage. Adding analytics, ads, third-party content or another cookie would change that, and the
   privacy notice with it.
