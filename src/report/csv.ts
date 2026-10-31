@@ -70,11 +70,17 @@ function checksText(checks: ReportCheck[] | undefined): string {
 
 const passText = (p: unknown) => (p === true ? 'pass' : p === false ? 'fail' : '');
 
-/** The events CSV header; the distance column is named for the unit (distance_ft or distance_m). */
+/**
+ * The events CSV header; the distance column is named for the unit (distance_ft or distance_m). `distance_<unit>`
+ * is the OTDR's own scale (from the OTDR port, launch cable included). The last column, appended so existing
+ * columns keep their place, is the same distance past the end of the launch cable (empty when no launch cable
+ * was detected: then the two would be the same number).
+ */
 export function eventsCsvHeader(unit: 'ft' | 'm' = 'm'): string[] {
   return [
     'file', 'cable_id', 'fiber_id', 'wavelength_nm', 'event_id', 'source', 'type', 'role', 'marked_by_hand',
     `distance_${unit}`, 'loss_db', 'reflectance_db', 'att_before_db_per_km', 'checks', 'failed_checks', 'result',
+    `distance_past_launch_${unit}`,
   ];
 }
 export const EVENTS_CSV_HEADER = eventsCsvHeader('m');
@@ -85,6 +91,7 @@ export function eventsCsv(input: FiberReportInput, opts: { bom?: boolean } = {})
   const f = (inp.file ?? {}) as FiberReportInput['file'];
   const events = (Array.isArray(inp.events) ? inp.events : []).filter((e) => e && typeof e === 'object').slice(0, 5000)
     .slice().sort((a, b) => (num(a.xM) ?? Infinity) - (num(b.xM) ?? Infinity));
+  const launchM = num(inp.launchM) ?? 0;
   const rows: CsvCell[][] = events.map((e) => {
     const checks = Array.isArray(e.checks) ? e.checks : [];
     let pass: boolean | null = e.pass === true ? true : e.pass === false ? false : null;
@@ -95,6 +102,7 @@ export function eventsCsv(input: FiberReportInput, opts: { bom?: boolean } = {})
       src === 'hand' ? 'added' : e.role ? 'labeled' : '',
       n(inUnit(e.xM), 2), n(e.lossDb, 3), n(e.reflDb, 2), n(e.attBeforeDbPerKm, 3),
       checksText(checks), checks.filter((c) => c?.pass === false).map((c) => plain(c?.name, 24)).join('; '), passText(pass),
+      launchM > 0 && num(e.xM) !== null ? n(inUnit((e.xM as number) - launchM), 2) : null,
     ];
   });
   return csvBytes(eventsCsvHeader(unitSym()), rows, opts);

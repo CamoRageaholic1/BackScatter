@@ -22,8 +22,9 @@ import { grade, type GradeOptions, type GradeResult } from '../span/grade.js';
 import { DEFAULT_PROFILE_ID, listProfiles, ProfileError, resolveProfile, type ConnectorKind } from '../span/profiles.js';
 import { defineSpan, SpanError, type Span } from '../span/span.js';
 import type { ManualEventRecord, StoredTrace } from '../store.js';
+import { findFault } from './finding.js';
 import { cleanList, cleanText } from './sanitize.js';
-import { getRaw, getStored, ServiceError, viewOf } from './service.js';
+import { getRaw, getStored, launchOf, ServiceError, viewOf } from './service.js';
 import type { ServiceCtx } from './types.js';
 import { fmtDist } from '../units.js';
 
@@ -301,6 +302,8 @@ export interface ReportArgs {
   receive_start?: string | number;
   receive_cable_m?: number;
   connector_kind?: ConnectorKind;
+  /** Expected fiber length past the launch cable (m), as for /v1/ask: a fiber that ends short of it is a break (FAIL, no continuity). */
+  expected_length_m?: number;
   job?: ReportJob;
   bom?: boolean;
 }
@@ -350,13 +353,31 @@ export async function fiberFile(ctx: ServiceCtx, traceId: string, format: FiberF
   } catch (e) {
     if (!(e instanceof ServiceError) || e.code === 'invalid_profile') throw e;
   }
+  // With an expected length the file reflects the same deterministic finding and grade as /v1/ask: a fiber
+  // that ends short of it is a break, and the verdict is FAIL (no continuity) whatever its events grade as.
+  let brk: { eventId: string; xM: number; summary: string; pastLaunchM: number } | null = null;
+  if (a.expected_length_m !== undefined) {
+    const f = await findFault(ctx, { traceId, expectedLengthM: a.expected_length_m });
+    if (f.outcome === 'break' && f.grade && !f.grade.pass) brk = { eventId: f.fault.event.id, xM: f.fault.event.xM, summary: f.grade.summary, pastLaunchM: f.point.pastLaunchM };
+  }
+  const events = reportEvents(t, g?.grade ?? null);
+  if (brk) {
+    // The break shows in the event table (and the CSV result column) as a failed length check on the end event.
+    const row = events.find((e) => e.id === brk.eventId);
+    const check = { name: 'length past launch', value: brk.pastLaunchM, limit: a.expected_length_m ?? null, unit: 'm', pass: false };
+    if (row) {
+      row.checks = [...(row.checks ?? []), check];
+      row.pass = false;
+    }
+  }
   const base = fiberInputFromTrace(t, s.sor);
   const input: FiberReportInput = {
     ...base,
     job: { ...(a.job ?? {}), ...(g ? { profileName: g.grade.profile.name } : {}) },
-    events: reportEvents(t, g?.grade ?? null),
+    events,
+    launchM: launchOf(t),
     ...(g ? { span: { startM: g.span.start.xM, endM: g.span.end.xM, lengthM: g.span.lengthM, lossDb: g.span.loss.levelDb ?? g.span.loss.sumDb } } : {}),
-    ...(g ? { verdict: { pass: g.grade.pass, reasons: g.grade.reasons } } : {}),
+    ...(brk ? { verdict: { pass: false, reasons: [brk.summary, ...(g?.grade.reasons ?? [])] }, fault: { eventId: brk.eventId, xM: brk.xM } } : g ? { verdict: { pass: g.grade.pass, reasons: g.grade.reasons } } : {}),
     notes: cleanList([...(t.labels?.length ? [labelLine(t)] : []), ...(g ? g.quality.findings.filter((f) => f.severity !== 'info').map((f) => f.message) : [])], 12, 300),
   };
   if (format === 'csv') return { bytes: eventsCsv(input, { bom: !!a.bom }), contentType: CONTENT_TYPES.csv, fileName: safeDownloadName([...nameParts, 'events'], 'csv', 'events') };
