@@ -309,6 +309,10 @@ td.num, td.r { text-align: right; font-family: var(--mono); font-variant-numeric
 .trow .bar { grid-column: 1 / -1; height: 3px; background: var(--grid); border-radius: 2px; overflow: hidden; margin-top: 4px; }
 .trow .bar { position: relative; }
 .trow .bar > i { display: block; position: absolute; top: 0; bottom: 0; width: 40%; background: var(--accent); animation: slide 1.2s ease-in-out infinite alternate; }
+.trow .prog { grid-column: 1 / -1; display: block; width: 100%; height: 3px; margin-top: 4px; border: 0; border-radius: 2px; background: var(--grid); accent-color: var(--accent); appearance: none; -webkit-appearance: none; overflow: hidden; }
+.trow .prog::-webkit-progress-bar { background: var(--grid); }
+.trow .prog::-webkit-progress-value { background: var(--accent); transition: width .15s linear; }
+.trow .prog::-moz-progress-bar { background: var(--accent); }
 .tlist-act { padding: 0 var(--sp-4) var(--sp-2); }
 .tlist-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); flex-wrap: wrap; padding: var(--sp-3) var(--sp-4); border-top: 1px solid var(--line); font-size: var(--fs-2); color: var(--ink-2); background: var(--surface-2); border-radius: 0 0 var(--radius) var(--radius); }
 .tally { display: flex; gap: var(--sp-3); flex-wrap: wrap; font-size: var(--fs-1); color: var(--ink-3); }
