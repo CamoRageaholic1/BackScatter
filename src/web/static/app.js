@@ -311,6 +311,7 @@
       return { label: 'Signed in', value: a.user || 'Signed in', level: 'ok', why: 'Signed in' + (a.name ? ' as ' + a.name : '') + ' through ' + through + '.' };
     }
     if (a.mode === 'local') return { label: 'Signed in', value: 'This computer', level: '', why: 'No sign-in: this server only answers to this computer.' };
+    if (a.mode === 'lan') return { label: 'Signed in', value: 'Home network', level: '', why: 'No sign-in: this server answers devices on the home network only.' };
     if (a.mode === 'disabled') return { label: 'Signed in', value: 'Sign-in off', level: 'warn', why: 'Sign-in is turned off on this server.' };
     return { label: 'Signed in', value: 'API key accepted', level: 'ok', why: a.key_id ? 'API key ' + a.key_id : null };
   }

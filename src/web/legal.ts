@@ -99,6 +99,11 @@ function access(f: LegalFacts): string {
         `<li><b>Who can get in.</b> ${shell} needs you to sign in. The server trusts only the sign-in service's signed token, checks it on every request, and never trusts unsigned identity headers. ` +
         'Each trace belongs to the account that uploaded it, and no other account can see it.</li>'
       );
+    case 'lan':
+      return (
+        '<li><b>Who can get in.</b> No sign-in: this server answers only devices on this home network, at the addresses it was set up for, and blocks other websites from using it through your browser. ' +
+        'Anyone on the network can use it, including the AI features.</li>'
+      );
     case 'local':
       return '<li><b>Who can get in.</b> This server runs in local mode: it answers only this computer, refuses requests from other machines, and blocks other websites from using it through your browser.</li>';
     default:
