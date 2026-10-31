@@ -40,6 +40,10 @@
     forms: {},                             // trace id -> { note, expM }: the tech note and expected length per trace
     restored: {},                          // trace id -> what a re-upload brought back (hand-added events, labels)
     ask: null,                             // last /v1/ask answer, kept so a unit change can redraw it
+    askDetUnit: null,                      // the unit its deterministic parts were last written in (after a no-AI re-read)
+    askExpected: undefined,                // the expected length (m) that answer was asked with
+    evNoteFn: null,                        // builds the note under the Events heading, so a unit change can rewrite it
+    rov: null,                             // the event row that is the table's tab stop
     askUnit: null,                         // the unit that answer was written in
     unit: 'ft',                            // display unit: ft | m (everything stays in meters inside)
     theme: 'system'                        // system | light | dark
@@ -105,6 +109,21 @@
   // The number for an input box: one decimal at most, no trailing zeros.
   function inputValue(m, unit) { return String(Math.round(toDisplay(m, unit) * 10) / 10); }
   // </format>
+  // <convert>
+  // Text the server wrote in one unit ("1,234 ft (0.23 mi)", "1,234.5 m", "12.346 km") written in another. Only a number followed by
+  // ft, m or km is touched, so dB/km, nm and ns stay. Used for text kept on screen across a unit change.
+  var UNIT_TEXT = /((?:-|(?<!\d)(?<!\d,+))\d[\d,]*(?:\.\d+)?) (km|m|ft)\b( \([\d,.]+ mi\))?(?![/\w-])/g;
+  function convertText(text, from, to) {
+    if (!from || from === to || typeof text !== 'string') return text;
+    return text.replace(UNIT_TEXT, function (all, num, unit, mi) {
+      var v = Number(num.replace(/,/g, ''));
+      if (!isFinite(v)) return all;
+      if (unit === 'km') v *= 1000;
+      else if (unit === 'ft') v *= M_PER_FT;
+      return formatDistance(v, to, !!mi);
+    });
+  }
+  // </convert>
   function D(m) { return formatDistance(m, state.unit, false); }
   function DM(m) { return formatDistance(m, state.unit, true); }
   function toDisp(m) { return toDisplay(m, state.unit); }
@@ -131,9 +150,29 @@
   }
   // A small "working" line with a spinner, for lists and table bodies.
   function waitLine(text) { return h('span', { class: 'loading-row', role: 'status' }, h('span', { class: 'spinner', 'aria-hidden': 'true' }), text); }
+  // LSA, ORL and FDP are explained where they appear (hover or long-press the dotted word) and in the cursor panel.
+  var TERMS = {
+    LSA: 'Least-squares approximation: a straight line fitted to the trace, used to read loss per km and the loss of a splice.',
+    ORL: 'Optical return loss: how much of the light comes back to the OTDR. A bigger number means less comes back.',
+    FDP: 'Fiber distribution point: the patch panel where the fiber under test starts, just past the launch cable.'
+  };
+  function termify(text) {
+    var out = [];
+    String(text === null || text === undefined ? '' : text).split(/\b(LSA|ORL|FDP)\b/).forEach(function (part, i) {
+      if (i % 2) out.push(h('abbr', { class: 'term', title: TERMS[part], text: part }));
+      else if (part) out.push(part);
+    });
+    return out;
+  }
+  // One line per term used in these texts, spelled out, for readers who cannot hover.
+  function termNote(texts) {
+    var all = texts.join(' '), found = ['LSA', 'ORL', 'FDP'].filter(function (t) { return new RegExp('\\b' + t + '\\b').test(all); });
+    if (!found.length) return null;
+    return h('p', { class: 'ai-meta' }, found.map(function (t, i) { return (i ? ' ' : '') + t + ' means ' + TERMS[t].charAt(0).toLowerCase() + TERMS[t].slice(1); }).join(''));
+  }
   function warnList(items) {
     var ul = h('ul', { class: 'warnings' });
-    items.forEach(function (w) { ul.appendChild(h('li', { text: w })); });
+    items.forEach(function (w) { ul.appendChild(h('li', null, termify(w))); });
     return ul;
   }
   function stepList(steps) {
@@ -211,7 +250,7 @@
     });
   }
 
-  // A 401 means an API key is needed (AUTH_MODE=apikey), or, behind a sign-in gate, that the sign-in ended.
+  // A 401 means an API key is needed (the server is in API-key mode), or, behind a sign-in gate, that the sign-in ended.
   function needKey(err) {
     if (!err || err.status !== 401) return false;
     if (err.code === 'signin_required') {
@@ -237,7 +276,7 @@
       return { label: 'Signed in', value: a.user || 'Signed in', level: 'ok', why: 'Signed in' + (a.name ? ' as ' + a.name : '') + ' through ' + through + '.' };
     }
     if (a.mode === 'local') return { label: 'Signed in', value: 'This computer', level: '', why: 'No sign-in: this server only answers to this computer.' };
-    if (a.mode === 'disabled') return { label: 'Signed in', value: 'Sign-in off', level: 'warn', why: 'Authentication is turned off (AUTH_MODE=disabled).' };
+    if (a.mode === 'disabled') return { label: 'Signed in', value: 'Sign-in off', level: 'warn', why: 'Sign-in is turned off on this server.' };
     return { label: 'Signed in', value: 'API key accepted', level: 'ok', why: a.key_id ? 'API key ' + a.key_id : null };
   }
   function statusRows(s) {
@@ -310,6 +349,7 @@
       $('file-hint').textContent = 'max ' + s.limits.max_upload_mb + ' MB per file';
       renderDrop();
       loadProfiles();
+      restoreTraces();
     }).catch(function (err) {
       var t = err.code === 'signin_required' ? 'Signed out' : err.status === 401 ? 'API key needed' : err.code === 'account_not_allowed' ? 'Not allowed' : err.status === 503 ? 'Sign-in unavailable' : 'Offline';
       statusView.rows = err.code === 'signin_required' ? [] : [{ label: 'Server', value: t, level: 'bad', why: err.message }];
@@ -317,6 +357,25 @@
       renderStatus();
       needKey(err);
     });
+  }
+
+  // After a reload the server still holds this key's traces: list them again (and open the one used last).
+  var restoreTried = false;
+  function restoreTraces() {
+    if (restoreTried) return;
+    restoreTried = true;
+    api('/v1/traces').then(function (r) {
+      var rows = (r && r.traces) || [], last = null;
+      rows.forEach(function (t) {
+        if (!last || String(t.last_used_at) > String(last.last_used_at)) last = t;
+        if (sessionEntry(t.id)) return;
+        state.session.push({ id: t.id, state: 'ok', fileName: t.file_name, nm: t.wavelength_nm, n: t.points, endM: t.end_m, cableId: t.cable_id, fiberId: t.fiber_id, locationA: t.location_a, locationB: t.location_b, source: null, pf: t.graded ? !!t.graded.pass : null });
+      });
+      if (!rows.length) return;
+      renderSession();
+      renderCompareForm();
+      if (!state.traceId && last) return openTrace(last.id);
+    }).catch(function (err) { restoreTried = false; needKey(err); });
   }
 
   $('keyform').addEventListener('submit', function (e) {
@@ -664,6 +723,7 @@
     if (!keepForm) restoreForm(r.id);
     clear($('ai-out')).appendChild(h('p', { class: 'muted', text: 'Press Find the fault for the event, how far past the launch cable it is, the verdict and what to do next.' }));
     clear($('ev-msg'));
+    state.evNoteFn = null;
     clear($('dl-msg'));
     clear($('file-msg'));
     state.ask = null;
@@ -950,6 +1010,9 @@
   $('dl-sor').addEventListener('click', function () { fiberDownload('labeled.sor', this); });
 
   // ───────────────────────── events table ─────────────────────────
+  // What the software detected, in plain words (not the engine's own type names).
+  var DETECTED_WORD = { reflective: 'Connector (reflective)', nonreflective: 'Splice or bend (no reflection)', launch: 'Launch-end connector', end: 'End of the light', gain: 'Gain (reads as a gain)', splitter: 'Splitter', front: 'OTDR port', unknown: 'Unknown event' };
+  function detectedWord(t) { return DETECTED_WORD[t] || 'Unknown event'; }
   function labelOf(id) {
     var l = (state.trace && state.trace.labels) || [];
     for (var i = 0; i < l.length; i++) if (l[i].eventId === id) return l[i];
@@ -976,6 +1039,9 @@
     var fev = findingEvent(), fid = fev ? fev.id : null;
     var labels = (state.trace && state.trace.labels) || [];
     var marks = gradeMarks();
+    // One tab stop for the whole table: the row last used (else the selected one, the fault, the first).
+    var rov = [state.rov, state.selEvent, fid].filter(function (id) { return id && evs.some(function (x) { return x.id === id; }); })[0] || (evs[0] && evs[0].id) || null;
+    state.rov = rov;
     $('ev-table').classList.toggle('graded', !!gradeNow());
     $('ev-reset').disabled = !labels.length;
     if (!evs.length) {
@@ -989,26 +1055,27 @@
     evs.forEach(function (e) {
       var lab = labelOf(e.id), mk = marks[e.id], man = e.source === 'manual';
       var engType = lab ? lab.engineType : e.type;
-      var said = e.id + ', ' + (e.role ? ROLE_WORD[e.role] + ' (labeled by hand, engine: ' + engType + ')' : engType) + ' at ' + D(e.xM) + (e.id === fid ? ', ' + outcomeShort(state.finding).toLowerCase() + ' (the fault finding)' : '') + (mk && mk.pass !== null ? ', result ' + (mk.pass ? 'pass' : 'fail') : '');
-      var tr = h('tr', { tabindex: '0', 'data-id': e.id, 'data-ev': e.id, 'data-k': 'row', class: [e.id === fid && isProblem(state.finding) ? 'is-fault' : '', e.id === state.selEvent ? 'is-sel' : '', e.role === 'ghost' ? 'is-ghost' : '', e.id === state.flashEvent ? 'is-new' : ''].join(' ').trim() || null, 'aria-label': said });
+      var said = e.id + ', ' + (e.role ? ROLE_WORD[e.role] + ' (labeled by hand; detected as ' + detectedWord(engType).toLowerCase() + ')' : detectedWord(engType)) + ' at ' + D(e.xM) + (e.id === fid ? ', ' + outcomeShort(state.finding).toLowerCase() + ' (the fault finding)' : '') + (mk && mk.pass !== null ? ', result ' + (mk.pass ? 'pass' : 'fail') : '');
+      var rowTab = e.id === rov ? '0' : '-1';
+      var tr = h('tr', { tabindex: rowTab, 'data-id': e.id, 'data-ev': e.id, 'data-k': 'row', class: [e.id === fid && isProblem(state.finding) ? 'is-fault' : '', e.id === state.selEvent ? 'is-sel' : '', e.role === 'ghost' ? 'is-ghost' : '', e.id === state.flashEvent ? 'is-new' : ''].join(' ').trim() || null, 'aria-label': said });
       var cellRole = h('td', { class: 'c-role' });
       if (e.type === 'front' && !lab) cellRole.appendChild(h('span', { class: 'muted', text: 'front panel' }));
       else {
-        var sel = h('select', { class: 'role', name: 'role-' + e.id, 'data-ev': e.id, 'data-k': 'role', 'aria-label': 'What event ' + e.id + ' at ' + D(e.xM) + ' is' });
-        sel.appendChild(h('option', { value: '', text: 'engine: ' + engType }));
+        var sel = h('select', { class: 'role', name: 'role-' + e.id, 'data-ev': e.id, 'data-k': 'role', tabindex: rowTab, 'aria-label': 'What event ' + e.id + ' at ' + D(e.xM) + ' is' });
+        sel.appendChild(h('option', { value: '', text: e.role ? 'Clear the label (detected: ' + detectedWord(engType).toLowerCase() + ')' : detectedWord(engType) }));
         ROLES.forEach(function (r) { sel.appendChild(h('option', { value: r[0], text: r[1] })); });
         sel.value = e.role || '';
         sel.addEventListener('change', function () { queueLabel(e.id, sel.value || null); });
         sel.addEventListener('blur', function () { flushLabel(e.id, sel); });
         sel.addEventListener('keydown', function (k) { if (k.key === 'Enter') { k.preventDefault(); flushLabel(e.id, sel); } });
-        cellRole.appendChild(h('div', { class: 'rolebox' }, sel, e.role ? h('span', { class: 'tag hand', text: 'by hand', title: 'Labeled by hand. The engine read it as ' + engType + '.' }) : null));
+        cellRole.appendChild(h('div', { class: 'rolebox' }, sel, e.role ? h('span', { class: 'tag hand', text: 'by hand', title: 'Labeled by hand. It was detected as ' + detectedWord(engType).toLowerCase() + '.' }) : null));
       }
       var cellGrade = h('td', { class: 'c-grade' });
       if (mk) { var pb = pfBadge(mk.pass); pb.title = (mk.pass === null ? 'Not graded. ' : '') + mk.why; cellGrade.appendChild(pb); }
       else cellGrade.appendChild(h('span', { class: 'muted', text: '-' }));
       var cellAct = h('td', { class: 'c-act' });
       if (man) {
-        cellAct.appendChild(h('button', { type: 'button', class: 'btn small', 'data-ev': e.id, 'data-k': 'rm', 'aria-label': 'Remove hand-added event ' + e.id, text: 'Remove', onclick: function () { removeEvent(e.id); } }));
+        cellAct.appendChild(h('button', { type: 'button', class: 'btn small', 'data-ev': e.id, 'data-k': 'rm', tabindex: rowTab, 'aria-label': 'Remove hand-added event ' + e.id, text: 'Remove', onclick: function () { removeEvent(e.id); } }));
       }
       add(tr, [
         h('td', { class: 'c-id' }, e.id, e.id === fid ? h('span', { class: 'tag' + (isProblem(state.finding) ? '' : ' calm'), text: outcomeShort(state.finding).toUpperCase() }) : null),
@@ -1023,7 +1090,16 @@
       ]);
       // The list and the button do their own thing; only the row itself zooms.
       tr.addEventListener('click', function (ev) { if (ev.target.closest && ev.target.closest('select, button, input, a')) return; pickEvent(e); });
-      tr.addEventListener('keydown', function (k) { if (k.target !== tr) return; if (k.key === 'Enter' || k.key === ' ') { k.preventDefault(); pickEvent(e); } });
+      tr.addEventListener('keydown', function (k) {
+        if (k.target !== tr) return;
+        if (k.key === 'Enter' || k.key === ' ') { k.preventDefault(); pickEvent(e); return; }
+        // Arrow keys move between rows (the table is one tab stop).
+        var rows = Array.prototype.slice.call($('ev-body').querySelectorAll('tr[data-ev]')), i = rows.indexOf(tr);
+        var to = k.key === 'ArrowDown' ? i + 1 : k.key === 'ArrowUp' ? i - 1 : k.key === 'Home' ? 0 : k.key === 'End' ? rows.length - 1 : -1;
+        if (to < 0) return;
+        k.preventDefault();
+        if (rows[to]) rows[to].focus();
+      });
       tb.appendChild(tr);
     });
     if (fk && fk.id) {
@@ -1031,13 +1107,28 @@
       if (el) el.focus();
     }
   }
+  // Roving tab stop: whichever row (or control in it) has the focus becomes the row the Tab key lands on.
+  function setRoving(id) {
+    if (state.rov === id) return;
+    state.rov = id;
+    Array.prototype.forEach.call($('ev-body').querySelectorAll('tr[data-ev]'), function (tr) {
+      var on = tr.getAttribute('data-ev') === id;
+      tr.tabIndex = on ? 0 : -1;
+      Array.prototype.forEach.call(tr.querySelectorAll('select, button'), function (c) { c.tabIndex = on ? 0 : -1; });
+    });
+  }
+  $('ev-body').addEventListener('focusin', function (e) {
+    var row = e.target.closest ? e.target.closest('tr[data-ev]') : null;
+    if (row) setRoving(row.getAttribute('data-ev'));
+  });
   function pickEvent(e) {
     state.selEvent = e.id;
     renderEvents();
     focusOn(e.xM);
   }
-  function evNote(msg) { var m = clear($('ev-msg')); m.appendChild(h('p', { class: 'ev-note', role: 'status', text: msg })); }
-  function evError(msg, retry) { var m = clear($('ev-msg')); m.appendChild(errBox(msg, retry ? function () { clear($('ev-msg')); retry(); } : null)); }
+  // msg is text, or a function that builds it (so a unit change can write it again in the new unit).
+  function evNote(msg) { state.evNoteFn = typeof msg === 'function' ? msg : null; var m = clear($('ev-msg')); m.appendChild(h('p', { class: 'ev-note', role: 'status', text: typeof msg === 'function' ? msg() : msg })); }
+  function evError(msg, retry) { state.evNoteFn = null; var m = clear($('ev-msg')); m.appendChild(errBox(msg, retry ? function () { clear($('ev-msg')); retry(); } : null)); }
 
   // Labels: a person says what an event is. Keyboard arrows on a closed list change it one step at a
   // time, so a label is sent once the choice settles (or at once on Enter / leaving the list).
@@ -1138,6 +1229,7 @@
     var out = clear($('ai-out'));
     var body = { trace_id: state.traceId, note: $('note').value };
     try { var exp = expectedValue(); if (exp !== undefined) body.expected_length_m = exp; } catch (e) { out.appendChild(errBox(e.message)); return Promise.resolve(); }
+    var askedExpected = body.expected_length_m;
     state.busy = true;
     var id = state.traceId, btn = $('ask'), askedIn = state.unit;
     btn.disabled = true;
@@ -1147,6 +1239,8 @@
     return api('/v1/ask', { json: body }).then(function (r) {
       if (id !== state.traceId) return;
       state.askUnit = askedIn;
+      state.askDetUnit = null;
+      state.askExpected = askedExpected;
       renderAsk(r, false, !quiet);
     }).catch(function (err) {
       if (id !== state.traceId) return;
@@ -1235,6 +1329,9 @@
   function renderAsk(r, again, reveal) {
     var out = clear($('ai-out'));
     var f = r.finding;
+    // Words the server wrote in the unit chosen when it was asked are written in the unit chosen now.
+    var cv = function (t) { return convertText(t, state.askUnit, state.unit); };                       // the model's words and tool output
+    var cvd = function (t) { return convertText(t, state.askDetUnit || state.askUnit, state.unit); };  // the deterministic parts, which can be read again
     state.ask = r;
     if (!again) { state.finding = f || null; state.findingStale = false; }
     if (state.findingStale) out.appendChild(h('div', { class: 'callout warn stale', role: 'status' }, h('strong', { text: 'Out of date' }), h('span', { text: cap(STALE_FIND.replace('Out of date: ', '')) })));
@@ -1245,7 +1342,7 @@
         h('div', { class: 'kicker', text: outcomeTitle(f) }),
         h('div', { class: 'big', text: D(f.past_launch_m) }),
         h('div', { class: 'muted', text: basisWord(f) + ', plus or minus ' + D(f.plus_minus_m) + (f.launch_m > 0 ? '. The OTDR reads ' + DM(f.display_m) + '.' : '') })));
-      if (r.headline) out.appendChild(h('p', { class: 'answer-text', text: r.headline }));
+      if (r.headline) out.appendChild(h('p', { class: 'answer-text' }, termify(cvd(r.headline))));
       var facts = h('dl', { class: 'facts' });
       var fact = function (k, v) { facts.appendChild(h('dt', { text: k })); facts.appendChild(h('dd', null, v)); };
       fact('Event', f.event_id + ', ' + (TYPE_WORD[f.type] || f.type));
@@ -1258,13 +1355,11 @@
       out.appendChild(facts);
       if (ev) out.appendChild(h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn small', text: 'Show on the trace', onclick: function () { focusOn(ev.xM); } })));
     } else {
-      out.appendChild(h('p', { class: 'answer-text', text: r.answer }));
+      out.appendChild(h('p', { class: 'answer-text' }, termify(cvd(r.answer))));
     }
-    // The wording is written by the server in the unit that was chosen when it was asked; a model answer is not asked again by itself.
-    if (state.askUnit && state.askUnit !== state.unit) out.appendChild(h('p', { class: 'muted', text: 'This wording is in ' + (state.askUnit === 'ft' ? 'feet' : 'meters') + '. Ask again to have it in ' + unitWord() + '.' }));
     var warns = (r.warnings || []).filter(function (w) { return (r.headline || r.answer).indexOf(String(w).slice(0, 60)) < 0 || isGainerWarning(w); });
     warns.filter(isGainerWarning).forEach(function (w) {
-      out.appendChild(h('div', { class: 'callout warn', role: 'note' }, h('strong', { text: 'Possible gainer' }), h('span', { text: w })));
+      out.appendChild(h('div', { class: 'callout warn', role: 'note' }, h('strong', { text: 'Possible gainer' }), h('span', null, termify(cvd(w)))));
     });
     // Each fix is said once: a shot-quality fix is in the Shot quality list under the trace, so it is pointed to, not repeated.
     var steps = (r.nextSteps || []).filter(function (x) { return !/^Shot quality \(/.test(x); });
@@ -1272,7 +1367,7 @@
     if (steps.length || qualityStep) {
       var nsBox = h('div', null, h('div', { class: 'kicker', text: 'Next steps' }));
       var ns = h('ol', { class: 'steps' });
-      steps.forEach(function (x) { ns.appendChild(h('li', { text: x })); });
+      steps.forEach(function (x) { ns.appendChild(h('li', null, termify(cvd(x)))); });
       if (qualityStep) ns.appendChild(h('li', { text: 'Fix the shot first: see Shot quality under the trace.' }));
       nsBox.appendChild(ns);
       out.appendChild(nsBox);
@@ -1282,11 +1377,13 @@
       out.appendChild(h('div', { class: 'errbox', role: 'note', text: 'The AI picked ' + a.event_id + ' (' + (TYPE_WORD[a.type] || a.type) + ') at ' + D(a.past_launch_m) + ' ' + basisWord(a) + '. That disagrees with the deterministic finding, so the deterministic answer is shown first. Confirm before sending a crew.' }));
     }
     var others = warns.filter(function (w) { return !isGainerWarning(w); });
-    if (others.length) out.appendChild(warnList(others));
+    if (others.length) out.appendChild(warnList(others.map(cvd)));
+    var tn = termNote([r.answer].concat(r.nextSteps || [], others));
+    if (tn) out.appendChild(tn);
     if (r.modelNoteWithheld) {
       out.appendChild(h('p', { class: 'ai-meta', text: "The AI's own note was withheld: its pick disagreed with the deterministic finding or it reported a finding no tool produced." }));
     } else if (r.modelNote) {
-      out.appendChild(h('details', null, h('summary', { text: "AI's own note (not checked)" }), h('p', { class: 'muted', text: r.modelNote })));
+      out.appendChild(h('details', null, h('summary', { text: "AI's own note (not checked)" }), h('p', { class: 'muted', text: cv(r.modelNote) })));
     }
     var meta = r.deterministic ? 'Deterministic answer (AI is off on this server).' :
       'Model ' + r.model + ' via ' + r.api + ', ' + r.steps + ' step' + (r.steps === 1 ? '' : 's') + (r.usage ? ', ' + fmt(r.usage.total_tokens) + ' tokens' : '') + ', ' + fmt(r.latencyMs / 1000, 1) + ' s.';
@@ -1295,7 +1392,7 @@
       var det = h('details', null, h('summary', { text: 'Tool calls (' + r.toolTrace.length + ')' }));
       var ol = h('ol', { class: 'trace-list' });
       r.toolTrace.forEach(function (t) {
-        ol.appendChild(h('li', { class: t.ok ? null : 'bad' }, t.tool + (t.ok ? '' : ' (error)') + ': ' + (t.ok ? t.summary : (t.error || ''))));
+        ol.appendChild(h('li', { class: t.ok ? null : 'bad' }, t.tool + (t.ok ? '' : ' (error)') + ': ' + cv(t.ok ? t.summary : (t.error || ''))));
       });
       det.appendChild(ol);
       out.appendChild(det);
@@ -1359,7 +1456,7 @@
     f.forEach(function (x) {
       ul.appendChild(h('li', { class: 'q-item ' + x.severity },
         h('span', { class: 'sev badge ' + (x.severity === 'fail' ? 'b-bad' : x.severity === 'warn' ? 'b-warn' : 'b-neutral'), text: x.severity === 'fail' ? 'Fail' : x.severity === 'warn' ? 'Warning' : 'Note' }),
-        h('div', null, h('p', { class: 'q-msg', text: x.message }), x.suggestion ? h('p', { class: 'q-fix', text: 'Fix: ' + x.suggestion }) : null)));
+        h('div', null, h('p', { class: 'q-msg' }, termify(x.message)), x.suggestion ? h('p', { class: 'q-fix' }, termify('Fix: ' + x.suggestion)) : null)));
     });
     box.appendChild(ul);
   }
@@ -1372,9 +1469,17 @@
       clear(sel);
       (p.profiles || []).forEach(function (x) { sel.appendChild(h('option', { value: x.id, text: x.name, title: x.description })); });
       sel.value = keep && (p.profiles || []).some(function (x) { return x.id === keep; }) ? keep : p.default;
+      showProfileName();
       renderGradeForm();
     }).catch(function (err) { needKey(err); });
   }
+  // A select cuts a long name short on a narrow screen: the whole name is also written under it.
+  function showProfileName() {
+    var sel = $('gr-profile'), o = sel.options[sel.selectedIndex];
+    $('gr-profile-full').textContent = o && o.value ? o.text : '';
+    sel.title = o && o.value ? o.text : '';
+  }
+  $('gr-profile').addEventListener('change', showProfileName);
   function fillEndSelect(id, autoText) {
     var sel = $(id), keep = sel.value;
     clear(sel);
@@ -1687,7 +1792,16 @@
     renderCursors();
     draw();
   }
+  // The plot is a slider for the active cursor: screen readers hear its position in the unit in use.
+  function syncScreenAria() {
+    var el = $('screen'), c = state.cur, has = !!(state.traceId && state.samples), w = c.active, v = has ? c[w] : null;
+    el.setAttribute('aria-valuemin', '0');
+    el.setAttribute('aria-valuemax', has ? String(round1(toDisp(curMax()))) : '0');
+    el.setAttribute('aria-valuenow', v === null ? '0' : String(round1(toDisp(v))));
+    el.setAttribute('aria-valuetext', !has ? 'No trace loaded' : v === null ? 'No cursor placed. Click the trace, or press A or B.' : 'Cursor ' + w.toUpperCase() + ' at ' + mText(v));
+  }
   function syncCursorInputs() {
+    syncScreenAria();
     ['a', 'b'].forEach(function (w) {
       var inp = $('cur-' + w);
       if (document.activeElement !== inp) inp.value = state.cur[w] === null ? '' : inputValue(state.cur[w], state.unit);
@@ -1767,7 +1881,7 @@
     var box = clear($('cur-vals')), more = clear($('cur-more')), c = state.cur, m = state.meas;
     if (!state.traceId || c.a === null) return;
     function cell(k, v, sub, cls) {
-      box.appendChild(h('div', { class: 'cv' + (cls ? ' ' + cls : '') }, h('dt', { text: k }), h('dd', null, h('span', { class: 'v', text: v }), sub ? h('span', { class: 's', text: sub }) : null)));
+      box.appendChild(h('div', { class: 'cv' + (cls ? ' ' + cls : '') }, h('dt', null, termify(k)), h('dd', null, h('span', { class: 'v', text: v }), sub ? h('span', { class: 's', text: sub }) : null)));
     }
     // One measured value: the number, or why there is none.
     function val(tool, key, d, unit, needsB, sub) {
@@ -1785,7 +1899,7 @@
     cell('A to B', c.b === null ? '-' : mText(Math.abs(c.b - c.a)), c.b !== null && c.b < c.a ? 'B is before A' : null, 'pos');
     val('two_point', 'lossDb', 3, ' dB', true, function (r) { return fmt(r.dbPerKm, 3) + ' dB/km' + (r.eventsBetween ? ', ' + plural(r.eventsBetween, 'event') + ' between' : ''); });
     val('section', 'attenuationDbPerKm', 3, ' dB/km', true, function (r) { return '+/- ' + fmt(r.seDbPerKm, 3) + ', ' + fmt(r.lossDb, 3) + ' dB over ' + mText(r.lengthM); });
-    val('splice', 'lossDb', 3, ' dB', false, function (r) { return '5-point LSA, +/- ' + fmt(r.lossSeDb, 3) + ' dB'; });
+    val('splice', 'lossDb', 3, ' dB', false, function (r) { return '5-point fit, +/- ' + fmt(r.lossSeDb, 3) + ' dB'; });
     val('reflectance', 'reflDb', 1, ' dB', false, function (r) { return r.bound === 'lower' || r.saturated ? 'saturated: at least this high' : 'peak at ' + mText(r.peakM); });
     val('orl', 'orlDb', 1, ' dB', true, function (r) { return r.bound === 'upper' ? 'part clipped: at most this' : r.bscAssumed ? 'backscatter coefficient assumed' : 'backscatter ' + fmt(r.bscDb, 1) + ' dB'; });
     // warnings, worked steps, the event just added
@@ -1798,7 +1912,7 @@
       var r = m[t[0]];
       if (!r || !r.steps || !r.steps.length) return;
       any = true;
-      det.appendChild(h('h4', { text: t[1] }));
+      det.appendChild(h('h4', null, termify(t[1])));
       det.appendChild(stepList(r.steps));
     });
     if (any) {
@@ -1811,7 +1925,7 @@
       var e = ad.event;
       var box2 = h('div', { class: 'added', role: 'status' },
         h('p', null, h('strong', { text: 'Added ' + e.id + ' at ' + mText(e.xM) }), ': ' + (e.lossDb === null ? 'no loss measured' : fmt(e.lossDb, 3) + ' dB') + ', ' + (e.reflDb === null ? 'non-reflective' : 'reflectance ' + fmt(e.reflDb, 1) + ' dB') + '. Say what it is in the event table.'));
-      if (ad.warnings && ad.warnings.length) box2.appendChild(warnList(ad.warnings));
+      if (ad.warnings && ad.warnings.length) box2.appendChild(warnList(ad.warnings.map(function (w) { return convertText(w, state.addedUnit, state.unit); })));
       if (ad.steps && ad.steps.length) box2.appendChild(h('details', null, h('summary', { text: 'How it was measured' }), stepList(ad.steps)));
       more.appendChild(box2);
     }
@@ -1830,8 +1944,9 @@
       state.flashEvent = r.event ? r.event.id : null;
       afterEdit(r);
       state.added = r;
+      state.addedUnit = state.unit;
       renderMeasure();
-      evNote('Added ' + (r.event ? r.event.id : 'an event') + ' at ' + mText(r.event ? r.event.xM : x) + '. Choose what it is in its row.');
+      evNote(function () { return 'Added ' + (r.event ? r.event.id : 'an event') + ' at ' + mText(r.event ? r.event.xM : x) + '. Choose what it is in its row.'; });
     }).catch(function (err) {
       if (needKey(err)) return;
       clear($('cur-more')).appendChild(errBox(err.message, addEventAtA));
@@ -1906,6 +2021,7 @@
       if (needKey(err)) return;
       state.compare = null;
       state.compareErr = err.message;
+      state.compareRetry = !(err.status >= 400 && err.status < 500 && err.status !== 429);
       state.overlay = null;
       renderCompare();
       renderLegend();
@@ -1962,7 +2078,8 @@
   }
   function renderCompare() {
     var out = clear($('cmp-out'));
-    if (state.compareErr) { out.appendChild(errBox(state.compareErr, runCompare)); return; }
+    // A refusal (these are not the same fiber) will not change by asking again; only a failed request gets Retry.
+    if (state.compareErr) { out.appendChild(errBox(state.compareErr, state.compareRetry ? runCompare : null)); return; }
     var cp = state.compare;
     if (!cp) return;
     var r = cp.res, res = r.result || {};
@@ -2501,21 +2618,33 @@
     g.lineWidth = 1;
     g.restore();
     g.strokeStyle = PAL.frame; g.strokeRect(M.l + .5, M.t + .5, pw - 1, ph - 1);
-    // cursor handles above the plot, with their distance
+    // cursor handles above the plot, with their distance. Two handles that would overlap are pushed apart (the lines stay put).
     g.font = FONT.labelBold;
-    [['a', ca, cb], ['b', cb, ca]].forEach(function (q) {
-      if (q[1] === null || q[1] < v.x0 || q[1] > v.x1) return;
-      var x = Math.round(X(q[1])), act = state.cur.active === q[0];
+    var hx = {};
+    ['a', 'b'].forEach(function (w) { var cw = state.cur[w]; hx[w] = cw === null || cw < v.x0 || cw > v.x1 ? null : Math.round(X(cw)); });
+    if (hx.a !== null && hx.b !== null && Math.abs(hx.a - hx.b) < 20) {
+      var gap = 20 - Math.abs(hx.a - hx.b), lowW = hx.a <= hx.b ? 'a' : 'b', highW = lowW === 'a' ? 'b' : 'a';
+      hx[lowW] -= Math.ceil(gap / 2);
+      hx[highW] += Math.floor(gap / 2);
+    }
+    var lastLabel = null;   // the right end of the previous label: a label that would overlap it moves right, or is left out when it does not fit
+    [['a', ca, 'b'], ['b', cb, 'a']].sort(function (p, q) { return (hx[p[0]] === null ? 1e9 : hx[p[0]]) - (hx[q[0]] === null ? 1e9 : hx[q[0]]); }).forEach(function (q) {
+      if (q[1] === null || hx[q[0]] === null) return;
+      var x = hx[q[0]], act = state.cur.active === q[0];
       g.fillStyle = PAL.cursor;
       g.fillRect(x - 8, 1, 16, M.t - 3);
       if (act) { g.strokeStyle = PAL.labelInk; g.lineWidth = 2; g.strokeRect(x - 9, 0.5, 18, M.t - 2); g.lineWidth = 1; }
       g.fillStyle = PAL.bg; g.textAlign = 'center'; g.textBaseline = 'middle';
       g.fillText(q[0].toUpperCase(), x, M.t / 2);
       var label = D(q[1]), tw = g.measureText(label).width;
-      var other = q[2] !== null && q[2] >= v.x0 && q[2] <= v.x1 ? X(q[2]) : null;
+      var other = hx[q[2]];
       var right = x + 12, left = x - 12 - tw;
-      var lx = (other !== null && other > x && other - x < tw + 30) || right + tw > W - 2 ? left : right;
-      if (lx < 2) lx = right;
+      var crowded = other !== null && other > x && other - x < tw + 30;   // the other handle is just to the right: this label goes left, or is left out
+      var lx = crowded || right + tw > W - 2 ? left : right;
+      if (lx < 2) { if (crowded) return; lx = right; }
+      if (lastLabel !== null && lx < lastLabel + 8) lx = lastLabel + 8;
+      if (lx + tw > W - 2) return;
+      lastLabel = lx + tw;
       g.fillStyle = PAL.labelInk; g.textAlign = 'left';
       g.fillText(label, lx, M.t / 2);
     });
@@ -2626,6 +2755,20 @@
   else window.addEventListener('resize', draw);
 
 
+  // ───────────────────────── skip links ─────────────────────────
+  // Skip to content, the trace, the trace list or the tools: the link moves the focus to its target and scrolls it into view.
+  Array.prototype.forEach.call(document.querySelectorAll('a.skip'), function (a) {
+    a.addEventListener('click', function (e) {
+      var id = String(a.getAttribute('href') || '').slice(1);
+      var t = id === 'tools' ? document.querySelector('[role="tab"][aria-selected="true"]') : $(id);
+      if (!t) return;
+      e.preventDefault();
+      if (!t.hasAttribute('tabindex') && !/^(a|button|input|select|textarea)$/i.test(t.tagName)) t.setAttribute('tabindex', '-1');
+      t.focus();
+      if (t.scrollIntoView) t.scrollIntoView({ block: 'start' });
+    });
+  });
+
   // ───────────────────────── tabs ─────────────────────────
   var tabs = Array.prototype.slice.call(document.querySelectorAll('[role="tab"]'));
   function selectTab(tab, focus) {
@@ -2677,6 +2820,7 @@
     });
     if (state.trace) renderFile();
     renderEvents();
+    if (state.evNoteFn) evNote(state.evNoteFn);
     renderSession();
     renderGradeForm();
     renderGrade();
@@ -2698,8 +2842,28 @@
       if (gradeNow()) runGrade();
       if (state.compare) runCompare();
       if (state.ask && state.ask.deterministic && !state.busy) runAsk(true);
+      else if (state.ask && !state.busy) refreshAskWording();
     }
     if (state.cable && state.cable.body && !state.cable.busy) runCable(state.cable.body.trace_ids, state.cable.bad);
+  }
+  // A model answer is not asked again for a unit change. Its deterministic parts (the answer, next steps and warnings, which
+  // never come from the model) are read again in the new unit with no AI call; until then the old wording is converted for display.
+  function refreshAskWording() {
+    var id = state.traceId, was = state.ask, unit = state.unit;
+    if (!was || !was.finding || (state.askDetUnit || state.askUnit) === unit) return;
+    var body = { trace_id: id, deterministic_only: true };
+    if (state.askExpected !== undefined) body.expected_length_m = state.askExpected;
+    api('/v1/ask', { json: body }).then(function (fresh) {
+      if (id !== state.traceId || state.ask !== was || unit !== state.unit) return;
+      if (!fresh.finding || fresh.finding.event_id !== was.finding.event_id) return;
+      state.askDetUnit = unit;
+      var merged = {};
+      Object.keys(was).forEach(function (k) { merged[k] = was[k]; });
+      merged.answer = fresh.answer;
+      merged.nextSteps = fresh.nextSteps;
+      merged.warnings = fresh.warnings;
+      renderAsk(merged, true);
+    }).catch(function (err) { needKey(err); });
   }
   function setTheme(choice, persist) {
     if (choice !== 'light' && choice !== 'dark') choice = 'system';
