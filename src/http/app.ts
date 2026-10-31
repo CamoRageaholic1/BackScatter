@@ -7,12 +7,13 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import multipart from '@fastify/multipart';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
+import type Anthropic from '@anthropic-ai/sdk';
 import type OpenAI from 'openai';
 import { ZodError, type z } from 'zod';
 import { ask } from '../agent/index.js';
 import { templateAnswer } from '../agent/deterministic.js';
 import type { Config, Scope } from '../config.js';
-import { hashKey, redactedConfig, verifyApiKey } from '../config.js';
+import { agentApi, hashKey, redactedConfig, verifyApiKey } from '../config.js';
 import { createMcpServer } from '../mcp/server.js';
 import { TraceStore } from '../store.js';
 import { reportArgs } from '../tools/compact.js';
@@ -51,8 +52,8 @@ export interface AppOptions {
   store?: TraceStore;
   /** Fastify logger option; default: JSON logs at LOG_LEVEL with auth headers redacted. */
   logger?: boolean | Record<string, unknown>;
-  /** Test hook: use this OpenAI-compatible client for the agent. */
-  modelClient?: OpenAI;
+  /** Test hook: use this client for the agent (OpenAI-compatible for Bedrock Mantle, or Anthropic). */
+  modelClient?: OpenAI | Anthropic;
   /** Where the default logger writes (default stdout). */
   logStream?: { write(s: string): void };
   /** Test hook: how the gate fetches signing keys (AUTH_MODE=proxy). */
@@ -336,7 +337,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       environment: config.environment,
       auth: { mode: config.auth.mode, via: req.via, key_id: req.keyId, scopes: req.scopes, user: req.user?.email ?? null, name: req.user?.name ?? null, gate: config.auth.gate?.preset ?? null },
       providers: providerStatus(ctx),
-      ai: { provider: config.ai.provider, model: config.ai.provider === 'off' ? null : config.ai.model, api: config.ai.api, max_steps: config.ai.maxSteps },
+      ai: { provider: config.ai.provider, model: config.ai.provider === 'off' ? null : config.ai.model, api: agentApi(config), max_steps: config.ai.maxSteps },
       store: { entries: s.entries, persist: s.persist ? 'disk' : 'memory', ttl_min: Math.round(s.ttlMs / 60000) },
       limits: { max_upload_mb: config.maxUploadMb, rate_limit_per_min: config.rateLimit.perMin },
       mcp: { http: '/mcp', file_root: !!config.mcpFileRoot },

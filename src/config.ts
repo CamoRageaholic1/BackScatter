@@ -1,6 +1,6 @@
 /**
  * Environment configuration, validated with zod. Every setting the service reads comes through here.
- * Secrets (API_KEYS, BEDROCK_API_KEY) are never logged: use redactedConfig() for anything printed.
+ * Secrets (API_KEYS, BEDROCK_API_KEY, ANTHROPIC_API_KEY) are never logged: use redactedConfig() for anything printed.
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { parseIdList } from './drive/refs.js';
@@ -51,7 +51,8 @@ export interface Config {
   plantProviders: string[];
   routesDir: string | null;
   ai: {
-    provider: 'bedrock_mantle' | 'off';
+    provider: 'bedrock_mantle' | 'anthropic' | 'off';
+    /** the selected provider's base URL, key and model (Bedrock Mantle's unless AI_PROVIDER=anthropic) */
     baseUrl: string;
     apiKey: string | null;
     model: string;
@@ -80,6 +81,8 @@ export class ConfigError extends Error {
   }
 }
 
+export const DEFAULT_ANTHROPIC_BASE_URL = 'https://api.anthropic.com';
+export const DEFAULT_ANTHROPIC_MODEL = 'claude-opus-5-5';
 export const DEFAULT_BEDROCK_BASE_URL = 'https://bedrock-mantle.us-east-1.api.aws/v1';
 /** https://bedrock-mantle.<region>.api.aws/v1 (the SDK's /openai/v1 alias on the same host is also accepted). */
 export const BEDROCK_MANTLE_URL_RE = /^https:\/\/bedrock-mantle\.[a-z]{2}(?:-[a-z]+)+-\d{1,2}\.api\.aws(?:\/openai)?\/v1\/?$/;
@@ -170,10 +173,14 @@ const EnvSchema = z.object({
     return list.length ? list : ['backscatter', 'file', 'vetro'];
   }),
   ROUTES_DIR: optStr,
-  AI_PROVIDER: z.enum(['bedrock_mantle', 'off']).optional().default('off'),
+  AI_PROVIDER: z.enum(['bedrock_mantle', 'anthropic', 'off']).optional().default('off'),
   BEDROCK_MANTLE_BASE_URL: z.string().trim().optional().transform((v) => v || DEFAULT_BEDROCK_BASE_URL),
   BEDROCK_API_KEY: optStr,
   BEDROCK_MODEL: z.string().trim().optional().transform((v) => v || 'openai.gpt-oss-20b'),
+  ANTHROPIC_API_KEY: optStr,
+  ANTHROPIC_API_KEY_FILE: optStr,
+  ANTHROPIC_BASE_URL: optStr,
+  ANTHROPIC_MODEL: z.string().trim().optional().transform((v) => v || DEFAULT_ANTHROPIC_MODEL),
   AGENT_API: z.enum(['chat', 'responses']).optional().default('chat'),
   AGENT_MAX_STEPS: intStr(8, 2, 30),
   AGENT_TIMEOUT_MS: intStr(30000, 1000, 600000),
@@ -328,6 +335,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   }
   if (e.AI_PROVIDER === 'bedrock_mantle' && !e.BEDROCK_API_KEY) issues.push('AI_PROVIDER=bedrock_mantle needs BEDROCK_API_KEY');
   if (!/^[A-Za-z0-9._:\-/]{1,128}$/.test(e.BEDROCK_MODEL)) issues.push('BEDROCK_MODEL has unexpected characters');
+  const anthropic = anthropicSettings(e, issues);
 
   // CORS: exact origins only
   const cors: string[] = [];
@@ -402,9 +410,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     routesDir: absOrNull(e.ROUTES_DIR),
     ai: {
       provider: e.AI_PROVIDER,
-      baseUrl: e.BEDROCK_MANTLE_BASE_URL.replace(/\/$/, ''),
-      apiKey: e.BEDROCK_API_KEY,
-      model: e.BEDROCK_MODEL,
+      ...(e.AI_PROVIDER === 'anthropic'
+        ? anthropic
+        : { baseUrl: e.BEDROCK_MANTLE_BASE_URL.replace(/\/$/, ''), apiKey: e.BEDROCK_API_KEY, model: e.BEDROCK_MODEL }),
       api: e.AGENT_API,
       maxSteps: e.AGENT_MAX_STEPS,
       timeoutMs: e.AGENT_TIMEOUT_MS,
@@ -419,6 +427,42 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     vetroWebhook: { secretHash: e.VETRO_WEBHOOK_SECRET ? hashKey(e.VETRO_WEBHOOK_SECRET) : null },
     drive,
   };
+}
+
+/**
+ * AI_PROVIDER=anthropic: the Anthropic Messages API. The key comes from ANTHROPIC_API_KEY, or from the
+ * file named by ANTHROPIC_API_KEY_FILE (a mounted secret, as with VETRO_TOKEN_FILE); either can be
+ * filled from AWS Secrets Manager or another secrets manager by the platform, no code change. The base
+ * URL must be https; plain http is accepted only on a loopback address with AGENT_ALLOW_NON_AWS=true
+ * (local test doubles, refused in production).
+ */
+function anthropicSettings(e: z.infer<typeof EnvSchema>, issues: string[]): { baseUrl: string; apiKey: string | null; model: string } {
+  const selected = e.AI_PROVIDER === 'anthropic';
+  let key = e.ANTHROPIC_API_KEY;
+  if (!key && e.ANTHROPIC_API_KEY_FILE && selected) {
+    try {
+      key = readFileSync(e.ANTHROPIC_API_KEY_FILE, 'utf8').trim() || null;
+      if (!key) issues.push('ANTHROPIC_API_KEY_FILE is empty');
+    } catch {
+      issues.push('ANTHROPIC_API_KEY_FILE cannot be read');
+    }
+  }
+  if (selected && !key && !e.ANTHROPIC_API_KEY_FILE) issues.push('AI_PROVIDER=anthropic needs ANTHROPIC_API_KEY (or ANTHROPIC_API_KEY_FILE, a file holding the key)');
+  if (selected && key && /\s/.test(key)) issues.push('ANTHROPIC_API_KEY contains whitespace');
+  let baseUrl = DEFAULT_ANTHROPIC_BASE_URL;
+  if (e.ANTHROPIC_BASE_URL) {
+    try {
+      const u = new URL(e.ANTHROPIC_BASE_URL);
+      const loopback = isLoopbackHost(u.hostname.replace(/^\[|\]$/g, ''));
+      if (u.username || u.password) issues.push('ANTHROPIC_BASE_URL must not embed credentials');
+      else if (u.protocol === 'https:' || (u.protocol === 'http:' && loopback && e.AGENT_ALLOW_NON_AWS)) baseUrl = e.ANTHROPIC_BASE_URL.replace(/\/+$/, '');
+      else issues.push('ANTHROPIC_BASE_URL must be https (plain http only on a loopback address with AGENT_ALLOW_NON_AWS=true, for a local test double)');
+    } catch {
+      issues.push('ANTHROPIC_BASE_URL is not a URL');
+    }
+  }
+  if (!/^[A-Za-z0-9._:\-/]{1,128}$/.test(e.ANTHROPIC_MODEL)) issues.push('ANTHROPIC_MODEL has unexpected characters');
+  return { baseUrl, apiKey: selected ? key : null, model: e.ANTHROPIC_MODEL };
 }
 
 function driveSettings(e: z.infer<typeof EnvSchema>, prod: boolean, abs: (p: string | null) => string | null, issues: string[]): DriveSettings {
@@ -567,6 +611,11 @@ export function verifyApiKey(config: Config, presented: string | null | undefine
   return match >= 0 ? { ok: true, keyId: config.auth.keyIds[match], scopes: config.auth.keyScopes[match] ?? [...SCOPES] } : { ok: false };
 }
 
+/** The wire API the agent uses: the Anthropic Messages API, or AGENT_API on Bedrock Mantle. */
+export function agentApi(c: Config): 'chat' | 'responses' | 'messages' {
+  return c.ai.provider === 'anthropic' ? 'messages' : c.ai.api;
+}
+
 /** Configuration safe to print or return from /v1/status. */
 export function redactedConfig(c: Config): Record<string, unknown> {
   return {
@@ -592,7 +641,7 @@ export function redactedConfig(c: Config): Record<string, unknown> {
     traceTtlMin: Math.round(c.traceTtlMs / 60000),
     persist: c.persistDir ? 'disk' : 'memory',
     plantProviders: c.plantProviders,
-    ai: { provider: c.ai.provider, model: c.ai.model, api: c.ai.api, maxSteps: c.ai.maxSteps, keySet: !!c.ai.apiKey },
+    ai: { provider: c.ai.provider, model: c.ai.model, api: agentApi(c), maxSteps: c.ai.maxSteps, keySet: !!c.ai.apiKey },
     mcpFileRoot: c.mcpFileRoot ? 'set' : 'unset',
     corsOrigins: c.corsOrigins,
     vetroWebhook: c.vetroWebhook.secretHash ? 'on' : 'off',

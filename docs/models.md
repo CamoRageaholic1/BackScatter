@@ -1,6 +1,6 @@
 # Models
 
-The agent is optional. With `AI_PROVIDER=off` every answer is deterministic. With `AI_PROVIDER=bedrock_mantle` a model on Amazon Bedrock Mantle reads the tech's note and drives the same tools the MCP server exposes. This page explains why a small model is enough, what it does and does not do, what a call costs, and how to measure it.
+The agent is optional. With `AI_PROVIDER=off` every answer is deterministic. With `AI_PROVIDER=bedrock_mantle` a model on Amazon Bedrock Mantle, or with `AI_PROVIDER=anthropic` a Claude model on the Anthropic API ([below](#anthropic-api)), reads the tech's note and drives the same tools the MCP server exposes. This page explains why a small model is enough, what it does and does not do, what a call costs, and how to measure it.
 
 ## Why a 20B model is enough
 
@@ -59,6 +59,27 @@ Per call, the output budget (`AGENT_MAX_OUTPUT_TOKENS`, default 4096) covers rea
 ## Chat Completions or Responses
 
 `AGENT_API=chat` (default) uses `/v1/chat/completions` with `tools`, `role: "tool"` messages, `max_completion_tokens` and `reasoning_effort`. The model's chain of thought (`reasoning` on the assistant message) is passed back on tool-call turns and dropped after a final message, per the gpt-oss guidance. `AGENT_API=responses` uses `/v1/responses` with function tools, `store: false`, `include: ["reasoning.encrypted_content"]`, `reasoning.effort` and `max_output_tokens`; output items (reasoning included, ids kept) are re-sent as returned each turn, and reasoning is dropped after a final message. Both are stateless on the Bedrock side. The raw chain of thought is never shown to users. Try both in the eval; pick the one with fewer invalid calls and fallbacks for your model.
+
+## Anthropic API
+
+`AI_PROVIDER=anthropic` runs the same loop (`runAgent`) with a third driver, `src/agent/anthropic.ts`, over the Anthropic Messages API (`POST /v1/messages`, official `@anthropic-ai/sdk`). Tool dispatch, zod validation, the step limit, the per-call timeout, the deadline, retries, sanitizing, the `report_location` match, the cross-check against the deterministic answer and the response shape are shared, so everything in the list above holds unchanged. `api` in the answer and in `/v1/status` is `messages`.
+
+| Setting | Effect on the request |
+|---|---|
+| `ANTHROPIC_MODEL` (default `claude-opus-5-5`) | `model`; any Claude model that takes adaptive thinking and `output_config.effort` |
+| `AGENT_REASONING_EFFORT` (default `low`) | `output_config.effort`, with `thinking: {type: "adaptive"}`. `low` is enough for copying tool results; it is sent explicitly because the model's own default differs |
+| `AGENT_MAX_OUTPUT_TOKENS` (default 4096) | `max_tokens`, thinking included. `stop_reason: max_tokens` is a truncated turn: retried once at twice the budget, then the fallback |
+| `AGENT_TIMEOUT_MS`, `AGENT_RETRIES`, `AGENT_DEADLINE_MS`, `AGENT_MAX_STEPS` | as for Bedrock. SDK retries are off; the shared policy retries 429, 529 (overloaded), other 5xx and network errors with full jitter and `Retry-After`, never 4xx |
+| `ANTHROPIC_BASE_URL` (default `https://api.anthropic.com`) | https only; plain http only on a loopback address with `AGENT_ALLOW_NON_AWS=true` (test doubles, refused in production) |
+
+Wire details: custom tools from the same zod schemas, `tool_choice: auto` (current models refuse forced tool choice); every assistant turn is appended exactly as returned, thinking blocks and signatures included, and the transcript is never edited (append-only), as the API's thinking checks expect; all `tool_result` blocks of a turn go back in one user message, errors marked `is_error`; the system prompt and tools are fixed and the request sets top-level `cache_control`, so later turns of a run read the prefix from the prompt cache (usage counts cached input in `input_tokens`). `stop_reason: refusal` ends the run without running that turn's tools and returns the deterministic answer with the reason. Requests are not streamed: a turn is short and bounded by `AGENT_TIMEOUT_MS`. Server-side refusal fallbacks (a beta) are not turned on: the deterministic answer already covers a refusal.
+
+**The key.** `ANTHROPIC_API_KEY`, or `ANTHROPIC_API_KEY_FILE` naming a file that holds it (read at startup, used when the variable is empty; the same pattern as `VETRO_TOKEN_FILE`). Startup fails with a clear error when `AI_PROVIDER=anthropic` and neither gives a key. The key is passed to the SDK as its only credential (no other environment variable or profile is read), is never logged (the SDK's own log level is pinned to `warn`), and `/v1/status` shows only `keySet`.
+
+- *Local development*: `ANTHROPIC_API_KEY=...` in your shell or in `.env` (gitignored).
+- *Production*: keep the key in AWS Secrets Manager (or another secrets manager) and let the platform hand it to the process. On EKS, sync it with the External Secrets Operator or the Secrets Store CSI driver into the `backscatter-secrets` Secret as `ANTHROPIC_API_KEY` (the Deployment already loads that Secret with `envFrom`), or into the `backscatter-files` Secret mounted at `/run/secrets` with `ANTHROPIC_API_KEY_FILE=/run/secrets/anthropic-key` ([docs/eks.md](eks.md)). On ECS, a task definition `secrets` entry. With Docker Compose, a file in `./secrets` (mounted read-only at `/run/secrets`). No code change, and no secrets-manager SDK in the service.
+
+Test it offline: `npx tsx src/cli.ts eval mock --provider anthropic` (the scripted models over `src/agent/anthropicMockServer.ts`, a strict Messages API double). The first real run, with your key: `ANTHROPIC_API_KEY=... npx tsx src/cli.ts eval run --provider anthropic claude-opus-5-5`.
 
 ## Running the eval
 

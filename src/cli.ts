@@ -7,7 +7,7 @@
  *   bsx routes [query] [--json]
  *   bsx serve
  *   bsx mcp
- *   bsx eval make|run|baseline|mock [models...] [--api chat|responses] [--limit n] [--filter text]
+ *   bsx eval make|run|baseline|mock [models...] [--api chat|responses] [--provider anthropic] [--limit n] [--filter text]
  *   bsx geojson inspect <file.geojson> | import <file.geojson> --mapping <map.json> [--out dir]
  *   bsx drive login|status|ls
  * Any <file> can also be a Google Drive link or drive:<id> (inside GDRIVE_FOLDER_IDS / GDRIVE_DRIVE_IDS).
@@ -33,15 +33,17 @@ const USAGE = `bsx: OTDR .sor in, pole and span out.
   bsx locate <file.sor> [--route id] [--event n|end|id] [--json]
                                                    place the fault (or one event) on the as-built
   bsx ask <file.sor> "<note>" [--route id] [--json]
-                                                   AI agent when AI_PROVIDER=bedrock_mantle, else deterministic
+                                                   AI agent when AI_PROVIDER=bedrock_mantle or anthropic, else deterministic
   bsx routes [query] [--json]                      list as-built routes
   bsx serve                                        run the HTTP service (API, web page, MCP at /mcp)
   bsx mcp                                          MCP over stdio (Claude Desktop / Code, mcpo)
   bsx eval make                                    build eval cases from the Backscatter scenarios
   bsx eval baseline                                deterministic locate_fault on every case (no LLM)
-  bsx eval mock [--api chat|responses]             scripted fake model through the real tool loop
-  bsx eval run [model ...] [--api chat|responses] [--limit n] [--filter text]
-                                                   real models on Bedrock Mantle (EVAL_MODELS or openai.gpt-oss-20b)
+  bsx eval mock [--api chat|responses] [--provider anthropic]
+                                                   scripted fake model through the real tool loop
+  bsx eval run [model ...] [--api chat|responses] [--provider anthropic] [--limit n] [--filter text]
+                                                   real models on Bedrock Mantle (EVAL_MODELS or openai.gpt-oss-20b),
+                                                   or on the Anthropic API with --provider anthropic (claude-opus-5-5)
   bsx geojson inspect <file.geojson>               list the fields a GIS export (e.g. VETRO) actually has
   bsx geojson import <file.geojson> --mapping <map.json> [--out <ROUTES_DIR>] [--json]
                                                    turn an export into a validated route file
@@ -219,6 +221,8 @@ async function cmdEval(a: Args) {
   const { runEval } = await import('./eval/run.js');
   const outDir = typeof a.flags.out === 'string' ? a.flags.out : undefined;
   const api = a.flags.api === 'responses' ? 'responses' : a.flags.api === 'chat' ? 'chat' : undefined;
+  const provider = a.flags.provider === 'anthropic' ? 'anthropic' : a.flags.provider === 'bedrock_mantle' ? 'bedrock_mantle' : undefined;
+  if (a.flags.provider !== undefined && !provider) die('--provider must be bedrock_mantle or anthropic');
   const limit = typeof a.flags.limit === 'string' ? Number(a.flags.limit) : undefined;
   const filter = typeof a.flags.filter === 'string' ? a.flags.filter : undefined;
   if (sub === 'make') {
@@ -227,8 +231,9 @@ async function cmdEval(a: Args) {
     return;
   }
   if (sub === 'baseline' || sub === 'mock' || sub === 'run') {
-    const models = sub === 'run' ? (a.pos.slice(2).length ? a.pos.slice(2) : (process.env.EVAL_MODELS ?? 'openai.gpt-oss-20b').split(',').map((s) => s.trim()).filter(Boolean)) : [];
-    const rep = await runEval({ mode: sub === 'run' ? 'agent' : sub, models, casesDir: outDir, api, limit, filter, log: (s) => process.stderr.write(s + '\n') });
+    const anthropic = provider === 'anthropic' || (!provider && process.env.AI_PROVIDER === 'anthropic');
+    const models = sub === 'run' ? (a.pos.slice(2).length ? a.pos.slice(2) : (process.env.EVAL_MODELS ?? (anthropic ? 'claude-opus-5-5' : 'openai.gpt-oss-20b')).split(',').map((s) => s.trim()).filter(Boolean)) : [];
+    const rep = await runEval({ mode: sub === 'run' ? 'agent' : sub, models, casesDir: outDir, api, provider, limit, filter, log: (s) => process.stderr.write(s + '\n') });
     out(rep.markdown);
     out(`\nWrote ${rep.files.join(', ')}`);
     return;

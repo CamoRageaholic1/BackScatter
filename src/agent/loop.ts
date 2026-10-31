@@ -8,6 +8,8 @@
  *    each turn and reasoning is dropped after a final message.
  * Output budget: max_completion_tokens / max_output_tokens (it includes reasoning), reasoning effort
  * configurable (default low); a truncated turn is retried once with twice the budget.
+ * With AI_PROVIDER=anthropic the same loop drives the Anthropic Messages API through AnthropicDriver
+ * (src/agent/anthropic.ts); the seam is the Driver interface in src/agent/driver.ts.
  *
  * Guarantees: step limit, per-call timeout, total deadline, abort when the client goes away, retries
  * with jitter, tool errors returned to the model as tool output. The final report must equal the
@@ -17,55 +19,24 @@
  * model's pick only as a labelled alternative. The answer text is always built from tool output; the
  * model's own words are returned separately as modelNote.
  */
+import Anthropic from '@anthropic-ai/sdk';
 import type OpenAI from 'openai';
 import type { PlantRoute } from '../contract.js';
 import { callTool, jsonSchemaFor, ReportLocationSchema, toolResultText, toolsFor, type ReportLocation } from '../tools/defs.js';
 import { brief, cleanList, cleanText, round } from '../tools/sanitize.js';
 import { getRoute, getStored, groundOfReport, ServiceError } from '../tools/service.js';
 import type { ServiceCtx } from '../tools/types.js';
+import { AnthropicDriver, createAnthropicClient } from './anthropic.js';
 import { createModelClient, withRetry } from './client.js';
 import { deterministicAsk, templateFromCompact } from './deterministic.js';
+import { TruncatedError, withBudget, type Driver, type DriverOpts, type ModelCall, type ModelTurn, type ToolSpec } from './driver.js';
 import { buildUserMessage, NUDGE_MESSAGE, SYSTEM_PROMPT } from './prompt.js';
 import type { AskLocation, AskResult, AskUsage, ToolTraceEntry } from './types.js';
 
-interface ModelCall {
-  id: string;
-  name: string;
-  arguments: string;
-}
-interface ModelTurn {
-  calls: ModelCall[];
-  text: string;
-  inputTokens: number;
-  outputTokens: number;
-}
-interface Driver {
-  next(signal: AbortSignal): Promise<ModelTurn>;
-  pushToolResults(results: Array<{ id: string; name: string; output: string }>): void;
-  pushUser(text: string): void;
-}
+export { TruncatedError } from './driver.js';
 
-interface ToolSpec {
-  name: string;
-  description: string;
-  parameters: Record<string, unknown>;
-}
-
-export class TruncatedError extends Error {
-  constructor(readonly budget: number) {
-    super(`model output was truncated at ${budget} tokens (reasoning plus answer)`);
-    this.name = 'TruncatedError';
-  }
-}
-
-interface DriverOpts {
-  client: OpenAI;
-  model: string;
-  tools: ToolSpec[];
-  user: string;
-  effort: 'low' | 'medium' | 'high';
-  budget: number;
-}
+/** The Bedrock Mantle drivers take the OpenAI-compatible client. */
+type MantleDriverOpts = DriverOpts & { client: OpenAI };
 
 const MAX_CALLS_PER_TURN = 4;
 
@@ -88,19 +59,9 @@ const MATCH_TOL_FT = 50;
 const REPORT_OFFSET_TOL_FT = 5;
 const MAX_REJECTED_REPORTS = 2;
 
-/** One model turn with a single truncation retry at twice the budget. */
-async function withBudget<T extends { truncated: boolean }>(budget: number, call: (b: number) => Promise<T>): Promise<T> {
-  const first = await call(budget);
-  if (!first.truncated) return first;
-  const bigger = Math.min(65536, budget * 2);
-  const second = await call(bigger);
-  if (second.truncated) throw new TruncatedError(bigger);
-  return second;
-}
-
 class ChatDriver implements Driver {
   private messages: Array<Record<string, unknown>>;
-  constructor(private o: DriverOpts) {
+  constructor(private o: MantleDriverOpts) {
     this.messages = [
       { role: 'system', content: SYSTEM_PROMPT },
       { role: 'user', content: o.user },
@@ -151,7 +112,7 @@ class ChatDriver implements Driver {
 
 class ResponsesDriver implements Driver {
   private transcript: Array<Record<string, unknown>>;
-  constructor(private o: DriverOpts) {
+  constructor(private o: MantleDriverOpts) {
     this.transcript = [{ role: 'user', content: o.user }];
   }
   async next(signal: AbortSignal): Promise<ModelTurn> {
@@ -220,7 +181,8 @@ interface ToolLocation {
 }
 
 export interface RunAgentOptions {
-  client?: OpenAI;
+  /** an OpenAI-compatible client runs the Bedrock Mantle drivers; an Anthropic client runs the Messages driver */
+  client?: OpenAI | Anthropic;
   model?: string;
   api?: 'chat' | 'responses';
   maxSteps?: number;
@@ -251,15 +213,22 @@ export async function runAgent(ctx: ServiceCtx, input: { traceId: string; note: 
   getStored(ctx, input.traceId); // 404 early if the trace is gone
   const cfg = ctx.config.ai;
   const model = opts.model ?? cfg.model;
-  const api = opts.api ?? cfg.api;
+  // The provider: the client given (tests, eval), else AI_PROVIDER.
+  const anthropic = opts.client ? opts.client instanceof Anthropic : cfg.provider === 'anthropic';
+  const api: AskResult['api'] = anthropic ? 'messages' : (opts.api ?? cfg.api);
   const maxSteps = opts.maxSteps ?? cfg.maxSteps;
   const deadlineMs = opts.deadlineMs ?? ctx.config.ask.deadlineMs;
   const deadline = AbortSignal.timeout(deadlineMs);
   const signal = opts.signal ? AbortSignal.any([opts.signal, deadline]) : deadline;
-  const client = opts.client ?? createModelClient(ctx.config);
   const tools: ToolSpec[] = toolsFor('agent', ctx.config).map((t) => ({ name: t.name, description: t.description, parameters: jsonSchemaFor(t, 'agent', ctx.config) }));
-  const dopts: DriverOpts = { client, model, tools, user: buildUserMessage(input), effort: cfg.reasoningEffort, budget: cfg.maxOutputTokens };
-  const driver: Driver = api === 'responses' ? new ResponsesDriver(dopts) : new ChatDriver(dopts);
+  const dopts: DriverOpts = { model, tools, user: buildUserMessage(input), effort: cfg.reasoningEffort, budget: cfg.maxOutputTokens };
+  let driver: Driver;
+  if (anthropic) {
+    driver = new AnthropicDriver({ ...dopts, client: (opts.client as Anthropic | undefined) ?? createAnthropicClient(ctx.config) });
+  } else {
+    const mopts: MantleDriverOpts = { ...dopts, client: (opts.client as OpenAI | undefined) ?? createModelClient(ctx.config) };
+    driver = api === 'responses' ? new ResponsesDriver(mopts) : new ChatDriver(mopts);
+  }
 
   const usage: AskUsage = { input_tokens: 0, output_tokens: 0, total_tokens: 0, model_calls: 0 };
   const toolTrace: ToolTraceEntry[] = [];

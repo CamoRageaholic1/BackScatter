@@ -11,7 +11,7 @@
 # Settings, each copied from its .example and gitignored:
 #   site.env     where it runs (region, hostname, certificate, who signs in)
 #   config.env   service settings
-#   secrets.env  Bedrock key, VETRO token, optional API keys
+#   secrets.env  Bedrock or Anthropic key, VETRO token, optional API keys
 #   oidc.env     the ALB's OIDC client (clientID, clientSecret)
 set -euo pipefail
 cd "$(dirname "$0")"
