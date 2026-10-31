@@ -90,7 +90,7 @@ An optional, advisory review of the trace pictures by a vision model on the Anth
 | Setting | Effect |
 |---|---|
 | `REVIEW_ENABLED` (default `false`) | the operator opts in; also needs `AI_PROVIDER=anthropic` and the key. Bedrock Mantle never gets the review (the gpt-oss models read no images, and there is no text-only fallback) |
-| `ANTHROPIC_REVIEW_MODEL` (default `ANTHROPIC_MODEL`) | `model` for the review; same name check |
+| `ANTHROPIC_REVIEW_MODEL` (default `claude-opus-5-5`, whatever `ANTHROPIC_MODEL` is) | `model` for the review; same name check. Fault finding (`/v1/ask`) keeps `ANTHROPIC_MODEL` (`claude-sonnet-5-5`) |
 | `REVIEW_EFFORT` (default `medium`) | `output_config.effort`, with `thinking: {type: "adaptive"}` |
 | `REVIEW_DEADLINE_MS` (default 60000) | the whole review, retries included (504 `review_timeout`) |
 | `AGENT_MAX_OUTPUT_TOKENS` | `max_tokens` is the larger of this and 8192; a truncated answer is retried once at twice the budget |
@@ -104,7 +104,7 @@ npx tsx src/cli.ts eval review mock     # scripted reviewers (good, empty, injec
 ANTHROPIC_API_KEY=... npx tsx src/cli.ts eval review run claude-sonnet-5-5 claude-opus-5-5
 ```
 
-The live run scores seeded cases with known truth (an event of 0.3 to 1.2 dB hidden from both the list and the markers, the engine's natural misses near 0.9 dB, bends at 1550 and 1625 nm with the event masked, the ghost-of-moosehead and one-way gainer cases, the no-launch shots, a short-averaging shot) and the 44 clean cases. Bar: recall >= 70% on hidden events of 0.5 dB or more and >= 60% on all seeded cases, <= 0.3 false alarms ("check" or above, at no listed event) per clean trace, invalid output <= 2%, p95 latency <= 30 s. Run Sonnet against Opus before fixing `ANTHROPIC_REVIEW_MODEL`. The review has been tested only against the mock so far.
+The live run scores seeded cases with known truth (an event of 0.3 to 1.2 dB hidden from both the list and the markers, the engine's natural misses near 0.9 dB, bends at 1550 and 1625 nm with the event masked, the ghost-of-moosehead and one-way gainer cases, the no-launch shots, a short-averaging shot) and the 44 clean cases. Bar: recall >= 70% on hidden events of 0.5 dB or more and >= 60% on all seeded cases, <= 0.3 false alarms ("check" or above, at no listed event) per clean trace, invalid output <= 2%, p95 latency <= 30 s. The live review eval (31 seeded cases and the 44 clean traces) found 100% of the hidden events of 0.5 dB or more on both models, but Sonnet raised 0.39 false alarms per clean trace (bar 0.3) and Opus 0.27, so `ANTHROPIC_REVIEW_MODEL` defaults to `claude-opus-5-5`. Fault finding (`ANTHROPIC_MODEL`) stays on `claude-sonnet-5-5`. Rerun both models with the command above after a model or prompt change.
 
 ## Running the eval
 

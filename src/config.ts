@@ -65,7 +65,7 @@ export interface Config {
     maxOutputTokens: number;
     /**
      * The AI second opinion (POST /v1/traces/:id/review): advisory only, Anthropic only, off unless
-     * REVIEW_ENABLED=true. The model is ANTHROPIC_REVIEW_MODEL (default ANTHROPIC_MODEL).
+     * REVIEW_ENABLED=true. The model is ANTHROPIC_REVIEW_MODEL (default claude-opus-5-5, whatever ANTHROPIC_MODEL is).
      */
     review: { enabled: boolean; model: string; deadlineMs: number; effort: 'low' | 'medium' | 'high' };
   };
@@ -247,6 +247,9 @@ export function readVersion(): string {
  * Validate the environment. `local: true` is for in-process entry points that serve no network API
  * (MCP over stdio, the CLI, the eval): auth settings are ignored there and forced to disabled.
  */
+/** The second opinion's model when ANTHROPIC_REVIEW_MODEL is not set (docs/models.md: fewer false alarms on clean traces than Sonnet). */
+export const DEFAULT_REVIEW_MODEL = 'claude-opus-5-5';
+
 export function loadConfig(env: Record<string, string | undefined> = process.env, opts: { local?: boolean } = {}): Config {
   const present: Record<string, string> = {};
   for (const k of Object.keys(EnvSchema.shape)) {
@@ -332,7 +335,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   }
   if (!/^[A-Za-z0-9._:\-/]{1,128}$/.test(e.BEDROCK_MODEL)) issues.push('BEDROCK_MODEL has unexpected characters');
   const anthropic = anthropicSettings(e, issues);
-  const reviewModel = e.ANTHROPIC_REVIEW_MODEL || e.ANTHROPIC_MODEL;
+  const reviewModel = e.ANTHROPIC_REVIEW_MODEL || DEFAULT_REVIEW_MODEL;
   if (!/^[A-Za-z0-9._:\-/]{1,128}$/.test(reviewModel)) issues.push('ANTHROPIC_REVIEW_MODEL has unexpected characters');
 
   // CORS: exact origins only
