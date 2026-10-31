@@ -190,12 +190,12 @@ describe('store', () => {
 });
 
 describe('tools', () => {
-  it('one definition set: MCP gets 8 tools, the agent 4 (report_finding only for the agent, never the workbench)', () => {
+  it('one definition set: MCP gets 9 tools, the agent 4 (report_finding only for the agent, never the workbench or trace_plot)', () => {
     const c = testConfig();
     const mcp = toolsFor('mcp', c).map((t) => t.name).sort();
     const agent = toolsFor('agent', c).map((t) => t.name).sort();
     const core = ['analyze_trace', 'describe_event', 'find_fault'];
-    assert.deepEqual(mcp, [...core, 'cable_summary', 'compare_traces', 'grade_trace', 'measure_trace', 'trace_quality'].sort());
+    assert.deepEqual(mcp, [...core, 'cable_summary', 'compare_traces', 'grade_trace', 'measure_trace', 'trace_plot', 'trace_quality'].sort());
     assert.deepEqual(agent, [...core, 'report_finding'].sort());
     assert.deepEqual(toolsFor('mcp').map((t) => t.name).sort(), mcp, 'nothing is held back by configuration');
     for (const t of toolsFor('agent')) {
