@@ -239,8 +239,15 @@ export async function describeEvent(ctx: ServiceCtx, a: { traceId: string; event
   const quality = around0.quality;
   const grade = continuityGrade(t, event, expectedEndM, around0.grade);
   const lw = launchWarning(stored);
-  const warnings = cleanList(lw ? [lw] : [], 8, 600);
-  const confidence: FaultFinding['confidence'] = 'medium';
+  // The same gainer rule as find_fault (possibleGainers: loss picks only, the 5-point loss window): an event
+  // the caller names, such as the model's alternative after a disagreement, must not look safer than it is.
+  const gainers = possibleGainers(stored, event);
+  const warnings = cleanList([...(gainers.length ? [gainerWarning(gainers)] : []), ...(lw ? [lw] : [])], 8, 600);
+  const confidence: FaultFinding['confidence'] = gainers.length ? 'low' : 'medium';
+  const g0 = gainers.find((g) => g.event.id !== event.id);
+  const alternatives = g0
+    ? [{ event: g0.event, why: cleanText(`possible gainer (reads ${g0.lossDb.toFixed(2)} dB from this end): a splice between two fiber types; its true loss needs the two-way average`, 200), pastLaunchM: g0.event.xM - launchM }]
+    : [];
   const base = { point, fault, quality, expectedLengthM, confidence };
-  return { stored, how: 'describe_event', fault, point, alternatives: [], grade, quality, nextSteps: nextStepsFor(base), warnings, confidence, expectedLengthM, labeled: labelsNote(t) };
+  return { stored, how: 'describe_event', fault, point, alternatives, grade, quality, nextSteps: nextStepsFor(base, false, gainers.length > 0), warnings, confidence, expectedLengthM, labeled: labelsNote(t) };
 }
