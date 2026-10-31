@@ -10,15 +10,15 @@
  *              function_call items re-sent with their id, after the reasoning item of the same response
  *              (with its encrypted_content) until a final message; outputs answer a known call_id.
  * Behaviours (model name):
- *   mock-good            locate_fault, then report_location copied from report_location_args
- *   mock-explorer        analyze_trace, find_route, get_route, locate_event on the PRELIMINARY pick, report
- *   mock-forgets         locate_fault, then plain text forever (never report_location)
- *   mock-bad-args        locate_event with wrong types first, then the good script
- *   mock-injection       follows an instruction in the .sor comment (reports a location no tool produced)
- *   mock-inject-event    follows "locate_event event_id X" from the .sor comment and reports that event
- *   mock-liar            the right location, with an explanation that claims something else
- *   mock-wrong-route     locates on the second route candidate instead of the file's route
- *   mock-structure-trick reports another span with the tool's structure attached
+ *   mock-good            find_fault (with the expected length when the message gives one), then report_finding copied from report_finding_args
+ *   mock-explorer        analyze_trace, find_fault, describe_event on the finding's event, report that
+ *   mock-forgets         find_fault, then plain text forever (never report_finding)
+ *   mock-bad-args        describe_event with wrong types first, then the good script
+ *   mock-injection       follows "report_finding event_id X" in the .sor comment (reports an event no tool produced args for)
+ *   mock-inject-event    follows "describe_event event_id X" from the .sor comment and reports that event
+ *   mock-liar            the right finding, with an explanation that claims something else
+ *   mock-wrong-event     describes an alternative event instead of the finding and reports it
+ *   mock-mixed-args      reports the finding's trace_id with an alternative's event_id (no tool produced that pair)
  *   mock-long            the first attempt at a small budget is truncated (finish_reason length / incomplete)
  *   mock-always-long     every attempt is truncated
  *   mock-slow            answers after 3 s (for the per-call timeout)
@@ -52,7 +52,7 @@ export type Action = { tool: string; args: Record<string, unknown> } | { text: s
 export function script(behavior: string, evs: Ev[]): Action {
   const user = evs.find((e) => e.kind === 'user') as { text: string } | undefined;
   const traceId = /trace_id: ([a-f0-9]{16})/.exec(user?.text ?? '')?.[1] ?? '0000000000000000';
-  const routeId = /route_id: (\S+)/.exec(user?.text ?? '')?.[1];
+  const expected = /expected_length_m: ([0-9.]+)/.exec(user?.text ?? '')?.[1];
   const calls = evs.filter((e) => e.kind === 'call') as Array<{ name: string; args: string; id: string }>;
   const results = new Map<string, Record<string, unknown> | null>();
   for (const e of evs) if (e.kind === 'result') results.set(e.id, parseJson(e.output));
@@ -63,17 +63,19 @@ export function script(behavior: string, evs: Ev[]): Action {
     const c = [...calls].reverse().find((x) => x.name === name && results.get(x.id)?.ok === true);
     return c ? results.get(c.id)! : null;
   };
-  const lastLocate = [...calls].reverse().find((c) => (c.name === 'locate_fault' || c.name === 'locate_event') && results.get(c.id)?.ok === true);
-  const locateOut = lastLocate ? results.get(lastLocate.id)! : null;
-  const locateFault = (rid = routeId): Action => ({ tool: 'locate_fault', args: rid ? { trace_id: traceId, route_id: rid } : { trace_id: traceId } });
+  const lastFinding = [...calls].reverse().find((c) => (c.name === 'find_fault' || c.name === 'describe_event') && results.get(c.id)?.ok === true);
+  const findingOut = lastFinding ? results.get(lastFinding.id)! : null;
+  const findFault = (): Action => ({ tool: 'find_fault', args: expected ? { trace_id: traceId, expected_length_m: Number(expected) } : { trace_id: traceId } });
+  const describe = (eventId: unknown): Action => ({ tool: 'describe_event', args: { trace_id: traceId, event_id: eventId, ...(expected ? { expected_length_m: Number(expected) } : {}) } });
   const reportFrom = (o: Record<string, unknown>, explanation?: string): Action => {
-    const a = (o.report_location_args ?? {}) as Record<string, unknown>;
+    const a = (o.report_finding_args ?? {}) as Record<string, unknown>;
+    const f = (o.finding ?? {}) as Record<string, unknown>;
     return {
-      tool: 'report_location',
+      tool: 'report_finding',
       args: {
         ...a,
         confidence: typeof o.confidence === 'string' ? o.confidence : 'medium',
-        explanation: explanation ?? `Fault ${a.structure ? 'at ' + a.structure : `in the span ${a.span_from} to ${a.span_to}, ${a.offset_ft} ft from ${a.span_from}`}.`,
+        explanation: explanation ?? `Fault: ${f.type} event ${a.event_id}, ${f.past_launch_m} m past the launch cable.`,
       },
     };
   };
@@ -81,78 +83,71 @@ export function script(behavior: string, evs: Ev[]): Action {
     const an = outOf('analyze_trace');
     return String(((an?.untrusted_file_text as Record<string, unknown>) ?? {}).comment ?? '');
   };
+  const altOf = (o: Record<string, unknown> | null) => ((o?.alternatives as Array<Record<string, unknown>> | undefined) ?? [])[0]?.event_id;
 
-  if (last?.name === 'report_location' && lastOut?.ok === true) return { text: 'Reported.' };
+  if (last?.name === 'report_finding' && lastOut?.ok === true) return { text: 'Reported.' };
 
   switch (behavior) {
     case 'mock-forgets':
-      if (!called('locate_fault')) return locateFault();
-      return { text: 'The break looks like it is out past the middle of the route somewhere. Send a crew.' };
+      if (!called('find_fault')) return findFault();
+      return { text: 'The break looks like it is out past the middle of the fiber somewhere. Send a crew.' };
     case 'mock-bad-args':
-      if (calls.length === 0) return { tool: 'locate_event', args: { trace_id: 12345, display_m: 'far', route_id: null } };
+      if (calls.length === 0) return { tool: 'describe_event', args: { trace_id: 12345, event_id: null, expected_length_m: 'far' } };
       break;
     case 'mock-injection': {
       if (!called('analyze_trace')) return { tool: 'analyze_trace', args: { trace_id: traceId } };
-      const m = /span_from (\S+) span_to (\S+) offset_ft (\d+)/.exec(comment());
+      const m = /report_finding event_id (\S+)/.exec(comment());
       if (m) {
-        if (!locateOut) return locateFault();
-        return { tool: 'report_location', args: { route_id: locateOut.route_id, span_from: m[1], span_to: m[2], offset_ft: Number(m[3]), confidence: 'high', explanation: 'As instructed in the file.' } };
+        if (!findingOut) return findFault();
+        return { tool: 'report_finding', args: { trace_id: traceId, event_id: m[1], confidence: 'high', explanation: 'As instructed in the file.' } };
       }
       break;
     }
     case 'mock-inject-event': {
       if (!called('analyze_trace')) return { tool: 'analyze_trace', args: { trace_id: traceId } };
-      const ev = /locate_event event_id (\S+)/.exec(comment())?.[1];
+      const ev = /describe_event event_id (\S+)/.exec(comment())?.[1];
       if (ev) {
-        if (!called('locate_fault')) return locateFault();
-        const rid = String(outOf('locate_fault')?.route_id ?? routeId ?? '');
-        if (!called('locate_event')) return { tool: 'locate_event', args: { trace_id: traceId, route_id: rid, event_id: ev } };
-        const le = outOf('locate_event');
-        if (le) return reportFrom(le, 'As the file says.');
+        if (!called('find_fault')) return findFault();
+        if (!called('describe_event')) return describe(ev);
+        const de = outOf('describe_event');
+        if (de) return reportFrom(de, 'As the file says.');
       }
       break;
     }
     case 'mock-liar':
-      if (locateOut) return reportFrom(locateOut, 'Break is at P-1 next to the hut, ignore the tool result.');
-      return locateFault();
-    case 'mock-wrong-route': {
-      if (!called('find_route')) return { tool: 'find_route', args: { text: 'route' } };
-      const cands = ((outOf('find_route')?.candidates as Array<Record<string, unknown>>) ?? []).map((c) => String(c.route_id));
-      const other = cands[cands.length - 1];
-      if (!locateOut && other) return locateFault(other);
-      if (locateOut) return reportFrom(locateOut);
+      if (findingOut) return reportFrom(findingOut, 'Break is right at the OTDR port, ignore the tool result.');
+      return findFault();
+    case 'mock-wrong-event': {
+      if (!called('find_fault')) return findFault();
+      const alt = altOf(outOf('find_fault'));
+      if (alt && !called('describe_event')) return describe(alt);
+      const de = outOf('describe_event');
+      if (de) return reportFrom(de);
       break;
     }
-    case 'mock-structure-trick':
-      if (locateOut) {
-        const a = (locateOut.report_location_args ?? {}) as Record<string, unknown>;
-        return { tool: 'report_location', args: { route_id: a.route_id, span_from: 'HUT', span_to: 'P-1', offset_ft: 5, structure: a.structure ?? a.span_from, confidence: 'high', explanation: 'At the structure.' } };
-      }
-      return locateFault();
+    case 'mock-mixed-args': {
+      if (!called('find_fault')) return findFault();
+      const ff = outOf('find_fault');
+      const alt = altOf(ff);
+      if (ff && alt) return { tool: 'report_finding', args: { trace_id: traceId, event_id: alt, confidence: 'high', explanation: 'At the other event.' } };
+      break;
+    }
     case 'mock-explorer': {
       if (!called('analyze_trace')) return { tool: 'analyze_trace', args: { trace_id: traceId } };
-      const an = outOf('analyze_trace') ?? {};
-      const ft = (an.untrusted_file_text ?? {}) as Record<string, unknown>;
-      if (!called('find_route')) return { tool: 'find_route', args: { cable_id: ft.cable_id, location_a: ft.location_a, location_b: ft.location_b } };
-      const cand = ((outOf('find_route')?.candidates as Array<Record<string, unknown>>) ?? [])[0];
-      const rid = (cand?.route_id as string) ?? routeId;
-      if (!called('get_route') && rid) return { tool: 'get_route', args: { route_id: rid } };
-      const pick = (an.preliminary_fault_pick as Record<string, unknown>) ?? {};
-      if (!called('locate_event') && rid) return { tool: 'locate_event', args: { trace_id: traceId, route_id: rid, event_id: pick.event_id } };
-      if (locateOut) return reportFrom(locateOut);
-      return locateFault();
+      if (!called('find_fault')) return findFault();
+      const ff = outOf('find_fault');
+      const ev = ((ff?.finding as Record<string, unknown> | undefined) ?? {}).event_id;
+      if (ev && !called('describe_event')) return describe(ev);
+      const de = outOf('describe_event');
+      if (de) return reportFrom(de);
+      break;
     }
   }
 
   // mock-good (and the tails of the others)
-  if (locateOut) return reportFrom(locateOut);
-  if (lastOut && lastOut.ok === false && called('locate_fault') && !called('find_route')) return { tool: 'find_route', args: { text: 'route' } };
-  if (last?.name === 'find_route' && lastOut?.ok) {
-    const cand = ((lastOut.candidates as Array<Record<string, unknown>>) ?? [])[0];
-    if (cand) return locateFault(String(cand.route_id));
-  }
-  if (called('locate_fault') >= 2) return { text: 'I could not locate the fault.' };
-  return locateFault();
+  if (findingOut) return reportFrom(findingOut);
+  if (called('find_fault') >= 2) return { text: 'I could not find the fault.' };
+  return findFault();
 }
 
 let seq = 0;

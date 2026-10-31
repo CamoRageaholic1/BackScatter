@@ -15,7 +15,7 @@
  *   mock-slow                      answers after 3 s
  *   mock-refuse                    stop_reason refusal on the first call
  *   mock-multi-<n>                 like mock-good, but the first assistant turn carries n tool_use blocks
- *                                  (the locate_fault call, then n-1 read-only analyze_trace calls), to
+ *                                  (the find_fault call, then n-1 read-only analyze_trace calls), to
  *                                  test several calls in one turn and the per-turn cap
  * failNext(n, status) answers the next n requests with an API error body: 429 rate_limit_error,
  * 529 overloaded_error, other 5xx api_error.

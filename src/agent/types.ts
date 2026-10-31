@@ -1,3 +1,5 @@
+import type { TraceEventType } from '../contract.js';
+
 export interface ToolTraceEntry {
   step: number;
   tool: string;
@@ -8,14 +10,23 @@ export interface ToolTraceEntry {
   error?: string;
 }
 
-export interface AskLocation {
-  route_id: string;
-  span_from: string;
-  span_to: string;
-  offset_ft: number;
-  structure?: string;
-  ground_ft: number | null;
+/** Where the fault is along the fiber: always tool output (find_fault / describe_event), never model text. */
+export interface AskFinding {
+  trace_id: string;
+  event_id: string;
+  type: TraceEventType;
+  /** OTDR display distance (the IOR set on the unit), m */
+  display_m: number | null;
+  /** distance past the launch cable end (or the OTDR port when there is none), m */
+  past_launch_m: number | null;
+  /** the launch cable end used, display m (0 when none) */
+  launch_m: number | null;
+  /** +/- of the distance: the pulse width in meters or the sample spacing */
+  plus_minus_m: number | null;
+  loss_db: number | null;
+  refl_db: number | null;
   confidence: 'high' | 'medium' | 'low';
+  /** built from tool output; the model's words are in modelNote */
   explanation: string;
   source: 'model' | 'deterministic';
 }
@@ -27,11 +38,21 @@ export interface AskUsage {
   model_calls: number;
 }
 
+export interface AskGrade {
+  pass: boolean;
+  profile: string;
+  summary: string;
+}
+
 export interface AskResult {
   answer: string;
-  location: AskLocation | null;
-  /** The deterministic numbers (compact locate answer) behind the location. */
-  locate: Record<string, unknown> | null;
+  finding: AskFinding | null;
+  /** The deterministic numbers (the compact find_fault / describe_event result) behind the finding. */
+  fault: Record<string, unknown> | null;
+  /** Plain next steps for the tech, templated from the finding (never model text). */
+  nextSteps: string[];
+  /** The pass / fail verdict of the fiber against the default profile (null when it could not be graded). */
+  grade: AskGrade | null;
   toolTrace: ToolTraceEntry[];
   model: string | null;
   /** chat / responses: Bedrock Mantle; messages: the Anthropic API */
@@ -47,12 +68,11 @@ export interface AskResult {
   /** true when the model's pick disagreed with the deterministic answer (which is then returned first) */
   disagreement?: boolean;
   /** the model's pick when it disagreed; never the primary answer */
-  alternative?: AskLocation | null;
+  alternative?: AskFinding | null;
   steps: number;
   invalidToolCalls: number;
   rejectedReports: number;
   latencyMs: number;
   warnings: string[];
   traceId: string;
-  routeId: string | null;
 }

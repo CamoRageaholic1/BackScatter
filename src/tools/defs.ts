@@ -5,12 +5,13 @@
  */
 import { z } from 'zod';
 import type { Config } from '../config.js';
-import { compactLocate, compactRoute, compactRouteSummary, compactTrace } from './compact.js';
+import { compactFinding, compactTrace } from './compact.js';
+import { describeEvent, findFault } from './finding.js';
 import { readSorConfined } from './files.js';
 import { cleanList, cleanText, round, untrustedBlock } from './sanitize.js';
 import { cable, compareTraces, gradeTrace, measure, MEASURE_TOOLS, traceQuality, type MeasureTool } from './workbench.js';
 import { driveList, driveReady, importDriveTrace } from '../drive/index.js';
-import { analyzeBytes, findRoutes, getRoute, getStored, groundOfReport, locateEvent, locateFault, routeGround, safePick, ServiceError } from './service.js';
+import { analyzeBytes, findEvent, getStored, safePick, ServiceError } from './service.js';
 import type { ServiceCtx, Surface } from './types.js';
 
 export interface ToolOutput {
@@ -31,8 +32,6 @@ export interface ToolDef {
 }
 
 const TraceId = z.string().regex(/^[a-f0-9]{16}$/, 'trace_id is 16 hex characters').describe('Trace id returned by the upload (16 hex characters).');
-const RouteId = z.string().min(1).max(200).describe('Route id from find_route or locate_fault.');
-const StructureId = z.string().min(1).max(80);
 
 // ───────────────────────────── analyze_trace ─────────────────────────────
 
@@ -41,7 +40,7 @@ const analyzeTrace: ToolDef = {
   title: 'Analyze OTDR trace',
   description:
     'Read an OTDR trace: settings, events (OTDR and engine), fiber end, and the suggested fault event. ' +
-    'Use when you need event ids or distances, or to check the file before locating. Does not place anything on a route.',
+    'Use when you need event ids or distances, or to check the file. find_fault gives the answer.',
   surfaces: ['mcp', 'agent'],
   schema(surface, config, fileAccess) {
     if (surface === 'agent') return z.object({ trace_id: TraceId });
@@ -82,149 +81,63 @@ const analyzeTrace: ToolDef = {
   },
 };
 
-// ───────────────────────────── find_route ─────────────────────────────
+// ───────────────────────────── find_fault ─────────────────────────────
 
-const FindRouteShape = {
-  cable_id: z.string().max(80).optional().describe('Cable ID as written in the file or said by the tech.'),
-  fiber_id: z.string().max(80).optional().describe('Fiber or strand ID.'),
-  location_a: z.string().max(120).optional().describe('Where the OTDR was (hut, POP, cabinet).'),
-  location_b: z.string().max(120).optional().describe('The far end.'),
-  text: z.string().max(200).optional().describe('Free words: road, town, cabinet name.'),
-};
+const ExpectedLength = z.number().min(1).max(400000).describe('Expected length of the fiber past the launch cable, in meters, if the tech or the records give it. Copy it; do not compute it.');
 
-const findRoute: ToolDef = {
-  name: 'find_route',
-  title: 'Find as-built route',
+const findFaultTool: ToolDef = {
+  name: 'find_fault',
+  title: 'Find the fault (one shot)',
   description:
-    'Search the as-built plant for the route a fiber runs on. Use when locate_fault could not match a route, or the tech names a cable, town, road or cabinet. ' +
-    'Give any of cable_id, fiber_id, location_a, location_b, text. Returns ranked route_id candidates.',
+    'One-shot answer. Picks the fault event on the trace and returns where it is along the fiber (display distance, distance past the launch cable, +/-), its loss and reflectance, ' +
+    'the pass / fail verdict, the worst shot-quality finding, next steps, alternatives and report_finding_args. Call this first.',
   surfaces: ['mcp', 'agent'],
-  schema: () => z.object(FindRouteShape),
+  schema: () => z.object({ trace_id: TraceId, expected_length_m: ExpectedLength.optional() }),
   async handler(args, ctx) {
-    const list = await findRoutes(ctx, {
-      cableId: args.cable_id as string | undefined,
-      fiberId: args.fiber_id as string | undefined,
-      locationA: args.location_a as string | undefined,
-      locationB: args.location_b as string | undefined,
-      text: args.text as string | undefined,
-    });
-    const top = list.slice(0, 5).map(compactRouteSummary);
-    const summary = list.length
-      ? `Found ${list.length} route(s). Best: ${list[0].id} (${cleanText(list[0].name, 60)})${list[0].matchScore !== undefined ? `, score ${round(list[0].matchScore, 3)}` : ''}. Next: locate_fault with trace_id and route_id.`
-      : 'No routes matched. Try other words (town, road, cabinet) or ask the tech for the cable ID.';
-    return { summary, data: { candidates: top, total: list.length } };
+    return compactFinding(await findFault(ctx, { traceId: args.trace_id as string, expectedLengthM: args.expected_length_m as number | undefined }));
   },
 };
 
-// ───────────────────────────── get_route ─────────────────────────────
+// ───────────────────────────── describe_event ─────────────────────────────
 
-const getRouteTool: ToolDef = {
-  name: 'get_route',
-  title: 'Get route summary',
+const describeEventTool: ToolDef = {
+  name: 'describe_event',
+  title: 'Describe one event',
   description:
-    'Compact as-built summary of one route: cable spec, helix factor, and key structures (hut, splice cases, handholes, cabinets, slack, risers). ' +
-    'Use to check structure ids or describe the route. Not needed for distance math.',
+    'The same view as find_fault for one event the tech names: event_id from analyze_trace (e.g. "sor-3"), or "end". ' +
+    'Returns its distance along the fiber, loss, reflectance, next steps and report_finding_args.',
   surfaces: ['mcp', 'agent'],
-  schema: () => z.object({ route_id: RouteId }),
+  schema: () => z.object({ trace_id: TraceId, event_id: z.string().min(1).max(40).describe('Event id from analyze_trace, e.g. "sor-3", or "end".'), expected_length_m: ExpectedLength.optional() }),
   async handler(args, ctx) {
-    return compactRoute(await getRoute(ctx, args.route_id as string));
+    return compactFinding(await describeEvent(ctx, { traceId: args.trace_id as string, eventId: args.event_id as string, expectedLengthM: args.expected_length_m as number | undefined }));
   },
 };
 
-// ───────────────────────────── locate_event ─────────────────────────────
+// ───────────────────────────── report_finding (agent only) ─────────────────────────────
 
-const locateEventTool: ToolDef = {
-  name: 'locate_event',
-  title: 'Locate one event',
-  description:
-    'Place one trace event (event_id from analyze_trace, or "end") on a route as pole, span and offset. ' +
-    'Use when the tech names a specific event. Does all the math: launch, IOR, helix factor, slack, calibration.',
-  surfaces: ['mcp', 'agent'],
-  schema: (surface) =>
-    z.object({
-      trace_id: TraceId,
-      route_id: RouteId,
-      ...(surface === 'agent'
-        ? { event_id: z.string().min(1).max(40).describe('Event id from analyze_trace, e.g. "sor-3", or "end".') }
-        : {
-            event_id: z.string().max(40).optional().describe('Event id from analyze_trace, e.g. "sor-3", or "end".'),
-            display_m: z.number().min(0).max(400000).optional().describe('OTDR display distance in meters, if no event_id.'),
-          }),
-      direction: z.enum(['A', 'B']).optional().describe('Which route end the OTDR was at. Default: from the file locations.'),
-      launch_m: z.number().min(0).max(50000).optional().describe('Launch cable length in meters. Default: detected from the trace.'),
-      helix_factor_pct: z.number().min(0).max(5).optional().describe('Override the cable helix factor, percent.'),
-      calibrate: z.enum(['auto', 'off']).optional().describe('Calibrate against known splice cases on the trace. Default auto.'),
-    }),
-  async handler(args, ctx) {
-    const out = await locateEvent(ctx, {
-      traceId: args.trace_id as string,
-      routeId: args.route_id as string,
-      eventId: args.event_id as string | undefined,
-      displayM: args.display_m as number | undefined,
-      direction: args.direction as 'A' | 'B' | undefined,
-      launchM: args.launch_m as number | undefined,
-      helixFactorPct: args.helix_factor_pct as number | undefined,
-      calibrate: args.calibrate as 'auto' | 'off' | undefined,
-    });
-    return compactLocate(out);
-  },
-};
-
-// ───────────────────────────── locate_fault ─────────────────────────────
-
-const locateFaultTool: ToolDef = {
-  name: 'locate_fault',
-  title: 'Locate the fault (one shot)',
-  description:
-    'One-shot answer. Picks the fault event, finds the route from the file cable ID and locations (unless route_id is given), calibrates, ' +
-    'and returns span, offset, uncertainty, expected jacket mark, the math, alternatives and report_location_args. Call this first.',
-  surfaces: ['mcp', 'agent'],
-  schema: () => z.object({ trace_id: TraceId, route_id: RouteId.optional() }),
-  async handler(args, ctx) {
-    return compactLocate(await locateFault(ctx, { traceId: args.trace_id as string, routeId: args.route_id as string | undefined }));
-  },
-};
-
-// ───────────────────────────── report_location (agent only) ─────────────────────────────
-
-export const ReportLocationSchema = z.object({
-  route_id: RouteId,
-  span_from: StructureId.describe('Structure id where the span starts (copy from report_location_args).'),
-  span_to: StructureId.describe('Structure id where the span ends. Same as span_from for a fault at a structure.'),
-  offset_ft: z.number().min(0).max(100000).describe('Ground feet from span_from toward span_to (copy, do not compute).'),
-  structure: StructureId.optional().describe('Structure id when the fault is at a structure (splice case, cabinet, slack loop, hut).'),
+export const ReportFindingSchema = z.object({
+  trace_id: TraceId,
+  event_id: z.string().min(1).max(40).describe('Event id (copy from report_finding_args).'),
   confidence: z.enum(['high', 'medium', 'low']),
   explanation: z.string().min(1).max(1200).describe('Two or three plain sentences for the tech, quoting only numbers from tool results.'),
 });
-export type ReportLocation = z.infer<typeof ReportLocationSchema>;
+export type ReportFinding = z.infer<typeof ReportFindingSchema>;
 
-const reportLocation: ToolDef = {
-  name: 'report_location',
-  title: 'Report the location (final answer)',
+const reportFinding: ToolDef = {
+  name: 'report_finding',
+  title: 'Report the finding (final answer)',
   description:
-    'Final answer. Call exactly once, at the end. Copy route_id, span_from, span_to, offset_ft and structure from report_location_args of a locate_fault or locate_event result. Add confidence and a short explanation.',
+    'Final answer. Call exactly once, at the end. Copy trace_id and event_id from report_finding_args of a find_fault or describe_event result. Add confidence and a short explanation.',
   surfaces: ['agent'],
-  schema: () => ReportLocationSchema,
+  schema: () => ReportFindingSchema,
   async handler(args, ctx) {
-    const r = args as unknown as ReportLocation;
-    const route = await getRoute(ctx, r.route_id);
-    const g = routeGround(route);
-    for (const id of [r.span_from, r.span_to, ...(r.structure ? [r.structure] : [])]) {
-      if (!g.has(id)) throw new ServiceError(400, 'unknown_structure', `Structure ${cleanText(id, 40)} is not on route ${route.id}. Copy the ids from report_location_args.`);
-    }
-    const from = g.get(r.span_from)!;
-    const to = g.get(r.span_to)!;
-    const spanLen = Math.abs(to.groundFt - from.groundFt);
-    if (r.span_from !== r.span_to && Math.abs(to.index - from.index) !== 1) {
-      throw new ServiceError(400, 'not_a_span', `${r.span_from} and ${r.span_to} are not adjacent structures. Copy span_from and span_to from report_location_args.`);
-    }
-    if (r.span_from !== r.span_to && r.offset_ft > spanLen + 50) {
-      throw new ServiceError(400, 'offset_too_long', `offset_ft ${r.offset_ft} is longer than the ${round(spanLen, 0)} ft span. Copy offset_ft from report_location_args.`);
-    }
-    const ground = groundOfReport(route, r);
+    const r = args as unknown as ReportFinding;
+    const stored = getStored(ctx, r.trace_id);
+    const e = r.event_id.trim().toLowerCase() === 'end' ? null : findEvent(stored.trace, r.event_id);
+    if (!e) throw new ServiceError(400, 'unknown_event', `Event ${cleanText(r.event_id, 40)} is not on trace ${stored.id}. Copy event_id from report_finding_args.`);
     return {
-      summary: `Recorded: ${r.structure ? 'at ' + r.structure : `${r.span_from} to ${r.span_to}, ${r.offset_ft} ft from ${r.span_from}`} on ${route.id} (${r.confidence} confidence).`,
-      data: { recorded: true, route_id: route.id, ground_ft_from_a: round(ground, 0) },
+      summary: `Recorded: ${e.type} event ${e.id} at ${round(e.xM, 1)} m on trace ${stored.id} (${r.confidence} confidence).`,
+      data: { recorded: true, trace_id: stored.id, event_id: e.id, display_m: round(e.xM, 1) },
     };
   },
 };
@@ -266,7 +179,7 @@ const driveImportTool: ToolDef = {
   title: 'Load an OTDR file from Google Drive',
   description:
     'Load a .sor file from Google Drive (a file id from drive_list, or a drive.google.com link) and analyze it like an upload. ' +
-    'Returns the trace_id to use with locate_fault.',
+    'Returns the trace_id to use with find_fault.',
   surfaces: ['mcp'],
   enabled: (config) => driveReady(config.drive).ready,
   schema: () => z.object({ file: DriveRefArg.describe('Drive file id, drive:<id>, or a drive.google.com link.'), launch_m: z.number().min(0).max(50000).optional().describe('Launch cable length in meters, if the analysis did not detect it.') }),
@@ -298,10 +211,9 @@ const gradeTool: ToolDef = {
       launch_end: z.union([z.string().regex(/^[a-z]{2,8}-\d{1,5}$/), z.number().min(0)]).optional().describe('Launch cable end: event id or display m'),
       receive_start: z.union([z.string().regex(/^[a-z]{2,8}-\d{1,5}$/), z.number().min(0)]).optional().describe('Receive cable start: event id or display m'),
       connector_kind: z.enum(['upc', 'apc', 'multimode']).optional(),
-      route_id: RouteId.optional(),
     }),
   async handler(args, ctx) {
-    const g = await gradeTrace(ctx, args.trace_id as string, { profile: args.profile as string | undefined, launch_end: args.launch_end as string | number | undefined, receive_start: args.receive_start as string | number | undefined, connector_kind: args.connector_kind as 'upc' | 'apc' | 'multimode' | undefined, route_id: args.route_id as string | undefined });
+    const g = await gradeTrace(ctx, args.trace_id as string, { profile: args.profile as string | undefined, launch_end: args.launch_end as string | number | undefined, receive_start: args.receive_start as string | number | undefined, connector_kind: args.connector_kind as 'upc' | 'apc' | 'multimode' | undefined });
     const failed = g.grade.checks.filter((c) => c.pass === false).slice(0, 12).map((c) => ({ name: c.name, event_id: c.eventId, value: c.value, limit: c.limit, unit: c.unit, why: cleanText(c.why, 200) }));
     return {
       summary: cleanText(g.grade.summary, 300),
@@ -321,11 +233,11 @@ const gradeTool: ToolDef = {
 const qualityTool: ToolDef = {
   name: 'trace_quality',
   title: 'Check the shot quality',
-  description: 'Is this shot good enough to trust: pulse width vs event spacing, launch cable vs dead zone, range, averaging, signal left at the far end, IOR vs the cable spec, wavelength vs fiber type. Each finding says what to change.',
+  description: 'Is this shot good enough to trust: pulse width vs event spacing, launch cable vs dead zone, range, averaging, signal left at the far end, wavelength vs fiber type. Each finding says what to change.',
   surfaces: ['mcp'],
-  schema: () => z.object({ trace_id: TraceId, route_id: RouteId.optional(), expected_length_m: z.number().min(1).max(400000).optional() }),
+  schema: () => z.object({ trace_id: TraceId, expected_length_m: z.number().min(1).max(400000).optional().describe('Where the far end should show on the trace, display meters.') }),
   async handler(args, ctx) {
-    const q = await traceQuality(ctx, args.trace_id as string, { route_id: args.route_id as string | undefined, expected_length_m: args.expected_length_m as number | undefined });
+    const q = await traceQuality(ctx, args.trace_id as string, { expected_length_m: args.expected_length_m as number | undefined });
     return {
       summary: q.findings.length ? `${q.findings.length} finding(s), worst: ${q.worst}. ${cleanText(q.findings[0].message, 200)}` : 'No shot-quality findings.',
       data: { worst: q.worst, findings: q.findings.slice(0, 12).map((f) => ({ code: f.code, severity: f.severity, message: cleanText(f.message, 300), suggestion: cleanText(f.suggestion, 300) })) },
@@ -364,19 +276,18 @@ const compareTool: ToolDef = {
   name: 'compare_traces',
   title: 'Compare two traces of one fiber',
   description:
-    'kind bidirectional: a = shot from the A end, b = from the B end: averaged event losses (no gainers), both lengths, and with locate the fault placed from both ends. ' +
+    'kind bidirectional: a = shot from the A end, b = from the B end: averaged event losses (no gainers) and both lengths. ' +
     'kind wavelengths: two wavelengths of one fiber (1310 / 1550 / 1625, or 850 / 1300 multimode): bends and crushes. ' +
-    'kind baseline: a = the acceptance or last good trace, b = today: what changed, the top change is the likely fault; with locate, placed on the route.',
+    'kind baseline: a = the acceptance or last good trace, b = today: what changed, the top change is the likely fault.',
   surfaces: ['mcp'],
-  schema: () => z.object({ kind: z.enum(['bidirectional', 'wavelengths', 'baseline']), a: TraceId, b: TraceId, locate: z.boolean().optional(), route_id: RouteId.optional() }),
+  schema: () => z.object({ kind: z.enum(['bidirectional', 'wavelengths', 'baseline']), a: TraceId, b: TraceId }),
   async handler(args, ctx) {
-    const r = await compareTraces(ctx, args.kind as 'bidirectional' | 'wavelengths' | 'baseline', args.a as string, args.b as string, { locate: !!args.locate, route_id: args.route_id as string | undefined });
+    const r = await compareTraces(ctx, args.kind as 'bidirectional' | 'wavelengths' | 'baseline', args.a as string, args.b as string);
     const res = (r.result ?? {}) as Record<string, unknown>;
     const data: Record<string, unknown> = { kind: r.kind, a: r.a, b: r.b };
     for (const k of ['summary', 'valid', 'comparable', 'lengthM', 'length', 'topChange', 'likelyBends', 'verdict']) if (res[k] !== undefined) data[k] = res[k];
     data.events = firstLines(res.events ?? res.changes, 20);
     data.warnings = cleanList(res.warnings, 6, 240);
-    if (r.locate) data.locate = r.locate;
     const sum = typeof res.summary === 'string' ? cleanText(res.summary, 300) : `${r.kind} comparison of ${r.a} and ${r.b}.`;
     return { summary: sum, data };
   },
@@ -385,23 +296,23 @@ const compareTool: ToolDef = {
 const cableTool: ToolDef = {
   name: 'cable_summary',
   title: 'Whole-cable summary',
-  description: 'Many fibers of one cable (trace_ids): a row per fiber with pass / fail, clusters where several fibers break or lose light at the same distance (a cable cut or damage, placed on the route when one matches), and outliers.',
+  description: 'Many fibers of one cable (trace_ids): a row per fiber with pass / fail, clusters where several fibers break or lose light at the same distance (a cable cut or damage), and outliers.',
   surfaces: ['mcp'],
-  schema: () => z.object({ trace_ids: z.array(TraceId).min(2).max(432), expected_length_m: z.number().min(1).max(400000).optional(), profile: z.string().min(1).max(64).optional(), route_id: RouteId.optional() }),
+  schema: () => z.object({ trace_ids: z.array(TraceId).min(2).max(432), expected_length_m: z.number().min(1).max(400000).optional(), profile: z.string().min(1).max(64).optional() }),
   async handler(args, ctx) {
-    const c = await cable(ctx, { trace_ids: args.trace_ids as string[], expected_length_m: args.expected_length_m as number | undefined, profile: args.profile as string | undefined, route_id: args.route_id as string | undefined, locate: true });
+    const c = await cable(ctx, { trace_ids: args.trace_ids as string[], expected_length_m: args.expected_length_m as number | undefined, profile: args.profile as string | undefined });
     const rows = c.summary.rows.map((r) => ({ trace_id: r.traceId, wavelength_nm: r.wavelengthNm, length_m: round(r.lengthM, 1), loss_db: round(r.totalLossDb, 2), status: r.status, worst: r.worstEvent ? { event_id: r.worstEvent.eventId, x_m: round(r.worstEvent.xM, 1), loss_db: round(r.worstEvent.lossDb, 2) } : null, pass: (c.grades[r.traceId] as { pass?: boolean })?.pass ?? null }));
     const fiberIds: Record<string, string> = {};
     for (const r of c.summary.rows) fiberIds[r.traceId] = r.fiberId;
     const clusters = c.summary.clusters.map((k) => ({ kind: k.kind, fiber_m: round(k.fiberM, 1), fibers: k.fiberCount, trace_ids: k.fibers.map((f) => f.traceId) }));
     return {
       summary: `${rows.length} fibers, ${rows.filter((r) => r.pass === false).length} failing, ${clusters.length} cluster(s)${clusters[0] ? `: ${clusters[0].fibers} fibers at about ${clusters[0].fiber_m} m (${clusters[0].kind})` : ''}.`,
-      data: { rows, clusters, ...(c.locate ? { locate: c.locate } : {}), untrusted_file_text: untrustedBlock(fiberIds, 60) },
+      data: { rows, clusters, untrusted_file_text: untrustedBlock(fiberIds, 60) },
     };
   },
 };
 
-export const TOOLS: ToolDef[] = [locateFaultTool, locateEventTool, analyzeTrace, findRoute, getRouteTool, reportLocation, driveListTool, driveImportTool, gradeTool, qualityTool, measureTool, compareTool, cableTool];
+export const TOOLS: ToolDef[] = [findFaultTool, describeEventTool, analyzeTrace, reportFinding, driveListTool, driveImportTool, gradeTool, qualityTool, measureTool, compareTool, cableTool];
 
 /** The tools on a surface; with a configuration, only those enabled for it. */
 export function toolsFor(surface: Surface, config?: Config): ToolDef[] {
@@ -440,7 +351,7 @@ export async function callTool(name: string, rawArgs: unknown, ctx: ServiceCtx, 
     return { ok: true, output, args: parsed.data as Record<string, unknown> };
   } catch (err) {
     if (err instanceof ServiceError) return { ok: false, code: err.code, invalidArgs: err.status === 400, error: cleanText(err.message, 400) };
-    return { ok: false, code: 'internal_error', invalidArgs: false, error: 'The tool failed unexpectedly. Try locate_fault, or report what you have.' };
+    return { ok: false, code: 'internal_error', invalidArgs: false, error: 'The tool failed unexpectedly. Try find_fault, or report what you have.' };
   }
 }
 
