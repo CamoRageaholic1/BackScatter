@@ -135,6 +135,8 @@ const SCRIPTS: Record<string, ScriptBar> = {
   'review-verdict': { status: 'ok' },
   'review-refuse': { status: 'declined' },
   'review-bad-json': { status: 'ok', check: (r) => (r.usage.model_calls === 2 ? null : `expected one repair turn, got ${r.usage.model_calls} calls`) },
+  'review-empty-content': { status: 'invalid_output', check: (r) => (r.usage.model_calls === 1 ? null : 'an answer with no text must not be repaired') },
+  'review-thinking-only': { status: 'invalid_output', check: (r) => (r.usage.model_calls === 1 ? null : 'an answer with no text must not be repaired') },
   'review-always-bad': { status: 'invalid_output', check: (r) => (r.usage.model_calls === 2 ? null : 'expected exactly one repair turn') },
 };
 

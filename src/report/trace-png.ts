@@ -81,6 +81,8 @@ const C = {
   fault: hex('#E07000'),
 } as const;
 
+/** a grid never has more lines than this, whatever the axis (a tick step lost in float rounding must not loop) */
+const MAX_TICKS = 100;
 const SCALE = 2;
 const ROW_H = 22;
 const LABEL_ROWS = 3;
@@ -113,8 +115,11 @@ interface Series {
 
 function seriesOf(p: PlotInput): Series | null {
   const n = p.samplesDb.length;
-  if (!(n >= 2) || !(p.spacingM > 0)) return null;
-  return { x0: p.offsetM ?? 0, dx: p.spacingM, n, y: p.samplesDb };
+  if (!(n >= 2) || !(p.spacingM > 0) || !Number.isFinite(p.spacingM)) return null;
+  const x0 = p.offsetM ?? 0;
+  // an offset or spacing that makes the axis non-finite cannot be drawn: "no trace data" instead
+  if (!Number.isFinite(x0) || !Number.isFinite(x0 + (n - 1) * p.spacingM)) return null;
+  return { x0, dx: p.spacingM, n, y: p.samplesDb };
 }
 
 /** The last display meter that has data. */
@@ -222,7 +227,7 @@ function drawPanel(cv: Canvas, s: Series | null, p: PlotInput, box: PanelBox, x0
   // grid, ticks and labels
   const xs = niceStep(x1 - x0, Math.max(3, Math.floor(pw / 150)));
   const ys = niceStep(hi - lo, Math.max(3, Math.floor((py1 - py0) / 60)));
-  for (let tx = Math.ceil(x0 / xs) * xs; tx <= x1 + 1e-9; tx += xs) {
+  for (let tx = Math.ceil(x0 / xs) * xs, k = 0; tx <= x1 + 1e-9 && k < MAX_TICKS; tx += xs, k++) {
     const x = X(tx);
     cv.line(x, py0, x, py1, C.grid);
     cv.line(x, py1, x, py1 + 6, C.frame);
@@ -230,7 +235,7 @@ function drawPanel(cv: Canvas, s: Series | null, p: PlotInput, box: PanelBox, x0
     const w = Canvas.textWidth(label, SCALE);
     cv.text(label, Math.max(box.x, Math.min(box.x + box.w - w, x - w / 2)), py1 + 10, C.text, SCALE);
   }
-  for (let ty = Math.ceil(lo / ys) * ys; ty <= hi + 1e-9; ty += ys) {
+  for (let ty = Math.ceil(lo / ys) * ys, k = 0; ty <= hi + 1e-9 && k < MAX_TICKS; ty += ys, k++) {
     const y = Y(ty);
     cv.line(px0, y, px1, y, C.grid);
     const label = trimNum(ty, ys >= 1 ? 0 : ys >= 0.1 ? 1 : 2);
@@ -322,8 +327,11 @@ function legend(cv: Canvas, x: number, y: number): void {
 
 const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
 
-/** The overview picture (1536 x 768). */
-export function renderOverview(p: PlotInput): PlotImage {
+function finish(view: PlotImage['view'], w: number, h: number, png: Uint8Array, panels: PanelMap[], omittedLabels: number): PlotImage {
+  return { view, png, w, h, sha256: sha(png), panels, omittedLabels };
+}
+
+function drawOverview(p: PlotInput): { cv: Canvas; panels: PanelMap[]; omitted: number } {
   const { w, h } = OVERVIEW_SIZE;
   const cv = new Canvas(w, h, C.bg);
   const s = seriesOf(p);
@@ -331,8 +339,19 @@ export function renderOverview(p: PlotInput): PlotImage {
   const box: PanelBox = { name: 'overview', x: 0, y: 0, w, h, left: 92, right: 28, top: LABEL_ROWS * ROW_H + 14, bottom: 84 };
   const { map, omitted } = drawPanel(cv, s, p, box, r.x0, r.x1);
   legend(cv, box.left, h - 30);
-  const png = cv.toPng();
-  return { view: 'overview', png, w, h, sha256: sha(png), panels: [map], omittedLabels: omitted };
+  return { cv, panels: [map], omitted };
+}
+
+/** The overview picture (1536 x 768). */
+export function renderOverview(p: PlotInput): PlotImage {
+  const d = drawOverview(p);
+  return finish('overview', OVERVIEW_SIZE.w, OVERVIEW_SIZE.h, d.cv.toPng(), d.panels, d.omitted);
+}
+
+/** The same picture, with the PNG compression off the event loop. */
+export async function renderOverviewAsync(p: PlotInput): Promise<PlotImage> {
+  const d = drawOverview(p);
+  return finish('overview', OVERVIEW_SIZE.w, OVERVIEW_SIZE.h, await d.cv.toPngAsync(), d.panels, d.omitted);
 }
 
 /** The two ends zoomed (1536 x 384): the launch (first 5% of the overview) and around the fiber end. */
@@ -357,7 +376,7 @@ export function endRanges(p: PlotInput): { launch: { x0: number; x1: number }; e
   return { launch, end: { x0, x1 } };
 }
 
-export function renderEnds(p: PlotInput): PlotImage {
+function drawEnds(p: PlotInput): { cv: Canvas; panels: PanelMap[]; omitted: number } {
   const { w, h } = ENDS_SIZE;
   const cv = new Canvas(w, h, C.bg);
   const s = seriesOf(p);
@@ -367,6 +386,15 @@ export function renderEnds(p: PlotInput): PlotImage {
   const a = drawPanel(cv, s, p, { ...common, name: 'launch', x: 0, caption: 'launch end: first 5%' }, launch.x0, launch.x1);
   const b = drawPanel(cv, s, p, { ...common, name: 'end', x: half, caption: 'far end' }, end.x0, end.x1);
   cv.line(half, 0, half, h, C.frame);
-  const png = cv.toPng();
-  return { view: 'ends', png, w, h, sha256: sha(png), panels: [a.map, b.map], omittedLabels: a.omitted + b.omitted };
+  return { cv, panels: [a.map, b.map], omitted: a.omitted + b.omitted };
+}
+
+export function renderEnds(p: PlotInput): PlotImage {
+  const d = drawEnds(p);
+  return finish('ends', ENDS_SIZE.w, ENDS_SIZE.h, d.cv.toPng(), d.panels, d.omitted);
+}
+
+export async function renderEndsAsync(p: PlotInput): Promise<PlotImage> {
+  const d = drawEnds(p);
+  return finish('ends', ENDS_SIZE.w, ENDS_SIZE.h, await d.cv.toPngAsync(), d.panels, d.omitted);
 }

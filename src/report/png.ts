@@ -3,7 +3,13 @@
  * trace pictures need no native or third-party image library. CRC32 is the PNG one (polynomial
  * 0xEDB88320), from a table built here.
  */
-import { deflateSync, inflateSync } from 'node:zlib';
+import { deflate, deflateSync, inflateSync } from 'node:zlib';
+import { promisify } from 'node:util';
+
+const deflateAsync = promisify(deflate);
+
+/** zlib level for the pictures: 3 is several times faster than 9 and the flat drawings stay small. */
+export const PNG_LEVEL = 3;
 
 const CRC_TABLE = (() => {
   const t = new Uint32Array(256);
@@ -34,8 +40,8 @@ function chunk(type: string, data: Uint8Array): Uint8Array {
   return out;
 }
 
-/** Encode width x height RGBA pixels (row-major, 4 bytes per pixel) as a PNG file. */
-export function encodePng(width: number, height: number, rgba: Uint8Array): Uint8Array {
+/** The IHDR chunk data and the filtered scanlines (every row "none") for width x height RGBA pixels. */
+function prepare(width: number, height: number, rgba: Uint8Array): { ihdr: Uint8Array; raw: Uint8Array } {
   if (!(Number.isInteger(width) && Number.isInteger(height) && width > 0 && height > 0)) throw new RangeError('encodePng: bad size');
   if (rgba.length !== width * height * 4) throw new RangeError('encodePng: pixel buffer does not match the size');
   const ihdr = new Uint8Array(13);
@@ -53,7 +59,10 @@ export function encodePng(width: number, height: number, rgba: Uint8Array): Uint
     raw[y * (stride + 1)] = 0;
     raw.set(rgba.subarray(y * stride, (y + 1) * stride), y * (stride + 1) + 1);
   }
-  const idat = deflateSync(raw, { level: 9 });
+  return { ihdr, raw };
+}
+
+function assemble(ihdr: Uint8Array, idat: Uint8Array): Uint8Array {
   const parts = [SIGNATURE, chunk('IHDR', ihdr), chunk('IDAT', new Uint8Array(idat.buffer, idat.byteOffset, idat.byteLength)), chunk('IEND', new Uint8Array(0))];
   const total = parts.reduce((a, p) => a + p.length, 0);
   const out = new Uint8Array(total);
@@ -63,6 +72,18 @@ export function encodePng(width: number, height: number, rgba: Uint8Array): Uint
     o += p.length;
   }
   return out;
+}
+
+/** Encode width x height RGBA pixels (row-major, 4 bytes per pixel) as a PNG file (synchronous zlib). */
+export function encodePng(width: number, height: number, rgba: Uint8Array): Uint8Array {
+  const { ihdr, raw } = prepare(width, height, rgba);
+  return assemble(ihdr, deflateSync(raw, { level: PNG_LEVEL }));
+}
+
+/** The same bytes as encodePng, with the compression on the libuv thread pool so the event loop stays free. */
+export async function encodePngAsync(width: number, height: number, rgba: Uint8Array): Promise<Uint8Array> {
+  const { ihdr, raw } = prepare(width, height, rgba);
+  return assemble(ihdr, await deflateAsync(raw, { level: PNG_LEVEL }));
 }
 
 /**
