@@ -270,15 +270,17 @@ export function shotQuality(t: AnalyzedTrace, sor: SorFile | null, opts: Quality
 
   // ── averaging time for the range
   const at = t.meta.averagingTimeS;
-  const fiberLen = exp ?? (endM !== null ? endM - frontX : null);
+  // From the OTDR port, launch cable included (the expected length is past the launch cable: add it back).
+  const fiberLen = exp !== null ? exp + L0 : endM !== null ? endM - frontX : null;
   if (at !== null && at !== undefined && at > 0) {
     const L = fiberLen ?? t.meta.rangeM;
     const minS = L <= 2000 ? 10 : L <= 20000 ? 20 : 30;
     if (at < minS) {
       const ok = snr !== null && snr >= 5;
+      const where = L0 > 0 && fiberLen !== null ? `, measured from the OTDR port` : '';
       add({
         code: 'short-averaging', severity: ok ? 'info' : 'warn', value: at, unit: 's', source: 'huawei-otdr',
-        message: `Averaging time ${at < 1 ? f1(at) : Math.round(at)} s is short for a ${fkm(L)}${L0 > 0 ? ' (from the OTDR port)' : ''} fiber (at least ${minS} s here)${ok ? ', though the far end is still clear of the noise' : ': small events and the far end can be lost in the noise'}.`,
+        message: `Averaging time ${at < 1 ? f1(at) : Math.round(at)} s is short for a ${fkm(L)} fiber${where}. At least ${minS} s is needed here${ok ? ', though the far end is still clear of the noise' : '; small events and the far end can be lost in the noise'}.`,
         suggestion: `Average for ${minS} s or more (Huawei recommends 20 to 30 s). Each doubling of the averaging time lowers the noise by about 0.75 dB; 4 times as long, about 1.5 dB.`,
       });
     }
@@ -288,16 +290,17 @@ export function shotQuality(t: AnalyzedTrace, sor: SorFile | null, opts: Quality
   const recordM = sor ? sor.data.n * sor.data.spacingM : t.meta.rangeM;
   if (fiberLen !== null && fiberLen > 0 && recordM > 0) {
     const ratio = recordM / fiberLen;
+    const portBasis = L0 > 0 ? ', measured from the OTDR port with the launch cable included' : '';
     if (ratio < 1.0) {
       add({
         code: 'range-too-short', severity: 'fail', value: ratio, unit: 'x', source: 'huawei-otdr + afl-otdr-faq',
-        message: `The range (${fkm(recordM)}) is shorter than the fiber (${fkm(fiberLen)}${L0 > 0 ? ' from the OTDR port, launch cable included' : ''}${exp !== null ? ', as expected' : ''}): the trace stops before the far end.`,
+        message: `The range (${fkm(recordM)}) is shorter than the fiber: ${fkm(fiberLen)} long${portBasis}${exp !== null ? ', as expected' : ''}. The trace stops before the far end.`,
         suggestion: `Set the range to 1.5 to 2 times the fiber length (${fkm(1.5 * fiberLen)} to ${fkm(2 * fiberLen)}), counting the launch and receive cables.`,
       });
     } else if (ratio < 1.5) {
       add({
         code: 'range-too-short', severity: 'warn', value: ratio, unit: 'x', source: 'huawei-otdr',
-        message: `The range (${fkm(recordM)}) is only ${f2(ratio)} times the fiber length (${fkm(fiberLen)}${L0 > 0 ? ' from the OTDR port, launch cable included' : ''}): ghosts of the far end from the previous pulse can fold into the trace, and the noise floor is hard to measure.`,
+        message: `The range (${fkm(recordM)}) is only ${f2(ratio)} times the fiber length, which is ${fkm(fiberLen)} long${portBasis}. Ghosts of the far end from the previous pulse can fold into the trace, and the noise floor is hard to measure.`,
         suggestion: `Use the next range up: 1.5 to 2 times the fiber length (${fkm(1.5 * fiberLen)} to ${fkm(2 * fiberLen)}).`,
       });
     }

@@ -23,9 +23,11 @@ describe('basis text', () => {
     for (const f of positional) assert.ok(f.message.startsWith('OTDR readings: '), `${f.code}: ${f.message}`);
     assert.ok(positional.length > 0, 'the ghost finding carries positions');
     const range = findings.find((f) => f.code === 'range-too-short');
-    assert.match(range?.message ?? '', /from the OTDR port, launch cable included/);
+    assert.match(range?.message ?? '', /long, measured from the OTDR port with the launch cable included\./);
+    assert.ok(!/\(from the OTDR port\)/.test(range?.message ?? ''));
     const avg = findings.find((f) => f.code === 'short-averaging');
-    assert.match(avg?.message ?? '', /\(from the OTDR port\) fiber/);
+    assert.match(avg?.message ?? '', /a [\d,.]+ (?:ft|m|km)(?: \([\d.]+ mi\))? fiber, measured from the OTDR port\. At least \d+ s is needed here/);
+    assert.ok(!/\(from the OTDR port\)/.test(avg?.message ?? ''));
     const noise = findings.find((f) => f.code === 'end-in-noise');
     if (noise) assert.match(noise.message, /past the end of the launch cable/);
   });
