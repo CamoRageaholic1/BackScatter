@@ -66,7 +66,7 @@ Per call, the output budget (`AGENT_MAX_OUTPUT_TOKENS`, default 4096) covers rea
 
 | Setting | Effect on the request |
 |---|---|
-| `ANTHROPIC_MODEL` (default `claude-opus-5-5`) | `model`; any Claude model that takes adaptive thinking and `output_config.effort` |
+| `ANTHROPIC_MODEL` (default `claude-sonnet-5-5`) | `model`; any Claude model that takes adaptive thinking and `output_config.effort` |
 | `AGENT_REASONING_EFFORT` (default `low`) | `output_config.effort`, with `thinking: {type: "adaptive"}`. `low` is enough for copying tool results; it is sent explicitly because the model's own default differs |
 | `AGENT_MAX_OUTPUT_TOKENS` (default 4096) | `max_tokens`, thinking included. `stop_reason: max_tokens` is a truncated turn: retried once at twice the budget, then the fallback |
 | `AGENT_TIMEOUT_MS`, `AGENT_RETRIES`, `AGENT_DEADLINE_MS`, `AGENT_MAX_STEPS` | as for Bedrock. SDK retries are off; the shared policy retries 429, 529 (overloaded), other 5xx and network errors with full jitter and `Retry-After`, never 4xx |
@@ -81,7 +81,7 @@ Wire details: custom tools from the same zod schemas, `tool_choice: auto` (curre
 - *Local development*: `ANTHROPIC_API_KEY=...` in your shell or in `.env` (gitignored).
 - *Production*: keep the key in AWS Secrets Manager (or another secrets manager) and let the platform hand it to the process. On EKS, sync it with the External Secrets Operator or the Secrets Store CSI driver into the `backscatter-secrets` Secret as `ANTHROPIC_API_KEY` (the Deployment already loads that Secret with `envFrom`), or into the `backscatter-files` Secret mounted at `/run/secrets` with `ANTHROPIC_API_KEY_FILE=/run/secrets/anthropic-key` ([docs/eks.md](eks.md)). On ECS, a task definition `secrets` entry. With Docker Compose, a file in `./secrets` (mounted read-only at `/run/secrets`). No code change, and no secrets-manager SDK in the service.
 
-Test it offline: `npx tsx src/cli.ts eval mock --provider anthropic` (the scripted models over `src/agent/anthropicMockServer.ts`, a strict Messages API double). The first real run, with your key: `ANTHROPIC_API_KEY=... npx tsx src/cli.ts eval run --provider anthropic claude-opus-5-5`.
+Test it offline: `npx tsx src/cli.ts eval mock --provider anthropic` (the scripted models over `src/agent/anthropicMockServer.ts`, a strict Messages API double). The first real run, with your key: `ANTHROPIC_API_KEY=... npx tsx src/cli.ts eval run --provider anthropic claude-sonnet-5-5`.
 
 ## Running the eval
 

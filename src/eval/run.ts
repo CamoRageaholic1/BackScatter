@@ -217,7 +217,7 @@ export async function runEval(o: RunOptions): Promise<EvalReport> {
   const env = { ...(o.env ?? process.env) };
   let mock: Awaited<ReturnType<typeof startMockModelServer>> | null = null;
   const anthropic = o.provider === 'anthropic' || (o.mode === 'agent' && !o.provider && env.AI_PROVIDER === 'anthropic');
-  let models = o.models && o.models.length ? o.models : [anthropic ? 'claude-opus-5-5' : 'openai.gpt-oss-20b'];
+  let models = o.models && o.models.length ? o.models : [anthropic ? 'claude-sonnet-5-5' : 'openai.gpt-oss-20b'];
   if (o.mode === 'mock' && anthropic) {
     mock = await startAnthropicMockServer({ apiKey: 'mock-key' });
     Object.assign(env, { AI_PROVIDER: 'anthropic', ANTHROPIC_BASE_URL: mock.url, AGENT_ALLOW_NON_AWS: 'true', ANTHROPIC_API_KEY: 'mock-key', ENVIRONMENT: 'development' });
@@ -230,7 +230,7 @@ export async function runEval(o: RunOptions): Promise<EvalReport> {
   if (o.mode === 'agent' && anthropic) {
     env.AI_PROVIDER = 'anthropic';
     if (!env.ANTHROPIC_API_KEY && !env.ANTHROPIC_API_KEY_FILE) {
-      throw new Error('eval run --provider anthropic needs ANTHROPIC_API_KEY (or ANTHROPIC_API_KEY_FILE). Example:\n  ANTHROPIC_API_KEY=... node dist/src/cli.js eval run --provider anthropic claude-opus-5-5');
+      throw new Error('eval run --provider anthropic needs ANTHROPIC_API_KEY (or ANTHROPIC_API_KEY_FILE). Example:\n  ANTHROPIC_API_KEY=... node dist/src/cli.js eval run --provider anthropic claude-sonnet-5-5');
     }
   } else if (o.mode === 'agent') {
     env.AI_PROVIDER = 'bedrock_mantle';

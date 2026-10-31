@@ -292,10 +292,10 @@ describe('Anthropic provider: configuration', () => {
     throwsConfig({ ...base, AI_PROVIDER: 'anthropic' }, /AI_PROVIDER=anthropic needs ANTHROPIC_API_KEY/);
   });
 
-  it('defaults: claude-opus-5-5 on https://api.anthropic.com; ANTHROPIC_MODEL overrides', () => {
+  it('defaults: claude-sonnet-5-5 on https://api.anthropic.com; ANTHROPIC_MODEL overrides', () => {
     const c = loadConfig({ ...base, AI_PROVIDER: 'anthropic', ANTHROPIC_API_KEY: ANTHROPIC_KEY });
     assert.equal(c.ai.provider, 'anthropic');
-    assert.equal(c.ai.model, 'claude-opus-5-5');
+    assert.equal(c.ai.model, 'claude-sonnet-5-5');
     assert.equal(c.ai.baseUrl, 'https://api.anthropic.com');
     assert.equal(c.ai.apiKey, ANTHROPIC_KEY);
     assert.equal(loadConfig({ ...base, AI_PROVIDER: 'anthropic', ANTHROPIC_API_KEY: ANTHROPIC_KEY, ANTHROPIC_MODEL: 'claude-sonnet-5-5' }).ai.model, 'claude-sonnet-5-5');
