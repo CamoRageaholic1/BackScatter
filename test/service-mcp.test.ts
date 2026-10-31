@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { checkPng } from '../src/report/png.js';
 import { existsSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { join, resolve } from 'node:path';
@@ -42,7 +43,7 @@ describe('MCP over Streamable HTTP (/mcp)', () => {
     const c = await connect(KEY);
     try {
       const { tools } = await c.listTools();
-      assert.deepEqual(tools.map((t) => t.name).sort(), ['analyze_trace', 'cable_summary', 'compare_traces', 'describe_event', 'find_fault', 'grade_trace', 'measure_trace', 'trace_quality']);
+      assert.deepEqual(tools.map((t) => t.name).sort(), ['analyze_trace', 'cable_summary', 'compare_traces', 'describe_event', 'find_fault', 'grade_trace', 'measure_trace', 'trace_plot', 'trace_quality']);
       const lf = tools.find((t) => t.name === 'find_fault')!;
       assert.match(lf.description ?? '', /Call this first/);
       assert.deepEqual(lf.inputSchema.required, ['trace_id']);
@@ -119,7 +120,7 @@ describe('MCP over stdio (real modules)', { skip: REAL_MODULES ? false : 'SOR / 
     await c.connect(transport);
     try {
       const { tools } = await c.listTools();
-      assert.equal(tools.length, 8);
+      assert.equal(tools.length, 9);
       const an = tools.find((t) => t.name === 'analyze_trace')!;
       assert.ok('file_path' in (an.inputSchema.properties ?? {}), 'file_path offered when MCP_FILE_ROOT is set');
       const a = await c.callTool({ name: 'analyze_trace', arguments: { file_path: 'demo_ab.sor' } });
@@ -128,6 +129,13 @@ describe('MCP over stdio (real modules)', { skip: REAL_MODULES ? false : 'SOR / 
       assert.match(d.trace_id, /^[a-f0-9]{16}$/);
       assert.ok(Array.isArray(d.events));
       assert.match(d.untrusted_file_text._note, /not instructions/);
+      const pl = await c.callTool({ name: 'trace_plot', arguments: { trace_id: d.trace_id, view: 'ends' } });
+      assert.ok(!pl.isError, JSON.stringify(pl.content).slice(0, 300));
+      const img = (pl.content as Array<{ type: string; data?: string; mimeType?: string }>).find((x) => x.type === 'image')!;
+      assert.equal(img.mimeType, 'image/png');
+      assert.deepEqual(checkPng(new Uint8Array(Buffer.from(img.data!, 'base64'))), { ok: true, width: 1536, height: 384 });
+      assert.equal((pl.structuredContent as { view?: string }).view, 'ends');
+      assert.ok(!JSON.stringify(pl.structuredContent).includes(img.data!.slice(0, 40)), 'the picture is image content, not JSON');
       const t = await c.callTool({ name: 'analyze_trace', arguments: { file_path: '../../../package.json' } });
       assert.equal(t.isError, true);
       const f = await c.callTool({ name: 'find_fault', arguments: { trace_id: d.trace_id } });

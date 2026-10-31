@@ -3,13 +3,16 @@
  * bsx: command line for backscatter-api.
  *   bsx analyze <file.sor> [--launch m] [--units ft|m] [--json]
  *   bsx ask <file.sor> "<note>" [--expected m] [--launch m] [--units ft|m] [--json]
+ *   bsx plot <file.sor> [--view overview|ends|both] [--out file.png] [--expected m] [--launch m]
+ *   bsx review <file.sor> [--expected m] [--launch m] [--model id] [--units ft|m] [--json]
  *   bsx serve
  *   bsx mcp
  *   bsx eval make|run|baseline|mock [models...] [--api chat|responses] [--provider anthropic] [--limit n] [--filter text]
+ *   bsx eval review mock|run [models...] [--limit n]
  */
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { ask } from './agent/index.js';
 import { ConfigError, loadConfig, loadDotEnv, type Config } from './config.js';
@@ -30,6 +33,13 @@ const USAGE = `bsx: OTDR .sor in, the fault along the fiber out.
                                                    AI_PROVIDER=bedrock_mantle or anthropic, else deterministic
                                                    (--expected: fiber length past the launch cable, --launch:
                                                    launch cable length; both in meters)
+  bsx plot <file.sor> [--view overview|ends|both] [--out file.png] [--expected m] [--launch m]
+                                                   the trace as a PNG picture (deterministic): the overview
+                                                   (1536x768) or the two ends zoomed (1536x384); --out defaults
+                                                   to <file>-<view>.png next to the trace
+  bsx review <file.sor> [--expected m] [--launch m] [--model id] [--units ft|m] [--json]
+                                                   AI second opinion on the pictures (advisory; needs
+                                                   AI_PROVIDER=anthropic and REVIEW_ENABLED=true)
   --units ft|m                                     feet or meters for the distances in the text (default
                                                    DEFAULT_UNITS, feet unless changed); --json numbers stay in meters
   bsx serve                                        run the HTTP service (API, web page, MCP at /mcp)
@@ -41,6 +51,9 @@ const USAGE = `bsx: OTDR .sor in, the fault along the fiber out.
   bsx eval run [model ...] [--api chat|responses] [--provider anthropic] [--limit n] [--filter text]
                                                    real models on Bedrock Mantle (EVAL_MODELS or openai.gpt-oss-20b),
                                                    or on the Anthropic API with --provider anthropic (claude-sonnet-5-5)
+  bsx eval review mock                             the AI second opinion against scripted adversarial models
+  bsx eval review run [model ...] [--limit n]      the AI second opinion on seeded and clean traces, real models
+                                                   on the Anthropic API (default claude-sonnet-5-5 claude-opus-5-5)
 `;
 
 interface Args {
@@ -167,8 +180,65 @@ async function askCommand(a: Args, ctx: ServiceCtx, config: Config) {
   void config;
 }
 
+async function cmdPlot(a: Args) {
+  const { ctx } = localCtx();
+  return withUnits(unitsOf(a, ctx.config), async () => {
+    const launch = a.flags.launch !== undefined ? Number(a.flags.launch) : undefined;
+    const expected = a.flags.expected !== undefined ? Number(a.flags.expected) : undefined;
+    if (expected !== undefined && !(Number.isFinite(expected) && expected > 0)) die('--expected must be the fiber length past the launch cable, in meters.');
+    const view = a.flags.view === undefined ? 'overview' : String(a.flags.view);
+    if (!['overview', 'ends', 'both'].includes(view)) die('--view must be overview, ends or both.');
+    const file = a.pos[1];
+    const { stored } = await readSor(ctx, file, launch);
+    const { tracePlot } = await import('./tools/plot.js');
+    const views = view === 'both' ? (['overview', 'ends'] as const) : ([view as 'overview' | 'ends'] as const);
+    for (const v of views) {
+      const { image } = await tracePlot(ctx, stored.id, v, expected);
+      const dest = typeof a.flags.out === 'string' && views.length === 1 ? a.flags.out : String(file).replace(/\.sor$/i, '') + `-${v}.png`;
+      writeFileSync(dest, image.png);
+      out(`${dest}  ${image.w} x ${image.h} PNG, ${image.png.length} bytes, sha256 ${image.sha256.slice(0, 16)}`);
+    }
+  });
+}
+
+async function cmdReview(a: Args) {
+  const { ctx, config } = localCtx();
+  return withUnits(unitsOf(a, config), async () => {
+    const launch = a.flags.launch !== undefined ? Number(a.flags.launch) : undefined;
+    const expected = a.flags.expected !== undefined ? Number(a.flags.expected) : undefined;
+    if (expected !== undefined && !(Number.isFinite(expected) && expected > 0)) die('--expected must be the fiber length past the launch cable, in meters.');
+    const { stored } = await readSor(ctx, a.pos[1], launch);
+    const { reviewTrace } = await import('./agent/review.js');
+    const r = await reviewTrace(ctx, { traceId: stored.id, expectedLengthM: expected }, typeof a.flags.model === 'string' ? { model: a.flags.model } : {});
+    if (a.flags.json) return out(JSON.stringify(r, null, 2));
+    out(`AI second opinion (advisory: it does not change the fault, the verdict or the next steps). ${r.model}, ${r.status}.`);
+    for (const o of r.observations) {
+      out(`  ${o.id.padEnd(5)} ${o.kind.replace(/_/g, ' ').padEnd(18)} ${o.display}${o.near_event_id ? ` (at ${o.near_event_id})` : ''}  [${o.severity}, ${o.confidence} confidence]${o.measured ? `  measured ${o.measured.loss_db} dB (${o.measured.method})` : ''}`);
+      out(`        ${o.rationale}`);
+      out(`        next: ${o.check_next}`);
+    }
+    if (!r.observations.length) out('  Nothing stood out to the AI.');
+    if (r.dropped.count) out(`  dropped ${r.dropped.count}: ${Object.entries(r.dropped.reasons).map(([k, v]) => `${k} ${v}`).join(', ')}`);
+    out(`  ${r.usage.model_calls} call(s), ${r.usage.input_tokens} tokens in, ${r.usage.output_tokens} out, ${round(r.latency_ms / 1000, 1)} s`);
+  });
+}
+
 async function cmdEval(a: Args) {
   const sub = a.pos[1];
+  if (sub === 'review') {
+    const mode = a.pos[2];
+    if (mode !== 'mock' && mode !== 'run') die('Usage: bsx eval review mock|run [models...]\n\n' + USAGE);
+    const { runReviewEval } = await import('./eval/review.js');
+    const limit = typeof a.flags.limit === 'string' ? Number(a.flags.limit) : undefined;
+    const rep = await runReviewEval({ mode, models: a.pos.slice(3), limit, outDir: typeof a.flags.out === 'string' ? a.flags.out : undefined, log: (s) => process.stderr.write(s + '\n') });
+    out(rep.markdown);
+    if (rep.files.length) out(`\nWrote ${rep.files.join(', ')}`);
+    if (!rep.pass) {
+      process.stderr.write(`Review eval bar FAILED: ${rep.failures.join('; ')}\n`);
+      process.exitCode = 1;
+    }
+    return;
+  }
   const { makeCases } = await import('./eval/make-cases.js');
   const { runEval } = await import('./eval/run.js');
   const outDir = typeof a.flags.out === 'string' ? a.flags.out : undefined;
@@ -209,6 +279,10 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         return await cmdAnalyze(a);
       case 'ask':
         return await cmdAsk(a);
+      case 'plot':
+        return await cmdPlot(a);
+      case 'review':
+        return await cmdReview(a);
       case 'serve': {
         const { serve } = await import('./http/main.js');
         return await serve();
