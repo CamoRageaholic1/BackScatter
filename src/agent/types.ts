@@ -1,4 +1,5 @@
 import type { TraceEventType } from '../contract.js';
+import type { FindingOutcome } from '../tools/finding.js';
 
 export interface ToolTraceEntry {
   step: number;
@@ -26,6 +27,14 @@ export interface AskFinding {
   loss_db: number | null;
   refl_db: number | null;
   confidence: 'high' | 'medium' | 'low';
+  /** what kind of answer (break, end_of_fiber, reaches_expected, event_of_concern, marked_fault, no_clear_fault); null for a position-only pick */
+  outcome: FindingOutcome | null;
+  /** the first sentences of the explanation: the outcome and where, no verdict or next steps */
+  headline: string;
+  /** for event_of_concern: the check the event is judged on, its value and limit (dB), over the limit, within the margin */
+  /** with an expected length: the light reaches it (null without one) */
+  reaches_expected: boolean | null;
+  concern: { check: 'event loss' | 'reflectance'; value: number; limit: number; over: boolean; marginal: boolean } | null;
   /** built from tool output; the model's words are in modelNote */
   explanation: string;
   source: 'model' | 'deterministic';
@@ -46,6 +55,10 @@ export interface AskGrade {
 
 export interface AskResult {
   answer: string;
+  /** the outcome of the deterministic finding the answer is (null when there is none) */
+  outcome: FindingOutcome | null;
+  /** the answer's first sentences (the outcome and where), for a headline; no verdict or next steps */
+  headline: string;
   finding: AskFinding | null;
   /** The deterministic numbers (the compact find_fault / describe_event result) behind the finding. */
   fault: Record<string, unknown> | null;

@@ -35,7 +35,7 @@ import type { ServiceCtx } from '../tools/types.js';
 import { fmtDist, withDefaultUnits } from '../units.js';
 import { AnthropicDriver, createAnthropicClient } from './anthropic.js';
 import { createModelClient, withRetry } from './client.js';
-import { askFindingOf, deterministicAsk, gradeOf, NO_CROSS_CHECK_STEPS, positionOnly, templateFromCompact } from './deterministic.js';
+import { askFindingOf, deterministicAsk, gradeOf, headlineFromCompact, NO_CROSS_CHECK_STEPS, outcomeFrom, positionOnly, templateFromCompact } from './deterministic.js';
 import { TruncatedError, withBudget, type Driver, type DriverOpts, type ModelCall, type ModelTurn, type ToolSpec } from './driver.js';
 import { buildUserMessage, NUDGE_MESSAGE, SYSTEM_PROMPT } from './prompt.js';
 import type { AskFinding, AskResult, AskUsage, ToolTraceEntry } from './types.js';
@@ -414,6 +414,8 @@ async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: strin
       return {
         ...base,
         answer: det.answer,
+        outcome: det.outcome,
+        headline: det.headline,
         finding: { ...d, source: 'model', confidence: minConfidence(d.confidence, report.confidence) },
         fault: det.fault,
         nextSteps: det.nextSteps,
@@ -441,6 +443,8 @@ async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: strin
       return {
         ...base,
         answer: det.answer,
+        outcome: det.outcome,
+        headline: det.headline,
         finding: { ...d, confidence: 'low' },
         fault: det.fault,
         nextSteps: det.nextSteps,
@@ -464,9 +468,12 @@ async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: strin
     const withhold = rejected > 0;
     if (withhold) warnings.push(WITHHELD);
     if (!rebuilt) warnings.push("Could not rebuild the pick at the expected length either: no verdict is given and the next steps are generic.");
+    const head = headlineFromCompact(mine);
     return {
       ...base,
       answer,
+      outcome: rebuilt ? outcomeFrom(rebuilt) : null,
+      headline: rebuilt ? head : `Could not cross-check this finding, so it has no verdict. ${head}`,
       finding: { ...modelFinding, explanation: answer, confidence: 'low' },
       fault: { ...((mine.finding ?? {}) as Record<string, unknown>), report_finding_args: hit.args },
       nextSteps: rebuilt ? cleanList(rebuilt.next_steps, 5, 300) : [...NO_CROSS_CHECK_STEPS],
@@ -484,6 +491,8 @@ async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: strin
     return {
       ...base,
       answer: det.answer,
+      outcome: det.outcome,
+      headline: det.headline,
       finding: det.finding,
       fault: det.fault,
       nextSteps: det.nextSteps,
@@ -498,6 +507,8 @@ async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: strin
   return {
     ...base,
     answer: `No finding: ${cleanText(detError, 300)}`,
+    outcome: null,
+    headline: `No finding: ${cleanText(detError, 300)}`,
     finding: null,
     fault: null,
     nextSteps: [],

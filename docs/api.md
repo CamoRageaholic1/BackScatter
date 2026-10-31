@@ -167,6 +167,18 @@ With `AI_PROVIDER=bedrock_mantle` or `anthropic` the agent runs (tools, then `re
 - `fallback: true` (with `fallbackReason`) means the returned location is the deterministic one: the model did not finish with a valid `report_location`, ran past the deadline (`AGENT_DEADLINE_MS`, default 90 s), was truncated twice, or disagreed.
 - `disagreement: true` means the model finished with a different pick; it is returned only as `alternative`, behind the deterministic answer (confidence `low`).
 - `location.source` says which one you are reading.
+- `outcome` (also on `finding.outcome`) says what kind of answer it is, and `headline` is the answer's first sentences (the outcome and where; no verdict, no next steps). Only `break` claims a break:
+
+  | `outcome` | When | Headline starts |
+  |---|---|---|
+  | `break` | an expected length was given and the light ends short of it (not just fading into the noise) | `Break: the light ends at ...` |
+  | `end_of_fiber` | the pick is the end of the light and no expected length was given (or the trace fades into the noise before it) | `Far end of the light at ... This is not proof of a break; enter the expected length to check for one.` |
+  | `reaches_expected` | the fiber reaches the expected length and the picked event is under its limits | `No break found: the fiber reaches its expected length ...` |
+  | `event_of_concern` | the picked event's loss or reflectance is over its limit or within a small margin of it (loss 0.05 dB or 10 %, reflectance 1 dB): `Marginal event` when within the margin | `No break found ...` (when the fiber reaches its length), then `Event of concern, not a break` or `Marginal event, not a break` |
+  | `marked_fault` | a person labeled the event as the fault | `Marked by hand as the fault: ...` |
+  | `no_clear_fault` | no expected length, no end of the light, nothing near a limit | `No clear fault: ...` |
+
+  The verdict (`grade`, and the answer's `Verdict:` line with its reason) comes only from grading against the default profile, or from the ends-short check when an expected length is given. A position-only answer (the model's pick could not be cross-checked or rebuilt) has `outcome: null`.
 - Concurrency: at most `ASK_MAX_PER_KEY` asks per key (429 `too_many_asks`) and `ASK_MAX_CONCURRENT` in total (503 `busy`). An ask stops when the client disconnects.
 
 ### POST /v1/vetro/webhook/:secret
