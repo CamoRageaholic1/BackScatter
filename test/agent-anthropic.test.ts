@@ -7,6 +7,7 @@ import { APIError as AnthropicAPIError } from '@anthropic-ai/sdk';
 import { createAnthropicClient } from '../src/agent/anthropic.js';
 import { startAnthropicMockServer } from '../src/agent/anthropicMockServer.js';
 import { withRetry } from '../src/agent/client.js';
+import { deterministicAsk } from '../src/agent/deterministic.js';
 import { ask } from '../src/agent/index.js';
 import { MAX_CALLS_PER_TURN, runAgent } from '../src/agent/loop.js';
 import type { MockServer } from '../src/agent/mockServer.js';
@@ -101,6 +102,23 @@ describe('Anthropic provider: the agent loop over the Messages API', () => {
     assert.equal(wrong.finding?.source, 'deterministic');
     assert.equal(wrong.alternative?.event_id, 'sor-2');
     assert.equal(wrong.modelNoteWithheld, true);
+  });
+
+  it('a model that leaves out the expected length cannot weaken the verdict (find_fault and describe_event)', async () => {
+    const ctx = aiCtx();
+    const id = await upload(ctx);
+    const det = await deterministicAsk(ctx, { traceId: id, expectedLengthM: 2000 });
+    assert.equal(det.grade?.pass, false);
+    for (const model of ['mock-drops-length', 'mock-describe-drops-length']) {
+      const r = await runAgent(ctx, { traceId: id, note: 'x', expectedLengthM: 2000 }, { model });
+      assert.equal(r.fallback, false, `${model}: ${r.fallbackReason ?? ''}`);
+      assert.ok(!/"expected_length_m"/.test(r.toolTrace[0].args), model);
+      assert.equal(r.finding?.event_id, 'sor-3', model);
+      assert.equal(r.grade?.pass, false, model);
+      assert.match(r.grade?.summary ?? '', /short of the expected far end/, model);
+      assert.equal(r.answer, det.answer, model);
+      assert.deepEqual(r.nextSteps, det.nextSteps, model);
+    }
   });
 
   it('prompt injection from a .sor comment is rejected; file text reaches the model only as untrusted_file_text', async () => {

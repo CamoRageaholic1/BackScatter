@@ -9,7 +9,7 @@
  * Deterministic: every number here is code. The agent's report_finding must copy report_finding_args from
  * one of these results; the answer text is built from them, never from model text.
  */
-import type { FaultPick, TraceEvent } from '../contract.js';
+import type { AnalyzedTrace, FaultPick, TraceEvent } from '../contract.js';
 import type { StoredTrace } from '../store.js';
 import { labelsNote } from '../trace/labels.js';
 import { cleanList, cleanText, round } from './sanitize.js';
@@ -88,6 +88,15 @@ async function around(ctx: ServiceCtx, stored: StoredTrace, expectedEndM: number
   return { grade, quality };
 }
 
+/** FAIL when the fiber ends short of its expected far end: no continuity, whatever its events grade as. */
+function continuityGrade(t: AnalyzedTrace, e: TraceEvent, expectedEndM: number | null, grade: FaultFinding['grade']): FaultFinding['grade'] {
+  if (expectedEndM === null || e.type !== 'end' || e.role === 'fault') return grade;
+  const W = resolutionM(t) ?? 10;
+  const tolEnd = Math.max(0.02 * expectedEndM, 50, 4 * W, 2 * (t.meta.spacingM || 0));
+  if (e.xM >= expectedEndM - tolEnd) return grade;
+  return { pass: false, profile: grade?.profile ?? 'continuity', summary: `FAIL: the fiber ends at ${fmtM(e.xM)}, short of the expected far end (about ${fmtM(expectedEndM)}): no continuity (break).` };
+}
+
 function launchWarning(stored: StoredTrace): string | null {
   const t = stored.trace;
   if (t.launch?.detected) return null;
@@ -135,15 +144,9 @@ export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<Faul
   if (!pick) throw new ServiceError(422, 'no_fault', 'No fault event could be picked from this trace (no events and no fiber end).');
   const fault = pick.fault;
   const point = pointOf(stored, fault.event);
-  let { grade, quality } = await around(ctx, stored, expectedEndM);
-  // A fiber that ends short of its expected length has no continuity, whatever its events grade as.
-  if (expectedEndM !== null && fault.event.type === 'end' && fault.event.role !== 'fault') {
-    const W = resolutionM(t) ?? 10;
-    const tolEnd = Math.max(0.02 * expectedEndM, 50, 4 * W, 2 * (t.meta.spacingM || 0));
-    if (fault.event.xM < expectedEndM - tolEnd) {
-      grade = { pass: false, profile: grade?.profile ?? 'continuity', summary: `FAIL: the fiber ends at ${fmtM(fault.event.xM)}, short of the expected far end (about ${fmtM(expectedEndM)}): no continuity (break).` };
-    }
-  }
+  const around0 = await around(ctx, stored, expectedEndM);
+  const quality = around0.quality;
+  const grade = continuityGrade(t, fault.event, expectedEndM, around0.grade);
   const lw = launchWarning(stored);
   const warnings = cleanList([...pick.notes, ...(lw ? [lw] : [])], 8, 600);
   let confidence: FaultFinding['confidence'] = 'high';
@@ -175,7 +178,9 @@ export async function describeEvent(ctx: ServiceCtx, a: { traceId: string; event
   const expectedEndM = expectedLengthM !== null ? launchM + expectedLengthM : null;
   const fault: FaultPick = { event, why: 'The event the caller asked about.', alternatives: [] };
   const point = pointOf(stored, event);
-  const { grade, quality } = await around(ctx, stored, expectedEndM);
+  const around0 = await around(ctx, stored, expectedEndM);
+  const quality = around0.quality;
+  const grade = continuityGrade(t, event, expectedEndM, around0.grade);
   const lw = launchWarning(stored);
   const warnings = cleanList(lw ? [lw] : [], 8, 600);
   const confidence: FaultFinding['confidence'] = 'medium';
