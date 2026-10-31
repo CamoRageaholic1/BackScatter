@@ -11,12 +11,15 @@ import { readSorConfined } from './files.js';
 import { cleanList, cleanText, round, untrustedBlock } from './sanitize.js';
 import { cable, compareTraces, gradeTrace, measure, MEASURE_TOOLS, traceQuality, type MeasureTool } from './workbench.js';
 import { analyzeBytes, findEvent, getStored, safePick, ServiceError } from './service.js';
+import { PLOT_VIEWS, tracePlot, type PlotView } from './plot.js';
 import type { ServiceCtx, Surface } from './types.js';
 import { badUnitsMessage, fmtDist, parseUnits, peekUnits, withUnits } from '../units.js';
 
 export interface ToolOutput {
   summary: string;
   data: Record<string, unknown>;
+  /** pictures for MCP image content (trace_plot); never sent to the agent */
+  images?: Array<{ data: string; mimeType: 'image/png' }>;
 }
 
 export interface ToolDef {
@@ -263,7 +266,27 @@ const cableTool: ToolDef = {
   },
 };
 
-export const TOOLS: ToolDef[] = [findFaultTool, describeEventTool, analyzeTrace, reportFinding, gradeTool, qualityTool, measureTool, compareTool, cableTool];
+const plotTool: ToolDef = {
+  name: 'trace_plot',
+  title: 'Trace picture',
+  description:
+    'The trace as a PNG picture drawn by the code: view "overview" (the whole trace, the event markers with their ids and the fault as a heavy line) or "ends" (the launch end and the far end zoomed). ' +
+    'Deterministic and read-only. Distances on the picture are in meters; the numbers in find_fault and the other tools are the ones to quote.',
+  surfaces: ['mcp'],
+  schema: () => z.object({ trace_id: TraceId, view: z.enum(PLOT_VIEWS as [PlotView, ...PlotView[]]).optional().describe('overview (default) or ends') }),
+  async handler(args, ctx) {
+    const view = (args.view as PlotView | undefined) ?? 'overview';
+    const { stored, image } = await tracePlot(ctx, args.trace_id as string, view);
+    const panels = image.panels.map((p) => ({ panel: p.name, x_left_m: round(p.x0M, 1), x_right_m: round(p.x1M, 1), m_per_px: round(p.mPerPx, 3) }));
+    return {
+      summary: `The ${view} picture of trace ${stored.id}: a ${image.w} x ${image.h} PNG, ${panels.map((p) => `${p.panel} ${fmtDist(p.x_left_m)} to ${fmtDist(p.x_right_m)}`).join(', ')}.`,
+      data: { trace_id: stored.id, view, w: image.w, h: image.h, sha256: image.sha256, panels },
+      images: [{ data: Buffer.from(image.png).toString('base64'), mimeType: 'image/png' }],
+    };
+  },
+};
+
+export const TOOLS: ToolDef[] = [findFaultTool, describeEventTool, analyzeTrace, reportFinding, gradeTool, qualityTool, measureTool, compareTool, cableTool, plotTool];
 
 /** The tools on a surface; with a configuration, only those enabled for it. */
 export function toolsFor(surface: Surface, config?: Config): ToolDef[] {

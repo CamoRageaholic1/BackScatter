@@ -12,6 +12,7 @@
  *     merge duplicates within the tolerance, keep at most 8;
  *   - clean the text: control characters, em dashes, every number with a distance or loss unit
  *     ("[distance removed]", "[value removed]") and the verdict words (pass, fail, verdict, in / out of spec);
+ *     text that copies five words in a row from the file's text is replaced by a fixed sentence;
  *   - measure at each spot: the event's loss, or a 5-point LSA loss on the samples;
  *   - write the position in the request's unit (fmtDist), marked "approx.".
  * stop_reason refusal is status declined. Retries (withRetry) and a truncation retry run inside
@@ -103,6 +104,29 @@ export function cleanReviewText(v: unknown, max: number, fallback: string): stri
   return s.replace(/[A-Za-z]/g, '').length === s.length || s.length < 3 ? fallback : s;
 }
 
+const words = (t: string) => cleanText(t, 2000).toLowerCase().match(/[a-z0-9]+/g) ?? [];
+const grams = (w: string[], n = 5) => {
+  const out = new Set<string>();
+  for (let i = 0; i + n <= w.length; i++) out.add(w.slice(i, i + n).join(' '));
+  return out;
+};
+
+/**
+ * Does the model's text copy text from the file? Five words in a row from an untrusted field count. That
+ * text is replaced by a fixed sentence: the model describes the pictures, it does not relay the file.
+ */
+export function quotesFileText(text: string, fileGrams: Set<string>): boolean {
+  if (!fileGrams.size) return false;
+  for (const g of grams(words(text))) if (fileGrams.has(g)) return true;
+  return false;
+}
+
+export function fileTextGrams(fields: unknown[]): Set<string> {
+  const out = new Set<string>();
+  for (const f of fields) for (const g of grams(words(String(f ?? '')))) out.add(g);
+  return out;
+}
+
 const SEVERITY_RANK = { info: 0, check: 1, likely: 2 } as const;
 const CONFIDENCE_RANK = { low: 0, medium: 1, high: 2 } as const;
 
@@ -156,9 +180,17 @@ export interface CheckedObservation extends Omit<ReviewObservation, 'id' | 'disp
  * Validate, snap, clean, merge and cap the model's observations. Pure (no measuring, no unit): the
  * caller measures and writes the display text.
  */
-export function checkObservations(list: ObsIn[], sn: Snapper): { kept: CheckedObservation[]; dropped: { count: number; reasons: Record<string, number> } } {
+export function checkObservations(list: ObsIn[], sn: Snapper, fileGrams: Set<string> = new Set()): { kept: CheckedObservation[]; dropped: { count: number; reasons: Record<string, number> }; quoted: number } {
   const reasons: Record<string, number> = {};
   const drop = (why: string) => (reasons[why] = (reasons[why] ?? 0) + 1);
+  let quoted = 0;
+  const text = (v: string, max: number, fallback: string) => {
+    if (quotesFileText(v, fileGrams)) {
+      quoted++;
+      return fallback;
+    }
+    return cleanReviewText(v, max, fallback);
+  };
   const out: CheckedObservation[] = [];
   for (const o of list) {
     const x = o.x_m;
@@ -190,8 +222,8 @@ export function checkObservations(list: ObsIn[], sn: Snapper): { kept: CheckedOb
       near_event_id: event ? event.id : null,
       severity: o.severity,
       confidence: o.confidence,
-      check_next: cleanReviewText(o.check_next, 200, 'Look at this spot on the trace.'),
-      rationale: cleanReviewText(o.rationale, 400, 'Something stands out at this spot in the pictures.'),
+      check_next: text(o.check_next, 200, 'Look at this spot on the trace.'),
+      rationale: text(o.rationale, 400, 'Something stands out at this spot in the pictures.'),
       event,
       tol,
     });
@@ -213,7 +245,7 @@ export function checkObservations(list: ObsIn[], sn: Snapper): { kept: CheckedOb
   }
   for (let i = MAX_OBSERVATIONS; i < merged.length; i++) drop('over_cap');
   const kept = merged.slice(0, MAX_OBSERVATIONS);
-  return { kept, dropped: { count: Object.values(reasons).reduce((a, b) => a + b, 0), reasons } };
+  return { kept, dropped: { count: Object.values(reasons).reduce((a, b) => a + b, 0), reasons }, quoted };
 }
 
 /** The code's measurement at a spot: the event's loss, else a 5-point LSA loss on the samples. */
@@ -398,7 +430,9 @@ async function reviewIn(ctx: ServiceCtx, input: ReviewInput, opts: ReviewOptions
   }
   if (!parsed) return result('invalid_output', [], { count: 0, reasons: {} });
 
-  const { kept, dropped } = checkObservations(parsed.observations, sn);
+  const m = stored.trace.meta;
+  const fileGrams = fileTextGrams([stored.fileName, m.cableId, m.fiberId, m.locationA, m.locationB, m.operator, m.comment, ...(stored.sor.events ?? []).map((e) => e.comment)]);
+  const { kept, dropped } = checkObservations(parsed.observations, sn, fileGrams);
   const observations: ReviewObservation[] = kept.map((o, i) => {
     const measured = measureAt(stored, o, sn);
     return {
