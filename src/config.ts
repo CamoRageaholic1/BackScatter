@@ -153,7 +153,7 @@ const EnvSchema = z.object({
   ALLOW_INSECURE: boolStr(false),
   TRUST_PROXY: boolStr(false),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).optional().default('info'),
-  API_KEYS: listStr,
+  API_KEYS: optStr,
   API_KEYS_FILE: optStr,
   MAX_UPLOAD_MB: intStr(20, 1, 200),
   TRACE_TTL_MIN: intStr(60, 1, 7 * 24 * 60),
@@ -293,9 +293,13 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const prod = e.ENVIRONMENT === 'production';
 
   // Auth
+  // API keys: the plain variable is parsed in every network mode (duplicates are reported as before); the
+  // file is read only where keys are used. Both go through parseKeyList, and the parsed list, not the raw
+  // text, is what has to hold a key.
+  let apiKeys: string[] = [];
+  if (!opts.local && e.API_KEYS) apiKeys = parseKeyList(e.API_KEYS);
   if (opts.local) {
     e.AUTH_MODE = 'disabled';
-    e.API_KEYS = [];
   } else if (e.AUTH_MODE === 'disabled') {
     if (prod && !e.ALLOW_INSECURE) issues.push('AUTH_MODE=disabled is refused in production (set ALLOW_INSECURE=true only for an isolated test deployment; for Docker on your own machine use AUTH_MODE=local)');
     if (!isLoopbackHost(e.HOST) && !e.ALLOW_INSECURE) issues.push(`AUTH_MODE=disabled with HOST=${e.HOST} would expose an open API; bind to 127.0.0.1, or use AUTH_MODE=local in Docker`);
@@ -311,16 +315,27 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       }
     }
   } else if (e.AUTH_MODE === 'apikey' || e.AUTH_MODE === 'proxy') {
-    if (e.API_KEYS.length === 0 && e.API_KEYS_FILE) {
+    // The variable wins when both are set (the file is not opened). A source that is set but parses to no
+    // keys (only commas, blank lines or # comment lines) fails startup in both modes: it names the setting,
+    // never the content. With no source at all, apikey mode fails too; proxy mode may run without keys.
+    let source: 'API_KEYS' | 'API_KEYS_FILE' | null = null;
+    if (e.API_KEYS) source = 'API_KEYS';
+    else if (e.API_KEYS_FILE) {
       const text = secretFromFile('API_KEYS_FILE', e.API_KEYS_FILE, issues);
-      if (text) e.API_KEYS = text.split(/[,\r\n]/).map((x) => x.trim()).filter(Boolean);
+      if (text !== null) {
+        source = 'API_KEYS_FILE';
+        apiKeys = parseKeyList(text);
+      }
     }
-    if (e.AUTH_MODE === 'apikey' && e.API_KEYS.length === 0 && !e.API_KEYS_FILE) {
+    if (source && apiKeys.length === 0) {
+      issues.push(`${source} holds no keys (only separators, blank lines or # comment lines); put at least one key in it, e.g. from \`openssl rand -hex 24\``);
+    } else if (e.AUTH_MODE === 'apikey' && !source && !e.API_KEYS_FILE) {
       issues.push('AUTH_MODE=apikey needs at least one key in API_KEYS (comma separated, or API_KEYS_FILE, a file holding them), e.g. from `openssl rand -hex 24`');
     }
   }
   if (e.AUTH_MODE === 'apikey' || e.AUTH_MODE === 'proxy') {
-    for (const [i, k] of e.API_KEYS.map((x) => parseKeyEntry(x).key).entries()) {
+    for (const [i, k] of apiKeys.map((x) => parseKeyEntry(x).key).entries()) {
+      if (k.startsWith('#')) issues.push(`API_KEYS entry ${i + 1} starts with #; a comment goes on a line of its own, and a key cannot start with #`);
       if (k.length < 16) issues.push(`API_KEYS entry ${i + 1} is shorter than 16 characters`);
       if (/\s/.test(k)) issues.push(`API_KEYS entry ${i + 1} contains whitespace`);
       if (k.startsWith('eyJ')) issues.push(`API_KEYS entry ${i + 1} looks like a JWT; use a random key (openssl rand -hex 24)`);
@@ -377,7 +392,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 
   for (const p of e.PLANT_PROVIDERS) if (!/^[a-z0-9_-]{1,32}$/.test(p)) issues.push(`PLANT_PROVIDERS entry "${p}" is not a provider name`);
 
-  const keys = e.API_KEYS.map(parseKeyEntry);
+  const keys = apiKeys.map(parseKeyEntry);
   const withKeys = e.AUTH_MODE === 'apikey' || e.AUTH_MODE === 'proxy';
   if (new Set(keys.map((k) => k.key)).size !== keys.length) issues.push('API_KEYS has a duplicate key');
   const auditLog = absOrNull(e.AUDIT_LOG);
@@ -440,6 +455,20 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     vetroWebhook: { secretHash: e.VETRO_WEBHOOK_SECRET ? hashKey(e.VETRO_WEBHOOK_SECRET) : null },
     drive,
   };
+}
+
+/**
+ * Split an API key list, from API_KEYS or API_KEYS_FILE (one rule for both): entries are comma separated
+ * and/or one per line; LF, CRLF and CR all end a line; a line whose first non-space character is `#` is a
+ * comment; blank lines and empty entries between commas are skipped; each entry is trimmed.
+ */
+function parseKeyList(text: string): string[] {
+  return text
+    .split(/\r\n|\r|\n/)
+    .filter((line) => !line.trimStart().startsWith('#'))
+    .flatMap((line) => line.split(','))
+    .map((x) => x.trim())
+    .filter(Boolean);
 }
 
 /**

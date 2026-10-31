@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { ConfigError, hashKey, loadConfig, redactedConfig } from '../src/config.js';
+import { ConfigError, hashKey, loadConfig, redactedConfig, verifyApiKey } from '../src/config.js';
 import { buildApp } from '../src/http/app.js';
 import type { PlantProvider } from '../src/contract.js';
 import type { Deps } from '../src/tools/types.js';
@@ -76,6 +76,66 @@ describe('API_KEYS_FILE', () => {
   it('keys from a file are checked like keys from the variable, without echoing them', () => {
     writeFileSync(join(dir, 'short'), 'short-key\n');
     throwsConfig({ AUTH_MODE: 'apikey', API_KEYS_FILE: join(dir, 'short') }, /shorter than 16 characters/, ['short-key']);
+  });
+
+  it('a file of only separators or blank lines holds no keys and fails startup, naming the setting', () => {
+    for (const [name, text] of [['sep', ','], ['sepnl', '\n,\n'], ['crlfsep', ' , \r\n,\r\n'], ['blanksep', '\n\n  ,\n\n']] as const) {
+      writeFileSync(join(dir, name), text);
+      throwsConfig({ AUTH_MODE: 'apikey', API_KEYS_FILE: join(dir, name) }, /^API_KEYS_FILE holds no keys/);
+      throwsConfig({ ...proxyGate(), API_KEYS_FILE: join(dir, name) }, /^API_KEYS_FILE holds no keys/);
+    }
+    // Only blank lines: nothing is left after trimming, so it is reported as empty.
+    writeFileSync(join(dir, 'blank'), '\n\n  \r\n');
+    throwsConfig({ AUTH_MODE: 'apikey', API_KEYS_FILE: join(dir, 'blank') }, /^API_KEYS_FILE is empty/);
+  });
+
+  it('the plain variable with only separators holds no keys and fails startup (and does not fall back to the file)', () => {
+    throwsConfig({ AUTH_MODE: 'apikey', API_KEYS: ',' }, /^API_KEYS holds no keys/);
+    throwsConfig({ AUTH_MODE: 'apikey', API_KEYS: ' , ,, ' }, /^API_KEYS holds no keys/);
+    throwsConfig({ ...proxyGate(), API_KEYS: ',' }, /^API_KEYS holds no keys/);
+    throwsConfig({ AUTH_MODE: 'apikey', API_KEYS: ',', API_KEYS_FILE: files.keys }, /^API_KEYS holds no keys/);
+  });
+
+  it('blank lines and CRLF line endings are skipped', () => {
+    writeFileSync(join(dir, 'crlf'), `\r\n${FILE_KEY}\r\n\r\n   \r\n${ENV_KEY}:read\r\n`);
+    const c = loadConfig({ AUTH_MODE: 'apikey', API_KEYS_FILE: join(dir, 'crlf') });
+    assert.deepEqual(c.auth.keyHashes, [hashKey(FILE_KEY), hashKey(ENV_KEY)]);
+    assert.deepEqual(c.auth.keyScopes[1], ['read']);
+    writeFileSync(join(dir, 'mixed'), `${FILE_KEY},\n\n,${ENV_KEY}\r`);
+    assert.deepEqual(loadConfig({ AUTH_MODE: 'apikey', API_KEYS_FILE: join(dir, 'mixed') }).auth.keyHashes, [hashKey(FILE_KEY), hashKey(ENV_KEY)]);
+  });
+
+  it('a line whose first non-space character is # is a comment, never a key', () => {
+    writeFileSync(join(dir, 'comments'), `#prod-key-do-not-remove\n# rotated 2026-10-01, owner ops\n   #indented-comment-0123456789\r\n${FILE_KEY}\n`);
+    const c = loadConfig({ AUTH_MODE: 'apikey', API_KEYS_FILE: join(dir, 'comments') });
+    assert.deepEqual(c.auth.keyHashes, [hashKey(FILE_KEY)]);
+    assert.equal(verifyApiKey(c, '#prod-key-do-not-remove').ok, false);
+    writeFileSync(join(dir, 'onlycomments'), '#prod-key-do-not-remove\n# another comment\n');
+    throwsConfig({ AUTH_MODE: 'apikey', API_KEYS_FILE: join(dir, 'onlycomments') }, /^API_KEYS_FILE holds no keys/, ['prod-key-do-not-remove']);
+    // The plain variable follows the same rule.
+    throwsConfig({ AUTH_MODE: 'apikey', API_KEYS: '#prod-key-do-not-remove' }, /^API_KEYS holds no keys/, ['prod-key-do-not-remove']);
+    assert.deepEqual(loadConfig({ AUTH_MODE: 'apikey', API_KEYS: `# ops keys\n${ENV_KEY}` }).auth.keyHashes, [hashKey(ENV_KEY)]);
+  });
+
+  it('a # after a comma is not a comment: the entry is refused, not silently kept as a key', () => {
+    writeFileSync(join(dir, 'hashentry'), `${FILE_KEY},#prod-key-do-not-remove\n`);
+    throwsConfig({ AUTH_MODE: 'apikey', API_KEYS_FILE: join(dir, 'hashentry') }, /API_KEYS entry 2 starts with #/, ['prod-key-do-not-remove']);
+    throwsConfig({ AUTH_MODE: 'apikey', API_KEYS: `${ENV_KEY}, #prod-key-do-not-remove` }, /API_KEYS entry 2 starts with #/, ['prod-key-do-not-remove']);
+  });
+
+  it('with zero keys the gate fails closed: a request is rejected even if validation were bypassed', async () => {
+    const valid = loadConfig({ AUTH_MODE: 'apikey', API_KEYS: ENV_KEY, LOG_LEVEL: 'silent' });
+    const config = { ...valid, auth: { ...valid.auth, keyHashes: [], keyIds: [], keyScopes: [] } };
+    for (const k of [ENV_KEY, '', ',', '#prod-key-do-not-remove', undefined]) assert.equal(verifyApiKey(config, k).ok, false);
+    const app = await buildApp({ config, deps: fakeDeps(), logger: false });
+    try {
+      for (const headers of [{}, { authorization: `Bearer ${ENV_KEY}` }, { 'x-api-key': ',' }, { authorization: 'Bearer ' }]) {
+        const r = await app.inject({ method: 'GET', url: '/v1/status', headers });
+        assert.equal(r.statusCode, 401, r.body);
+      }
+    } finally {
+      await app.close();
+    }
   });
 
   it('a file-sourced key authenticates, and appears nowhere in /v1/status or the printed config', async () => {
