@@ -139,6 +139,10 @@ export interface StoreOptions {
   sweepIntervalMs?: number;
 }
 
+/** Most metadata files listRows reads beyond the limit (expired or unreadable ones are skipped). */
+const LIST_MARGIN = 8;
+/** A metadata file larger than this is not ours; listRows skips it unread. */
+const MAX_META_BYTES = 1024 * 1024;
 const OWNER_RE = /^[a-z0-9_-]{1,40}$/;
 const ID_RE = /^[a-f0-9]{16}$/;
 
@@ -227,7 +231,10 @@ export class TraceStore {
       expiresAt: now + this.opts.ttlMs,
     };
     this.insert(entry);
-    if (this.opts.persistDir) this.persist(entry);
+    if (this.opts.persistDir) {
+      this.persist(entry);
+      this.enforceDiskCap(owner, id);
+    }
     return entry;
   }
 
@@ -251,6 +258,8 @@ export class TraceStore {
         const [k, e] = mine[i];
         this.map.delete(k);
         this.bytesInUse -= this.sizeOf(e);
+        // The per-owner cap also removes the persisted copy, so an owner never has more than the cap on disk.
+        this.removeFiles(e.owner, e.id);
       }
     }
     while (this.map.size > this.opts.maxEntries || (this.bytesInUse > this.opts.maxBytes && this.map.size > 1)) {
@@ -341,11 +350,28 @@ export class TraceStore {
       } catch {
         files = [];
       }
-      for (const f of files) {
+      // Newest files first by mtime; read no more than limit plus a small margin (for expired or unreadable
+      // files), never the whole directory.
+      const cands = files
+        .filter((f) => {
+          const id = f.slice(0, -5);
+          return isTraceId(id) && !have.has(id);
+        })
+        .map((f) => {
+          try {
+            const st = statSync(join(dir, f));
+            return { f, mtime: st.mtimeMs, size: st.size };
+          } catch {
+            return null;
+          }
+        })
+        .filter((c): c is { f: string; mtime: number; size: number } => c !== null && c.size <= MAX_META_BYTES)
+        .sort((a, b) => b.mtime - a.mtime || (a.f < b.f ? 1 : -1))
+        .slice(0, Math.max(0, limit) + LIST_MARGIN);
+      for (const { f } of cands) {
         const id = f.slice(0, -5);
-        if (!isTraceId(id) || have.has(id)) continue;
         try {
-          const meta = JSON.parse(readFileSync(join(dir, f), 'utf8'));
+          const meta = this.readMeta(join(dir, f));
           if (typeof meta.expiresAt !== 'number' || meta.expiresAt <= now) continue;
           const createdAt = typeof meta.createdAt === 'number' ? meta.createdAt : 0;
           rows.push({
@@ -365,6 +391,11 @@ export class TraceStore {
       }
     }
     return rows.sort((a, b) => a.createdAt - b.createdAt).slice(-limit).map((r) => r.row);
+  }
+
+  /** One persisted metadata file, parsed (a method so tests can count reads). */
+  private readMeta(path: string): any {
+    return JSON.parse(readFileSync(path, 'utf8'));
   }
 
   /** Replace this trace's hand-added events (and optionally its labels in the same write). */
@@ -396,14 +427,48 @@ export class TraceStore {
       this.bytesInUse -= this.sizeOf(e);
       this.map.delete(k);
     }
-    if (this.opts.persistDir) {
-      for (const ext of ['sor', 'json'] as const) {
-        try {
-          rmSync(this.filePath(owner, id, ext), { force: true });
-        } catch {
-          /* ignore */
-        }
+    this.removeFiles(owner, id);
+  }
+
+  private removeFiles(owner: string, id: string): void {
+    if (!this.opts.persistDir) return;
+    for (const ext of ['sor', 'json'] as const) {
+      try {
+        rmSync(this.filePath(owner, id, ext), { force: true });
+      } catch {
+        /* ignore */
       }
+    }
+  }
+
+  /** Keep at most the per-owner cap of persisted traces for this owner: the oldest files (by mtime) go first. */
+  private enforceDiskCap(owner: string, keepId: string): void {
+    const cap = this.opts.maxPerOwner;
+    if (!this.opts.persistDir || cap >= Number.MAX_SAFE_INTEGER) return;
+    const dir = join(this.opts.persistDir, owner);
+    let files: string[] = [];
+    try {
+      files = readdirSync(dir).filter((f) => f.endsWith('.json') && isTraceId(f.slice(0, -5)));
+    } catch {
+      return;
+    }
+    if (files.length <= cap) return;
+    const aged = files.map((f) => {
+      let mtime = 0;
+      try {
+        mtime = statSync(join(dir, f)).mtimeMs;
+      } catch {
+        /* gone */
+      }
+      return { id: f.slice(0, -5), mtime };
+    });
+    aged.sort((a, b) => a.mtime - b.mtime || (a.id < b.id ? -1 : 1));
+    let excess = aged.length - cap;
+    for (const a of aged) {
+      if (excess <= 0) break;
+      if (a.id === keepId) continue;
+      this.remove(owner, a.id);
+      excess--;
     }
   }
 

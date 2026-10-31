@@ -20,7 +20,7 @@ import { TraceStore } from './store.js';
 import { compactTrace } from './tools/compact.js';
 import { defaultDeps } from './tools/deps.js';
 import { cleanText, round } from './tools/sanitize.js';
-import { analyzeBytes, makeAnalyzer, ServiceError } from './tools/service.js';
+import { analyzeBytes, launchOf, makeAnalyzer, ServiceError } from './tools/service.js';
 import type { ServiceCtx } from './tools/types.js';
 import { badUnitsMessage, currentUnits, distNum, fmtDist, parseUnits, reunitText, withUnits, type Units } from './units.js';
 
@@ -208,12 +208,13 @@ async function cmdReview(a: Args) {
     const expected = a.flags.expected !== undefined ? Number(a.flags.expected) : undefined;
     if (expected !== undefined && !(Number.isFinite(expected) && expected > 0)) die('--expected must be the fiber length past the launch cable, in meters.');
     const { stored } = await readSor(ctx, a.pos[1], launch);
-    const { reviewTrace } = await import('./agent/review.js');
+    const { reviewTrace, reviewWhereText } = await import('./agent/review.js');
+    const launchM = launchOf(stored.trace);
     const r = await reviewTrace(ctx, { traceId: stored.id, expectedLengthM: expected }, typeof a.flags.model === 'string' ? { model: a.flags.model } : {});
     if (a.flags.json) return out(JSON.stringify(r, null, 2));
     out(`AI second opinion (advisory: it does not change the fault, the verdict or the next steps). ${r.model}, ${r.status}.`);
     for (const o of r.observations) {
-      out(`  ${o.id.padEnd(5)} ${o.kind.replace(/_/g, ' ').padEnd(18)} ${o.display}${o.near_event_id ? ` (at ${o.near_event_id})` : ''}  [${o.severity}, ${o.confidence} confidence]${o.measured ? `  measured ${o.measured.loss_db} dB (${o.measured.method})` : ''}`);
+      out(`  ${o.id.padEnd(5)} ${o.kind.replace(/_/g, ' ').padEnd(18)} ${reviewWhereText(o, launchM)}${o.near_event_id ? `, at ${o.near_event_id}` : ''}  [${o.severity}, ${o.confidence} confidence]${o.measured ? `  measured ${o.measured.loss_db} dB (${o.measured.method})` : ''}`);
       out(`        ${o.rationale}`);
       out(`        next: ${o.check_next}`);
     }

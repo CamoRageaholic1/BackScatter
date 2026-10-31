@@ -355,10 +355,18 @@ export async function fiberFile(ctx: ServiceCtx, traceId: string, format: FiberF
   }
   // With an expected length the file reflects the same deterministic finding and grade as /v1/ask: a fiber
   // that ends short of it is a break, and the verdict is FAIL (no continuity) whatever its events grade as.
+  let noFaultNote: string | null = null;
   let brk: { eventId: string; xM: number; summary: string; pastLaunchM: number } | null = null;
   if (a.expected_length_m !== undefined) {
-    const f = await findFault(ctx, { traceId, expectedLengthM: a.expected_length_m });
-    if (f.outcome === 'break' && f.grade && !f.grade.pass) brk = { eventId: f.fault.event.id, xM: f.fault.event.xM, summary: f.grade.summary, pastLaunchM: f.point.pastLaunchM };
+    let f: Awaited<ReturnType<typeof findFault>> | null = null;
+    try {
+      f = await findFault(ctx, { traceId, expectedLengthM: a.expected_length_m });
+    } catch (e) {
+      // No events and no end: nothing to check the expected length against. Export anyway, with a plain note.
+      if (!(e instanceof ServiceError) || e.code !== 'no_fault') throw e;
+      noFaultNote = 'No end of the light was found, so the expected length could not be checked.';
+    }
+    if (f && f.outcome === 'break' && f.grade && !f.grade.pass) brk = { eventId: f.fault.event.id, xM: f.fault.event.xM, summary: f.grade.summary, pastLaunchM: f.point.pastLaunchM };
   }
   const events = reportEvents(t, g?.grade ?? null);
   if (brk) {
@@ -378,7 +386,7 @@ export async function fiberFile(ctx: ServiceCtx, traceId: string, format: FiberF
     launchM: launchOf(t),
     ...(g ? { span: { startM: g.span.start.xM, endM: g.span.end.xM, lengthM: g.span.lengthM, lossDb: g.span.loss.levelDb ?? g.span.loss.sumDb } } : {}),
     ...(brk ? { verdict: { pass: false, reasons: [brk.summary, ...(g?.grade.reasons ?? [])] }, fault: { eventId: brk.eventId, xM: brk.xM } } : g ? { verdict: { pass: g.grade.pass, reasons: g.grade.reasons } } : {}),
-    notes: cleanList([...(t.labels?.length ? [labelLine(t)] : []), ...(g ? g.quality.findings.filter((f) => f.severity !== 'info').map((f) => f.message) : [])], 12, 300),
+    notes: cleanList([...(noFaultNote ? [noFaultNote] : []), ...(t.labels?.length ? [labelLine(t)] : []), ...(g ? g.quality.findings.filter((f) => f.severity !== 'info').map((f) => f.message) : [])], 12, 300),
   };
   if (format === 'csv') return { bytes: eventsCsv(input, { bom: !!a.bom }), contentType: CONTENT_TYPES.csv, fileName: safeDownloadName([...nameParts, 'events'], 'csv', 'events') };
   return { bytes: fiberReportPdf(input), contentType: CONTENT_TYPES.pdf, fileName: safeDownloadName([...nameParts, 'report'], 'pdf', 'report') };
