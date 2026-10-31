@@ -14,6 +14,7 @@ import { atLambdaInClass, BSC_PLAUSIBLE_DB, MM_CABLED_MAX_ATT_DBKM, MM_OTDR_BSC_
 import { timeToM } from '../sor/parse.js';
 import { writeSor } from '../sor/write.js';
 import { estimateBackscatterStart, estimateDetectionNoise, estimateEndTail, estimateFloor, estimateSaturation, floorClip, median, paddingAtEnd, type DetectionNoise, type TailEstimate } from './levels.js';
+import { fmtDist as fm } from '../units.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -28,7 +29,6 @@ export interface PickOptions {
 
 const f1 = (v: number) => (Math.round(v * 10) / 10).toFixed(1);
 const f2 = (v: number) => v.toFixed(2);
-const fm = (v: number) => (Math.abs(v) >= 100 ? Math.round(v).toLocaleString('en-US') : f1(v)) + ' m';
 
 /**
  * Multimode wavelengths (850 / 1300 nm; see wavelengthClass in src/trace/fiber.ts). The engine's own
@@ -358,14 +358,14 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
   if (opts.launchM !== undefined && opts.launchM > 0) {
     launch = { detected: true, xM: opts.launchM, note: `Launch cable length given: ${fm(opts.launchM)}. Subtract it from display distances.` };
   } else if (uoM > 1) {
-    launch = { detected: true, xM: 0, note: `The OTDR was set with a ${fm(uoM)} user offset (launch cable compensation): display 0 m is the far end of the launch cable, so distances already start at the first connector of the fiber under test.` };
+    launch = { detected: true, xM: 0, note: `The OTDR was set with a ${fm(uoM)} user offset (launch cable compensation): display ${fm(0)} is the far end of the launch cable, so distances already start at the first connector of the fiber under test.` };
   } else {
     const fs = sor.eventSummary.fiberStartM;
     if (fs !== null && fs > Math.max(2 * W, 5) && fs < 5000) {
       launch = { detected: true, xM: fs, note: `The OTDR's loss measurement starts at ${fm(fs)} (fiber start marker in the file); taken as the end of the launch cable.` };
     } else {
       const cand = sEv.find((e) => e.type === 'reflective' && !e.flags.includes('beyond-end') && e.xM >= LAUNCH_MIN && e.xM <= LAUNCH_MAX && (!sorEnd || e.xM < sorEnd.xM - tol));
-      if (cand) launch = { detected: true, xM: cand.xM, note: `Assumed: the first reflective event, at ${fm(cand.xM)}, is at a typical launch-cable length (100 m to 2 km) and is taken as the end of the launch cable. If no launch cable was used, it is the first connector; give the launch length to be sure.` };
+      if (cand) launch = { detected: true, xM: cand.xM, note: `Assumed: the first reflective event, at ${fm(cand.xM)}, is at a typical launch-cable length (${fm(100)} to ${fm(2000)}) and is taken as the end of the launch cable. If no launch cable was used, it is the first connector; give the launch length to be sure.` };
     }
   }
 
@@ -463,7 +463,7 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
   }
   if (sorEnd && engEnd) {
     const d = engEnd.xM - sorEnd.xM;
-    if (Math.abs(d) > Math.max(2 * W, 10, 3 * dx)) warn(`The OTDR marked the end at ${fm(sorEnd.xM)}; the independent analysis puts it at ${fm(engEnd.xM)} (${d > 0 ? '+' : ''}${f1(d)} m). ${d > 0 ? 'Backscatter continues past the OTDR\'s end marker: check the end threshold used on the unit.' : 'The trace falls before the OTDR\'s end marker.'}`);
+    if (Math.abs(d) > Math.max(2 * W, 10, 3 * dx)) warn(`The OTDR marked the end at ${fm(sorEnd.xM)}; the independent analysis puts it at ${fm(engEnd.xM)} (${d > 0 ? '+' : ''}${fm(d)}). ${d > 0 ? 'Backscatter continues past the OTDR\'s end marker: check the end threshold used on the unit.' : 'The trace falls before the OTDR\'s end marker.'}`);
   }
   if (sorEnd) {
     const past = pastRefl();
@@ -503,17 +503,17 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
     warn(`The backscatter coefficient set on the unit (${f1(sor.fixed.backscatterCoefDb)} dB) is outside the usual ${band.max} to ${band.min} dB${mm ? ' for multimode fiber' : ''} (about ${f1(res.settings.bsc)} dB for this fiber at ${res.settings.lambda} nm), so every reflectance in the OTDR's table reads about ${f1(Math.abs(bscShift))} dB ${bscShift < 0 ? 'high' : 'low'}. Reflectances shown are corrected to ${f1(res.settings.bsc)} dB.`);
   }
   if (sEv.some((e) => e.flags.includes('reflectance-not-physical'))) warn('A reflectance in the OTDR\'s table is above -8 dB, which no fiber event can produce; it is not shown.');
-  if (res.levels.decim > 1) warn(`The trace has ${sor.data.n.toLocaleString('en-US')} points; it was averaged ${res.levels.decim} to 1 (to ${f2(res.dx)} m per point) for the independent analysis. The OTDR's own events are unchanged.`);
+  if (res.levels.decim > 1) warn(`The trace has ${sor.data.n.toLocaleString('en-US')} points; it was averaged ${res.levels.decim} to 1 (to ${fm(res.dx)} per point) for the independent analysis. The OTDR's own events are unchanged.`);
   const at = sor.fixed.averagingTimeS;
   if (at !== null && at < 10) warn(`Averaging time ${at < 1 ? at.toFixed(1) : Math.round(at)} s is short (under 10 s): small events and the far end can be lost in the noise.`);
   const recEnd = res.x0M + res.rangeM;
   if (endM === null && (an?.warnings ?? []).some((w: string) => /End not found/.test(w))) {
-    warn(`The trace does not reach the end of the fiber within the ${f1(res.rangeM / 1000)} km record: the fiber (or the break) is past the range, or the dynamic range ran out. Shoot again with a longer range and a wider pulse.`);
+    warn(`The trace does not reach the end of the fiber within the ${fm(res.rangeM)} record: the fiber (or the break) is past the range, or the dynamic range ran out. Shoot again with a longer range and a wider pulse.`);
   } else if (!res.levels.tailIsNoise && endM === null) {
     warn('The record ends before the trace reaches the noise floor: the range may be shorter than the fiber.');
   }
   if (endM !== null && endM > 0 && recEnd - res.x0M < 1.5 * (endM - res.x0M) && recEnd > endM) {
-    warn(`The range (${f1((recEnd - res.x0M) / 1000)} km) is less than 1.5 times the fiber length (${f1((endM - res.x0M) / 1000)} km): ghosts from the previous pulse can fold into the trace. Use the next range up.`);
+    warn(`The range (${fm(recEnd - res.x0M)}) is less than 1.5 times the fiber length (${fm(endM - res.x0M)}): ghosts from the previous pulse can fold into the trace. Use the next range up.`);
   }
   if (endM !== null && endM > recEnd) warn(`The OTDR's end-of-fiber event (${fm(endM)}) is beyond the end of the stored trace (${fm(recEnd)}).`);
   for (const w of an?.warnings ?? []) if (!/End not found/.test(w)) warn('Analysis: ' + w);
@@ -658,7 +658,7 @@ export function pickFaultEvent(t: AnalyzedTrace, opts: PickOptions = {}): FaultP
     const cands = usable.length ? usable : t.events;
     if (!cands.length) throw new Error('This trace has no events to choose from.');
     const e = cands.slice().sort((a, b) => Math.abs(a.xM - prefer) - Math.abs(b.xM - prefer))[0];
-    return pick(e, `Closest event to ${fm(prefer)}: ${describe(e)} (${f1(Math.abs(e.xM - prefer))} m away). ${trust(e)}`, lossy.concat(endEv ? [endEv] : []));
+    return pick(e, `Closest event to ${fm(prefer)}: ${describe(e)} (${fm(Math.abs(e.xM - prefer))} away). ${trust(e)}`, lossy.concat(endEv ? [endEv] : []));
   }
   if (prefer === 'largest-loss' && (lossy.length || small.length)) {
     const e = lossy[0] ?? small[0];

@@ -10,6 +10,7 @@
 import type { AnalyzedTrace, TraceEvent } from '../contract.js';
 import { BSEngine } from '../engine.js';
 import { cleanText } from '../tools/sanitize.js';
+import { fmtDist } from '../units.js';
 
 /** One line of worked math: what was computed, the number, its unit and how. */
 export interface Step { step: string; value: number | null; unit: string; note: string }
@@ -25,7 +26,7 @@ export const f1 = (v: number) => (Math.round(v * 10) / 10).toFixed(1);
 export const f2 = (v: number) => (Math.abs(v) < 0.005 ? 0 : v).toFixed(2);
 export const f3 = (v: number) => (Math.abs(v) < 0.0005 ? 0 : v).toFixed(3);
 export const sgn2 = (v: number) => (v >= 0.005 ? '+' : '') + f2(v);
-export const fm = (v: number) => (Math.abs(v) >= 100 ? Math.round(v).toLocaleString('en-US') : f1(v)) + ' m';
+export const fm = (v: number) => fmtDist(v);
 
 export function median(xs: number[]): number {
   const s = xs.filter((x) => Number.isFinite(x)).sort((a, b) => a - b);
@@ -195,8 +196,8 @@ export function tolerance(a: ShotInfo, b: ShotInfo, overrideM?: number, rel?: nu
     rel: r,
     at: (x: number) => base + r * Math.abs(x),
     note: overrideM !== undefined && overrideM > 0
-      ? `given: ${f1(base)} m, plus ${(r * 100).toFixed(3)} % of distance`
-      : `max(2 x ${f1(W)} m pulse width, 5 m, 2 x ${f2(dx)} m spacing) = ${f1(base)} m, plus ${(r * 100).toFixed(3)} % of distance`,
+      ? `given: ${fm(base)}, plus ${(r * 100).toFixed(3)} % of distance`
+      : `max(2 x ${fm(W)} pulse width, ${fm(5)}, 2 x ${fm(dx)} spacing) = ${fm(base)}, plus ${(r * 100).toFixed(3)} % of distance`,
   };
 }
 

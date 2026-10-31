@@ -8,6 +8,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
+import type { Units } from './units.js';
 
 export type Environment = 'development' | 'production';
 
@@ -37,6 +38,8 @@ export interface Config {
     /** scopes per key, same order as keyHashes (a key without ":scopes" gets all of them) */
     keyScopes: Scope[][];
   };
+  /** feet or meters for server-written text when a request does not say (DEFAULT_UNITS) */
+  defaultUnits: Units;
   maxUploadMb: number;
   maxUploadBytes: number;
   traceTtlMs: number;
@@ -150,6 +153,7 @@ const EnvSchema = z.object({
   API_KEYS: optStr,
   API_KEYS_FILE: optStr,
   MAX_UPLOAD_MB: intStr(20, 1, 200),
+  DEFAULT_UNITS: z.string().trim().optional().transform((v) => (v ? v.toLowerCase() : 'ft')).pipe(z.enum(['ft', 'm'])),
   TRACE_TTL_MIN: intStr(60, 1, 7 * 24 * 60),
   TRACE_MAX: intStr(200, 1, 100000),
   TRACE_MAX_MB: intStr(512, 16, 65536),
@@ -369,6 +373,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       keyIds: withKeys ? keys.map((k) => keyIdOf(k.key)) : [],
       keyScopes: withKeys ? keys.map((k) => k.scopes) : [],
     },
+    defaultUnits: e.DEFAULT_UNITS,
     maxUploadMb: e.MAX_UPLOAD_MB,
     maxUploadBytes: e.MAX_UPLOAD_MB * 1024 * 1024,
     traceTtlMs: e.TRACE_TTL_MIN * 60_000,
@@ -590,6 +595,7 @@ export function redactedConfig(c: Config): Record<string, unknown> {
         : {}),
     },
     audit: c.auditLog ? 'file' : 'log',
+    defaultUnits: c.defaultUnits,
     maxUploadMb: c.maxUploadMb,
     traceTtlMin: Math.round(c.traceTtlMs / 60000),
     persist: c.persistDir ? 'disk' : 'memory',

@@ -24,6 +24,7 @@ import type { AnalyzedTrace, EventRole, TraceEvent, TraceEventType } from '../co
 import { BSEngine } from '../engine.js';
 import { attenuationLimit, modeForWavelength, sourceText, type ConnectorKind, type FiberMode, type Limit, type Profile } from './profiles.js';
 import { isReflective, type Span, type SpanStep } from './span.js';
+import { fmtDist as fm } from '../units.js';
 
 export interface Check {
   name: string;
@@ -88,7 +89,6 @@ export interface GradeResult {
 
 const f1 = (v: number) => (Math.round(v * 10) / 10).toFixed(1);
 const f2 = (v: number) => v.toFixed(2);
-const fm = (v: number) => (Math.abs(v) >= 1000 ? Math.round(v).toLocaleString('en-US') : f1(v)) + ' m';
 
 const KIND_WORD: Record<ConnectorKind, string> = { upc: 'UPC', apc: 'APC', multimode: 'multimode' };
 
@@ -222,7 +222,7 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
   } else {
     for (const s of span.sections) {
       const base = { name: 'section attenuation', unit: 'dB/km', limit: attL.value, source: src(attL), xM: s.fromM };
-      const where = `${fm(s.fromM)} to ${fm(s.toM)} (${f2(s.lengthM / 1000)} km)`;
+      const where = `${fm(s.fromM)} to ${fm(s.toM)} (${fm(s.lengthM)} long)`;
       if (s.attDbPerKm === null) { checks.push({ ...base, value: null, pass: null, why: `${where}: no attenuation measured, not graded.` }); continue; }
       if (s.lengthM < minSec) { checks.push({ ...base, value: s.attDbPerKm, pass: null, why: `${where}: shorter than ${fm(minSec)}, too short to measure attenuation reliably; not graded (it still counts in the span average and the budget).` }); continue; }
       if (s.attSource === 'median') { checks.push({ ...base, value: s.attDbPerKm, pass: null, why: `${where}: no attenuation of its own (the median of the other sections was used for the sum); not graded.` }); continue; }
@@ -305,7 +305,7 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
     const front = t.events.find((e) => e.type === 'front');
     if (span.start.cable) {
       const lenL = span.start.xM - (front ? front.xM : 0);
-      if (span.start.xM <= 0.5) checks.push({ name: 'launch cord length', value: null, limit: min.value, unit: 'm', pass: null, source: src(min), why: 'The launch cable was compensated on the unit (display 0 m is its end), so its length is not on the trace: check it is at least ' + fm(min.value) + '.' });
+      if (span.start.xM <= 0.5) checks.push({ name: 'launch cord length', value: null, limit: min.value, unit: 'm', pass: null, source: src(min), why: 'The launch cable was compensated on the unit (display ' + fm(0) + ' is its end), so its length is not on the trace: check it is at least ' + fm(min.value) + '.' });
       else {
         const pass = lenL >= min.value - 1e-9;
         checks.push({ name: 'launch cord length', value: lenL, limit: min.value, unit: 'm', pass, source: src(min), why: `Launch cord ${fm(lenL)} ${pass ? 'meets' : 'is shorter than'} the ${fm(min.value)} minimum for ${mode} testing${pass ? '' : ': use a longer launch cord'}.` });

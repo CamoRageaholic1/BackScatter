@@ -11,7 +11,7 @@
  * length capped) and guarded. OWASP notes that no CSV escaping is safe in every spreadsheet: treat
  * the file as data.
  */
-import { fmt as fmtHuman, num, plain } from './text.js';
+import { fmt as fmtHuman, inUnit, num, plain, unitSym } from './text.js';
 import type { CableReportInput, FiberReportInput, ReportCheck } from './types.js';
 
 /** A number written as a plain CSV number (never guarded). */
@@ -60,18 +60,24 @@ export function csvBytes(header: string[], rows: CsvCell[][], opts: { bom?: bool
 function checksText(checks: ReportCheck[] | undefined): string {
   if (!Array.isArray(checks) || !checks.length) return '';
   return checks.slice(0, 12).map((c) => {
-    const v = (x: unknown) => (typeof x === 'number' ? fmtHuman(x, Math.abs(x) >= 100 ? 0 : 3).replace(/,/g, '') : plain(x, 24) || '-');
-    const unit = plain(c?.unit, 12);
+    // A check measured in meters is written in the unit of this export.
+    const dist = c?.unit === 'm';
+    const v = (x: unknown) => (typeof x === 'number' ? fmtHuman(dist ? inUnit(x) : x, Math.abs(dist ? (inUnit(x) as number) : x) >= 100 ? 0 : 3).replace(/,/g, '') : plain(x, 24) || '-');
+    const unit = dist ? unitSym() : plain(c?.unit, 12);
     return `${plain(c?.name, 24) || 'check'} ${v(c?.value)}${unit ? ' ' + unit : ''} limit ${v(c?.limit)} ${c?.pass === true ? 'pass' : c?.pass === false ? 'fail' : 'not graded'}`;
   }).join('; ');
 }
 
 const passText = (p: unknown) => (p === true ? 'pass' : p === false ? 'fail' : '');
 
-export const EVENTS_CSV_HEADER = [
-  'file', 'cable_id', 'fiber_id', 'wavelength_nm', 'event_id', 'source', 'type', 'role', 'marked_by_hand',
-  'distance_m', 'loss_db', 'reflectance_db', 'att_before_db_per_km', 'checks', 'failed_checks', 'result',
-];
+/** The events CSV header; the distance column is named for the unit (distance_ft or distance_m). */
+export function eventsCsvHeader(unit: 'ft' | 'm' = 'm'): string[] {
+  return [
+    'file', 'cable_id', 'fiber_id', 'wavelength_nm', 'event_id', 'source', 'type', 'role', 'marked_by_hand',
+    `distance_${unit}`, 'loss_db', 'reflectance_db', 'att_before_db_per_km', 'checks', 'failed_checks', 'result',
+  ];
+}
+export const EVENTS_CSV_HEADER = eventsCsvHeader('m');
 
 /** One row per event of a fiber (the table of the fiber report). */
 export function eventsCsv(input: FiberReportInput, opts: { bom?: boolean } = {}): Uint8Array {
@@ -87,17 +93,21 @@ export function eventsCsv(input: FiberReportInput, opts: { bom?: boolean } = {})
     return [
       f.name, f.cableId, f.fiberId, n(f.wavelengthNm, 0), e.id, src, e.type, e.role ?? '',
       src === 'hand' ? 'added' : e.role ? 'labeled' : '',
-      n(e.xM, 2), n(e.lossDb, 3), n(e.reflDb, 2), n(e.attBeforeDbPerKm, 3),
+      n(inUnit(e.xM), 2), n(e.lossDb, 3), n(e.reflDb, 2), n(e.attBeforeDbPerKm, 3),
       checksText(checks), checks.filter((c) => c?.pass === false).map((c) => plain(c?.name, 24)).join('; '), passText(pass),
     ];
   });
-  return csvBytes(EVENTS_CSV_HEADER, rows, opts);
+  return csvBytes(eventsCsvHeader(unitSym()), rows, opts);
 }
 
-export const CABLE_CSV_HEADER = [
-  'cable_id', 'cable_name', 'fiber_id', 'file', 'wavelength_nm', 'length_m', 'loss_db', 'db_per_km', 'events',
-  'worst_event_id', 'worst_event_m', 'worst_event_loss_db', 'worst_event_reflectance_db', 'fault_m', 'result', 'reasons',
-];
+/** The cable CSV header; the distance columns are named for the unit (length_ft, worst_event_ft, fault_ft or the _m names). */
+export function cableCsvHeader(unit: 'ft' | 'm' = 'm'): string[] {
+  return [
+    'cable_id', 'cable_name', 'fiber_id', 'file', 'wavelength_nm', `length_${unit}`, 'loss_db', 'db_per_km', 'events',
+    'worst_event_id', `worst_event_${unit}`, 'worst_event_loss_db', 'worst_event_reflectance_db', `fault_${unit}`, 'result', 'reasons',
+  ];
+}
+export const CABLE_CSV_HEADER = cableCsvHeader('m');
 
 /** One row per fiber of a cable (the table of the cable report). */
 export function cableCsv(input: CableReportInput, opts: { bom?: boolean } = {}): Uint8Array {
@@ -108,10 +118,10 @@ export function cableCsv(input: CableReportInput, opts: { bom?: boolean } = {}):
     const w = f.worst && typeof f.worst === 'object' ? f.worst : null;
     return [
       inp.cable?.id, inp.cable?.name, f.fiberId, f.fileName, lam.length === 1 ? n(lam[0], 0) : lam.map((x) => String(Math.round(x))).join('/'),
-      n(f.lengthM, 2), n(f.lossDb, 3), n(f.dbPerKm, 3), n(f.events, 0),
-      w?.id, n(w?.xM, 2), n(w?.lossDb, 3), n(w?.reflDb, 2), n(f.faultM, 2), passText(f.pass),
+      n(inUnit(f.lengthM), 2), n(f.lossDb, 3), n(f.dbPerKm, 3), n(f.events, 0),
+      w?.id, n(inUnit(w?.xM), 2), n(w?.lossDb, 3), n(w?.reflDb, 2), n(inUnit(f.faultM), 2), passText(f.pass),
       (Array.isArray(f.reasons) ? f.reasons : []).slice(0, 10).map((r) => plain(r, 200)).join('; '),
     ];
   });
-  return csvBytes(CABLE_CSV_HEADER, rows, opts);
+  return csvBytes(cableCsvHeader(unitSym()), rows, opts);
 }

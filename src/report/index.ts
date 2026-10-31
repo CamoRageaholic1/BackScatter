@@ -56,7 +56,7 @@
  */
 export { fiberReportPdf } from './fiber.js';
 export { cableReportPdf } from './cable.js';
-export { eventsCsv, cableCsv, csvField, guardCell, EVENTS_CSV_HEADER, CABLE_CSV_HEADER } from './csv.js';
+export { eventsCsv, cableCsv, csvField, guardCell, EVENTS_CSV_HEADER, CABLE_CSV_HEADER, eventsCsvHeader, cableCsvHeader } from './csv.js';
 export { sorWithEvents, type SorExportEvent, type SorExportOptions } from './sor-export.js';
 export { fiberInputFromTrace, reportEventsFromTrace } from './from-trace.js';
 export { safeDownloadName, pdfText } from './text.js';

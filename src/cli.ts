@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * bsx: command line for backscatter-api.
- *   bsx analyze <file.sor> [--launch m] [--json]
- *   bsx ask <file.sor> "<note>" [--expected m] [--launch m] [--json]
+ *   bsx analyze <file.sor> [--launch m] [--units ft|m] [--json]
+ *   bsx ask <file.sor> "<note>" [--expected m] [--launch m] [--units ft|m] [--json]
  *   bsx serve
  *   bsx mcp
  *   bsx eval make|run|baseline|mock [models...] [--api chat|responses] [--provider anthropic] [--limit n] [--filter text]
@@ -19,14 +19,19 @@ import { defaultDeps } from './tools/deps.js';
 import { cleanText, round } from './tools/sanitize.js';
 import { analyzeBytes, makeAnalyzer, ServiceError } from './tools/service.js';
 import type { ServiceCtx } from './tools/types.js';
+import { badUnitsMessage, currentUnits, distNum, fmtDist, parseUnits, reunitText, withUnits, type Units } from './units.js';
 
 const USAGE = `bsx: OTDR .sor in, the fault along the fiber out.
 
-  bsx analyze <file.sor> [--launch m] [--json]     read and analyze a trace
-  bsx ask <file.sor> "<note>" [--expected m] [--launch m] [--json]
+  bsx analyze <file.sor> [--launch m] [--units ft|m] [--json]
+                                                   read and analyze a trace
+  bsx ask <file.sor> "<note>" [--expected m] [--launch m] [--units ft|m] [--json]
                                                    where the fault is along the fiber: the AI agent when
                                                    AI_PROVIDER=bedrock_mantle or anthropic, else deterministic
-                                                   (--expected: fiber length past the launch cable, m)
+                                                   (--expected: fiber length past the launch cable, --launch:
+                                                   launch cable length; both in meters)
+  --units ft|m                                     feet or meters for the distances in the text (default
+                                                   DEFAULT_UNITS, feet unless changed); --json numbers stay in meters
   bsx serve                                        run the HTTP service (API, web page, MCP at /mcp)
   bsx mcp                                          MCP over stdio (Claude Desktop / Code, mcpo)
   bsx eval make                                    build eval cases from the Backscatter scenarios
@@ -81,6 +86,14 @@ function localCtx(): { ctx: ServiceCtx; config: Config } {
   return { ctx: { config, store, deps, owner: 'local' }, config };
 }
 
+/** The unit for the text this command prints: --units, else DEFAULT_UNITS. */
+function unitsOf(a: Args, config: Config): Units {
+  if (a.flags.units === undefined) return config.defaultUnits;
+  const u = parseUnits(a.flags.units);
+  if (!u) die('--' + badUnitsMessage(a.flags.units), 2);
+  return u;
+}
+
 async function readSor(ctx: ServiceCtx, file: string | undefined, launchM?: number) {
   if (!file) die('Give a .sor file.\n\n' + USAGE);
   let st;
@@ -101,6 +114,10 @@ const num = (v: unknown, d = 1) => (typeof v === 'number' && Number.isFinite(v) 
 
 async function cmdAnalyze(a: Args) {
   const { ctx } = localCtx();
+  return withUnits(unitsOf(a, ctx.config), () => analyzeCommand(a, ctx));
+}
+
+async function analyzeCommand(a: Args, ctx: ServiceCtx) {
   const launch = a.flags.launch !== undefined ? Number(a.flags.launch) : undefined;
   const { stored, fault } = await readSor(ctx, a.pos[1], launch);
   if (a.flags.json) return out(JSON.stringify({ id: stored.id, trace: { ...stored.trace, result: undefined }, fault }, null, 2));
@@ -109,24 +126,28 @@ async function cmdAnalyze(a: Args) {
   out(compactTrace(stored, fault).summary);
   out('');
   out(`  file      ${cleanText(t.fileName, 80)}  (${stored.size} bytes, sha256 ${stored.sha256.slice(0, 16)})`);
-  out(`  settings  ${m.wavelengthNm} nm, ${m.pulseNs} ns, IOR ${m.ior}, range ${num(m.rangeM, 0)} m, ${m.n} points at ${num(m.spacingM, 3)} m`);
+  out(`  settings  ${m.wavelengthNm} nm, ${m.pulseNs} ns, IOR ${m.ior}, range ${fmtDist(m.rangeM)}, ${m.n} points at ${fmtDist(m.spacingM)}`);
   out(`  cable     ${cleanText(m.cableId, 60) || '-'}   fiber ${cleanText(m.fiberId, 40) || '-'}`);
   out(`  A / B     ${cleanText(m.locationA, 60) || '-'} / ${cleanText(m.locationB, 60) || '-'}`);
   const unit = m.mainframe && m.supplier && m.mainframe.startsWith(m.supplier) ? m.mainframe : [m.supplier, m.mainframe].filter(Boolean).join(' ');
   out(`  unit      ${cleanText(unit, 80) || '-'}`);
   out('');
-  out('  event       src     type           x m     loss dB  refl dB  flags');
+  out(`  event       src     type           x ${currentUnits()}     loss dB  refl dB  flags`);
   for (const e of t.events) {
     const mark = fault && fault.event.id === e.id ? ' <- fault' : '';
     out(
-      `  ${e.id.padEnd(10)}  ${e.source.padEnd(6)}  ${e.type.padEnd(12)} ${num(e.xM, 1).padStart(9)}  ${num(e.lossDb, 2).padStart(7)}  ${num(e.reflDb, 1).padStart(7)}  ${(e.flags ?? []).join(',')}${mark}`,
+      `  ${e.id.padEnd(10)}  ${e.source.padEnd(6)}  ${e.type.padEnd(12)} ${String(distNum(e.xM, 1)).padStart(9)}  ${num(e.lossDb, 2).padStart(7)}  ${num(e.reflDb, 1).padStart(7)}  ${(e.flags ?? []).join(',')}${mark}`,
     );
   }
-  for (const w of t.warnings ?? []) out('  warning: ' + cleanText(w, 200));
+  for (const w of t.warnings ?? []) out('  warning: ' + cleanText(reunitText(w), 200));
 }
 
 async function cmdAsk(a: Args) {
   const { ctx, config } = localCtx();
+  return withUnits(unitsOf(a, config), () => askCommand(a, ctx, config));
+}
+
+async function askCommand(a: Args, ctx: ServiceCtx, config: Config) {
   const note = a.pos[2] ?? '';
   const launch = a.flags.launch !== undefined ? Number(a.flags.launch) : undefined;
   const expected = a.flags.expected !== undefined ? Number(a.flags.expected) : undefined;
@@ -137,7 +158,7 @@ async function cmdAsk(a: Args) {
   out(r.answer);
   out('');
   const f = r.finding;
-  if (f) out(`  finding   ${f.type} event ${f.event_id} at ${num(f.display_m, 1)} m on the OTDR, ${num(f.past_launch_m, 1)} m past the launch (+/- ${num(f.plus_minus_m, 1)} m) (${f.confidence}, ${f.source})`);
+  if (f) out(`  finding   ${f.type} event ${f.event_id} at ${fmtDist(f.display_m, true)} on the OTDR, ${fmtDist(f.past_launch_m, true)} past the launch (+/- ${fmtDist(f.plus_minus_m)}) (${f.confidence}, ${f.source})`);
   if (r.grade) out(`  verdict   ${r.grade.pass ? 'PASS' : 'FAIL'} (${cleanText(r.grade.profile, 80)})`);
   for (const s of r.nextSteps) out('  next      ' + s);
   out(r.deterministic ? '  mode      deterministic (AI_PROVIDER=off)' : `  mode      ${r.model} via ${r.api}, ${r.steps} steps, ${r.usage?.total_tokens ?? 0} tokens, ${round(r.latencyMs / 1000, 1)} s${r.fallback ? ', FALLBACK: ' + r.fallbackReason : ''}`);

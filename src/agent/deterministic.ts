@@ -6,12 +6,16 @@ import { compactFinding, findingNumbers } from '../tools/compact.js';
 import { findFault, type FaultFinding } from '../tools/finding.js';
 import { brief, cleanList, cleanText, round } from '../tools/sanitize.js';
 import type { ServiceCtx } from '../tools/types.js';
+import { fmtDist, withDefaultUnits } from '../units.js';
 import type { AskFinding, AskGrade, AskResult } from './types.js';
 
 const fmt = (v: unknown, d = 1) => {
   const r = typeof v === 'number' ? round(v, d) : null;
   return r === null ? '?' : r.toLocaleString('en-US', { maximumFractionDigits: d });
 };
+
+/** A distance from a compact tool output (meters) as text in the current unit; '?' when it is missing. */
+const dist = (v: unknown, miles = false) => (typeof v === 'number' && Number.isFinite(v) ? fmtDist(v, miles) : '?');
 
 const WHAT: Record<string, string> = {
   end: 'the end of the light (a break, or the far end of the fiber)',
@@ -31,7 +35,7 @@ export function templateFromCompact(d: Record<string, unknown>): string {
   const type = String(f.type ?? 'unknown');
   const launch = typeof f.launch_m === 'number' && f.launch_m > 0;
   lines.push(
-    `The fault is ${WHAT[type] ?? WHAT.unknown}, event ${cleanText(f.event_id, 20)}, at ${fmt(f.display_m)} m on the OTDR: ${fmt(f.past_launch_m)} m past the ${launch ? 'end of the launch cable' : 'OTDR port'} (+/- ${fmt(f.plus_minus_m)} m).`,
+    `The fault is ${WHAT[type] ?? WHAT.unknown}, event ${cleanText(f.event_id, 20)}, at ${dist(f.display_m, true)} on the OTDR: ${dist(f.past_launch_m, true)} past the ${launch ? 'end of the launch cable' : 'OTDR port'} (+/- ${dist(f.plus_minus_m)}).`,
   );
   const parts: string[] = [];
   if (typeof f.loss_db === 'number') parts.push(`loss ${fmt(f.loss_db, 2)} dB`);
@@ -99,7 +103,11 @@ export function templateAnswer(f: FaultFinding): string {
   return templateFromCompact(compactFinding(f).data);
 }
 
-export async function deterministicAsk(ctx: ServiceCtx, a: { traceId: string; expectedLengthM?: number }): Promise<AskResult> {
+export function deterministicAsk(ctx: ServiceCtx, a: { traceId: string; expectedLengthM?: number }): Promise<AskResult> {
+  return withDefaultUnits(ctx.config.defaultUnits, () => deterministicAskIn(ctx, a));
+}
+
+async function deterministicAskIn(ctx: ServiceCtx, a: { traceId: string; expectedLengthM?: number }): Promise<AskResult> {
   const t0 = Date.now();
   const f = await findFault(ctx, a);
   const ms = Date.now() - t0;

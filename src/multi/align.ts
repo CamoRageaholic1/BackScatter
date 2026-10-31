@@ -185,8 +185,8 @@ export function alignTraces(ta: AnalyzedTrace, tb: AnalyzedTrace, direction: 'sa
       diff = La - Lb;
       tolL = tol.at(L0!);
       agree = Math.abs(diff) <= tolL;
-      addStep(steps, 'Length difference between the two ends', diff, 'm', `${fm(La)} - ${fm(Lb)}; tolerance ${f1(tolL)} m: ${agree ? 'they agree' : 'they do not agree'}`);
-      if (!agree) warn(`The fiber length from A (${fm(La)}) and from B (${fm(Lb)}) differ by ${fm(Math.abs(diff))}, more than the ${f1(tolL)} m tolerance: a launch or receive cable not accounted for, a wrong end marker, or not the same fiber. Label the launch cable end and the far-end connector on each trace, or pass the receive cable lengths.`);
+      addStep(steps, 'Length difference between the two ends', diff, 'm', `${fm(La)} - ${fm(Lb)}; tolerance ${fm(tolL)}: ${agree ? 'they agree' : 'they do not agree'}`);
+      if (!agree) warn(`The fiber length from A (${fm(La)}) and from B (${fm(Lb)}) differ by ${fm(Math.abs(diff))}, more than the ${fm(tolL)} tolerance: a launch or receive cable not accounted for, a wrong end marker, or not the same fiber. Label the launch cable end and the far-end connector on each trace, or pass the receive cable lengths.`);
       addStep(steps, 'Fiber length used for the mapping', L0, 'm', `(${fm(La)} + ${fm(Lb)}) / 2`);
     } else if (L0 !== null) {
       warn(`Only ${La !== null ? a.label : b.label} has a far end: the fiber length comes from one end only and cannot be checked.`);
@@ -229,14 +229,14 @@ export function alignTraces(ta: AnalyzedTrace, tb: AnalyzedTrace, direction: 'sa
       shiftM = median(rs.filter((r) => Math.abs(r - best) <= w));
       shiftPairs = bestN;
       map = { k: map.k, c: map.c + shiftM };
-      addStep(steps, 'Shift found from the events', shiftM, 'm', `median residual of the ${bestN} event pairs that agree within ${f1(w)} m (searched +/- ${f1(maxShift)} m)`);
+      addStep(steps, 'Shift found from the events', shiftM, 'm', `median residual of the ${bestN} event pairs that agree within ${fm(w)} (searched +/- ${fm(maxShift)})`);
       if (direction === 'opposite' && length) {
         length.usedM = (length.initialM as number) + shiftM;
-        addStep(steps, 'Fiber length after the event shift', length.usedM, 'm', `${fm(length.initialM as number)} ${shiftM >= 0 ? '+' : '-'} ${f2(Math.abs(shiftM))} m`);
+        addStep(steps, 'Fiber length after the event shift', length.usedM, 'm', `${fm(length.initialM as number)} ${shiftM >= 0 ? '+' : '-'} ${fm(Math.abs(shiftM))}`);
       }
       if (Math.abs(shiftM) > tol.baseM) {
         warn(direction === 'same'
-          ? `The two shots are offset by ${fm(shiftM)} beyond the launch difference (more than the ${f1(tol.baseM)} m tolerance): a different jumper or launch cable, or a user offset set on one unit. Positions are aligned on the events.`
+          ? `The two shots are offset by ${fm(shiftM)} beyond the launch difference (more than the ${fm(tol.baseM)} tolerance): a different jumper or launch cable, or a user offset set on one unit. Positions are aligned on the events.`
           : `The events line up only after moving the mapping by ${fm(shiftM)}: the far end or the fiber start on one trace is off by about that much.`);
       }
     }
@@ -256,7 +256,7 @@ export function alignTraces(ta: AnalyzedTrace, tb: AnalyzedTrace, direction: 'sa
   Pb.forEach((p, j) => { if (!ub.has(j)) pairs.push({ a: null, b: p.e, xM: mapped ? p.x : NaN, bMappedM: mapped ? p.x : null, deltaM: null }); });
   pairs.sort((p, q) => (Number.isFinite(p.xM) ? p.xM : Infinity) - (Number.isFinite(q.xM) ? q.xM : Infinity) || (p.a ? 0 : 1) - (q.a ? 0 : 1));
   const rms = m.length ? Math.sqrt(m.reduce((s, p) => s + (Pa[p.i].x - Pb[p.j].x) ** 2, 0) / m.length) : null;
-  addStep(steps, 'Events matched', m.length, '', `${m.length} matched, ${A.length - m.length} only on ${a.label}, ${B.length - m.length} only on ${b.label}${rms !== null ? `; rms position difference ${f2(rms)} m` : ''}`);
+  addStep(steps, 'Events matched', m.length, '', `${m.length} matched, ${A.length - m.length} only on ${a.label}, ${B.length - m.length} only on ${b.label}${rms !== null ? `; rms position difference ${fm(rms)}` : ''}`);
 
   return {
     direction, a, b, mapped, map, scale, shiftM, shiftPairs,

@@ -97,7 +97,7 @@ test('a different launch cable: aligned on the fiber start, warned, and reported
   const b = pairNew().b;
   const c = simShot(withSection(NEW_BEND, 1500), { lambda: 1550, seed: 16 });
   const r = compareBaseline(b.trace, c.trace);
-  assert.ok(r.warnings.some((w) => /launch cables differ by 500 m/.test(w)), r.warnings.join(' | '));
+  assert.ok(r.warnings.some((w) => /launch cables differ by (?:499\.\d|500\.0) m/.test(w)), r.warnings.join(' | '));
   assert.equal(r.topChange!.kind, 'new-event');
   assert.ok(Math.abs(r.topChange!.xM - 5700) <= 2 * W100, 'current frame');
   assert.ok(Math.abs(r.topChange!.fiberM - 4200) <= 2 * W100, 'from the fiber start');

@@ -255,7 +255,7 @@ export function bendCheck(shortT: AnalyzedTrace, longT: AnalyzedTrace, opts: Ben
     } else if (d > tol) {
       end = { shortEndM: sEnd, longEndM: lEnd, differenceM: d, verdict: 'short-ends-early', note: `The ${ls} nm trace ends ${fm(d)} before the ${ll} nm trace: not a bend signature; check the ${ls} nm dynamic range and end threshold.` };
     } else {
-      end = { shortEndM: sEnd, longEndM: lEnd, differenceM: d, verdict: 'same', note: `Both wavelengths end at the same place (${fm(sEnd)}, difference ${f1(d)} m, tolerance ${f1(tol)} m).` };
+      end = { shortEndM: sEnd, longEndM: lEnd, differenceM: d, verdict: 'same', note: `Both wavelengths end at the same place (${fm(sEnd)}, difference ${fm(d)}, tolerance ${fm(tol)}).` };
     }
     addStep(steps, 'End difference (longer - shorter)', d, 'm', end.note);
   }

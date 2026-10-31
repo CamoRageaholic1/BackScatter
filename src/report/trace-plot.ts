@@ -8,7 +8,8 @@
 import type { Pdf } from './pdf.js';
 import { INK } from './pdf.js';
 import type { ReportTrace } from './types.js';
-import { fmt, num } from './text.js';
+import { M_PER_FT } from '../units.js';
+import { fmt, fmtDist, num, unitSym } from './text.js';
 
 export interface PlotMarker { id: string; xM: number; kind: 'otdr' | 'engine' | 'hand'; labeled: boolean; fault: boolean }
 export interface PlotSpan { startM: number; endM: number; lengthM: number; lossDb: number | null }
@@ -110,15 +111,19 @@ export function drawTrace(p: Pdf, box: Box, trace: ReportTrace | undefined, mark
 
   // grid and ticks
   const tick = { size: 6.5, color: INK.muted };
-  const xs = niceStep(X1 - X0, Math.max(3, Math.floor(pw / 62)));
+  // The distance axis ticks are round numbers in the report's unit (feet or meters); positions are meters.
+  const perUnit = unitSym() === 'ft' ? M_PER_FT : 1;
+  const xs = niceStep((X1 - X0) / perUnit, Math.max(3, Math.floor(pw / 62)));
+  const xTicks: number[] = [];
+  for (let tx = Math.ceil(X0 / perUnit / xs) * xs; tx * perUnit <= X1 + 1e-9; tx += xs) xTicks.push(tx);
   d.save().lineWidth(0.35).strokeColor(INK.grid);
-  for (let tx = Math.ceil(X0 / xs) * xs; tx <= X1 + 1e-9; tx += xs) d.moveTo(X(tx), py).lineTo(X(tx), py + ph);
+  for (const tx of xTicks) d.moveTo(X(tx * perUnit), py).lineTo(X(tx * perUnit), py + ph);
   const ys = niceStep(hi - lo, Math.max(3, Math.floor(ph / 26)));
   for (let ty = Math.ceil(lo / ys) * ys; ty <= hi + 1e-9; ty += ys) d.moveTo(px, Y(ty)).lineTo(px + pw, Y(ty));
   d.stroke().restore();
-  for (let tx = Math.ceil(X0 / xs) * xs; tx <= X1 + 1e-9; tx += xs) {
-    const label = xs >= 1000 ? fmt(tx / 1000, xs >= 10000 ? 0 : 1) + ' km' : fmt(tx, 0) + ' m';
-    p.text(label, X(tx) - 30, py + ph + 3, { ...tick, align: 'center' }, 60);
+  for (const tx of xTicks) {
+    const label = perUnit !== 1 ? fmt(tx, 0) + ' ft' : xs >= 1000 ? fmt(tx / 1000, xs >= 10000 ? 0 : 1) + ' km' : fmt(tx, 0) + ' m';
+    p.text(label, X(tx * perUnit) - 30, py + ph + 3, { ...tick, align: 'center' }, 60);
   }
   for (let ty = Math.ceil(lo / ys) * ys; ty <= hi + 1e-9; ty += ys) p.text(fmt(ty, ys < 1 ? 1 : 0), box.x, Y(ty) - 3.5, { ...tick, align: 'right' }, AXIS_L - 4);
   p.text('dB', box.x, py - 9, { ...tick, align: 'right' }, AXIS_L - 4);
@@ -170,7 +175,7 @@ export function drawTrace(p: Pdf, box: Box, trace: ReportTrace | undefined, mark
       d.lineWidth(0.6).moveTo(l + 4, yb).lineTo(r - 4, yb).stroke();
       if (a >= px) d.polygon([l, yb], [l + 5, yb - 2.2], [l + 5, yb + 2.2]).fill(INK.text);
       if (b <= px + pw) d.polygon([r, yb], [r - 5, yb - 2.2], [r - 5, yb + 2.2]).fill(INK.text);
-      const txt = `span ${fmt(span.lengthM, 1)} m${num(span.lossDb) !== null ? ', ' + fmt(span.lossDb, 2) + ' dB' : ''}`;
+      const txt = `span ${fmtDist(span.lengthM)}${num(span.lossDb) !== null ? ', ' + fmt(span.lossDb, 2) + ' dB' : ''}`;
       const tw = p.width(txt, { size: 6.5 }) + 6;
       if (tw < r - l - 10) {
         const mx = (l + r) / 2;

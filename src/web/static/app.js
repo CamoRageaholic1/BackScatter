@@ -36,6 +36,7 @@
     flashEvent: null,
     finding: null,
     ask: null,                             // last /v1/ask answer, kept so a unit change can redraw it
+    askUnit: null,                         // the unit that answer was written in
     unit: 'ft',                            // display unit: ft | m (everything stays in meters inside)
     theme: 'system'                        // system | light | dark
   };
@@ -142,6 +143,11 @@
 
   // Requests: the API key when there is one, and same-origin credentials for a sign-in gate. A redirect
   // means the gate's session ended and it is sending the browser to the sign-in page.
+  // Every API call says which unit the person chose, so the words and files the server writes (answers, next
+  // steps, grading, comparisons, CSV, PDF) use it too. Numbers in the JSON stay in meters.
+  function withUnit(path) {
+    return /^\/v1\//.test(path) ? path + (path.indexOf('?') >= 0 ? '&' : '?') + 'units=' + state.unit : path;
+  }
   function send(path, opts) {
     opts = opts || {};
     var headers = { 'accept': opts.accept || 'application/json' };
@@ -149,7 +155,7 @@
     var body;
     if (opts.form) body = opts.form;
     else if (opts.json !== undefined) { headers['content-type'] = 'application/json'; body = JSON.stringify(opts.json); }
-    return fetch(path, { method: opts.method || (body ? 'POST' : 'GET'), headers: headers, body: body, credentials: 'same-origin', redirect: 'manual', cache: 'no-store' })
+    return fetch(withUnit(path), { method: opts.method || (body ? 'POST' : 'GET'), headers: headers, body: body, credentials: 'same-origin', redirect: 'manual', cache: 'no-store' })
       .then(function (res) {
         if (res.type === 'opaqueredirect' || res.status === 0) {
           var r = new Error('Your sign-in has ended. Reload the page to sign in again.');
@@ -282,6 +288,8 @@
   function loadStatus() {
     return api('/v1/status').then(function (s) {
       state.status = s;
+      // With no choice made in this browser, start in the server's unit (DEFAULT_UNITS); the choice is not saved.
+      if (!recall('bs-units') && s.config && (s.config.defaultUnits === 'ft' || s.config.defaultUnits === 'm')) setUnit(s.config.defaultUnits, true);
       $('apikey').classList.remove('need');
       // The key box only where a key is how you get in.
       $('keyform').hidden = !(s.auth.mode === 'apikey' || s.auth.via === 'key');
@@ -820,13 +828,14 @@
     var body = { trace_id: state.traceId, note: $('note').value };
     try { var exp = expectedValue(); if (exp !== undefined) body.expected_length_m = exp; } catch (e) { out.appendChild(errBox(e.message)); return Promise.resolve(); }
     state.busy = true;
-    var id = state.traceId, btn = $('ask');
+    var id = state.traceId, btn = $('ask'), askedIn = state.unit;
     btn.disabled = true;
     btn.classList.add('busy');
     $('ai-hint').classList.add('busy');
     out.appendChild(h('div', { class: 'wait-block', role: 'status' }, waitLine(aiOn() ? 'Asking the AI. This can take a few seconds' : 'Finding the fault'), h('div', { class: 'skel-lines', 'aria-hidden': 'true' }, h('span', { class: 'skel w60' }), h('span', { class: 'skel w100' }), h('span', { class: 'skel w80' }))));
     return api('/v1/ask', { json: body }).then(function (r) {
       if (id !== state.traceId) return;
+      state.askUnit = askedIn;
       renderAsk(r);
     }).catch(function (err) {
       if (id !== state.traceId) return;
@@ -864,6 +873,8 @@
       if (ev) out.appendChild(h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn small', text: 'Show on the trace', onclick: function () { focusOn(ev.xM); } })));
     }
     out.appendChild(h('p', { class: 'answer-text', text: r.answer }));
+    // The wording is written by the server in the unit that was chosen when it was asked; a model answer is not asked again by itself.
+    if (state.askUnit && state.askUnit !== state.unit) out.appendChild(h('p', { class: 'muted', text: 'This wording is in ' + (state.askUnit === 'ft' ? 'feet' : 'meters') + '. Ask again to have it in ' + unitWord() + '.' }));
     var warns = (r.warnings || []).filter(function (w) { return r.answer.indexOf(String(w).slice(0, 60)) < 0 || isGainerWarning(w); });
     warns.filter(isGainerWarning).forEach(function (w) {
       out.appendChild(h('div', { class: 'callout warn', role: 'note' }, h('strong', { text: 'Possible gainer' }), h('span', { text: w })));
@@ -1302,7 +1313,7 @@
     // One request for everything not cached: the readout is up to five tools.
     var todo = [];
     jobs.forEach(function (j) {
-      var key = id + ' ' + JSON.stringify(j[1]);
+      var key = state.unit + ' ' + id + ' ' + JSON.stringify(j[1]);
       if (measCache[key]) { state.meas[j[0]] = measCache[key]; return; }
       state.meas[j[0]] = { pending: true };
       todo.push({ name: j[0], key: key, body: j[1] });
@@ -2216,7 +2227,7 @@
     $('gr-recv-mw').querySelector('label').textContent = 'Receive cable start distance in ' + unitWord();
     document.querySelectorAll('[data-unit]').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-unit') === state.unit)); });
   }
-  function setUnit(u) {
+  function setUnit(u, notChosen) {
     if (u !== 'ft' && u !== 'm') return;
     if (u === state.unit) { syncUnitLabels(); return; }
     // Typed numbers keep their length: the box shows the same distance in the new unit.
@@ -2227,7 +2238,7 @@
       typed[id] = el.dataset.shown === el.value && el.dataset.m ? Number(el.dataset.m) : isFinite(n) ? fromDisp(n) : null;
     });
     state.unit = u;
-    store('bs-units', u);
+    if (!notChosen) store('bs-units', u);
     syncUnitLabels();
     Object.keys(typed).forEach(function (id) {
       if (typed[id] === null) return;
@@ -2247,6 +2258,20 @@
     if (state.ask) renderAsk(state.ask, true);
     renderResult();
     draw();
+    refreshServerText();
+  }
+  // Words and files from the server are written in the unit they were asked for, so ask again in the new one.
+  // A model answer costs a call, so only the deterministic answer is refreshed by itself.
+  function refreshServerText() {
+    if (state.traceId) {
+      refreshTrace();
+      loadQuality();
+      if (state.cur.a !== null) scheduleMeasure(0);
+      if (gradeNow()) runGrade();
+      if (state.compare) runCompare();
+      if (state.ask && state.ask.deterministic && !state.busy) runAsk(true);
+    }
+    if (state.cable && state.cable.body && !state.cable.busy) runCable(state.cable.body.trace_ids, state.cable.bad);
   }
   function setTheme(choice, persist) {
     if (choice !== 'light' && choice !== 'dark') choice = 'system';

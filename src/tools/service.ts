@@ -9,6 +9,7 @@ import type { AnalyzeFn, StoredTrace } from '../store.js';
 import { isTraceId } from '../store.js';
 import { cleanFileName, cleanList, cleanText } from './sanitize.js';
 import type { Deps, ServiceCtx } from './types.js';
+import { fmtDist, reunitText } from '../units.js';
 import { applyLabels, EVENT_ID_RE, EVENT_ROLES, isRole, labelsNote, validateLabels, type Labels } from '../trace/labels.js';
 
 export class ServiceError extends Error {
@@ -170,8 +171,8 @@ export function publicTrace(t: AnalyzedTrace): Omit<AnalyzedTrace, 'result'> {
       softwareRev: cleanText(m.softwareRev, 40),
       dateIso: cleanText(m.dateIso, 40),
     },
-    warnings: cleanList(t.warnings, 30, 300),
-    launch: { ...t.launch, note: cleanText(t.launch?.note, 200) },
+    warnings: cleanList((t.warnings ?? []).map(reunitText), 30, 300),
+    launch: { ...t.launch, note: cleanText(t.launch?.note ? reunitText(t.launch.note) : t.launch?.note, 200) },
   };
 }
 
@@ -233,7 +234,6 @@ export function resolutionM(t: AnalyzedTrace): number | undefined {
   return (pulseNs * C_M_PER_NS) / (2 * ior);
 }
 
-export const fmtM = (v: number) => (Math.abs(v) >= 100 ? Math.round(v).toLocaleString('en-US') : v.toFixed(1)) + ' m';
 
 export interface RefinedPick {
   fault: FaultPick;
@@ -272,7 +272,7 @@ export function refinePick(deps: Pick<Deps, 'pickFaultEvent'>, t: AnalyzedTrace,
     tr = { ...t, events: t.events.filter((e) => e.type === 'end' || !nearEnd(e)) };
     try {
       const again = deps.pickFaultEvent(tr, { prefer: 'auto', expectedEndM });
-      notes.push(`The ${far.lossDb !== null ? far.lossDb.toFixed(2) + ' dB ' : ''}step at ${fmtM(far.xM)} is at the expected far end (about ${fmtM(expectedEndM)}): taken as the far-end equipment (splitter or panel), not the fault.`);
+      notes.push(`The ${far.lossDb !== null ? far.lossDb.toFixed(2) + ' dB ' : ''}step at ${fmtDist(far.xM)} is at the expected far end (about ${fmtDist(expectedEndM)}): taken as the far-end equipment (splitter or panel), not the fault.`);
       fault = { ...again, alternatives: [...(again.alternatives ?? []), { event: far, why: 'far-end equipment (splitter or panel) at the expected end of the fiber' }].slice(0, 4) };
     } catch {
       return { fault, notes, lowSignal: false };
@@ -283,7 +283,7 @@ export function refinePick(deps: Pick<Deps, 'pickFaultEvent'>, t: AnalyzedTrace,
   const fades = (e: TraceEvent) => e.flags.includes('in-noise') || e.flags.includes('near-noise');
   if (fault.event.type === 'end' && fault.event.xM < expectedEndM - tolEnd) {
     if (!fades(fault.event)) return { fault, notes, lowSignal: false };
-    notes.push(`The trace fades into the noise at ${fmtM(fault.event.xM)}, short of the far end (about ${fmtM(expectedEndM)}): that is the end of the dynamic range, not necessarily a break. Use a longer pulse or more averaging to see the far end.`);
+    notes.push(`The trace fades into the noise at ${fmtDist(fault.event.xM)}, short of the far end (about ${fmtDist(expectedEndM)}): that is the end of the dynamic range, not necessarily a break. Use a longer pulse or more averaging to see the far end.`);
   }
   if (fault.event.type !== 'end') return { fault, notes, lowSignal: false };
 
@@ -326,7 +326,7 @@ export function refinePick(deps: Pick<Deps, 'pickFaultEvent'>, t: AnalyzedTrace,
     const loss = top.lossDb as number;
     const strong = loss >= 0.5;
     if (!strong) notes.push(`The fiber reaches the far end and no event reaches 0.5 dB; this is the largest loss (${loss.toFixed(2)} dB). Low confidence: confirm from the other end or at another wavelength.`);
-    return { fault: asPick(top, `Largest loss on a fiber that reaches its far end: ${loss.toFixed(2)} dB at ${fmtM(top.xM)}.`), notes, lowSignal: !strong };
+    return { fault: asPick(top, `Largest loss on a fiber that reaches its far end: ${loss.toFixed(2)} dB at ${fmtDist(top.xM)}.`), notes, lowSignal: !strong };
   }
   notes.push('The fiber reaches the far end and no event reaches 0.15 dB: no clear fault on this trace. Check the far-end equipment, the other wavelength, and the connectors at both ends.');
   return { fault, notes, lowSignal: true };

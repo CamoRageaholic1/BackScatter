@@ -79,7 +79,7 @@ test('EXFO MaxTester: double-bounce ghosts in the noise are flagged; the saturat
     const g = near(t.events, x, 5)[0];
     assert.ok(g && g.flags.includes('possible-ghost'), 'ghost at ' + x);
   }
-  assert.ok(t.warnings.some((w) => /ghost/.test(w) && /2 x 3,739 m - 150 m/.test(w)));
+  assert.ok(t.warnings.some((w) => /ghost/.test(w) && /2 x 3,739\.\d m - 150\.\d m/.test(w)));
   const end = t.events.find((e) => e.type === 'end')!;
   assert.ok(end.saturated && Math.abs(end.xM - 3739.2) < 1);
   assert.ok(t.launch.detected && Math.abs(t.launch.xM! - 150.3) < 1 && /Assumed/.test(t.launch.note), 'launch assumed at the 150 m connector');

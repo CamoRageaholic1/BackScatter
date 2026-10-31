@@ -105,12 +105,12 @@ export function compareBaseline(baseline: AnalyzedTrace, current: AnalyzedTrace,
     if (d < -t) {
       end = { baselineEndM: baseEnd, currentEndM: curEnd, differenceM: d, verdict: 'shorter', note: `The current trace ends at ${fm(curEnd)}, ${fm(-d)} short of the baseline's end (${fm(baseEnd)}): the fiber is broken there${atEnd ? ` (at the baseline's event ${atEnd.b!.id}, ${describe(atEnd.b!)}: a known point such as a splice case)` : ''}.` };
       const ce = al.pairs.find((p) => isEndOf(p.a, C.endEventId))?.a ?? null;
-      push({ kind: 'fiber-shorter', xM: curEnd, baselineXM: atEnd?.b?.xM ?? null, baseline: atEnd?.b ? side(atEnd.b) : null, current: ce ? side(ce) : null, deltaLossDb: null, deltaReflDb: null, score: 100 + (baseEnd - curEnd) / 1e5, work: `${fm(curEnd)} - ${fm(baseEnd)} = ${f1(d)} m (tolerance ${f1(t)} m)`, note: end.note });
+      push({ kind: 'fiber-shorter', xM: curEnd, baselineXM: atEnd?.b?.xM ?? null, baseline: atEnd?.b ? side(atEnd.b) : null, current: ce ? side(ce) : null, deltaLossDb: null, deltaReflDb: null, score: 100 + (baseEnd - curEnd) / 1e5, work: `${fm(curEnd)} - ${fm(baseEnd)} = ${fm(d)} (tolerance ${fm(t)})`, note: end.note });
     } else if (d > t) {
       end = { baselineEndM: baseEnd, currentEndM: curEnd, differenceM: d, verdict: 'longer', note: `The current trace runs ${fm(d)} past the baseline's end (${fm(curEnd)} vs ${fm(baseEnd)}): re-routed or extended fiber, or the baseline stopped short (range or end threshold).` };
-      push({ kind: 'fiber-longer', xM: curEnd, baselineXM: B.endM, baseline: null, current: null, deltaLossDb: null, deltaReflDb: null, score: 0.5, work: `${fm(curEnd)} - ${fm(baseEnd)} = ${sgn2(d)} m (tolerance ${f1(t)} m)`, note: end.note });
+      push({ kind: 'fiber-longer', xM: curEnd, baselineXM: B.endM, baseline: null, current: null, deltaLossDb: null, deltaReflDb: null, score: 0.5, work: `${fm(curEnd)} - ${fm(baseEnd)} = ${d > 0 ? '+' : ''}${fm(d)} (tolerance ${fm(t)})`, note: end.note });
     } else {
-      end = { baselineEndM: baseEnd, currentEndM: curEnd, differenceM: d, verdict: 'same', note: `Both end at the same place (${fm(curEnd)}; difference ${f1(d)} m, tolerance ${f1(t)} m).` };
+      end = { baselineEndM: baseEnd, currentEndM: curEnd, differenceM: d, verdict: 'same', note: `Both end at the same place (${fm(curEnd)}; difference ${fm(d)}, tolerance ${fm(t)}).` };
     }
     addStep(steps, 'End difference (current - baseline)', d, 'm', end.note);
   }
@@ -153,7 +153,7 @@ export function compareBaseline(baseline: AnalyzedTrace, current: AnalyzedTrace,
       if (!sig) { minor++; continue; }
       const loss = c.lossDb ?? 0;
       push({ kind: 'new-event', xM: p.xM, baselineXM: null, baseline: null, current: side(c), deltaLossDb: c.lossDb, deltaReflDb: null, score: (loss >= 0 ? loss : 0.5 * -loss) + (isReflective(c) ? 0.3 : 0),
-        work: `${c.lossDb !== null ? f3(c.lossDb) : '?'} - 0 = ${c.lossDb !== null ? sgn2(c.lossDb) : '?'} dB (no event in the baseline within ${f1(tol(p.xM))} m)`,
+        work: `${c.lossDb !== null ? f3(c.lossDb) : '?'} - 0 = ${c.lossDb !== null ? sgn2(c.lossDb) : '?'} dB (no event in the baseline within ${fm(tol(p.xM))})`,
         note: `New event at ${fm(p.xM)} (${describe(c)}) that the baseline does not have${isReflective(c) ? ': reflective, a crack, a mechanical splice or a connector' : ': a new bend, crush or damaged splice'}.` });
       continue;
     }
@@ -161,7 +161,7 @@ export function compareBaseline(baseline: AnalyzedTrace, current: AnalyzedTrace,
       const sig = (b.lossDb !== null && Math.abs(b.lossDb) >= newMin - EPS) || isReflective(b);
       if (!sig) { minor++; continue; }
       push({ kind: 'gone-event', xM: p.xM, baselineXM: b.xM, baseline: side(b), current: null, deltaLossDb: b.lossDb !== null ? -b.lossDb : null, deltaReflDb: null, score: 0.3 * Math.abs(b.lossDb ?? 0) + 0.05,
-        work: `baseline ${describe(b)}; nothing within ${f1(tol(p.xM))} m now`,
+        work: `baseline ${describe(b)}; nothing within ${fm(tol(p.xM))} now`,
         note: `The baseline's event at ${fm(p.xM)} (${describe(b)}) is not on the current trace: repaired or re-spliced, or hidden in a dead zone of the current shot.` });
     }
   }

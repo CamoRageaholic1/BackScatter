@@ -43,6 +43,7 @@ import type { SorFile, TraceEventType } from '../contract.js';
 import { BSEngine } from '../engine.js';
 import { estimateBackscatterStart, estimateFloor, estimateSaturation, median, paddingAtEnd } from '../trace/levels.js';
 import { findSpike, findStep, fitLine, fitLineRobust, fitSlopeSe, fitValue, fitValueSe, type Fit } from './lsa.js';
+import { fmtDist as fm, fmtDistFine as fmFine } from '../units.js';
 
 // ───────────────────────────── shared types
 
@@ -184,7 +185,6 @@ const f1 = (v: number) => v.toFixed(1);
 const f2 = (v: number) => v.toFixed(2);
 const f3 = (v: number) => v.toFixed(3);
 const f4 = (v: number) => v.toFixed(4);
-const fm = (v: number) => (Math.abs(v) >= 100 ? Math.round(v).toLocaleString('en-US') : f1(v)) + ' m';
 
 function roundFor(v: number, unit: string): number {
   if (!Number.isFinite(v)) return v;
@@ -389,11 +389,11 @@ function levelCore(c: Ctx, x: number, halfM: number | undefined, log: Log, label
   const kk = clampK(c, k);
   const i = Math.min(c.n - 2, Math.floor(kk)), fr = kk - i;
   const level = c.y[i] + fr * (c.y[i + 1] - c.y[i]);
-  log.step(`${label}: sample index`, kk, 'samples', `(${f3(x)} - ${f3(c.x0)}) / ${c.dx.toPrecision(6)} m`);
+  log.step(`${label}: sample index`, kk, 'samples', `(${fmFine(x)} - ${fmFine(c.x0)}) / ${fmFine(c.dx)}`);
   log.step(`${label}: interpolated level`, level, 'dB', `y[${i}] = ${f4(c.y[i])} and y[${i + 1}] = ${f4(c.y[i + 1])}, fraction ${f3(fr)}`);
   const h = halfM !== undefined && halfM > 0 ? halfM : Math.max(D.levelHalfPulses * c.W, D.levelHalfSamples * c.dx);
   const a = Math.ceil(kk - h / c.dx), b = Math.floor(kk + h / c.dx);
-  if (a < 0 || b > c.n - 1) log.warn(`${label}: the LSA window (+/- ${f1(h)} m) is cut by the end of the data.`);
+  if (a < 0 || b > c.n - 1) log.warn(`${label}: the LSA window (+/- ${fm(h)}) is cut by the end of the data.`);
   const f = fitLine(c.y, a, b);
   if (!f || f.n < 3) return { k: kk, level, lsa: null, se: null, fit: null, noise: false };
   const lsa = fitValue(f, kk), se = fitValueSe(f, kk);
@@ -443,7 +443,7 @@ export function twoPointLoss(sor: SorFile, aM: number, bM: number, opts: LevelOp
   const A = levelCore(c, a, opts.halfWindowM, log, 'A');
   const B = levelCore(c, b, opts.halfWindowM, log, 'B');
   const dist = b - a;
-  log.step('distance B - A', dist, 'm', `${f3(b)} - ${f3(a)}`);
+  log.step('distance B - A', dist, 'm', `${fmFine(b)} - ${fmFine(a)}`);
   const loss = A.level !== null && B.level !== null ? A.level - B.level : null;
   const lossLsa = A.lsa !== null && B.lsa !== null ? A.lsa - B.lsa : null;
   const se = A.se !== null && B.se !== null ? Math.sqrt(A.se ** 2 + B.se ** 2) : null;
@@ -606,9 +606,9 @@ function plan(c: Ctx, x: number, win: SpliceWindows, log: Log): Plan {
   const gapR = win.gapRightM !== undefined && win.gapRightM >= 0 ? win.gapRightM : W + Math.max(D.settlePulses * W, D.settleMinM) + D.gapSamples * dx;
   const minWin = minWinS(c);
   const LwS = Math.max(minWin, Math.round(Lw / dx));
-  log.step('LSA window length', LwS * dx, 'm', win.lengthM ? 'given' : `default max(${D.windowPulses} W, ${D.windowSamples} samples, ${D.windowMinM} m)`);
+  log.step('LSA window length', LwS * dx, 'm', win.lengthM ? 'given' : `default max(${D.windowPulses} W, ${D.windowSamples} samples, ${fm(D.windowMinM)})`);
   log.step('gap E to the left window', gapL, 'm', win.gapLeftM !== undefined ? 'given' : 'W + 2 samples: clear of the rising edge even with the cursor on the peak');
-  log.step('gap E to the right window (least)', gapR, 'm', win.gapRightM !== undefined ? 'given' : `W + max(${D.settlePulses} W, ${D.settleMinM} m) + 2 samples: the pulse plus receiver settling`);
+  log.step('gap E to the right window (least)', gapR, 'm', win.gapRightM !== undefined ? 'given' : `W + max(${D.settlePulses} W, ${fm(D.settleMinM)}) + 2 samples: the pulse plus receiver settling`);
 
   // neighbours: the file's events (or the caller's), and the start of the trace (the front panel)
   const selfTol = D.selfPulses * W + D.gapSamples * dx;
@@ -1095,7 +1095,7 @@ function reflFromPlan(c: Ctx, x: number, P: Plan, opts: ReflectanceOptions, log:
     out.bound = 'lower';
     log.warn(`The reflection at ${fm(xOf(c, pk.k))} is saturated (flat top, ${pk.flatRun} samples): ${f1(R)} dB is a lower bound; the real reflectance is higher (VeEX D08-00-088). Shoot with a shorter pulse or less range to read it.`);
   }
-  if (c.wS < 2) log.warn(`The sample spacing (${f2(c.dx)} m) is more than half the pulse width (${f2(c.W)} m): the sampled peak can miss the true peak, so the reflectance can read low.`);
+  if (c.wS < 2) log.warn(`The sample spacing (${fm(c.dx)}) is more than half the pulse width (${fm(c.W)}): the sampled peak can miss the true peak, so the reflectance can read low.`);
   if (P.leftFromBack) log.warn('There is no backscatter before this event (the front dead zone): the height is measured over the backscatter after it, so the reflectance reads high by about twice the event\'s loss.');
   if (R > -8) log.warn('The computed reflectance is above -8 dB, which no fiber event produces: check the backscatter coefficient and the pulse width in the file.');
   if (P.left && c.floorDb !== null && P.left.mean < c.floorDb + D.lowSnrDb) log.warn('The backscatter before the reflection is close to the noise floor: the height and the reflectance are uncertain.');
@@ -1216,7 +1216,7 @@ export function orl(sor: SorFile, fromM: number, toM: number, opts: OrlOptions =
   log.step('samples summed', used, 'samples', `${fm(xOf(c, a))} to ${fm(xOf(c, b))}${noise ? `; ${noise} sample(s) within ${D.noiseMarginDb} dB of the noise floor left out` : ''}`);
   if (!used) return fail('Every sample in the section is in the noise: nothing returns from it that the trace can show.');
   const E = (sum * c.dx) / c.W;
-  log.step('return energy / incident energy = sum(10^((y - offset)/5)) x spacing / W', E, 'ratio', `${sum.toPrecision(6)} x ${c.dx.toPrecision(6)} m / ${f3(c.W)} m`);
+  log.step('return energy / incident energy = sum(10^((y - offset)/5)) x spacing / W', E, 'ratio', `${sum.toPrecision(6)} x ${fmFine(c.dx)} / ${fmFine(c.W)}`);
   const ORL = -10 * Math.log10(E);
   log.step('ORL = -10 log10(return / incident)', ORL, 'dB', 'Anritsu MT9083: ratio of reflected energy to input energy');
   out.orlDb = rdb(ORL); out.returnFraction = Number(E.toPrecision(6));

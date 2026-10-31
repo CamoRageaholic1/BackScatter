@@ -108,7 +108,7 @@ test('a bend that kills 1625 nm: the longer trace ends early there', () => {
   assert.equal(r.end.verdict, 'long-ends-early');
   assert.ok(Math.abs(r.end.longEndM! - 5000) < 25 && Math.abs(r.end.shortEndM! - 9000) < 25);
   assert.equal(r.likely[0].what, 'end-at-long');
-  assert.ok(/1625 nm trace ends at 5,000 m/.test(r.end.note) && /2\.50 dB at 5,000 m/.test(r.end.note), r.end.note);
+  assert.ok(/1625 nm trace ends at (?:4,999|5,000)\.\d m/.test(r.end.note) && /2\.50 dB at (?:4,999|5,000)\.\d m/.test(r.end.note), r.end.note);
 });
 
 test('the same wavelength twice is not a bend check', () => {

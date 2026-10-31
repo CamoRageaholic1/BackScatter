@@ -199,7 +199,7 @@ test('defineSpan rejects impossible spans with plain messages', () => {
   assert.throws(() => defineSpan(s.t, { launchEnd: 'sor-1' }), /front panel/);
   assert.throws(() => defineSpan(s.t, { launchEnd: 'sor-5', receiveStart: 'sor-2' }), /must come after the span start/);
   assert.throws(() => defineSpan(s.t, { launchEnd: -5 }), /0 m or more/);
-  assert.throws(() => defineSpan(s.t, { receiveCableM: 0 }), /more than 0 m/);
+  assert.throws(() => defineSpan(s.t, { receiveCableM: 0 }), /more than 0\.0 m/);
   assert.throws(() => defineSpan(s.t, { groupIndex: 1.7 }), /not plausible/);
 });
 

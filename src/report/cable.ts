@@ -5,7 +5,7 @@
  */
 import { CONTENT_W, INK, PAGE, Pdf } from './pdf.js';
 import { bullets, cleanJob } from './fiber.js';
-import { fmt, fmtNm, num, pdfText, reportDate } from './text.js';
+import { fmt, fmtDist, fmtNm, fmtU, num, pdfText, reportDate, unitSym } from './text.js';
 import type { CableFiberRow, CableReportInput } from './types.js';
 
 export const MAX_CABLE_FIBERS = 1728;
@@ -24,6 +24,9 @@ const COLS = [
   { label: 'Result', w: 46 },
 ] as const;
 
+/** A column label written with (m) in the source, in the unit of this report. */
+const unitLabel = (label: string) => label.replace('(m)', `(${unitSym()})`);
+
 function lambdas(v: CableFiberRow['wavelengthNm']): string {
   const list = (Array.isArray(v) ? v : [v]).map(num).filter((x): x is number => x !== null);
   return list.length ? list.map((x) => fmtNm(x)).join('/') : '-';
@@ -31,7 +34,7 @@ function lambdas(v: CableFiberRow['wavelengthNm']): string {
 
 function worstText(w: CableFiberRow['worst']): string {
   if (!w || typeof w !== 'object' || num(w.xM) === null) return '-';
-  const at = [pdfText(w.id, 16), 'at ' + fmt(w.xM, 1) + ' m'].filter(Boolean).join(' ');
+  const at = [pdfText(w.id, 16), 'at ' + fmtDist(w.xM)].filter(Boolean).join(' ');
   const parts = [at, num(w.lossDb) !== null ? fmt(w.lossDb, 2) + ' dB' : '', num(w.reflDb) !== null ? 'refl ' + fmt(w.reflDb, 1) + ' dB' : '', pdfText(w.what, 30)];
   return parts.filter(Boolean).join(', ');
 }
@@ -94,7 +97,7 @@ export function cableReportPdf(input: CableReportInput): Uint8Array {
   cell('Fibers', `${fibers.length} tested`, 3, 0);
   cell('Result', `${nPass} pass, ${nFail} fail, ${nNone} not graded`, 0, 1, 2);
   cell('Loss (dB)', losses.length ? `min ${fmt(Math.min(...losses), 2)}, avg ${fmt(losses.reduce((a, b) => a + b, 0) / losses.length, 2)}, max ${fmt(Math.max(...losses), 2)}` : '-', 2, 1, 2);
-  cell('Length (m)', lengths.length ? `${fmt(Math.min(...lengths), 1)} to ${fmt(Math.max(...lengths), 1)}` : '-', 0, 2, 2);
+  cell(`Length (${unitSym()})`, lengths.length ? `${fmtU(Math.min(...lengths), 1)} to ${fmtU(Math.max(...lengths), 1)}` : '-', 0, 2, 2);
   cell('Events', events.length ? `${fmt(events.reduce((a, b) => a + b, 0))} in total` : '-', 2, 2);
   cell('Faults located', faults ? `${faults} fiber${faults === 1 ? '' : 's'}` : 'none', 3, 2);
   pdf.y = PAGE.top + 44 + 3 * 23 + 6;
@@ -106,7 +109,7 @@ export function cableReportPdf(input: CableReportInput): Uint8Array {
     pdf.doc.save().rect(PAGE.left, y, CONTENT_W, 13).fill(INK.band).restore();
     let x = PAGE.left;
     for (const c of COLS) {
-      pdf.text(c.label, x + 3, y + 3.5, { size: 6.8, bold: true, color: INK.muted, align: 'right' in c && c.right ? 'right' : 'left' }, c.w - 6);
+      pdf.text(unitLabel(c.label), x + 3, y + 3.5, { size: 6.8, bold: true, color: INK.muted, align: 'right' in c && c.right ? 'right' : 'left' }, c.w - 6);
       x += c.w;
     }
     pdf.y += 15;
@@ -127,8 +130,8 @@ export function cableReportPdf(input: CableReportInput): Uint8Array {
     const y = pdf.y;
     if (f.pass === false) pdf.doc.save().rect(PAGE.left, y - 1.5, CONTENT_W, h).fill(INK.shade).restore();
     const vals = [
-      pdfText(f.fiberId, 16) || '-', pdfText(f.fileName, 80) || '-', lambdas(f.wavelengthNm), fmt(f.lengthM, 1), fmt(f.lossDb, 2),
-      fmt(f.dbPerKm, 3), fmt(f.events), fmt(f.faultM, 1), worstText(f.worst),
+      pdfText(f.fiberId, 16) || '-', pdfText(f.fileName, 80) || '-', lambdas(f.wavelengthNm), fmtU(f.lengthM, 1), fmt(f.lossDb, 2),
+      fmt(f.dbPerKm, 3), fmt(f.events), fmtU(f.faultM, 1), worstText(f.worst),
     ];
     let x = PAGE.left;
     vals.forEach((v, i) => {
@@ -159,7 +162,7 @@ export function cableReportPdf(input: CableReportInput): Uint8Array {
       const y = pdf.y;
       pdf.doc.save().rect(PAGE.left, y, CONTENT_W, 13).fill(INK.band).restore();
       let x = PAGE.left;
-      for (const c of cc) { pdf.text(c.label, x + 3, y + 3.5, { size: 6.8, bold: true, color: INK.muted }, c.w - 6); x += c.w; }
+      for (const c of cc) { pdf.text(unitLabel(c.label), x + 3, y + 3.5, { size: 6.8, bold: true, color: INK.muted }, c.w - 6); x += c.w; }
       pdf.y += 15;
     };
     chead();
@@ -171,7 +174,7 @@ export function cableReportPdf(input: CableReportInput): Uint8Array {
       if (pdf.ensure(h)) { pdf.text('Likely cable damage (continued)', PAGE.left, pdf.y, { size: 8, bold: true, color: INK.muted }); pdf.y += 12; chead(); }
       const y = pdf.y;
       let x = PAGE.left;
-      pdf.text(fmt(c.distanceM, 1), x + 3, y, { size: 7.5, bold: true }, cc[0].w - 6); x += cc[0].w;
+      pdf.text(fmtU(c.distanceM, 1), x + 3, y, { size: 7.5, bold: true }, cc[0].w - 6); x += cc[0].w;
       pdf.text(String(ids.length), x + 3, y, { size: 7.5 }, cc[1].w - 6); x += cc[1].w;
       idLines.forEach((l, i) => pdf.text(l, x + 3, y + i * 9, { size: 7.5 }, cc[2].w - 6)); x += cc[2].w;
       noteLines.forEach((l, i) => pdf.text(l, x + 3, y + i * 9, { size: 7.5 }, cc[3].w - 6));
@@ -179,7 +182,7 @@ export function cableReportPdf(input: CableReportInput): Uint8Array {
       pdf.y += h;
     }
     pdf.y += 2;
-    pdf.text('Distances are display metres on the OTDR (file IOR). Locate them on the as-built before digging.', PAGE.left, pdf.y, { size: 6.5, color: INK.muted }, CONTENT_W);
+    pdf.text(`Distances are display ${unitSym() === 'ft' ? 'feet' : 'meters'} on the OTDR (file IOR). Locate them on the as-built before digging.`, PAGE.left, pdf.y, { size: 6.5, color: INK.muted }, CONTENT_W);
     pdf.y += 12;
   }
 

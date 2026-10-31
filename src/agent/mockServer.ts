@@ -69,6 +69,8 @@ export function script(behavior: string, evs: Ev[]): Action {
   const findingOut = lastFinding ? results.get(lastFinding.id)! : null;
   const findFault = (): Action => ({ tool: 'find_fault', args: expected ? { trace_id: traceId, expected_length_m: Number(expected) } : { trace_id: traceId } });
   const describe = (eventId: unknown): Action => ({ tool: 'describe_event', args: { trace_id: traceId, event_id: eventId, ...(expected ? { expected_length_m: Number(expected) } : {}) } });
+  // A model copies the distance as the tool summary words it (in the tech's unit), not the bare meters.
+  const pastText = (o: Record<string, unknown>, f: Record<string, unknown>) => /, (.+?) past the /.exec(String(o.summary ?? ''))?.[1] ?? `${f.past_launch_m} m`;
   const reportFrom = (o: Record<string, unknown>, explanation?: string): Action => {
     const a = (o.report_finding_args ?? {}) as Record<string, unknown>;
     const f = (o.finding ?? {}) as Record<string, unknown>;
@@ -77,7 +79,7 @@ export function script(behavior: string, evs: Ev[]): Action {
       args: {
         ...a,
         confidence: typeof o.confidence === 'string' ? o.confidence : 'medium',
-        explanation: explanation ?? `Fault: ${f.type} event ${a.event_id}, ${f.past_launch_m} m past the launch cable.`,
+        explanation: explanation ?? `Fault: ${f.type} event ${a.event_id}, ${pastText(o, f)} past the launch cable.`,
       },
     };
   };
