@@ -60,12 +60,13 @@
         <span class="file" id="res-file"></span>
         <h2 id="result-h">No trace loaded</h2>
         <p class="verdict-why" id="res-why">Add a .sor file and the verdict, the checks, the length and the fault position appear here.</p>
+        <p class="stale-note" id="res-stale" role="status" hidden></p>
         <ul class="vchecks" id="res-checks" aria-label="Checks"></ul>
         <div class="btn-row" id="res-act" hidden><button type="button" class="btn btn-primary" id="res-grade">Grade this trace</button></div>
       </div>
       <dl class="vfigs" id="res-figs">
         <dt>Measured length</dt><dd id="rf-len">-</dd>
-        <dt>Fault at</dt><dd id="rf-fault">-</dd>
+        <dt id="rf-fault-k">Fault at</dt><dd id="rf-fault">-</dd>
         <dt>Graded against</dt><dd id="rf-prof">-</dd>
       </dl>
     </section>
@@ -98,7 +99,7 @@
           <span class="lg lg-otdr">OTDR event (O1)</span>
           <span class="lg lg-eng">Engine event (E1)</span>
           <span class="lg lg-man" id="lg-man" hidden>Added event (M1)</span>
-          <span class="lg lg-fault">Fault</span>
+          <span class="lg lg-fault">Fault finding</span>
           <span class="lg lg-cur" id="lg-cur" hidden>Cursors A / B</span>
           <span class="lg lg-span" id="lg-span" hidden>Graded span</span>
         </div>
@@ -192,6 +193,7 @@
         <span class="muted" id="drop-sub" role="status">or press to choose. Traces stay in memory on the server and expire.</span>
       </label>
       <div id="file-msg"></div>
+      <div id="restore-msg"></div>
       <ul class="tlist" id="session-list"><li class="tlist-empty muted">No traces yet.</li></ul>
       <div class="tlist-foot">
         <span class="tally" id="tl-tally">No traces</span>
@@ -214,10 +216,10 @@
         <div class="field">
           <label for="expected">Expected fiber length</label>
           <div class="unit-input"><input id="expected" type="number" inputmode="decimal" min="0" step="any" placeholder="optional" aria-describedby="exp-help"><span class="unit-suffix" aria-hidden="true">ft</span></div>
-          <span class="hint" id="exp-help">The expected length past the launch cable, from the records, if you know it. With it a loss is checked against the far end; without it the end of the light is taken as the break.</span>
+          <span class="hint" id="exp-help">The expected length past the launch cable, from the records, if you know it. With it a fiber that ends short is a break and a loss is checked against the far end; without it the end of the light is only where the light stops, not proof of a break.</span>
         </div>
-        <div class="btn-row"><button type="button" class="btn btn-primary" id="ask" disabled>Find the fault</button><span class="hint" id="ai-hint"></span></div>
         <p class="hint" id="ask-note">The AI only calls the same tools; every distance comes from the trace analysis.</p>
+        <div class="btn-row"><button type="button" class="btn btn-primary" id="ask" disabled>Find the fault</button><span class="hint" id="ai-hint"></span></div>
         <div class="result" id="ai-out" aria-live="polite"><p class="muted">Load a trace to see where the fault is along the fiber: the event, how far past the launch cable it is, the verdict and what to do next.</p></div>
       </div>
 

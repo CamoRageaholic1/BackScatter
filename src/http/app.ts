@@ -366,7 +366,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     const { stored, fault, reused } = await analyzeBytes(ctxFor(req), up.bytes, up.fileName, { launchM: launchFrom(req.query, up.fields.launch_m) });
     req.log.info({ trace: stored.id, size: stored.size, reused }, 'trace analyzed');
     auditFor(req)({ action: 'upload', trace_id: stored.id, trace_sha: stored.sha256 });
-    return reply.code(201).send({ id: stored.id, trace: publicTrace(stored.trace), fault, expires_at: new Date(stored.expiresAt).toISOString() });
+    return reply.code(201).send({ id: stored.id, trace: publicTrace(stored.trace), fault, expires_at: new Date(stored.expiresAt).toISOString(), ...(reused ? { reused: true } : {}) });
   });
 
   app.get('/v1/traces/:id', async (req) => {

@@ -396,6 +396,10 @@ describe('HTTP API', () => {
     const r = await app.inject({ method: 'POST', url: '/v1/traces?name=raw.sor', headers: { ...auth, 'content-type': 'application/octet-stream' }, payload: Buffer.from(fakeSor({ comment: 'raw' })) });
     assert.equal(r.statusCode, 201, r.body);
     assert.equal(r.json().trace.fileName, 'raw.sor');
+    assert.ok(!('reused' in r.json()), 'a first upload is not marked reused');
+    const again = await app.inject({ method: 'POST', url: '/v1/traces?name=raw.sor', headers: { ...auth, 'content-type': 'application/octet-stream' }, payload: Buffer.from(fakeSor({ comment: 'raw' })) });
+    assert.equal(again.statusCode, 201, again.body);
+    assert.equal(again.json().reused, true, 'the same bytes again: reused, so the page can say what came back with it');
   });
 
   it('enforces the upload limit and file type', async () => {
