@@ -32,7 +32,7 @@ services:
       - "127.0.0.1:8080:8080"
     volumes:
       # key files, read-only: ANTHROPIC_API_KEY_FILE=/run/secrets/anthropic-key, BEDROCK_API_KEY_FILE,
-      # API_KEYS_FILE=/run/secrets/...
+      # API_KEYS_FILE=/run/secrets/...  (the container runs as uid 10001: the files must be readable by it, e.g. chmod 644)
       - ./secrets:/run/secrets:ro
     mem_limit: 1g
     restart: unless-stopped

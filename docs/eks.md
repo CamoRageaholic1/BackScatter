@@ -56,7 +56,7 @@ and in `config.env`: `GDRIVE_SERVICE_ACCOUNT_FILE=/run/secrets/gdrive-sa.json`, 
 ./deploy.sh image
 ```
 
-Creates the ECR repository `backscatter-api` the first time (immutable tags, scan on push), then builds for `PLATFORM` (default `linux/amd64`; `linux/arm64` for Graviton nodes) and pushes `<account>.dkr.ecr.<region>.amazonaws.com/backscatter-api:<git commit>`. Build again after each commit: tags are immutable, so every build is a new tag.
+Creates the ECR repository `backscatter-api` the first time (immutable tags, scan on push), then builds for `PLATFORM` (default `linux/amd64`; `linux/arm64` for Graviton nodes) and pushes `<account>.dkr.ecr.<region>.amazonaws.com/backscatter-api:<version from package.json>` (set `IMAGE_TAG` in `site.env` to override). Tags are immutable, so bump the version or set a new `IMAGE_TAG` for every build.
 
 ## 4. Create the ALB, then point the service at it
 
@@ -100,6 +100,6 @@ They cannot sign in through a browser. `OPEN_WEBHOOK=true` and/or `OPEN_MCP=true
 - **Sign-out**: there is no sign-out button yet. The ALB session lasts `SESSION_HOURS` (default 12); removing someone from the Entra group stops their next sign-in.
 - **Reaching the pod.** From outside the cluster only the ALB does (the controller opens the pod port to the ALB's security group). Other pods in the cluster can still reach it over the cluster network; a NetworkPolicy closes that if your CNI enforces one. Either way nothing can forge the signed header: the ARN check rejects tokens from any other load balancer, and requests without it get `signin_required`.
 - **Secrets**: `secrets.env` and `oidc.env` become Kubernetes Secrets. For production, keep them in AWS Secrets Manager and sync them with the External Secrets Operator or the Secrets Store CSI driver instead of files on your Mac; the names the pod reads stay the same (for each of the secrets below, either the environment variable or a file in `backscatter-files` named by its `_FILE` twin in `config.env`, e.g. `ANTHROPIC_API_KEY_FILE=/run/secrets/<name>`; the variable wins when both are set). The pairs: `API_KEYS` / `API_KEYS_FILE`, `BEDROCK_API_KEY` / `BEDROCK_API_KEY_FILE`, `ANTHROPIC_API_KEY` / `ANTHROPIC_API_KEY_FILE` (see [models.md](models.md#anthropic-api)), `VETRO_TOKEN` / `VETRO_TOKEN_FILE`, `VETRO_WEBHOOK_SECRET` / `VETRO_WEBHOOK_SECRET_FILE`. So AWS Secrets Manager can deliver any of them as an env var (into `backscatter-secrets`) or as a mounted file (into `backscatter-files`).
-- **Pod**: non-root (uid 1000), read-only root filesystem, no capabilities, no privilege escalation, `RuntimeDefault` seccomp, no service account token, and the namespace enforces the `restricted` Pod Security Standard.
+- **Pod**: non-root (uid 10001), read-only root filesystem, no capabilities, no privilege escalation, `RuntimeDefault` seccomp, no service account token, and the namespace enforces the `restricted` Pod Security Standard.
 - **Optional**: AWS WAF on the ALB (`alb.ingress.kubernetes.io/wafv2-acl-arn`), ALB access logs to S3 (`load-balancer-attributes`), and `SCHEME=internal` if it should only be reachable over VPN (the ALB then needs a NAT gateway to reach the sign-in endpoints).
 - Claims the ALB passes are capped at 11 KB by AWS (it returns 500 over that); Entra's user info is well under it.

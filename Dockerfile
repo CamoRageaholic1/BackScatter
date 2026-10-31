@@ -35,9 +35,13 @@ COPY --chown=root:root vendor ./dist/vendor
 COPY --chown=root:root src/web/static ./dist/src/web/static
 # `bsx` on the PATH for `docker compose run --rm backscatter-api bsx ...`
 RUN printf '#!/bin/sh\nexec node /app/dist/src/cli.js "$@"\n' > /usr/local/bin/bsx && chmod 0755 /usr/local/bin/bsx
-# Code and assets are root-owned and read-only to the service user (node, uid/gid 1000; numeric so
-# Kubernetes can check runAsNonRoot).
-USER 1000:1000
+# The runtime never calls npm, so drop it with its bundled (CVE-prone) node_modules, plus corepack and yarn.
+RUN rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+           /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn* \
+ && addgroup -g 10001 -S bsapi && adduser -u 10001 -S -G bsapi -H -s /sbin/nologin bsapi
+# Code and assets are root-owned and read-only to the service user (bsapi, uid/gid 10001; numeric so
+# Kubernetes can check runAsNonRoot, above 10000 to stay clear of host UIDs).
+USER 10001:10001
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
   CMD wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1

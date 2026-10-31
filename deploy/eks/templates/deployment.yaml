@@ -3,6 +3,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: backscatter-api
+  namespace: "@NAMESPACE@"
   labels:
     app.kubernetes.io/name: backscatter-api
 spec:
@@ -26,14 +27,14 @@ spec:
       terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true
-        runAsUser: 1000
-        runAsGroup: 1000
-        fsGroup: 1000
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
       containers:
         - name: api
-          image: backscatter-api
+          image: backscatter-api:@IMAGE_TAG@
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
@@ -78,6 +79,7 @@ spec:
               cpu: 250m
               memory: 512Mi
             limits:
+              cpu: "1"
               memory: 1Gi
           securityContext:
             allowPrivilegeEscalation: false
