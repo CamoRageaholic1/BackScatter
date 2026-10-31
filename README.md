@@ -276,7 +276,7 @@ src/http/            Fastify app (app.ts), entry (main.ts), OpenAPI, security he
 src/mcp/             MCP server (stdio main.ts; HTTP mounted at /mcp)
 src/agent/           tool loop and driver seam, Bedrock Mantle and Anthropic drivers, prompt, deterministic answer, the AI second opinion (review.ts), mock servers
 src/eval/            case builder and runner
-src/web/             the page (static/ is inlined at startup)
+src/web/             the page (static/ is inlined at startup), the Legal dialog's server facts (legal.ts)
 src/cli.ts           bsx
 src/sor, src/trace   .sor parsing and trace analysis, event labels (trace/labels.ts)
 src/measure          cursor measurements
@@ -284,5 +284,20 @@ src/span, src/quality  span, pass / fail against limit profiles, shot quality
 src/multi            bidirectional, bend check, baseline, cable batch
 src/report           PDFs, CSVs, the .sor export, the PNG trace pictures
 ```
+
+## Legal
+
+- The page's footer link **Legal** opens the terms of use, the privacy notice, the open-source credits and the
+  copyright. The privacy notice is filled from the running settings: how long traces are kept (`TRACE_TTL_MIN`),
+  whether they are written to disk (`PERSIST_DIR`), and which AI service receives data (`AI_PROVIDER`,
+  `REVIEW_ENABLED`). Open it directly with `/#legal`.
+- No cookie banner is needed: the page sets no cookies and keeps only the unit and theme the user picked in
+  local storage. Adding analytics, ads, third-party content or another cookie would change that, and the
+  privacy notice with it.
+- The code is proprietary: [LICENSE](LICENSE) (all rights reserved; `package.json` says `UNLICENSED`).
+- [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) lists every runtime package with its license text, plus the
+  IBM Plex fonts (SIL Open Font License 1.1). After a dependency change run `npm run notices`;
+  `test/legal.test.ts` fails when a runtime package or license is missing from it. The Docker build writes its
+  own copy after `npm prune --omit=dev`, so the image's `/app/THIRD-PARTY-NOTICES.txt` lists exactly what ships.
 
 Security model and data retention: [SECURITY.md](SECURITY.md). Maintainer notes: [CLAUDE.md](CLAUDE.md).

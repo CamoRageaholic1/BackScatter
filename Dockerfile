@@ -15,8 +15,11 @@ RUN --mount=type=secret,id=build_ca \
 COPY tsconfig.json ./
 COPY src ./src
 COPY vendor ./vendor
+COPY scripts/third-party-notices.ts ./scripts/
+# The notices are written after the prune, so they list exactly the packages the image ships.
 RUN npx tsc -p tsconfig.json \
- && npm prune --omit=dev --no-audit --no-fund
+ && npm prune --omit=dev --no-audit --no-fund \
+ && node dist/scripts/third-party-notices.js --out /app/THIRD-PARTY-NOTICES.txt
 
 FROM node:22-alpine AS runtime
 LABEL org.opencontainers.image.title="backscatter-api" \
@@ -29,6 +32,8 @@ WORKDIR /app
 COPY --from=build --chown=root:root /app/package.json ./package.json
 COPY --from=build --chown=root:root /app/node_modules ./node_modules
 COPY --from=build --chown=root:root /app/dist ./dist
+COPY --from=build --chown=root:root /app/THIRD-PARTY-NOTICES.txt ./THIRD-PARTY-NOTICES.txt
+COPY --chown=root:root LICENSE ./LICENSE
 # Runtime assets next to the compiled modules that load them:
 #   dist/src/engine.js requires ../vendor/*.cjs, the page loads dist/src/web/static.
 COPY --chown=root:root vendor ./dist/vendor

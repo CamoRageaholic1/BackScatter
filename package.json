@@ -18,7 +18,8 @@
     "dev": "tsx watch src/http/main.ts",
     "start": "node dist/src/http/main.js",
     "mcp": "tsx src/mcp/main.ts",
-    "cli": "tsx src/cli.ts"
+    "cli": "tsx src/cli.ts",
+    "notices": "node --import tsx scripts/third-party-notices.ts"
   },
   "license": "UNLICENSED",
   "dependencies": {

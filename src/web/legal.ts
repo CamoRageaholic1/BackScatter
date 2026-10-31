@@ -1,0 +1,96 @@
+/**
+ * The Legal dialog's facts about this server. The privacy text in index.html has two slots that are
+ * filled from the running configuration, so the notice says what this server actually does: how long
+ * uploaded traces are kept and where, and which AI service (if any) receives data. Every slot text is
+ * fixed here; only a whole number of minutes comes from the configuration, and nothing from a request
+ * or a file reaches the page this way.
+ */
+import { reviewAvailable, type Config } from '../config.js';
+
+export interface LegalFacts {
+  /** TRACE_TTL_MIN. */
+  ttlMin: number;
+  /** PERSIST_DIR is set: traces are also written to disk. */
+  onDisk: boolean;
+  /** The AI service that receives data, or 'off' when none is set up (no provider, or no key). */
+  ai: 'anthropic' | 'bedrock_mantle' | 'off';
+  /** The AI second opinion is available (Anthropic only). */
+  review: boolean;
+}
+
+export function legalFacts(config: Config): LegalFacts {
+  const ai = config.ai.provider !== 'off' && config.ai.apiKey ? config.ai.provider : 'off';
+  return {
+    ttlMin: Math.round(config.traceTtlMs / 60_000),
+    onDisk: !!config.persistDir,
+    ai,
+    review: reviewAvailable(config).available,
+  };
+}
+
+/** 60 -> "1 hour", 90 -> "90 minutes", 2880 -> "2 days". */
+export function ttlText(min: number): string {
+  const n = (v: number, one: string) => `${v} ${one}${v === 1 ? '' : 's'}`;
+  if (min % 1440 === 0) return n(min / 1440, 'day');
+  if (min % 60 === 0) return n(min / 60, 'hour');
+  return n(min, 'minute');
+}
+
+const LINKS = {
+  anthropicTerms: 'https://www.anthropic.com/legal/commercial-terms',
+  anthropicPrivacy: 'https://www.anthropic.com/legal/privacy',
+  awsTerms: 'https://aws.amazon.com/service-terms/',
+  awsPrivacy: 'https://aws.amazon.com/privacy/',
+};
+const ext = (href: string, text: string) => `<a href="${href}" target="_blank" rel="noopener noreferrer">${text}</a>`;
+
+function retention(f: LegalFacts): string {
+  const ttl = ttlText(f.ttlMin);
+  if (f.onDisk) {
+    return (
+      `<p>Trace files you upload are kept so they can be analyzed: in the server's memory, and on its disk in files only the server can read. ` +
+      `Each one is deleted from disk ${ttl} after it was uploaded (uploading the same file again restarts the clock). ` +
+      `The memory copy can be dropped sooner when the server needs room. Labels and events you add are deleted with the trace.</p>`
+    );
+  }
+  return (
+    `<p>Trace files you upload are kept only in the server's memory so they can be analyzed, never on its disk. ` +
+    `Each one is deleted ${ttl} after it was uploaded (uploading the same file again restarts the clock), or sooner when the server restarts or needs room. ` +
+    `Labels and events you add are deleted with the trace.</p>`
+  );
+}
+
+function ai(f: LegalFacts): string {
+  if (f.ai === 'off') {
+    return '<p>This server has no AI service turned on. Nothing you upload or type is sent to an outside service.</p>';
+  }
+  const who =
+    f.ai === 'anthropic'
+      ? { intro: 'This server uses the Claude API from Anthropic, an outside AI company.', name: 'Anthropic', terms: ext(LINKS.anthropicTerms, 'commercial terms'), privacy: ext(LINKS.anthropicPrivacy, 'privacy policy') }
+      : { intro: 'This server runs its AI model on Amazon Bedrock, a service of Amazon Web Services (AWS).', name: 'AWS', terms: ext(LINKS.awsTerms, 'service terms'), privacy: ext(LINKS.awsPrivacy, 'privacy notice') };
+  const buttons = f.review ? '<b>Find the fault</b> or <b>Get a second opinion</b>' : '<b>Find the fault</b>';
+  return (
+    `<p>${who.intro} When you click ${buttons}, the server sends ${who.name} what the AI needs to explain the result:</p>` +
+    '<ul>' +
+    '<li>the note you typed and the expected length you entered;</li>' +
+    '<li>the events and measurements the code found;</li>' +
+    '<li>the text stored in the file: cable and fiber IDs, the A and B locations, the operator name, comments, the OTDR maker and the test date.</li>' +
+    (f.review ? '<li>For a second opinion, also the file name, the event comments stored in the file, and two pictures of the trace.</li>' : '') +
+    '</ul>' +
+    `<p>${who.name} handles that data under its own ${who.terms} and ${who.privacy}. ` +
+    'Changing the distance unit, measuring, grading and the reports never call the AI.</p>'
+  );
+}
+
+const SLOTS: Record<string, (f: LegalFacts) => string> = { retention, ai };
+
+/** Fill the `<!--legal:NAME-->` slots. Throws when the template lost one, so the notice cannot go out half filled. */
+export function fillLegal(html: string, f: LegalFacts): string {
+  let out = html;
+  for (const [name, text] of Object.entries(SLOTS)) {
+    const token = `<!--legal:${name}-->`;
+    if (!out.includes(token)) throw new Error(`page template is missing ${token}`);
+    out = out.replaceAll(token, () => text(f));
+  }
+  return out;
+}
