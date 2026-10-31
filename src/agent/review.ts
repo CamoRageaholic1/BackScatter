@@ -294,6 +294,18 @@ function displayOf(o: CheckedObservation): string {
   return wide ? `approx. ${fmtDist(o.from_m)} to ${fmtDist(o.to_m)}` : `approx. ${fmtDist(o.x_m)}`;
 }
 
+/**
+ * An observation's position as plain text on the report basis: past the launch cable first, the OTDR reading
+ * labeled after it; one plain number (the existing `display`) when no launch cable was detected.
+ * `launchM` is the detected launch cable end on the OTDR scale (0 when none). The JSON `display` is unchanged.
+ */
+export function reviewWhereText(o: Pick<ReviewObservation, 'x_m' | 'from_m' | 'to_m' | 'display'>, launchM: number): string {
+  if (!(launchM > 0)) return o.display;
+  const wide = o.display.includes(' to ');
+  if (wide) return `approx. ${fmtDist(o.from_m - launchM)} to ${fmtDist(o.to_m - launchM)} past the launch cable (the OTDR reads ${fmtDist(o.from_m)} to ${fmtDist(o.to_m)})`;
+  return `approx. ${fmtDist(o.x_m - launchM)} past the launch cable (the OTDR reads ${fmtDist(o.x_m)})`;
+}
+
 // ───────────────────────────── the request ─────────────────────────────
 
 const panelOut = (p: PlotImage['panels'][number]) => ({
