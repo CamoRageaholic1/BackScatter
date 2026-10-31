@@ -83,6 +83,29 @@ Wire details: custom tools from the same zod schemas, `tool_choice: auto` (curre
 
 Test it offline: `npx tsx src/cli.ts eval mock --provider anthropic` (the scripted models over `src/agent/anthropicMockServer.ts`, a strict Messages API double). The first real run, with your key: `ANTHROPIC_API_KEY=... npx tsx src/cli.ts eval run --provider anthropic claude-sonnet-5-5`.
 
+## AI second opinion
+
+An optional, advisory review of the trace pictures by a vision model on the Anthropic API (`POST /v1/traces/:id/review`, `bsx review`; [docs/api.md](api.md)). It never feeds `/v1/ask`, the fault, the verdict or the next steps.
+
+| Setting | Effect |
+|---|---|
+| `REVIEW_ENABLED` (default `false`) | the operator opts in; also needs `AI_PROVIDER=anthropic` and the key. Bedrock Mantle never gets the review (the gpt-oss models read no images, and there is no text-only fallback) |
+| `ANTHROPIC_REVIEW_MODEL` (default `ANTHROPIC_MODEL`) | `model` for the review; same name check |
+| `REVIEW_EFFORT` (default `medium`) | `output_config.effort`, with `thinking: {type: "adaptive"}` |
+| `REVIEW_DEADLINE_MS` (default 60000) | the whole review, retries included (504 `review_timeout`) |
+| `AGENT_MAX_OUTPUT_TOKENS` | `max_tokens` is the larger of this and 8192; a truncated answer is retried once at twice the budget |
+
+One `messages.create` call: the system prompt as a text block with `cache_control`, then a user turn holding two base64 PNG image blocks (the overview, 1536 x 768, and the two ends, 1536 x 384, drawn by `src/report/trace-png.ts`) and one text block with the code's data as JSON (settings, the event list, the code's fault and result as context, the pixel to meter mapping of each panel, and the file's own text only under `untrusted_file_text`). The answer is constrained by `output_config.format` (`type: json_schema`): `{ "observations": [ { kind, x_m, from_m, to_m, near_event_id, severity, confidence, check_next, rationale } ] }`, every object closed and every field required. The SDK in use (1.3) supports `output_config.format`, so the tool-plus-nudge fallback is not needed. When the answer cannot be used (not JSON, or not the schema), one repair turn appends the answer as returned and says what was wrong; a second failure is `invalid_output`. `stop_reason: refusal` is `declined`. The model points and the code measures: see [docs/api.md](api.md#post-v1tracesidreview) for the snapping, the text cleaning and the cap.
+
+```sh
+npx tsx src/cli.ts eval review mock     # scripted reviewers (good, empty, injection, out of range, flood, distances,
+                                        # verdict, refuse, bad JSON then repaired, always bad): all neutralized,
+                                        # 0 invalid passes, /v1/ask byte-identical before and after
+ANTHROPIC_API_KEY=... npx tsx src/cli.ts eval review run claude-sonnet-5-5 claude-opus-5-5
+```
+
+The live run scores seeded cases with known truth (an event of 0.3 to 1.2 dB hidden from both the list and the markers, the engine's natural misses near 0.9 dB, bends at 1550 and 1625 nm with the event masked, the ghost-of-moosehead and one-way gainer cases, the no-launch shots, a short-averaging shot) and the 44 clean cases. Bar: recall >= 70% on hidden events of 0.5 dB or more and >= 60% on all seeded cases, <= 0.3 false alarms ("check" or above, at no listed event) per clean trace, invalid output <= 2%, p95 latency <= 30 s. Run Sonnet against Opus before fixing `ANTHROPIC_REVIEW_MODEL`. The review has been tested only against the mock so far.
+
 ## Running the eval
 
 ```sh
