@@ -24,11 +24,10 @@ import { reviewAvailable } from '../config.js';
 import type { SorFile, TraceEvent } from '../contract.js';
 import { spliceLoss } from '../measure/measure.js';
 import type { PlotImage } from '../report/trace-png.js';
-import { renderEnds, renderOverview } from '../report/trace-png.js';
 import type { StoredTrace } from '../store.js';
 import { compactEvent } from '../tools/compact.js';
 import { findFault } from '../tools/finding.js';
-import { plotInputOf } from '../tools/plot.js';
+import { plotInputOf, renderPlotCached } from '../tools/plot.js';
 import { cleanText, round, untrustedBlock } from '../tools/sanitize.js';
 import { allEvents, getStored, resolutionM, ServiceError } from '../tools/service.js';
 import type { ServiceCtx } from '../tools/types.js';
@@ -347,8 +346,7 @@ async function reviewIn(ctx: ServiceCtx, input: ReviewInput, opts: ReviewOptions
   }
 
   const plot = plotInputOf(stored, faultId);
-  const overview = renderOverview(plot);
-  const ends = renderEnds(plot);
+  const [overview, ends] = await Promise.all([renderPlotCached(stored, plot, 'overview'), renderPlotCached(stored, plot, 'ends')]);
   const sn = snapperOf(stored, overview.panels[0].mPerPx);
   const user: Anthropic.ContentBlockParam[] = [
     { type: 'image', source: { type: 'base64', media_type: 'image/png', data: b64(overview.png) } },
@@ -422,6 +420,9 @@ async function reviewIn(ctx: ServiceCtx, input: ReviewInput, opts: ReviewOptions
       }
       problem = 'it did not match the schema: ' + v.error.issues.slice(0, 3).map((i) => `${i.path.join('.') || 'answer'} ${i.message}`).join('; ');
     } else problem = j.problem;
+    // An answer with no text (empty content, or thinking only) cannot be re-sent as an assistant turn: the API
+    // rejects an assistant message without text, which would turn invalid output into a 502. No repair then.
+    if (!text.trim()) break;
     if (attempt === 0) {
       // One repair turn: the answer as returned (append-only), then what was wrong with it.
       messages.push({ role: 'assistant', content: msg.content as Anthropic.ContentBlockParam[] });

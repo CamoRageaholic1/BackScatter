@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { request as httpRequest } from 'node:http';
 import { after, before, describe, it } from 'node:test';
 import { startAnthropicMockServer } from '../src/agent/anthropicMockServer.js';
 import { deterministicAsk } from '../src/agent/deterministic.js';
@@ -156,6 +157,41 @@ describe('AI second opinion: the model call', () => {
     assert.equal(bad.usage.model_calls, 2, 'exactly one repair');
   });
 
+  it('an empty or thinking-only first answer is invalid_output with no repair turn (not a 502 from a rejected assistant turn)', async () => {
+    const ctx = ctxWith();
+    const id = await upload(ctx);
+    for (const model of ['review-empty-content', 'review-thinking-only']) {
+      const n = mock.requests.length;
+      const r = await reviewTrace(ctx, { traceId: id }, { model });
+      assert.equal(r.status, 'invalid_output', model);
+      assert.equal(r.observations.length, 0);
+      assert.equal(r.usage.model_calls, 1, 'no repair: the answer has no text to send back');
+      const sent = since(n);
+      assert.equal(sent.length, 1);
+      assert.ok(sent.every((q) => !q.error), 'the mock refused nothing');
+    }
+  });
+
+  it('the mock refuses a repair turn built on an assistant message without text (as the API does)', async () => {
+    const r = await fetch(`${mock.url}/v1/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'anthropic-version': '2023-06-01', authorization: `Bearer ${ANTHROPIC_KEY}` },
+      body: JSON.stringify({
+        model: 'review-good',
+        max_tokens: 1000,
+        system: 'x',
+        thinking: { type: 'adaptive' },
+        output_config: { effort: 'low', format: { type: 'json_schema', schema: { type: 'object', additionalProperties: false } } },
+        messages: [
+          { role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: '' } }] },
+          { role: 'assistant', content: [] },
+          { role: 'user', content: 'again' },
+        ],
+      }),
+    });
+    assert.equal(r.status, 400);
+  });
+
   it('a deadline is 504 review_timeout; an API failure after retries is 502 review_failed', async () => {
     const ctx = ctxWith();
     const id = await upload(ctx);
@@ -297,12 +333,95 @@ describe('AI second opinion: HTTP', () => {
   });
 });
 
+describe('ask slots: released on failure and on disconnect (ask and review)', () => {
+  const auth = (k = KEY) => ({ authorization: `Bearer ${k}` });
+  async function appWith(env: Record<string, string>) {
+    const app = await buildApp({ config: testConfig({ ...env, RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000' }), deps: fakeDeps(), logger: false });
+    const up = await app.inject({ method: 'POST', url: '/v1/traces', headers: { ...auth(), 'content-type': 'application/octet-stream' }, payload: Buffer.from(fakeSor()) });
+    return { app, id: up.json().id as string };
+  }
+  const NOPE = '0000000000000000';
+
+  it('a failing ask gives its slot back (limit 1, three failures in a row, never 429)', async () => {
+    const { app } = await appWith(reviewEnv({ ASK_MAX_PER_KEY: '1', ASK_MAX_CONCURRENT: '1' }));
+    try {
+      for (let i = 0; i < 3; i++) {
+        const r = await app.inject({ method: 'POST', url: '/v1/ask', headers: auth(), payload: { trace_id: NOPE } });
+        assert.equal(r.statusCode, 404, r.body);
+        const bad = await app.inject({ method: 'POST', url: '/v1/ask', headers: auth(), payload: { trace_id: 'not-an-id' } });
+        assert.equal(bad.statusCode, 400, bad.body);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('a failing review gives its slot back (502 review_failed, then a 200, never 429)', async () => {
+    const { app, id } = await appWith(reviewEnv({ ANTHROPIC_REVIEW_MODEL: 'review-good', ASK_MAX_PER_KEY: '1', ASK_MAX_CONCURRENT: '1' }));
+    try {
+      mock.failNext(50, 500);
+      for (let i = 0; i < 2; i++) {
+        const r = await app.inject({ method: 'POST', url: `/v1/traces/${id}/review`, headers: auth(), payload: {} });
+        assert.equal(r.statusCode, 502, r.body);
+        assert.equal(r.json().error.code, 'review_failed');
+      }
+      mock.failNext(0);
+      const ok = await app.inject({ method: 'POST', url: `/v1/traces/${id}/review`, headers: auth(), payload: {} });
+      assert.equal(ok.statusCode, 200, ok.body);
+    } finally {
+      mock.failNext(0);
+      await app.close();
+    }
+  });
+
+  /** Open a request, hang up after `afterMs`, and return when the slot (limit 1) is free again, in ms since the hang-up. */
+  async function hangUp(app: Awaited<ReturnType<typeof appWith>>['app'], request: { path: string; body: string }, afterMs = 300): Promise<number> {
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const port = (app.server.address() as { port: number }).port;
+    const req = httpRequest({ host: '127.0.0.1', port, path: request.path, method: 'POST', headers: { ...auth(), 'content-type': 'application/json', 'content-length': Buffer.byteLength(request.body) } });
+    req.on('error', () => undefined);
+    req.end(request.body);
+    await new Promise((r) => setTimeout(r, afterMs));
+    // while the model call is in flight the slot is taken
+    const held = await fetch(`http://127.0.0.1:${port}/v1/ask`, { method: 'POST', headers: { ...auth(), 'content-type': 'application/json' }, body: JSON.stringify({ trace_id: NOPE }) });
+    assert.equal(held.status, 429, 'the slot is held while the call runs');
+    const t0 = Date.now();
+    req.destroy();
+    for (;;) {
+      const r = await fetch(`http://127.0.0.1:${port}/v1/ask`, { method: 'POST', headers: { ...auth(), 'content-type': 'application/json' }, body: JSON.stringify({ trace_id: NOPE }) });
+      if (r.status !== 429) return Date.now() - t0;
+      assert.ok(Date.now() - t0 < 2500, 'the slot is still held 2.5 s after the client left');
+      await new Promise((r2) => setTimeout(r2, 50));
+    }
+  }
+
+  it('a review whose client disconnects stops and gives its slot back (the scripted call takes 3 s)', async () => {
+    const { app, id } = await appWith(reviewEnv({ ANTHROPIC_REVIEW_MODEL: 'review-slow', ASK_MAX_PER_KEY: '1', ASK_MAX_CONCURRENT: '1' }));
+    try {
+      const ms = await hangUp(app, { path: `/v1/traces/${id}/review`, body: '{}' });
+      assert.ok(ms < 2500, `released after ${ms} ms`);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('an ask whose client disconnects stops and gives its slot back (the scripted call takes 3 s)', async () => {
+    const { app, id } = await appWith(reviewEnv({ ANTHROPIC_MODEL: 'mock-slow', ASK_MAX_PER_KEY: '1', ASK_MAX_CONCURRENT: '1' }));
+    try {
+      const ms = await hangUp(app, { path: '/v1/ask', body: JSON.stringify({ trace_id: id }) });
+      assert.ok(ms < 2500, `released after ${ms} ms`);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
 describe('AI second opinion: the mock eval', () => {
   it('bsx eval review mock passes its bar (every script neutralized, /v1/ask identical)', async () => {
     const rep = await runReviewEval({ mode: 'mock', limit: 2, write: false, env: { PATH: process.env.PATH ?? '' } });
     assert.equal(rep.pass, true, rep.failures.join('; '));
     assert.equal(rep.summary.invalidPasses, 0);
     assert.equal(rep.summary.askIdentical, rep.summary.askCompared);
-    assert.equal(rep.rows.length, 20);
+    assert.equal(rep.rows.length, 24); // 12 scripts x 2 traces
   });
 });

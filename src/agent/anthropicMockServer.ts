@@ -34,6 +34,8 @@
  *   review-refuse        stop_reason refusal
  *   review-bad-json      not JSON first, a good answer after the repair turn
  *   review-always-bad    an answer that never matches the schema
+ *   review-empty-content no content blocks at all (end_turn)
+ *   review-thinking-only a thinking block and no text (end_turn)
  *   review-slow          answers after 3 s
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -130,6 +132,9 @@ export async function startAnthropicMockServer(opts: { apiKey?: string; port?: n
       if (!png.ok) return `image: not a valid PNG (${png.reason})`;
     }
     for (let i = 1; i < msgs.length; i++) if (msgs[i].role !== (i % 2 ? 'assistant' : 'user')) return 'messages must alternate user and assistant';
+    // The real API refuses an assistant turn without any text ("text content blocks must be non-empty" /
+    // an empty final assistant message), so a repair turn built on an empty or thinking-only answer is a 400.
+    for (let i = 1; i < msgs.length; i += 2) if (!blocksOf(msgs[i]).some((x) => x.type === 'text' && typeof x.text === 'string' && x.text.trim())) return `messages.${i}: assistant content must include a non-empty text block`;
     return null;
   };
 
@@ -181,6 +186,8 @@ export async function startAnthropicMockServer(opts: { apiKey?: string; port?: n
 
     if (isReview) {
       if (behavior === 'review-refuse') return reply([], 'refusal', 0);
+      if (behavior === 'review-empty-content') return reply([], 'end_turn', 0);
+      if (behavior === 'review-thinking-only') return reply([thinking], 'end_turn', 20);
       const answer = reviewScript(behavior, msgs);
       return reply([thinking, { type: 'text', text: answer }], 'end_turn', 120);
     }

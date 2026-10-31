@@ -4,7 +4,7 @@
  * reads the picture), Bresenham lines with a square brush, dashed lines, filled polygons, and a built-in
  * 5x7 bitmap font drawn at an integer scale. No native or third-party dependency; PNG out via png.ts.
  */
-import { encodePng } from './png.js';
+import { encodePng, encodePngAsync } from './png.js';
 
 export type Rgb = readonly [number, number, number];
 
@@ -101,6 +101,9 @@ const FONT: Map<string, number[]> = new Map(
   Object.entries(GLYPHS).map(([ch, s]) => [ch, s.split('|').map((row) => [...row].reduce((a, c, i) => a | (c === '#' ? 1 << (4 - i) : 0), 0))]),
 );
 
+/** Line end points are limited to this far from the origin (pixels): at most a few hundred thousand steps. */
+const LINE_LIMIT = 50000;
+
 export const GLYPH_W = 5;
 export const GLYPH_H = 7;
 /** rows a line of text takes, descenders included */
@@ -142,7 +145,13 @@ export class Canvas {
   }
 
   fillRect(x: number, y: number, w: number, h: number, c: Rgb): void {
-    const x0 = Math.round(x), y0 = Math.round(y), x1 = Math.round(x + w), y1 = Math.round(y + h);
+    let x0 = Math.round(x), y0 = Math.round(y), x1 = Math.round(x + w), y1 = Math.round(y + h);
+    if (Number.isNaN(x0 + y0 + x1 + y1)) return; // NaN coordinates paint nothing
+    // keep to the canvas: an infinite or huge rectangle must not loop for ever
+    x0 = Math.max(0, x0);
+    y0 = Math.max(0, y0);
+    x1 = Math.min(this.width, x1);
+    y1 = Math.min(this.height, y1);
     for (let yy = y0; yy < y1; yy++) for (let xx = x0; xx < x1; xx++) this.set(xx, yy, c);
   }
 
@@ -158,8 +167,13 @@ export class Canvas {
    * in steps along the line (a dotted or dashed line); omitted for a solid line.
    */
   line(x0: number, y0: number, x1: number, y1: number, c: Rgb, thick = 1, dash?: readonly [number, number]): void {
-    let ax = Math.round(x0), ay = Math.round(y0);
-    const bx = Math.round(x1), by = Math.round(y1);
+    // Non-finite coordinates would never reach the end point (NaN !== NaN): draw nothing. A line far off the
+    // canvas is cut to a box around it first, which bounds the loop whatever the coordinates are.
+    if (![x0, y0, x1, y1].every(Number.isFinite)) return;
+    thick = Number.isFinite(thick) ? Math.min(64, Math.max(1, Math.floor(thick))) : 1;
+    const far = LINE_LIMIT;
+    let ax = Math.round(Math.max(-far, Math.min(far, x0))), ay = Math.round(Math.max(-far, Math.min(far, y0)));
+    const bx = Math.round(Math.max(-far, Math.min(far, x1))), by = Math.round(Math.max(-far, Math.min(far, y1)));
     const dx = Math.abs(bx - ax), dy = -Math.abs(by - ay);
     const sx = ax < bx ? 1 : -1, sy = ay < by ? 1 : -1;
     let err = dx + dy;
@@ -187,12 +201,13 @@ export class Canvas {
   /** Fill a polygon (even-odd rule, scanline at pixel centres). */
   fillPolygon(pts: ReadonlyArray<readonly [number, number]>, c: Rgb): void {
     if (pts.length < 3) return;
+    if (!pts.every(([x, y]) => Number.isFinite(x) && Number.isFinite(y))) return;
     let ymin = Infinity, ymax = -Infinity;
     for (const [, y] of pts) {
       if (y < ymin) ymin = y;
       if (y > ymax) ymax = y;
     }
-    for (let y = Math.floor(ymin); y <= Math.ceil(ymax); y++) {
+    for (let y = Math.max(0, Math.floor(ymin)); y <= Math.min(this.height - 1, Math.ceil(ymax)); y++) {
       const yc = y + 0.5;
       const xs: number[] = [];
       for (let i = 0; i < pts.length; i++) {
@@ -232,6 +247,11 @@ export class Canvas {
 
   toPng(): Uint8Array {
     return encodePng(this.width, this.height, this.px);
+  }
+
+  /** Same bytes as toPng(), compressed off the event loop. */
+  toPngAsync(): Promise<Uint8Array> {
+    return encodePngAsync(this.width, this.height, this.px);
   }
 }
 
