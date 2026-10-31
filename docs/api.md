@@ -38,7 +38,7 @@ Common error codes: `invalid_request`, `invalid_units`, `invalid_json`, `too_man
     { "name": "file", "ready": true, "status": "..." },
     { "name": "vetro", "ready": true, "status": "VETRO v3 (Integrations API) at https://api.vetro.io: token set (personal class, budget 10 requests per 10 s), read-only endpoints only. ..." }
   ],
-  "ai": { "provider": "bedrock_mantle", "model": "openai.gpt-oss-20b", "api": "chat", "max_steps": 8 },
+  "ai": { "provider": "bedrock_mantle", "model": "openai.gpt-oss-20b", "api": "chat", "max_steps": 8, "review": { "available": false, "model": null } },
   "store": { "entries": 3, "held": 2, "persist": "memory", "ttl_min": 60 },
   "limits": { "max_upload_mb": 20, "trace_max_per_key": 200, "rate_limit_per_min": 120 },
   "mcp": { "http": "/mcp", "file_root": false }
@@ -181,6 +181,44 @@ With `AI_PROVIDER=bedrock_mantle` or `anthropic` the agent runs (tools, then `re
   The verdict (`grade`, and the answer's `Verdict:` line with its reason) comes only from grading against the default profile, or from the ends-short check when an expected length is given. A position-only answer (the model's pick could not be cross-checked or rebuilt) has `outcome: null`.
 - Concurrency: at most `ASK_MAX_PER_KEY` asks per key (429 `too_many_asks`) and `ASK_MAX_CONCURRENT` in total (503 `busy`). An ask stops when the client disconnects.
 
+### POST /v1/traces/:id/review
+
+The AI second opinion: advisory notes from a vision model on the trace pictures. Off unless the operator sets `REVIEW_ENABLED=true`, and only with `AI_PROVIDER=anthropic` (with Bedrock Mantle or `AI_PROVIDER=off` it answers 409 `review_unavailable`, and `/v1/status` reports `ai.review.available: false`). Scope `ask`; rate-limit cost 6. It never runs by itself, never feeds `/v1/ask`, and never changes the fault, the verdict or the next steps.
+
+Body (JSON, strict, at most 4 KB, all optional): `{ "units": "ft" | "m", "expected_length_m": 9000, "include_image": true }`. `expected_length_m` is context for the code's own answer only; `include_image` also returns the two pictures as base64 PNG.
+
+```json
+{
+  "trace_id": "33495250ceeb2f70", "advisory": true, "title": "AI second opinion",
+  "status": "ok", "model": "claude-sonnet-5-5", "units": "ft",
+  "observations": [
+    {
+      "id": "ai-1", "kind": "suspicious_splice", "x_m": 4150, "from_m": 4139.8, "to_m": 4160.2,
+      "near_event_id": "sor-4", "display": "approx. 13,615 ft",
+      "severity": "check", "confidence": "medium",
+      "check_next": "Shoot this fiber from the other end and compare the splice.",
+      "rationale": "This splice step looks deeper in the zoomed picture than its marker suggests.",
+      "measured": { "loss_db": 0.31, "method": "event table" }
+    }
+  ],
+  "dropped": { "count": 1, "reasons": { "out_of_range": 1 } },
+  "images": [ { "view": "overview", "w": 1536, "h": 768, "sha256": "..." }, { "view": "ends", "w": 1536, "h": 384, "sha256": "..." } ],
+  "usage": { "input_tokens": 5210, "output_tokens": 640, "model_calls": 1 },
+  "latency_ms": 9800
+}
+```
+
+- `status`: `ok`; `nothing_found` (no observations, or every one was dropped); `declined` (the model refused); `invalid_output` (the answer could not be used, even after one repair turn).
+- `kind`: `unmarked_event`, `bend`, `ghost`, `launch_problem`, `receive_problem`, `gainer`, `noise_floor`, `dynamic_range`, `suspicious_splice`, `other`.
+- The model only points: `x_m` is its reading off the meter axis, snapped by the code to the nearest event within the tolerance (`near_event_id`) or to a sample. The tolerance is the largest of 10 m, the pulse width, 0.5% of the distance and 3 overview pixels. `measured` is the code's: the event's loss, or a 5-point LSA loss on the samples. `display` is the code's text in the request's unit, marked "approx.".
+- Validation: at most 8 observations; positions outside the data are dropped (`out_of_range`); two at the same spot become one (`duplicate`, the more severe kept); the rest past 8 are `over_cap`. In `check_next` and `rationale` every number with a distance or loss unit becomes "[distance removed]" or "[value removed]", the verdict words (pass, fail, verdict, in / out of spec) are removed, and text that copies five words in a row from the file's own text is replaced by a fixed sentence.
+- Errors: 404 `trace_not_found` (also for another key's trace), 409 `review_unavailable`, 429 `too_many_asks` and 503 `busy` (the review shares the ask limits, `ASK_MAX_PER_KEY` and `ASK_MAX_CONCURRENT`), 502 `review_failed`, 504 `review_timeout` (`REVIEW_DEADLINE_MS`, default 60 s). It stops when the client disconnects.
+- Audit: action `review` with the trace, its sha256, the count, the kinds and the status; no model text.
+
+### GET /v1/traces/:id/plot.png?view=overview|ends
+
+The picture the AI second opinion sees, drawn by the code (deterministic, no model). Scope `read`; cost 2. `view=overview` (default, 1536 x 768): the whole trace trimmed a little past the end, dB grid, distance ticks in meters, OTDR events as blue triangles, engine events as red diamonds, hand-added events as green squares, the fault as a heavy orange line, each marker with its event id. `view=ends` (1536 x 384): the launch end (the first 5% of the overview) and the far end, zoomed. No text from the file is drawn. Optional `expected_length_m` (for the fault line). The `x-image-sha256` header matches `images[].sha256` in the review.
+
 ### POST /v1/vetro/webhook/:secret
 
 Off unless `VETRO_WEBHOOK_SECRET` is set. For VETRO's webhook deliveries (create the webhook in the VETRO portal's Webhooks tab with this URL). No API key: the secret in the path is the credential; a wrong one gets a plain 404. Body: the JSON array of events VETRO sends (`[{ "meta": { "eventType": "feature.updated" }, "data": { "vetro_id": "..." } }]`, at most 10,000). Feature and change set events drop the cached VETRO feature pages so the next route build reads VETRO again; nothing is fetched while VETRO waits.
@@ -195,7 +233,7 @@ OpenAPI 3.1 for every route on this page, the workbench included.
 
 ### POST /mcp
 
-MCP Streamable HTTP, stateless, JSON responses (`GET` and `DELETE` return 405). Same API keys (scope `locate`). One JSON-RPC message per request: batches are refused (400). Tools: `locate_fault`, `locate_event`, `analyze_trace`, `find_route`, `get_route`, the read-only workbench tools `grade_trace`, `trace_quality`, `measure_trace`, `compare_traces` and `cable_summary`, and with Google Drive configured `drive_list` and `drive_import`. `analyze_trace.file_path` is offered only over stdio, never here. No tool changes labels or hand-added events.
+MCP Streamable HTTP, stateless, JSON responses (`GET` and `DELETE` return 405). Same API keys (scope `locate`). One JSON-RPC message per request: batches are refused (400). Tools: `locate_fault`, `locate_event`, `analyze_trace`, `find_route`, `get_route`, the read-only workbench tools `grade_trace`, `trace_quality`, `measure_trace`, `compare_traces` and `cable_summary`, `trace_plot` (the picture as MCP image content, `view` overview or ends; deterministic), and with Google Drive configured `drive_list` and `drive_import`. `analyze_trace.file_path` is offered only over stdio, never here. No tool changes labels or hand-added events.
 
 ```sh
 claude mcp add --transport http backscatter https://bsx.example.net/mcp --header "Authorization: Bearer $KEY"
