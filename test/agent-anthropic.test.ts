@@ -466,7 +466,7 @@ describe('Anthropic provider: configuration', () => {
       assert.ok(!r.body.includes(ANTHROPIC_KEY));
       const st = await app.inject({ method: 'GET', url: '/v1/status', headers: { authorization: `Bearer ${KEY}` } });
       const s = st.json();
-      assert.deepEqual(s.ai, { provider: 'anthropic', model: 'mock-good', api: 'messages', max_steps: 8 });
+      assert.deepEqual(s.ai, { provider: 'anthropic', model: 'mock-good', api: 'messages', max_steps: 8, review: { available: false, model: null } });
       assert.equal(s.config.ai.keySet, true);
       assert.ok(!st.body.includes(ANTHROPIC_KEY), 'not in /v1/status');
       assert.ok(!JSON.stringify(redactedConfig(testConfig(aiEnv()))).includes(ANTHROPIC_KEY), 'not in the printed config');

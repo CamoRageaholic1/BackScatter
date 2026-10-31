@@ -1,7 +1,7 @@
 /** OpenAPI 3.1 document generated from the zod request schemas. */
 import { z } from 'zod';
 import type { Config } from '../config.js';
-import { UnitsQuery, AskJsonBody, CableBody, CableReportBody, CompareBody, ErrorBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, QualityQuery, ReportQuery, SamplesQuery, TraceIdParam, UploadQuery } from './schemas.js';
+import { UnitsQuery, AskJsonBody, PlotQuery, ReviewBody, CableBody, CableReportBody, CompareBody, ErrorBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, QualityQuery, ReportQuery, SamplesQuery, TraceIdParam, UploadQuery } from './schemas.js';
 
 interface Op {
   method: 'get' | 'post' | 'delete';
@@ -41,6 +41,8 @@ const OPS: Op[] = [
   { method: 'post', path: '/v1/cable/report.pdf', summary: 'Cable report (PDF)', auth: true, units: true, json: CableReportBody, ok: { status: 200, description: 'application/pdf attachment', contentType: 'application/pdf' } },
   { method: 'post', path: '/v1/cable/report.csv', summary: 'Cable summary (CSV)', auth: true, units: true, json: CableReportBody, ok: { status: 200, description: 'text/csv attachment', contentType: 'text/csv' } },
   { method: 'post', path: '/v1/ask', summary: 'Ask where the fault is along the fiber: AI agent when enabled, otherwise deterministic. multipart (file, note, expected_length_m, launch_m) or JSON', auth: true, units: true, json: AskJsonBody, upload: 'ask', ok: { status: 200, description: '{ answer, outcome, headline, finding, fault, nextSteps, grade, toolTrace, model, usage, deterministic, fallback, ... }' } },
+  { method: 'post', path: '/v1/traces/{id}/review', summary: 'AI second opinion (advisory, opt-in, Anthropic only; scope ask): notes on the trace pictures, positions snapped and measured by the code. Never changes the fault, verdict or next steps. 409 review_unavailable when off', auth: true, units: true, params: TraceIdParam, json: ReviewBody, ok: { status: 200, description: '{ trace_id, advisory, title, status, model, units, observations[], dropped, images[], usage, latency_ms }' } },
+  { method: 'get', path: '/v1/traces/{id}/plot.png', summary: 'The trace picture the AI second opinion sees (deterministic): view=overview (1536x768) or ends (1536x384)', auth: true, params: TraceIdParam, query: PlotQuery, ok: { status: 200, description: 'image/png', contentType: 'image/png' } },
   { method: 'get', path: '/openapi.json', summary: 'This document', auth: true, ok: { status: 200, description: 'OpenAPI 3.1' } },
   { method: 'post', path: '/mcp', summary: 'MCP Streamable HTTP endpoint (JSON-RPC, stateless)', auth: true, ok: { status: 200, description: 'JSON-RPC response' } },
 ];

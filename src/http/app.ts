@@ -8,12 +8,13 @@ import { randomUUID } from 'node:crypto';
 import multipart from '@fastify/multipart';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
-import type Anthropic from '@anthropic-ai/sdk';
+import Anthropic from '@anthropic-ai/sdk';
 import type OpenAI from 'openai';
 import { ZodError, type z } from 'zod';
 import { ask } from '../agent/index.js';
+import { reviewTrace } from '../agent/review.js';
 import type { Config, Scope } from '../config.js';
-import { agentApi, redactedConfig, verifyApiKey } from '../config.js';
+import { agentApi, redactedConfig, reviewAvailable, verifyApiKey } from '../config.js';
 import { createMcpServer } from '../mcp/server.js';
 import { TraceStore } from '../store.js';
 import { cleanFileName, cleanText } from '../tools/sanitize.js';
@@ -28,6 +29,7 @@ import {
   clearLabels,
   setEventLabel,
 } from '../tools/service.js';
+import { tracePlot } from '../tools/plot.js';
 import { addManualEvent, cable, cableFile, compareTraces, fiberFile, gradeTrace, listProfiles, measure, measureMany, removeManualEvent, traceQuality, type FileOut } from '../tools/workbench.js';
 import { DEFAULT_PROFILE_ID } from '../span/profiles.js';
 import { badUnitsMessage, parseUnits, withUnits } from '../units.js';
@@ -36,7 +38,7 @@ import { openAudit } from './audit.js';
 import { loadPage } from '../web/page.js';
 import { PUBLIC_ASSET_ROUTES, registerAssets } from '../web/assets.js';
 import { buildOpenApi } from './openapi.js';
-import { AskJsonBody, CableBody, CableReportBody, CompareBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, QualityQuery, ReportQuery, SamplesQuery, TraceIdParam, UploadQuery } from './schemas.js';
+import { AskJsonBody, PlotQuery, ReviewBody, CableBody, CableReportBody, CompareBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, QualityQuery, ReportQuery, SamplesQuery, TraceIdParam, UploadQuery } from './schemas.js';
 import { corsHeaders, crossSiteWrite, hostAllowed, JSON_CSP, peerIsLocal, presentedKey, RateLimiter, securityHeaders } from './security.js';
 import { Gate, looksLikeJwt, type FetchText } from './gate.js';
 
@@ -71,6 +73,8 @@ declare module 'fastify' {
  */
 export function scopeFor(method: string, path: string): Scope {
   if (path === '/v1/ask') return 'ask';
+  // The AI second opinion holds a model call like /v1/ask.
+  if (method === 'POST' && /^\/v1\/traces\/[a-f0-9]{16}\/review$/.test(path)) return 'ask';
   if (path === '/mcp') return 'locate';
   if (method === 'DELETE') return 'locate';
   // Labels and hand-added events change what the fault answer rests on.
@@ -114,6 +118,9 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   const authFails = new RateLimiter(20, 10);
   const gate = config.auth.gate ? new Gate(config.auth.gate, opts.gateFetch ? { fetchText: opts.gateFetch } : {}) : null;
   const secHeaders = securityHeaders(config);
+  // The AI second opinion: advisory, opt-in (REVIEW_ENABLED), Anthropic only. Never part of /v1/ask.
+  const review = reviewAvailable(config);
+  const reviewStatus = { available: review.available, model: review.available ? config.ai.review.model : null };
 
   const logger =
     opts.logger ??
@@ -230,9 +237,10 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     if (!auth.scopes.includes(need)) {
       return reply.code(403).send(errBody('forbidden', req.via === 'gate' ? `Signed-in users do not have the "${need}" scope here (AUTH_USER_SCOPES).` : `This API key does not have the "${need}" scope.`, req.id));
     }
-    const cost = route.startsWith('POST /v1/ask') ? 5
+    const cost = /^POST \/v1\/traces\/[^/]+\/review$/.test(route) ? 6
+      : route.startsWith('POST /v1/ask') ? 5
       : route.startsWith('POST /v1/cable') ? 4
-      : route === 'POST /v1/traces' || route.startsWith('POST /v1/compare') || /\/report\.pdf$/.test(route) ? 2
+      : route === 'POST /v1/traces' || route.startsWith('POST /v1/compare') || /\/report\.pdf$/.test(route) || /\/plot\.png$/.test(route) ? 2
       : 1;
     const rl = limiter.take(req.via === 'none' ? 'ip:' + ip : auth.keyId, cost);
     if (!rl.ok) {
@@ -308,7 +316,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       version: config.version,
       environment: config.environment,
       auth: { mode: config.auth.mode, via: req.via, key_id: req.keyId, scopes: req.scopes, user: req.user?.email ?? null, name: req.user?.name ?? null, gate: config.auth.gate?.preset ?? null },
-      ai: { provider: config.ai.provider, model: config.ai.provider === 'off' ? null : config.ai.model, api: agentApi(config), max_steps: config.ai.maxSteps },
+      ai: { provider: config.ai.provider, model: config.ai.provider === 'off' ? null : config.ai.model, api: agentApi(config), max_steps: config.ai.maxSteps, review: reviewStatus },
       store: { entries: s.entries, held: store.heldBy(req.keyId), persist: s.persist ? 'disk' : 'memory', ttl_min: Math.round(s.ttlMs / 60000) },
       limits: { max_upload_mb: config.maxUploadMb, trace_max_per_key: config.traceMaxPerKey, rate_limit_per_min: config.rateLimit.perMin },
       mcp: { http: '/mcp', file_root: !!config.mcpFileRoot },
@@ -383,6 +391,15 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     const d = s.sor.data;
     const dec = decimate(d.samplesDb, d.n, max);
     return { id: s.id, n: d.n, spacing_m: d.spacingM, bin_samples: dec.binSamples, bin_m: dec.binSamples * d.spacingM, min: dec.min, max: dec.max };
+  });
+
+  // The trace picture the AI second opinion sees (deterministic, no model): ?view=overview (default) or ends.
+  app.get('/v1/traces/:id/plot.png', async (req, reply) => {
+    const { id } = parse(TraceIdParam, req.params);
+    const q = parse(PlotQuery, req.query);
+    const { image } = await tracePlot(ctxFor(req), id, q.view, q.expected_length_m);
+    auditFor(req)({ action: 'export', trace_id: id, format: `plot-${q.view}` });
+    return reply.header('content-type', 'image/png').header('cache-control', 'no-store').header('x-image-sha256', image.sha256).send(Buffer.from(image.png));
   });
 
   app.delete('/v1/traces/:id', async (req, reply) => {
@@ -481,10 +498,13 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     });
   }
 
-  // ── ask ──
-  app.post('/v1/ask', { bodyLimit: config.maxUploadBytes + 64 * 1024 }, async (req, reply) => {
-    const ctx = ctxFor(req);
-    // Concurrency: per key and in total (asks hold model calls open for up to AGENT_DEADLINE_MS).
+  // ── ask and the AI second opinion: both hold a model call open, under the same limits ──
+  /**
+   * Run fn holding one ask slot: per key (ASK_MAX_PER_KEY, else 429 too_many_asks) and in total
+   * (ASK_MAX_CONCURRENT, else 503 busy). /v1/ask and the review share the counters. The signal aborts when
+   * the client goes away.
+   */
+  async function withAskSlot<T>(req: FastifyRequest, reply: FastifyReply, fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
     const mine = asksByKey.get(req.keyId) ?? 0;
     if (mine >= config.ask.maxPerKey) {
       reply.header('retry-after', '5');
@@ -502,6 +522,20 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     };
     reply.raw.on('close', onClose);
     try {
+      return await fn(ac.signal);
+    } finally {
+      reply.raw.off('close', onClose);
+      asksTotal--;
+      const left = (asksByKey.get(req.keyId) ?? 1) - 1;
+      if (left <= 0) asksByKey.delete(req.keyId);
+      else asksByKey.set(req.keyId, left);
+    }
+  }
+
+  app.post('/v1/ask', { bodyLimit: config.maxUploadBytes + 64 * 1024 }, async (req, reply) => {
+    const ctx = ctxFor(req);
+    // Concurrency: per key and in total (asks hold model calls open for up to AGENT_DEADLINE_MS).
+    return withAskSlot(req, reply, async (signal) => {
       let traceId: string;
       let note = '';
       let expectedLengthM: number | undefined;
@@ -523,7 +557,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
         note = b.note;
         expectedLengthM = b.expected_length_m;
       }
-      const run = () => ask(ctx, { traceId, note, expectedLengthM }, { ...(opts.modelClient ? { client: opts.modelClient } : {}), signal: ac.signal });
+      const run = () => ask(ctx, { traceId, note, expectedLengthM }, { ...(opts.modelClient ? { client: opts.modelClient } : {}), signal });
       // A multipart form can carry units too; it is read after the hook, so it applies here.
       const result = await (askUnits ? withUnits(askUnits, run) : run());
       req.log.info({ trace: traceId, deterministic: result.deterministic, fallback: result.fallback, disagreement: !!result.disagreement, steps: result.steps, ms: result.latencyMs }, 'ask answered');
@@ -538,13 +572,25 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
         fallback: result.fallback,
       });
       return result;
-    } finally {
-      reply.raw.off('close', onClose);
-      asksTotal--;
-      const left = (asksByKey.get(req.keyId) ?? 1) - 1;
-      if (left <= 0) asksByKey.delete(req.keyId);
-      else asksByKey.set(req.keyId, left);
-    }
+    });
+  });
+
+  // The AI second opinion: advisory notes on the trace pictures. Opt-in (REVIEW_ENABLED), Anthropic only,
+  // never run by /v1/ask and never part of its finding, verdict or next steps.
+  app.post('/v1/traces/:id/review', { bodyLimit: 4096 }, async (req, reply) => {
+    const { id } = parse(TraceIdParam, req.params);
+    const b = parse(ReviewBody, req.body ?? {});
+    if (!review.available) throw new ServiceError(409, 'review_unavailable', `The AI second opinion is not available here (${review.reason}).`);
+    const ctx = ctxFor(req);
+    getStored(ctx, id); // 404 (also for another key's trace) before a slot is taken
+    return withAskSlot(req, reply, async (signal) => {
+      const anthropic = opts.modelClient instanceof Anthropic ? opts.modelClient : undefined;
+      const r = await reviewTrace(ctx, { traceId: id, expectedLengthM: b.expected_length_m, includeImage: b.include_image }, { ...(anthropic ? { client: anthropic } : {}), signal });
+      const st = store.get(req.keyId, id);
+      req.log.info({ trace: id, status: r.status, count: r.observations.length, dropped: r.dropped.count, ms: r.latency_ms }, 'review answered');
+      auditFor(req)({ action: 'review', trace_id: id, trace_sha: st?.sha256, count: r.observations.length, kinds: [...new Set(r.observations.map((o) => o.kind))], status: r.status });
+      return r;
+    });
   });
 
   // ── MCP (Streamable HTTP, stateless, JSON responses) ──

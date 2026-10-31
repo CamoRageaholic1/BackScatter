@@ -26,6 +26,21 @@ export const AskJsonBody = z
   })
   .strict();
 
+/** The AI second opinion (advisory): POST /v1/traces/:id/review. */
+export const ReviewBody = z
+  .object({
+    units: UnitsField.optional(),
+    expected_length_m: z.number().min(1).max(400000).optional().describe("Expected length of the fiber past the launch cable (m): context for the code's own answer only"),
+    include_image: z.boolean().optional().describe('Also return the two pictures as base64 PNG'),
+  })
+  .strict();
+
+export const PlotQuery = z.object({
+  view: z.enum(['overview', 'ends']).optional().default('overview').describe('overview: the whole trace; ends: the launch and far end zoomed'),
+  expected_length_m: z.coerce.number().min(1).max(400000).optional().describe('Expected length past the launch cable (m), for the fault line'),
+  units: UnitsField.optional(),
+});
+
 export const ErrorBody = z.object({
   error: z.object({ code: z.string(), message: z.string(), request_id: z.string(), issues: z.array(z.object({ path: z.string(), message: z.string() })).optional() }),
 });

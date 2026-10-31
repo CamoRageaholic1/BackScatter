@@ -29,7 +29,7 @@ export interface ServiceCtx {
 }
 
 export interface AuditEvent {
-  action: 'upload' | 'ask' | 'delete' | 'mcp_tool' | 'label' | 'event_add' | 'event_remove' | 'export';
+  action: 'upload' | 'ask' | 'review' | 'delete' | 'mcp_tool' | 'label' | 'event_add' | 'event_remove' | 'export';
   key_id?: string;
   /** AUTH_MODE=proxy: the signed-in account (email or sign-in name from the gate's signed token) */
   user?: string;
@@ -45,8 +45,12 @@ export interface AuditEvent {
   /** label / event_add / event_remove / ask: the event, and the role set (or cleared) */
   event_id?: string;
   role?: string;
-  /** export: pdf, csv, sor, cable-pdf, cable-csv */
+  /** export: pdf, csv, sor, cable-pdf, cable-csv, plot-overview, plot-ends */
   format?: string;
+  /** review: how many observations, their kinds and the status (no model text) */
+  count?: number;
+  kinds?: string[];
+  status?: string;
 }
 
 export type Surface = 'mcp' | 'agent';
