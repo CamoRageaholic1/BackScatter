@@ -94,9 +94,9 @@ describe('Retry-After on every 429 and 503', () => {
     });
   }
   it('the rate limit and failed-sign-in limit already do', async () => {
-    const a = await app({ RATE_LIMIT_BURST: '1', RATE_LIMIT_PER_MIN: '1' });
+    const a = await app({ RATE_LIMIT_BURST: '6', RATE_LIMIT_PER_MIN: '1' });
     try {
-      await a.inject({ method: 'GET', url: '/v1/status', headers: bearer(KEY) });
+      for (let i = 0; i < 6; i++) await a.inject({ method: 'GET', url: '/v1/status', headers: bearer(KEY) });
       const r = await a.inject({ method: 'GET', url: '/v1/status', headers: bearer(KEY) });
       assert.equal(r.statusCode, 429);
       assert.ok(Number(r.headers['retry-after']) >= 1);
@@ -117,6 +117,7 @@ describe('compare "the other end" on traces that are not the same fiber', () => 
       const bad = await cmp(longer.id);
       assert.equal(bad.statusCode, 422, bad.body);
       assert.equal(bad.json().error.code, 'not_same_fiber');
+      assert.match(bad.json().error.message, /launch cable/);
       assert.match(bad.json().error.message, /^These traces are not the same fiber: their lengths differ by [\d,.]+ (m|km)\./);
       assert.match((await cmp(longer.id, 'ft')).json().error.message, /differ by [\d,]+ ft \([\d.]+ mi\)/);
       const good = await cmp(ba.id);

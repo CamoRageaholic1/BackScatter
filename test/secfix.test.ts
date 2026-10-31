@@ -1,0 +1,94 @@
+// Low-severity security review fixes: deterministic asks are audited, the trace list survives a restart,
+// RATE_LIMIT_BURST has a floor, and the compare advice mentions the launch cable.
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, it } from 'node:test';
+import { ConfigError, loadConfig, MIN_RATE_BURST, RATE_COST } from '../src/config.js';
+import { buildApp } from '../src/http/app.js';
+import { simShot } from '../src/multi/sim.js';
+import { defaultDeps } from '../src/tools/deps.js';
+
+const KEY = 'secfix-key-0123456789abcdef';
+const KEY2 = 'secfix-other-0123456789abcdef';
+const bearer = (k: string) => ({ authorization: `Bearer ${k}` });
+const link = { elements: [
+  { t: 'fiber', len: 1000 }, { t: 'connector', loss: 0.3, refl: -50 },
+  { t: 'fiber', len: 4000 }, { t: 'end', refl: -14.7 },
+] };
+
+function app(extra: Record<string, string> = {}) {
+  const config = loadConfig({ AUTH_MODE: 'apikey', API_KEYS: `${KEY},${KEY2}`, LOG_LEVEL: 'silent', RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000', ...extra });
+  return buildApp({ config, deps: defaultDeps(config), logger: false });
+}
+type App = Awaited<ReturnType<typeof app>>;
+const up = (a: App, key: string, bytes: Uint8Array) =>
+  a.inject({ method: 'POST', url: '/v1/traces?name=s.sor', headers: { ...bearer(key), 'content-type': 'application/octet-stream' }, payload: Buffer.from(bytes) });
+
+describe('audit of deterministic_only asks', () => {
+  it('writes an ask event marked deterministic_only, with no text', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bsx-audit-'));
+    const path = join(dir, 'audit.log');
+    const a = await app({ AUDIT_LOG: path });
+    try {
+      const id = (await up(a, KEY, simShot(link, { lambda: 1550, seed: 5 }).bytes)).json().id;
+      const r = await a.inject({ method: 'POST', url: '/v1/ask', headers: bearer(KEY), payload: { trace_id: id, deterministic_only: true, note: 'secret words' } });
+      assert.equal(r.statusCode, 200, r.body);
+    } finally {
+      await a.close();
+    }
+    try {
+      const lines = readFileSync(path, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+      const ask = lines.find((l) => l.action === 'ask');
+      assert.ok(ask, 'an ask event');
+      assert.equal(ask.deterministic_only, true);
+      assert.equal(ask.source, 'deterministic');
+      assert.ok(!JSON.stringify(ask).includes('secret words'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('RATE_LIMIT_BURST floor', () => {
+  it('is the largest route cost, and a smaller burst fails startup naming the setting', () => {
+    assert.equal(MIN_RATE_BURST, Math.max(...Object.values(RATE_COST)));
+    const env = { AUTH_MODE: 'apikey', API_KEYS: KEY };
+    assert.equal(loadConfig({ ...env, RATE_LIMIT_BURST: String(MIN_RATE_BURST) }).rateLimit.burst, MIN_RATE_BURST);
+    assert.throws(
+      () => loadConfig({ ...env, RATE_LIMIT_BURST: String(MIN_RATE_BURST - 1) }),
+      (e: unknown) => e instanceof ConfigError && e.message.includes('RATE_LIMIT_BURST') && e.message.includes(`at least ${MIN_RATE_BURST}`),
+    );
+  });
+});
+
+describe('GET /v1/traces after a restart with PERSIST_DIR', () => {
+  it('lists the caller\'s persisted traces once, and not another key\'s', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bsx-persist-'));
+    try {
+      const first = await app({ PERSIST_DIR: dir });
+      let id: string;
+      try {
+        id = (await up(first, KEY, simShot(link, { lambda: 1550, seed: 7 }).bytes)).json().id;
+      } finally {
+        await first.close();
+      }
+      const second = await app({ PERSIST_DIR: dir });
+      try {
+        const mine = (await second.inject({ method: 'GET', url: '/v1/traces', headers: bearer(KEY) })).json();
+        assert.equal(mine.count, 1);
+        assert.equal(mine.traces[0].id, id);
+        assert.equal(mine.traces[0].wavelength_nm, 1550);
+        const again = (await second.inject({ method: 'GET', url: '/v1/traces', headers: bearer(KEY) })).json();
+        assert.equal(again.count, 1, 'no duplicate once loaded into memory');
+        const theirs = (await second.inject({ method: 'GET', url: '/v1/traces', headers: bearer(KEY2) })).json();
+        assert.equal(theirs.count, 0);
+      } finally {
+        await second.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
