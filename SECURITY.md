@@ -2,6 +2,16 @@
 
 backscatter-api takes files from the field, reads as-built plant data, and can put a language model in the loop. This is the threat model the code is built against, and what each control actually does.
 
+## Reporting a vulnerability
+
+Email **security@osisekfamily.com** with the details. Please do not open a public issue, pull request or discussion for a security problem, because a public report can expose a service that has not been fixed yet.
+
+Include:
+
+- the affected version, or the commit (the ID Git gives a snapshot of the code, shown by `git rev-parse HEAD`);
+- steps to reproduce, with a minimal request or test file if you can make one (use simulated data, never a real plant file);
+- the impact as you understand it: what an attacker could read, change or do.
+
 ## Assets
 
 | Asset | Why it matters |

@@ -191,13 +191,16 @@ ANTHROPIC_API_KEY=...            # from the Claude Console
 
 ## Eval
 
+Build once, then run the compiled command line tool (Node 22):
+
 ```sh
-npx tsx src/cli.ts eval make        # 44 cases from the 8 Backscatter scenarios (ideal + variants + traps)
-npx tsx src/cli.ts eval baseline    # deterministic locate_fault, no LLM
-npx tsx src/cli.ts eval mock        # scripted fake model through the real tool loop (CI)
-npx tsx src/cli.ts eval mock --provider anthropic   # the same over the Anthropic Messages API
-BEDROCK_API_KEY=... npx tsx src/cli.ts eval run openai.gpt-oss-20b openai.gpt-oss-120b
-ANTHROPIC_API_KEY=... npx tsx src/cli.ts eval run --provider anthropic claude-opus-5-5
+npm run build                                          # compiles src/ into dist/
+node dist/src/cli.js eval make                         # 44 cases from the 8 Backscatter scenarios (ideal + variants + traps)
+node dist/src/cli.js eval baseline                     # deterministic locate_fault, no model
+node dist/src/cli.js eval mock                         # scripted fake model (no real AI calls) through the real tool loop, used in CI (automated checks on each change)
+node dist/src/cli.js eval mock --provider anthropic    # the same over the Anthropic Messages API
+BEDROCK_API_KEY=... node dist/src/cli.js eval run openai.gpt-oss-20b openai.gpt-oss-120b
+ANTHROPIC_API_KEY=... node dist/src/cli.js eval run --provider anthropic claude-opus-5-5
 ```
 
 Reports land in `eval/out/` (JSON and a markdown table). Each case is scored with `BSRoute.judge`: a hit means the crew finds it (within the walk radius, or the right structure). The baseline currently hits 44 of 44.
