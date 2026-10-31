@@ -2851,6 +2851,9 @@
   function refreshAskWording() {
     var id = state.traceId, was = state.ask, unit = state.unit;
     if (!was || !was.finding || (state.askDetUnit || state.askUnit) === unit) return;
+    // Only a clean agreement carries nothing but the deterministic wording: after a disagreement, a fallback, a withheld note or a
+    // failed cross-check the answer has code-written caveats of its own, so it is only converted for display.
+    if (was.disagreement || was.fallback || was.modelNoteWithheld || was.finding.source !== 'model') return;
     var body = { trace_id: id, deterministic_only: true };
     if (state.askExpected !== undefined) body.expected_length_m = state.askExpected;
     api('/v1/ask', { json: body }).then(function (fresh) {
@@ -2860,6 +2863,7 @@
       var merged = {};
       Object.keys(was).forEach(function (k) { merged[k] = was[k]; });
       merged.answer = fresh.answer;
+      merged.headline = fresh.headline;
       merged.nextSteps = fresh.nextSteps;
       merged.warnings = fresh.warnings;
       renderAsk(merged, true);
