@@ -1182,14 +1182,24 @@
     $('dl-sor').hidden = !edited;
   }
   // The report is graded with the settings in the pass / fail panel.
-  function reportQuery() {
-    var q = [], b = {};
-    try { b = gradeBody(); } catch (e) { b = { profile: $('gr-profile').value || undefined, connector_kind: $('gr-conn').value }; }
+  // <export>
+  // The query of a fiber export (PDF, CSV): the grade settings, and the expected length in meters when the person set one, so the
+  // report's verdict (a break when the fiber ends short) is the page's. Empty box: no expected_length_m at all.
+  function exportQuery(b, expectedM) {
+    var q = [];
     if (b.profile) q.push('profile=' + encodeURIComponent(b.profile));
     if (b.connector_kind) q.push('connector_kind=' + encodeURIComponent(b.connector_kind));
     if (b.launch_end !== undefined) q.push('launch_end=' + encodeURIComponent(String(b.launch_end)));
     if (b.receive_start !== undefined) q.push('receive_start=' + encodeURIComponent(String(b.receive_start)));
+    if (typeof expectedM === 'number' && isFinite(expectedM) && expectedM > 0) q.push('expected_length_m=' + encodeURIComponent(String(expectedM)));
     return q.length ? '?' + q.join('&') : '';
+  }
+  // </export>
+  function reportQuery() {
+    var b = {}, exp;
+    try { b = gradeBody(); } catch (e) { b = { profile: $('gr-profile').value || undefined, connector_kind: $('gr-conn').value }; }
+    try { exp = expectedValue(); } catch (e) { exp = undefined; }
+    return exportQuery(b, exp);
   }
   function fiberDownload(suffix, btn) {
     if (!state.traceId) return;
