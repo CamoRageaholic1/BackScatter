@@ -160,6 +160,7 @@
             <button class="btn btn-primary" type="button" id="cur-add" disabled>Add event at A</button>
           </div>
         </div>
+        <p class="hint" id="cur-basis"></p>
         <p class="cur-status" id="cur-status" aria-live="polite">Load a trace to use the cursors.</p>
         <dl class="cur-vals" id="cur-vals"></dl>
         <div id="cur-more"></div>
@@ -185,7 +186,7 @@
       <div class="table-wrap">
         <table class="ev-table" id="ev-table">
           <caption class="sr-only">Trace events. Press Enter on a row to zoom the trace to that event. The table is one tab stop: use the up and down arrow keys to move between rows. Use the What it is list to say what an event is.</caption>
-          <thead><tr><th scope="col">Event</th><th scope="col" class="c-src">Source</th><th scope="col">What it is</th><th scope="col" class="num-h">Distance</th><th scope="col" class="num-h">Loss (dB)</th><th scope="col" class="num-h">Reflectance (dB)</th><th scope="col" class="c-grade">Result</th><th scope="col" class="c-flags">Flags</th><th scope="col" class="c-act"><span class="sr-only">Actions</span></th></tr></thead>
+          <thead><tr><th scope="col">Event</th><th scope="col" class="c-src">Source</th><th scope="col">What it is</th><th scope="col" class="num-h">Distance from the OTDR port</th><th scope="col" class="num-h">Loss (dB)</th><th scope="col" class="num-h">Reflectance (dB)</th><th scope="col" class="c-grade">Result</th><th scope="col" class="c-flags">Flags</th><th scope="col" class="c-act"><span class="sr-only">Actions</span></th></tr></thead>
           <tbody id="ev-body"><tr><td class="muted" colspan="9">No trace loaded. Load a .sor file and its events are listed here.</td></tr></tbody>
         </table>
       </div>

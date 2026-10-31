@@ -195,3 +195,51 @@ describe('AI second opinion: the CSP still holds', () => {
     }
   });
 });
+
+describe('distance basis wording on the page', () => {
+  const FT = 0.3048;
+  const D = (x: number) => `${Math.round(x / FT).toLocaleString('en-US')} ft`;
+  let B: { basisPos: (m: number, l: number) => string; traceRowEnds: (e: unknown, l: unknown) => string; launchOffsetM: (t: unknown) => number };
+  let W: (o: Obs, l?: number) => string;
+  before(() => {
+    const m = /\/\/ <basis>([\s\S]*?)\/\/ <\/basis>/.exec(js);
+    assert.ok(m, 'basis markers in app.js');
+    B = new Function('D', `${m[1]}\nreturn { basisPos, traceRowEnds, launchOffsetM };`)(D) as typeof B;
+    const r = /\/\/ <review>([\s\S]*?)\/\/ <\/review>/.exec(js);
+    W = (new Function('D', `${r![1]}\nreturn reviewWhere;`)(D)) as typeof W;
+  });
+  const launch = 493 * FT, o3 = 12268 * FT;
+
+  it('an AI card says past the launch cable first and labels the OTDR reading', () => {
+    assert.equal(W({ x_m: o3 }, launch), 'about 11,775 ft past the launch cable (the OTDR reads 12,268 ft)');
+    const wide = W({ x_m: o3, from_m: 12000 * FT, to_m: 12500 * FT, display: 'approx. 12,000 ft to 12,500 ft' }, launch);
+    assert.equal(wide, 'about 11,507 ft to 12,007 ft past the launch cable (the OTDR reads 12,000 ft to 12,500 ft)');
+  });
+
+  it('an AI card with no launch cable keeps one plain number', () => {
+    assert.equal(W({ x_m: o3 }, 0), 'about 12,268 ft');
+    assert.equal(W({ x_m: o3 }), 'about 12,268 ft');
+    assert.doesNotMatch(W({ x_m: o3 }, 0), /launch|OTDR/);
+  });
+
+  it('the trace row gives the end past the launch cable, or a plain end with none', () => {
+    assert.equal(B.traceRowEnds(o3, o3 - launch), 'ends at 11,775 ft past the launch cable');
+    assert.equal(B.traceRowEnds(o3, o3), 'ends at 12,268 ft');
+    assert.equal(B.traceRowEnds(o3, null), 'ends at 12,268 ft');
+    assert.equal(B.traceRowEnds(null, null), '');
+  });
+
+  it('a position in a sentence is labeled with a launch cable and plain without one', () => {
+    assert.equal(B.basisPos(o3, launch), '11,775 ft past the launch cable (the OTDR reads 12,268 ft)');
+    assert.equal(B.basisPos(o3, 0), '12,268 ft');
+    assert.equal(B.launchOffsetM({ launch: { detected: false, xM: 150 } }), 0);
+    assert.equal(B.launchOffsetM({ launch: { detected: true, xM: 150 } }), 150);
+  });
+
+  it('the columns, axis and cursor note that stay on the OTDR scale say so', () => {
+    assert.match(html, /<th scope="col" class="num-h">Distance from the OTDR port<\/th>/);
+    assert.match(html, /id="cur-basis"/);
+    assert.match(js, /Distance from the OTDR port \('/);
+    assert.match(js, /Cursor distances are on the OTDR scale, from the OTDR port/);
+  });
+});
