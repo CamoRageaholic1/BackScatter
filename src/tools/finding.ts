@@ -197,7 +197,11 @@ function reaches(t: AnalyzedTrace, expectedEndM: number | null): boolean | null 
 function continuityGrade(t: AnalyzedTrace, e: TraceEvent, expectedEndM: number | null, grade: FaultFinding['grade']): FaultFinding['grade'] {
   if (expectedEndM === null || e.type !== 'end' || e.role === 'fault' || fades(e)) return grade;
   if (e.xM >= expectedEndM - endTolerance(t, expectedEndM)) return grade;
-  return { pass: false, profile: grade?.profile ?? 'continuity', summary: `FAIL: the fiber ends at ${fmtDist(e.xM)}, short of the expected far end (about ${fmtDist(expectedEndM)}): no continuity (break).` };
+  // Both distances on the same basis as the headline: past the launch cable (the OTDR's own reading is labeled).
+  const launchM = launchOf(t);
+  const basis = launchM > 0 ? ' past the end of the launch cable' : ' from the OTDR port';
+  const reads = launchM > 0 ? ` (the OTDR reads ${fmtDist(e.xM)})` : '';
+  return { pass: false, profile: grade?.profile ?? 'continuity', summary: `FAIL: the fiber ends at ${fmtDist(e.xM - launchM)}${basis}${reads}, short of the expected length (${fmtDist(expectedEndM - launchM)}${basis}): no continuity (break).` };
 }
 
 /** The exact next step for a possible gainer (the page's Compare panel, "The other end"). */
@@ -243,9 +247,11 @@ export function possibleGainers(stored: StoredTrace, pick: TraceEvent): Array<{ 
   return out;
 }
 
-function gainerWarning(g: Array<{ event: TraceEvent; lossDb: number }>): string {
-  const at = g.slice(0, 2).map((x) => `${fmtDist(x.event.xM, true)} (${x.lossDb.toFixed(2)} dB)`).join(' and ');
-  return `Possible gainer at ${at}: this one-way shot reads a gain there, where two fiber types may meet. Past such a change the splice losses read too low or too high from one end, so this pick may be the wrong splice. Low confidence until the two-way average confirms it.`;
+function gainerWarning(t: AnalyzedTrace, g: Array<{ event: TraceEvent; lossDb: number }>): string {
+  const lm = launchOf(t);
+  const basis = lm > 0 ? ' past the end of the launch cable' : ' from the OTDR port';
+  const at = g.slice(0, 2).map((x) => `${fmtDist(x.event.xM - lm, true)} (${x.lossDb.toFixed(2)} dB)`).join(' and ');
+  return `Possible gainer at ${at}${basis}: this one-way shot reads a gain there, where two fiber types may meet. Past such a change the splice losses read too low or too high from one end, so this pick may be the wrong splice. Low confidence until the two-way average confirms it.`;
 }
 
 function launchWarning(stored: StoredTrace): string | null {
@@ -309,7 +315,7 @@ export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<Faul
   const outcome = outcomeOf(t, fault.event, expectedEndM, concern);
   const gainers = possibleGainers(stored, fault.event);
   const lw = launchWarning(stored);
-  const warnings = cleanList([...(gainers.length ? [gainerWarning(gainers)] : []), ...pick.notes, ...(lw ? [lw] : [])], 8, 600);
+  const warnings = cleanList([...(gainers.length ? [gainerWarning(t, gainers)] : []), ...pick.notes, ...(lw ? [lw] : [])], 8, 600);
   let confidence: FaultFinding['confidence'] = 'high';
   if (warnings.length || (expectedLengthM === null && fault.event.type === 'end' && fault.event.role !== 'fault')) confidence = 'medium';
   if (pick.lowSignal || quality?.severity === 'fail' || gainers.length) confidence = 'low';
@@ -356,7 +362,7 @@ export async function describeEvent(ctx: ServiceCtx, a: { traceId: string; event
   // The same gainer rule as find_fault (possibleGainers: loss picks only, the 5-point loss window): an event
   // the caller names, such as the model's alternative after a disagreement, must not look safer than it is.
   const gainers = possibleGainers(stored, event);
-  const warnings = cleanList([...(gainers.length ? [gainerWarning(gainers)] : []), ...(lw ? [lw] : [])], 8, 600);
+  const warnings = cleanList([...(gainers.length ? [gainerWarning(t, gainers)] : []), ...(lw ? [lw] : [])], 8, 600);
   const confidence: FaultFinding['confidence'] = gainers.length ? 'low' : 'medium';
   const g0 = gainers.find((g) => g.event.id !== event.id);
   const alternatives = g0

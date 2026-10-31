@@ -155,3 +155,21 @@ describe('fault finding outcome', () => {
     }
   }
 });
+
+describe('one basis for every distance in the answer, verdict and grade text', () => {
+  it('a trace with a launch cable and an expected length states the same expected length in headline and verdict, and labels the OTDR reading', async () => {
+    const { readFileSync } = await import('node:fs');
+    const ctx = ctxFor();
+    const bytes = new Uint8Array(readFileSync(new URL('./fixtures/sor/example2-exfo-maxtester730c.sor', import.meta.url)));
+    const traceId = (await analyzeBytes(ctx, bytes, 'exfo.sor')).stored.id;
+    const r = await deterministicAsk(ctx, { traceId, expectedLengthM: 8000 });
+    assert.equal(r.outcome, 'break');
+    const head = /short of the expected length \(([\d,]+) ft/.exec(r.headline);
+    const verdict = /short of the expected length \(([\d,]+) ft past the end of the launch cable\)/.exec(r.grade?.summary ?? '');
+    assert.ok(head && verdict, `${r.headline} / ${r.grade?.summary}`);
+    assert.equal(head[1], verdict[1], 'the headline and the verdict state the expected length on one basis');
+    assert.equal(head[1], '26,247', '8000 m past the launch cable, not the 9000 m the OTDR port would read');
+    assert.match(r.grade?.summary ?? '', /the fiber ends at [\d,]+ ft past the end of the launch cable \(the OTDR reads [\d,]+ ft\)/);
+    assert.ok(!/26,740/.test(r.answer), 'the OTDR-port value of the expected end is not printed');
+  });
+});

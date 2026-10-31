@@ -237,6 +237,12 @@ export function launchOf(t: AnalyzedTrace): number {
   return t.launch?.detected && Number.isFinite(t.launch.xM) && (t.launch.xM as number) > 0 ? (t.launch.xM as number) : 0;
 }
 
+/** A display position as text on the report basis: past the launch cable (labeled), or from the OTDR port when there is none. */
+export function pastLaunchText(t: AnalyzedTrace, xM: number): string {
+  const lm = launchOf(t);
+  return `${fmtDist(xM - lm)}${lm > 0 ? ' past the end of the launch cable' : ' from the OTDR port'}`;
+}
+
 /** The pulse width in display meters (the two-point resolution of the shot). */
 export function resolutionM(t: AnalyzedTrace): number | undefined {
   const { pulseNs, ior } = t.meta;
@@ -282,7 +288,7 @@ export function refinePick(deps: Pick<Deps, 'pickFaultEvent'>, t: AnalyzedTrace,
     tr = { ...t, events: t.events.filter((e) => e.type === 'end' || !nearEnd(e)) };
     try {
       const again = deps.pickFaultEvent(tr, { prefer: 'auto', expectedEndM });
-      notes.push(`The ${far.lossDb !== null ? far.lossDb.toFixed(2) + ' dB ' : ''}step at ${fmtDist(far.xM)} is at the expected far end (about ${fmtDist(expectedEndM)}): taken as the far-end equipment (splitter or panel), not the fault.`);
+      notes.push(`The ${far.lossDb !== null ? far.lossDb.toFixed(2) + ' dB ' : ''}step at ${pastLaunchText(t, far.xM)} is at the expected far end (about ${pastLaunchText(t, expectedEndM)}): taken as the far-end equipment (splitter or panel), not the fault.`);
       fault = { ...again, alternatives: [...(again.alternatives ?? []), { event: far, why: 'far-end equipment (splitter or panel) at the expected end of the fiber' }].slice(0, 4) };
     } catch {
       return { fault, notes, lowSignal: false };
@@ -293,7 +299,7 @@ export function refinePick(deps: Pick<Deps, 'pickFaultEvent'>, t: AnalyzedTrace,
   const fades = (e: TraceEvent) => e.flags.includes('in-noise') || e.flags.includes('near-noise');
   if (fault.event.type === 'end' && fault.event.xM < expectedEndM - tolEnd) {
     if (!fades(fault.event)) return { fault, notes, lowSignal: false };
-    notes.push(`The trace fades into the noise at ${fmtDist(fault.event.xM)}, short of the far end (about ${fmtDist(expectedEndM)}): that is the end of the dynamic range, not necessarily a break. Use a longer pulse or more averaging to see the far end.`);
+    notes.push(`The trace fades into the noise at ${pastLaunchText(t, fault.event.xM)}, short of the expected far end (about ${pastLaunchText(t, expectedEndM)}): that is the end of the dynamic range, not necessarily a break. Use a longer pulse or more averaging to see the far end.`);
   }
   if (fault.event.type !== 'end') return { fault, notes, lowSignal: false };
 
@@ -336,7 +342,7 @@ export function refinePick(deps: Pick<Deps, 'pickFaultEvent'>, t: AnalyzedTrace,
     const loss = top.lossDb as number;
     const strong = loss >= 0.5;
     if (!strong) notes.push(`The fiber reaches the far end and no event reaches 0.5 dB; this is the largest loss (${loss.toFixed(2)} dB). Low confidence: confirm from the other end or at another wavelength.`);
-    return { fault: asPick(top, `Largest loss on a fiber that reaches its far end: ${loss.toFixed(2)} dB at ${fmtDist(top.xM)}.`), notes, lowSignal: !strong };
+    return { fault: asPick(top, `Largest loss on a fiber that reaches its far end: ${loss.toFixed(2)} dB at ${pastLaunchText(t, top.xM)}.`), notes, lowSignal: !strong };
   }
   notes.push('The fiber reaches the far end and no event reaches 0.15 dB: no clear fault on this trace. Check the far-end equipment, the other wavelength, and the connectors at both ends.');
   return { fault, notes, lowSignal: true };

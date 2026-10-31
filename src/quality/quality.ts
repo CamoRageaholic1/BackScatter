@@ -248,7 +248,7 @@ export function shotQuality(t: AnalyzedTrace, sor: SorFile | null, opts: Quality
       if (snr < 2 || (short && snr < 5)) {
         add({
           code: 'end-in-noise', severity: 'fail', value: snr, unit: 'dB', source: 'exfo-an142',
-          message: `The far end is in the noise: just before the end at ${where} the backscatter is only ${f1(snr)} dB above the noise floor. ${short ? 'The trace fades out there, so this may be where the signal ran out, not a break.' : 'The end position and the loss near it are not reliable.'}`,
+          message: `The far end is in the noise: just before the end at ${where} (OTDR readings, from the OTDR port) the backscatter is only ${f1(snr)} dB above the noise floor. ${short ? 'The trace fades out there, so this may be where the signal ran out, not a break.' : 'The end position and the loss near it are not reliable.'}`,
           suggestion: 'Shoot again with a wider pulse and a longer averaging time (4 times the time lowers the noise about 1.5 dB), or shoot from the other end. The OTDR needs about 5 to 8 dB more dynamic range than the fiber loss (EXFO).',
         });
       } else if (snr < 5) {

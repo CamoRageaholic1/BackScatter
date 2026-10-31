@@ -69,7 +69,7 @@ export function compactTrace(s: StoredTrace, fault: FaultPick | null): { summary
     `Trace ${t.id}: ${m.wavelengthNm} nm, ${m.pulseNs} ns pulse, IOR ${round(m.ior, 4)} set on the unit, ${events.length} events.`,
     t.endM !== null ? `Fiber end or break at ${fmtDist(t.endM, true)} display distance.` : 'No fiber end found.',
     t.launch?.detected && t.launch.xM !== null ? `Launch cable detected, ends at ${fmtDist(t.launch.xM, true)}.` : 'No launch cable detected.',
-    fault ? `Preliminary fault pick (trace only): ${fault.event.type} event ${fault.event.id} at ${fmtDist(fault.event.xM, true)}.` : 'No fault event suggested.',
+    fault ? `Preliminary fault pick (trace only): ${fault.event.type} event ${fault.event.id} at ${fmtDist(fault.event.xM, true)} on the OTDR.` : 'No fault event suggested.',
     'Next: call find_fault with this trace_id.',
   ];
   return { summary: parts.join(' '), data };
