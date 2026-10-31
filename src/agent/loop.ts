@@ -13,25 +13,24 @@
  *
  * Guarantees: step limit, per-call timeout, total deadline, abort when the client goes away, retries
  * with jitter, tool errors returned to the model as tool output. The final report must equal the
- * report_location_args of a locate result from this run (offset within 5 ft) and is then cross-checked
- * against the deterministic locate_fault on the tech's route (or the auto-matched one). If the model
- * does not finish, or disagrees, the deterministic answer is returned first (fallback=true), with the
- * model's pick only as a labelled alternative. The answer text is always built from tool output; the
- * model's own words are returned separately as modelNote.
+ * report_finding_args (trace_id and event_id) of a find_fault or describe_event result from this run and
+ * is then cross-checked against the deterministic find_fault (with the same expected length). If the
+ * model does not finish, or picks another event, the deterministic answer is returned first
+ * (fallback=true), with the model's pick only as a labelled alternative. The answer text is always built
+ * from tool output; the model's own words are returned separately as modelNote.
  */
 import Anthropic from '@anthropic-ai/sdk';
 import type OpenAI from 'openai';
-import type { PlantRoute } from '../contract.js';
-import { callTool, jsonSchemaFor, ReportLocationSchema, toolResultText, toolsFor, type ReportLocation } from '../tools/defs.js';
-import { brief, cleanList, cleanText, round } from '../tools/sanitize.js';
-import { getRoute, getStored, groundOfReport, ServiceError } from '../tools/service.js';
+import { callTool, jsonSchemaFor, ReportFindingSchema, toolResultText, toolsFor, type ReportFinding } from '../tools/defs.js';
+import { brief, cleanList, cleanText } from '../tools/sanitize.js';
+import { getStored, ServiceError } from '../tools/service.js';
 import type { ServiceCtx } from '../tools/types.js';
 import { AnthropicDriver, createAnthropicClient } from './anthropic.js';
 import { createModelClient, withRetry } from './client.js';
-import { deterministicAsk, templateFromCompact } from './deterministic.js';
+import { askFindingOf, deterministicAsk, gradeOf, templateFromCompact } from './deterministic.js';
 import { TruncatedError, withBudget, type Driver, type DriverOpts, type ModelCall, type ModelTurn, type ToolSpec } from './driver.js';
 import { buildUserMessage, NUDGE_MESSAGE, SYSTEM_PROMPT } from './prompt.js';
-import type { AskLocation, AskResult, AskUsage, ToolTraceEntry } from './types.js';
+import type { AskFinding, AskResult, AskUsage, ToolTraceEntry } from './types.js';
 
 export { TruncatedError } from './driver.js';
 
@@ -41,7 +40,7 @@ type MantleDriverOpts = DriverOpts & { client: OpenAI };
 export const MAX_CALLS_PER_TURN = 4;
 
 /** Tool-trace args keep structured fields only: no free text from the model (it can carry injected text). */
-const TRACE_ARG_KEYS = ['trace_id', 'route_id', 'event_id', 'span_from', 'span_to', 'offset_ft', 'structure', 'direction', 'launch_m', 'helix_factor_pct', 'calibrate', 'confidence'];
+const TRACE_ARG_KEYS = ['trace_id', 'event_id', 'expected_length_m', 'confidence'];
 function traceArgs(raw: string): string {
   try {
     const v = JSON.parse(raw);
@@ -55,9 +54,8 @@ function traceArgs(raw: string): string {
     return '(not JSON)';
   }
 }
-const MATCH_TOL_FT = 50;
-const REPORT_OFFSET_TOL_FT = 5;
 const MAX_REJECTED_REPORTS = 2;
+const FINDING_TOOLS = new Set(['find_fault', 'describe_event']);
 
 class ChatDriver implements Driver {
   private messages: Array<Record<string, unknown>>;
@@ -172,10 +170,8 @@ class ResponsesDriver implements Driver {
   }
 }
 
-interface ToolLocation {
-  route_id: string;
-  args: { route_id: string; span_from: string; span_to: string; offset_ft: number; structure?: string };
-  ground: number | null;
+interface ToolFinding {
+  args: { trace_id: string; event_id: string };
   confidence?: string;
   data: Record<string, unknown>;
 }
@@ -199,16 +195,12 @@ const minConfidence = (a: 'low' | 'medium' | 'high', b: string | undefined): 'lo
   return RANK[a] <= RANK[bb] ? a : bb;
 };
 
-/** Does the report equal a tool result's report_location_args (route, span, structure), offset within 5 ft? */
-export function reportMatches(r: ReportLocation, a: ToolLocation['args']): boolean {
-  if (r.route_id !== a.route_id || r.span_from !== a.span_from || r.span_to !== a.span_to) return false;
-  const rs = r.structure ?? null;
-  const as = a.structure ?? null;
-  const structureOk = rs === as || (rs === null && as !== null && a.span_from === as && a.span_to === as);
-  return structureOk && Math.abs(r.offset_ft - (a.offset_ft ?? 0)) <= REPORT_OFFSET_TOL_FT;
+/** Does the report equal a tool result's report_finding_args (trace and event, exactly)? */
+export function reportMatches(r: Pick<ReportFinding, 'trace_id' | 'event_id'>, a: ToolFinding['args']): boolean {
+  return r.trace_id === a.trace_id && r.event_id.trim().toLowerCase() === a.event_id.toLowerCase();
 }
 
-export async function runAgent(ctx: ServiceCtx, input: { traceId: string; note: string; routeId?: string }, opts: RunAgentOptions = {}): Promise<AskResult> {
+export async function runAgent(ctx: ServiceCtx, input: { traceId: string; note: string; expectedLengthM?: number }, opts: RunAgentOptions = {}): Promise<AskResult> {
   const t0 = Date.now();
   getStored(ctx, input.traceId); // 404 early if the trace is gone
   const cfg = ctx.config.ai;
@@ -233,26 +225,14 @@ export async function runAgent(ctx: ServiceCtx, input: { traceId: string; note: 
   const usage: AskUsage = { input_tokens: 0, output_tokens: 0, total_tokens: 0, model_calls: 0 };
   const toolTrace: ToolTraceEntry[] = [];
   const warnings: string[] = [];
-  const locations: ToolLocation[] = [];
-  const routes = new Map<string, PlantRoute>();
+  const findings: ToolFinding[] = [];
   const seen = new Map<string, number>();
   let invalid = 0;
   let rejected = 0;
   let nudged = false;
   let steps = 0;
-  let report: (ReportLocation & { ground: number | null; matched: ToolLocation }) | null = null;
+  let report: (ReportFinding & { matched: ToolFinding }) | null = null;
   let fallbackReason: string | undefined;
-
-  const routeOf = async (id: string): Promise<PlantRoute | null> => {
-    if (routes.has(id)) return routes.get(id)!;
-    try {
-      const r = await getRoute(ctx, id);
-      routes.set(id, r);
-      return r;
-    } catch {
-      return null;
-    }
-  };
   const abortReason = () => (opts.signal?.aborted ? 'the client disconnected' : `the ${Math.round(deadlineMs / 1000)} s deadline was reached`);
 
   loop: while (steps < maxSteps) {
@@ -287,7 +267,7 @@ export async function runAgent(ctx: ServiceCtx, input: { traceId: string; note: 
         driver.pushUser(NUDGE_MESSAGE);
         continue;
       }
-      fallbackReason = 'the model stopped without calling report_location';
+      fallbackReason = 'the model stopped without calling report_finding';
       break;
     }
 
@@ -310,35 +290,34 @@ export async function runAgent(ctx: ServiceCtx, input: { traceId: string; note: 
         invalid++;
         output = JSON.stringify({ ok: false, error: 'Tool arguments must be a JSON object.' });
         entry.error = 'arguments were not a JSON object';
-      } else if (call.name === 'report_location') {
+      } else if (call.name === 'report_finding') {
         if (report) {
-          output = JSON.stringify({ ok: false, error: 'report_location was already accepted. You are done.' });
+          output = JSON.stringify({ ok: false, error: 'report_finding was already accepted. You are done.' });
           entry.error = 'duplicate report';
         } else {
-          const r = await callTool('report_location', args, ctx, 'agent');
+          const r = await callTool('report_finding', args, ctx, 'agent');
           if (!r.ok) {
             if (r.invalidArgs) invalid++;
             output = toolResultText(r);
             entry.error = r.error;
           } else {
-            const parsed = ReportLocationSchema.parse(r.args);
-            const loc = locations.find((l) => reportMatches(parsed, l.args)) ?? null;
-            if (!locations.length) {
+            const parsed = ReportFindingSchema.parse(r.args);
+            const hit = findings.find((l) => reportMatches(parsed, l.args)) ?? null;
+            if (!findings.length) {
               rejected++;
-              output = JSON.stringify({ ok: false, error: 'No locate result yet. Call locate_fault with the trace_id first, then copy its report_location_args.' });
-              entry.error = 'report before any locate result';
-            } else if (!loc) {
+              output = JSON.stringify({ ok: false, error: 'No finding yet. Call find_fault with the trace_id first, then copy its report_finding_args.' });
+              entry.error = 'report before any finding';
+            } else if (!hit) {
               rejected++;
               output = JSON.stringify({
                 ok: false,
-                error: 'This is not the report_location_args of any locate_fault or locate_event result from this session. Copy one exactly.',
-                report_location_args: locations[locations.length - 1].args,
+                error: 'This is not the report_finding_args of any find_fault or describe_event result from this session. Copy one exactly.',
+                report_finding_args: findings[findings.length - 1].args,
               });
               entry.error = 'report did not match any tool result';
-              warnings.push('The model reported a location that no tool produced; it was rejected.');
+              warnings.push('The model reported a finding that no tool produced; it was rejected.');
             } else {
-              const route = await routeOf(loc.route_id);
-              report = { ...parsed, ground: route ? groundOfReport(route, loc.args) : null, matched: loc };
+              report = { ...parsed, matched: hit };
               output = toolResultText(r);
               entry.ok = true;
               entry.summary = brief(r.output.summary, 300);
@@ -350,7 +329,7 @@ export async function runAgent(ctx: ServiceCtx, input: { traceId: string; note: 
         const n = (seen.get(key) ?? 0) + 1;
         seen.set(key, n);
         if (n > 2) {
-          output = JSON.stringify({ ok: false, error: 'You already called this tool with these arguments. Use the earlier result, then call report_location.' });
+          output = JSON.stringify({ ok: false, error: 'You already called this tool with these arguments. Use the earlier result, then call report_finding.' });
           entry.error = 'repeated call';
         } else {
           const r = await callTool(call.name, args, ctx, 'agent');
@@ -359,11 +338,8 @@ export async function runAgent(ctx: ServiceCtx, input: { traceId: string; note: 
             entry.ok = true;
             entry.summary = brief(r.output.summary, 300);
             const d = r.output.data;
-            const ra = d.report_location_args as ToolLocation['args'] | undefined;
-            if ((call.name === 'locate_fault' || call.name === 'locate_event') && ra) {
-              const route = await routeOf(ra.route_id);
-              locations.push({ route_id: ra.route_id, args: ra, ground: route ? groundOfReport(route, ra) : null, confidence: typeof d.confidence === 'string' ? d.confidence : undefined, data: d });
-            }
+            const ra = d.report_finding_args as ToolFinding['args'] | undefined;
+            if (FINDING_TOOLS.has(call.name) && ra) findings.push({ args: ra, confidence: typeof d.confidence === 'string' ? d.confidence : undefined, data: d });
           } else {
             if (r.invalidArgs) invalid++;
             entry.error = r.error;
@@ -378,89 +354,70 @@ export async function runAgent(ctx: ServiceCtx, input: { traceId: string; note: 
     driver.pushToolResults(results);
     if (report) break loop;
     if (rejected >= MAX_REJECTED_REPORTS) {
-      fallbackReason = 'the model kept reporting a location no tool produced';
+      fallbackReason = 'the model kept reporting a finding no tool produced';
       break;
     }
   }
-  if (!report && !fallbackReason) fallbackReason = `step limit (${maxSteps}) reached without report_location`;
+  if (!report && !fallbackReason) fallbackReason = `step limit (${maxSteps}) reached without report_finding`;
   usage.total_tokens = usage.input_tokens + usage.output_tokens;
 
   const base = { toolTrace, model, api, usage, deterministic: false, steps, invalidToolCalls: invalid, rejectedReports: rejected, traceId: input.traceId };
 
-  // The reference: deterministic locate_fault on the tech's route, or the one the file matches.
+  // The reference: the deterministic find_fault with the same expected length.
   let det: AskResult | null = null;
   let detError: string | null = null;
   try {
-    det = await deterministicAsk(ctx, { traceId: input.traceId, routeId: input.routeId });
+    det = await deterministicAsk(ctx, { traceId: input.traceId, expectedLengthM: input.expectedLengthM });
   } catch (err) {
-    detError = err instanceof ServiceError ? err.message : 'the deterministic locate failed';
+    detError = err instanceof ServiceError ? err.message : 'the deterministic finding failed';
   }
 
   if (report) {
-    const loc = report.matched;
+    const hit = report.matched;
     // The model's own words are shown only when its pick was accepted cleanly: after a disagreement or a
-    // rejected report they may carry injected dispatch text, so they are withheld.
-    const WITHHELD = "The AI's own note was withheld because its pick disagreed with the locator or it reported a location no tool produced.";
+    // rejected report they may carry injected text, so they are withheld.
+    const WITHHELD = "The AI's own note was withheld because its pick disagreed with the deterministic finding or it reported a finding no tool produced.";
     const modelNote = cleanText(report.explanation, 1200);
-    const modelLoc: AskLocation = {
-      route_id: loc.args.route_id,
-      span_from: loc.args.span_from,
-      span_to: loc.args.span_to,
-      offset_ft: loc.args.offset_ft,
-      ...(loc.args.structure ? { structure: loc.args.structure } : {}),
-      ground_ft: round(report.ground, 0),
-      confidence: minConfidence(report.confidence, loc.confidence),
-      explanation: templateFromCompact(loc.data),
-      source: 'model',
-    };
-    const d = det?.location ?? null;
-    const agrees =
-      !!d &&
-      d.route_id === modelLoc.route_id &&
-      ((!!d.structure && d.structure === modelLoc.structure) || (d.ground_ft !== null && modelLoc.ground_ft !== null && Math.abs(d.ground_ft - modelLoc.ground_ft) <= MATCH_TOL_FT));
+    const modelFinding: AskFinding = askFindingOf(hit.data, 'model', minConfidence(report.confidence, hit.confidence));
+    const d = det?.finding ?? null;
+    const agrees = !!d && d.trace_id === modelFinding.trace_id && d.event_id === modelFinding.event_id;
 
     if (det && d && !agrees) {
       // Disagreement: the deterministic answer comes first; the model's pick is only an alternative.
+      const at = (f: AskFinding) => `${f.type} event ${f.event_id} at ${f.display_m ?? '?'} m (${f.past_launch_m ?? '?'} m past the launch)`;
       return {
         ...base,
         answer: det.answer,
-        location: { ...d, confidence: 'low' },
-        locate: det.locate,
+        finding: { ...d, confidence: 'low' },
+        fault: det.fault,
+        nextSteps: det.nextSteps,
+        grade: det.grade,
         modelNoteWithheld: true,
         disagreement: true,
-        alternative: modelLoc,
+        alternative: modelFinding,
         fallback: true,
         fallbackReason: "the model's pick disagreed with the deterministic answer",
         latencyMs: Date.now() - t0,
-        warnings: cleanList(
-          [
-            WITHHELD,
-            `The model picked ${modelLoc.structure && modelLoc.span_from === modelLoc.span_to ? modelLoc.structure : `${modelLoc.span_from} to ${modelLoc.span_to} +${modelLoc.offset_ft} ft`} on ${modelLoc.route_id}; the deterministic answer is ${d.structure && d.span_from === d.span_to ? d.structure : `${d.span_from} to ${d.span_to} +${d.offset_ft} ft`} on ${d.route_id}. Shown first; confirm before dispatching.`,
-            ...warnings,
-            ...det.warnings,
-          ],
-          8,
-          300,
-        ),
-        routeId: d.route_id,
+        warnings: cleanList([WITHHELD, `The model picked ${at(modelFinding)}; the deterministic answer is ${at(d)}. Shown first; confirm before sending a crew.`, ...warnings, ...det.warnings], 8, 600),
       };
     }
-    if (!det) warnings.push(`Could not cross-check against the deterministic answer (${cleanText(detError, 160)}); the route came from the model's search. Confirm the route.`);
-    const answer = templateFromCompact(loc.data);
+    if (!det) warnings.push(`Could not cross-check against the deterministic finding (${cleanText(detError, 160)}). Confirm before sending a crew.`);
+    const answer = templateFromCompact(hit.data);
     const withhold = rejected > 0;
     if (withhold) warnings.push(WITHHELD);
     return {
       ...base,
       answer,
-      location: { ...modelLoc, explanation: answer, confidence: det ? modelLoc.confidence : 'low' },
-      locate: { ...((loc.data.answer ?? {}) as Record<string, unknown>), route_id: loc.route_id, report_location_args: loc.args },
+      finding: { ...modelFinding, explanation: answer, confidence: det ? modelFinding.confidence : 'low' },
+      fault: { ...((hit.data.finding ?? {}) as Record<string, unknown>), report_finding_args: hit.args },
+      nextSteps: cleanList(hit.data.next_steps, 5, 300),
+      grade: gradeOf(hit.data),
       ...(withhold ? { modelNoteWithheld: true } : { modelNote }),
       disagreement: false,
       alternative: null,
       fallback: false,
       latencyMs: Date.now() - t0,
-      warnings: cleanList([...warnings, ...((loc.data.warnings as string[] | undefined) ?? [])], 8, 300),
-      routeId: loc.route_id,
+      warnings: cleanList([...warnings, ...((hit.data.warnings as string[] | undefined) ?? [])], 8, 600),
     };
   }
 
@@ -468,25 +425,27 @@ export async function runAgent(ctx: ServiceCtx, input: { traceId: string; note: 
     return {
       ...base,
       answer: det.answer,
-      location: det.location,
-      locate: det.locate,
+      finding: det.finding,
+      fault: det.fault,
+      nextSteps: det.nextSteps,
+      grade: det.grade,
       fallback: true,
       fallbackReason,
       latencyMs: Date.now() - t0,
-      warnings: cleanList([`AI did not finish (${fallbackReason}); this is the deterministic answer.`, ...warnings, ...det.warnings], 8, 300),
+      warnings: cleanList([`AI did not finish (${fallbackReason}); this is the deterministic answer.`, ...warnings, ...det.warnings], 8, 600),
       ...(rejected > 0 ? { modelNoteWithheld: true } : {}),
-      routeId: det.routeId,
     };
   }
   return {
     ...base,
-    answer: `No location: ${cleanText(detError, 300)}`,
-    location: null,
-    locate: null,
+    answer: `No finding: ${cleanText(detError, 300)}`,
+    finding: null,
+    fault: null,
+    nextSteps: [],
+    grade: null,
     fallback: true,
     fallbackReason,
     latencyMs: Date.now() - t0,
     warnings: cleanList([`AI did not finish (${fallbackReason}).`, ...warnings], 8, 300),
-    routeId: input.routeId ?? null,
   };
 }

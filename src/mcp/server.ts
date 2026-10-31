@@ -1,5 +1,5 @@
 /**
- * MCP server exposing the shared tools (everything except the agent-only report_location).
+ * MCP server exposing the shared tools (everything except the agent-only report_finding).
  * One factory for both transports: stdio (src/mcp/main.ts) and Streamable HTTP (mounted at /mcp).
  */
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -7,9 +7,9 @@ import { callTool, toolsFor } from '../tools/defs.js';
 import type { ServiceCtx } from '../tools/types.js';
 
 export const MCP_INSTRUCTIONS =
-  'Backscatter turns an OTDR .sor trace into a pole, span and offset on the as-built route. ' +
-  'Load the trace with analyze_trace (trace_id, sor_base64, or file_path when the server has a file root), then call locate_fault. ' +
-  'Use locate_event for a specific event or distance, find_route and get_route for plant lookups. ' +
+  'Backscatter reads an OTDR .sor trace and reports the fault along the fiber: which event, how far past the launch cable, its loss and reflectance, the verdict and next steps. ' +
+  'Load the trace with analyze_trace (trace_id, sor_base64, or file_path when the server has a file root), then call find_fault. ' +
+  'Use describe_event for a specific event the tech names. ' +
   'When Google Drive is configured, drive_list finds .sor files in the allowed folders and drive_import loads one. ' +
   'The OTDR workbench tools read and grade what is loaded: grade_trace (pass / fail against a limit profile), trace_quality (is the shot good enough), measure_trace (cursor measurements), ' +
   'compare_traces (both ends, two wavelengths, or a baseline) and cable_summary (many fibers of one cable). Events a person labeled or added (marked_by_hand) are their decision: use them, do not second-guess them. ' +
@@ -28,16 +28,15 @@ export function createMcpServer(ctx: ServiceCtx): McpServer {
       },
       async (args: Record<string, unknown>) => {
         const r = await callTool(tool.name, args, ctx, 'mcp');
-        if (ctx.audit && (tool.name === 'locate_fault' || tool.name === 'locate_event' || tool.name === 'analyze_trace' || tool.name === 'compare_traces' || tool.name === 'cable_summary')) {
+        if (ctx.audit && (tool.name === 'find_fault' || tool.name === 'describe_event' || tool.name === 'analyze_trace' || tool.name === 'compare_traces' || tool.name === 'cable_summary')) {
           const d = r.ok ? r.output.data : {};
-          const ra = (d.report_location_args ?? null) as { route_id?: string; span_from?: string; span_to?: string; offset_ft?: number; structure?: string } | null;
+          const f = (d.finding ?? null) as { event_id?: string; display_m?: number | null } | null;
           ctx.audit({
             action: 'mcp_tool',
             tool: tool.name,
             ok: r.ok,
             trace_id: typeof d.trace_id === 'string' ? d.trace_id : typeof args.trace_id === 'string' ? args.trace_id : undefined,
-            route_id: ra?.route_id ?? null,
-            span: ra ? { from: ra.span_from ?? '', to: ra.span_to ?? null, offset_ft: ra.offset_ft ?? null, ...(ra.structure ? { structure: ra.structure } : {}) } : null,
+            ...(f ? { event_id: f.event_id, display_m: f.display_m ?? null } : {}),
             source: 'deterministic',
           });
         }
