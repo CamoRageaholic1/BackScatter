@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import { join } from 'node:path';
 import type { AnalyzedTrace, SorFile } from './contract.js';
 import { cleanLabels, type Labels } from './trace/labels.js';
+import { cleanFileName, cleanText } from './tools/sanitize.js';
 
 export interface Analysis {
   trace: AnalyzedTrace;
@@ -50,6 +51,58 @@ export interface ManualEventRecord {
   saturated: boolean;
   attBeforeDbPerKm: number | null;
   flags: string[];
+}
+
+/** The header fields of a GET /v1/traces row, cleaned. Persisted with the trace so a list never needs the analyzer. */
+export interface RowHeader {
+  wavelength_nm: number | null;
+  cable_id: string | null;
+  fiber_id: string | null;
+  location_a: string | null;
+  location_b: string | null;
+  points: number | null;
+  end_m: number | null;
+  length_m: number | null;
+}
+export interface TraceRow extends RowHeader {
+  id: string;
+  file_name: string;
+  graded: { pass: boolean } | null;
+  last_used_at: string;
+  expires_at: string;
+}
+
+export function headerOf(e: StoredTrace): RowHeader {
+  const m = e.trace.meta;
+  const lc = e.trace.launch;
+  const launchM = lc && lc.detected && lc.xM !== null ? lc.xM : 0;
+  const endM = typeof e.trace.endM === 'number' ? e.trace.endM : null;
+  return {
+    wavelength_nm: m.wavelengthNm,
+    cable_id: cleanText(m.cableId, 80),
+    fiber_id: cleanText(m.fiberId, 80),
+    location_a: cleanText(m.locationA, 120),
+    location_b: cleanText(m.locationB, 120),
+    points: m.n,
+    end_m: endM,
+    length_m: endM === null ? null : Math.max(0, endM - launchM),
+  };
+}
+
+function headerFromMeta(h: unknown): RowHeader {
+  const o = h && typeof h === 'object' ? (h as Record<string, unknown>) : {};
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const str = (v: unknown, max: number) => (typeof v === 'string' ? cleanText(v, max) : null);
+  return {
+    wavelength_nm: num(o.wavelength_nm),
+    cable_id: str(o.cable_id, 80),
+    fiber_id: str(o.fiber_id, 80),
+    location_a: str(o.location_a, 120),
+    location_b: str(o.location_b, 120),
+    points: num(o.points),
+    end_m: num(o.end_m),
+    length_m: num(o.length_m),
+  };
 }
 
 export function cleanManual(x: unknown): ManualEventRecord[] {
@@ -257,15 +310,29 @@ export class TraceStore {
   }
 
   /**
-   * list() plus this owner's persisted traces that are not in memory (after a restart, or after an LRU eviction).
-   * Reads only this owner's directory, newest `limit` by the stored upload time; each one is loaded (analyzed) like
-   * get() does, because the list rows need the trace's header fields. Expired files are skipped and removed.
+   * This owner's list rows: the traces held now plus persisted ones not in memory (after a restart or an LRU
+   * eviction). Persisted rows come from the metadata file alone (header fields written at persist time); nothing is
+   * loaded or analyzed. Only this owner's directory is read. Oldest first, newest `limit` kept, expired skipped.
    */
-  listWithPersisted(owner: string, limit: number = this.opts.maxPerOwner): StoredTrace[] {
+  listRows(owner: string, limit: number = this.opts.maxPerOwner): TraceRow[] {
     if (!OWNER_RE.test(owner)) return [];
-    const held = this.list(owner);
+    const rows: Array<{ createdAt: number; row: TraceRow }> = [];
+    const have = new Set<string>();
+    for (const e of this.list(owner)) {
+      have.add(e.id);
+      rows.push({
+        createdAt: e.createdAt,
+        row: {
+          id: e.id,
+          file_name: cleanFileName(e.trace.fileName),
+          ...headerOf(e),
+          graded: typeof e.graded === 'boolean' ? { pass: e.graded } : null,
+          last_used_at: new Date(e.lastAccess).toISOString(),
+          expires_at: new Date(e.expiresAt).toISOString(),
+        },
+      });
+    }
     if (this.opts.persistDir) {
-      const have = new Set(held.map((e) => e.id));
       const now = this.opts.now();
       const dir = join(this.opts.persistDir, owner);
       let files: string[] = [];
@@ -274,26 +341,30 @@ export class TraceStore {
       } catch {
         files = [];
       }
-      const found: Array<{ id: string; createdAt: number }> = [];
       for (const f of files) {
         const id = f.slice(0, -5);
         if (!isTraceId(id) || have.has(id)) continue;
         try {
           const meta = JSON.parse(readFileSync(join(dir, f), 'utf8'));
           if (typeof meta.expiresAt !== 'number' || meta.expiresAt <= now) continue;
-          found.push({ id, createdAt: typeof meta.createdAt === 'number' ? meta.createdAt : 0 });
+          const createdAt = typeof meta.createdAt === 'number' ? meta.createdAt : 0;
+          rows.push({
+            createdAt,
+            row: {
+              id,
+              file_name: cleanFileName(typeof meta.fileName === 'string' ? meta.fileName : 'upload.sor'),
+              ...headerFromMeta(meta.header),
+              graded: null,
+              last_used_at: new Date(createdAt || now).toISOString(),
+              expires_at: new Date(meta.expiresAt).toISOString(),
+            },
+          });
         } catch {
           /* unreadable metadata: skip */
         }
       }
-      found.sort((a, b) => b.createdAt - a.createdAt);
-      const room = Math.max(0, limit - held.length);
-      for (const { id } of found.slice(0, room)) {
-        const e = this.loadPersisted(owner, id);
-        if (e) held.push(e);
-      }
     }
-    return held.sort((a, b) => a.createdAt - b.createdAt).slice(-limit);
+    return rows.sort((a, b) => a.createdAt - b.createdAt).slice(-limit).map((r) => r.row);
   }
 
   /** Replace this trace's hand-added events (and optionally its labels in the same write). */
@@ -399,7 +470,7 @@ export class TraceStore {
     writeFileSync(sorPath, e.bytes, { mode: 0o600 });
     writeFileSync(
       metaPath,
-      JSON.stringify({ id: e.id, sha256: e.sha256, fileName: e.fileName, size: e.size, launchM: e.launchM ?? null, createdAt: e.createdAt, expiresAt: e.expiresAt, ...(e.labels ? { labels: e.labels } : {}), ...(e.added ? { added: e.added } : {}) }),
+      JSON.stringify({ id: e.id, sha256: e.sha256, fileName: e.fileName, size: e.size, launchM: e.launchM ?? null, createdAt: e.createdAt, expiresAt: e.expiresAt, header: headerOf(e), ...(e.labels ? { labels: e.labels } : {}), ...(e.added ? { added: e.added } : {}) }),
       { mode: 0o600 },
     );
     try {

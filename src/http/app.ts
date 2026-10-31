@@ -384,26 +384,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   // The caller's own traces (never another key's): enough to rebuild the page's list after a reload. The full trace is
   // GET /v1/traces/:id.
   app.get('/v1/traces', async (req) => {
-    const rows = store.listWithPersisted(req.keyId, config.traceMaxPerKey).map((s) => {
-      const m = s.trace.meta;
-      const lc = s.trace.launch;
-      const launchM = lc && lc.detected && lc.xM !== null ? lc.xM : 0;
-      return {
-        id: s.id,
-        file_name: cleanFileName(s.trace.fileName),
-        wavelength_nm: m.wavelengthNm,
-        cable_id: cleanText(m.cableId, 80),
-        fiber_id: cleanText(m.fiberId, 80),
-        location_a: cleanText(m.locationA, 120),
-        location_b: cleanText(m.locationB, 120),
-        points: m.n,
-        end_m: typeof s.trace.endM === 'number' ? s.trace.endM : null,
-        length_m: typeof s.trace.endM === 'number' ? Math.max(0, s.trace.endM - launchM) : null,
-        graded: typeof s.graded === 'boolean' ? { pass: s.graded } : null,
-        last_used_at: new Date(s.lastAccess).toISOString(),
-        expires_at: new Date(s.expiresAt).toISOString(),
-      };
-    });
+    const rows = store.listRows(req.keyId, config.traceMaxPerKey);
     return { traces: rows, count: rows.length };
   });
 
