@@ -76,7 +76,7 @@ export class ConfigError extends Error {
 }
 
 export const DEFAULT_ANTHROPIC_BASE_URL = 'https://api.anthropic.com';
-export const DEFAULT_ANTHROPIC_MODEL = 'claude-opus-5-5';
+export const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-5-5';
 export const DEFAULT_BEDROCK_BASE_URL = 'https://bedrock-mantle.us-east-1.api.aws/v1';
 /** https://bedrock-mantle.<region>.api.aws/v1 (the SDK's /openai/v1 alias on the same host is also accepted). */
 export const BEDROCK_MANTLE_URL_RE = /^https:\/\/bedrock-mantle\.[a-z]{2}(?:-[a-z]+)+-\d{1,2}\.api\.aws(?:\/openai)?\/v1\/?$/;

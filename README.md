@@ -6,7 +6,7 @@ It has three front doors onto the same deterministic core:
 
 - a **REST API** and a small **web page** for people (drop a file, see the trace and the answer);
 - an **MCP server** (stdio and Streamable HTTP) for AI clients such as Claude Desktop, Claude Code and Open WebUI;
-- an optional **AI agent** on Amazon Bedrock Mantle (`openai.gpt-oss-20b` by default) or the Anthropic API (`claude-opus-5-5` by default) that reads the tech's note and drives the same tools.
+- an optional **AI agent** on Amazon Bedrock Mantle (`openai.gpt-oss-20b` by default) or the Anthropic API (`claude-sonnet-5-5` by default) that reads the tech's note and drives the same tools.
 
 **The math is code, not the model.** Parsing, event detection, route matching, distance conversion and calibration are deterministic. The model only reads the note, calls tools, chooses between candidates the tools return, and explains the answer. Its final report must equal a tool result, and is then checked against the deterministic answer; if it does not match, disagrees, or the model does not finish, the service returns the deterministic answer first and says so (`fallback: true`, and `disagreement: true` with the model's pick as `alternative`). The answer text always comes from the tools; the model's own words are a separate, labelled `modelNote`.
 
@@ -174,7 +174,7 @@ The same agent, the same tools and the same checks (the AI stays non-authoritati
 | `AI_PROVIDER` | `off` | `anthropic` selects this provider |
 | `ANTHROPIC_API_KEY` | | the API key; required when selected (startup fails without it, or without `ANTHROPIC_API_KEY_FILE`) |
 | `ANTHROPIC_API_KEY_FILE` | | a file holding the key (a mounted secret), read when `ANTHROPIC_API_KEY` is empty |
-| `ANTHROPIC_MODEL` | `claude-opus-5-5` | any Claude model with adaptive thinking and effort |
+| `ANTHROPIC_MODEL` | `claude-sonnet-5-5` | any Claude model with adaptive thinking and effort |
 | `ANTHROPIC_BASE_URL` | `https://api.anthropic.com` | https only |
 
 `AGENT_MAX_STEPS`, `AGENT_TIMEOUT_MS` (per call), `AGENT_RETRIES` (429, 529 overloaded, other 5xx, network), `AGENT_DEADLINE_MS`, `AGENT_MAX_OUTPUT_TOKENS` (`max_tokens`, thinking included) and `AGENT_REASONING_EFFORT` (`output_config.effort`) apply as for Bedrock; `AGENT_API` does not. The key is never logged and never returned: `/v1/status` reports only `keySet`.
@@ -184,7 +184,7 @@ The same agent, the same tools and the same checks (the AI stays non-authoritati
 ```sh
 AI_PROVIDER=anthropic
 ANTHROPIC_API_KEY=...            # from the Claude Console
-# ANTHROPIC_MODEL=claude-opus-5-5
+# ANTHROPIC_MODEL=claude-sonnet-5-5
 ```
 
 **Production**: do not bake the key into the image or a committed file. Keep it in AWS Secrets Manager (or another secrets manager) and let the platform inject it, either as the `ANTHROPIC_API_KEY` environment variable (on EKS, the External Secrets Operator or the Secrets Store CSI driver syncing it into the `backscatter-secrets` Secret the pod already reads; on ECS, a task definition `secrets` entry) or as a file on the existing `/run/secrets` mount with `ANTHROPIC_API_KEY_FILE=/run/secrets/anthropic-key`. No code change either way. Details: [docs/models.md](docs/models.md#anthropic-api).
@@ -200,7 +200,7 @@ node dist/src/cli.js eval baseline                     # deterministic locate_fa
 node dist/src/cli.js eval mock                         # scripted fake model (no real AI calls) through the real tool loop, used in CI (automated checks on each change)
 node dist/src/cli.js eval mock --provider anthropic    # the same over the Anthropic Messages API
 BEDROCK_API_KEY=... node dist/src/cli.js eval run openai.gpt-oss-20b openai.gpt-oss-120b
-ANTHROPIC_API_KEY=... node dist/src/cli.js eval run --provider anthropic claude-opus-5-5
+ANTHROPIC_API_KEY=... node dist/src/cli.js eval run --provider anthropic claude-sonnet-5-5
 ```
 
 Reports land in `eval/out/` (JSON and a markdown table). Each case is scored with `BSRoute.judge`: a hit means the crew finds it (within the walk radius, or the right structure). The baseline currently hits 44 of 44.

@@ -35,7 +35,7 @@ const USAGE = `bsx: OTDR .sor in, the fault along the fiber out.
                                                    scripted fake model through the real tool loop
   bsx eval run [model ...] [--api chat|responses] [--provider anthropic] [--limit n] [--filter text]
                                                    real models on Bedrock Mantle (EVAL_MODELS or openai.gpt-oss-20b),
-                                                   or on the Anthropic API with --provider anthropic (claude-opus-5-5)
+                                                   or on the Anthropic API with --provider anthropic (claude-sonnet-5-5)
 `;
 
 interface Args {
@@ -163,7 +163,7 @@ async function cmdEval(a: Args) {
   }
   if (sub === 'baseline' || sub === 'mock' || sub === 'run') {
     const anthropic = provider === 'anthropic' || (!provider && process.env.AI_PROVIDER === 'anthropic');
-    const models = sub === 'run' ? (a.pos.slice(2).length ? a.pos.slice(2) : (process.env.EVAL_MODELS ?? (anthropic ? 'claude-opus-5-5' : 'openai.gpt-oss-20b')).split(',').map((s) => s.trim()).filter(Boolean)) : [];
+    const models = sub === 'run' ? (a.pos.slice(2).length ? a.pos.slice(2) : (process.env.EVAL_MODELS ?? (anthropic ? 'claude-sonnet-5-5' : 'openai.gpt-oss-20b')).split(',').map((s) => s.trim()).filter(Boolean)) : [];
     const rep = await runEval({ mode: sub === 'run' ? 'agent' : sub, models, casesDir: outDir, api, provider, limit, filter, log: (s) => process.stderr.write(s + '\n') });
     out(rep.markdown);
     out(`\nWrote ${rep.files.join(', ')}`);
