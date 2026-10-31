@@ -190,15 +190,14 @@ describe('store', () => {
 });
 
 describe('tools', () => {
-  it('one definition set: MCP gets 8 tools (10 with Google Drive), the agent 4 (report_finding only for the agent, never Drive or the workbench)', () => {
+  it('one definition set: MCP gets 8 tools, the agent 4 (report_finding only for the agent, never the workbench)', () => {
     const c = testConfig();
     const mcp = toolsFor('mcp', c).map((t) => t.name).sort();
     const agent = toolsFor('agent', c).map((t) => t.name).sort();
     const core = ['analyze_trace', 'describe_event', 'find_fault'];
     assert.deepEqual(mcp, [...core, 'cable_summary', 'compare_traces', 'grade_trace', 'measure_trace', 'trace_quality'].sort());
     assert.deepEqual(agent, [...core, 'report_finding'].sort());
-    assert.deepEqual(toolsFor('mcp').map((t) => t.name).filter((n) => n.startsWith('drive_')).sort(), ['drive_import', 'drive_list'], 'defined, offered only when Drive is configured');
-    assert.deepEqual(toolsFor('agent').filter((t) => t.name.startsWith('drive_')), []);
+    assert.deepEqual(toolsFor('mcp').map((t) => t.name).sort(), mcp, 'nothing is held back by configuration');
     for (const t of toolsFor('agent')) {
       const js = jsonSchemaFor(t, 'agent', c);
       assert.equal(js.type, 'object');

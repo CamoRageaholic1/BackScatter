@@ -204,7 +204,6 @@
       var who = s.ai.provider === 'anthropic' ? 'Claude' : s.ai.provider === 'bedrock_mantle' ? 'Bedrock' : String(s.ai.provider);
       rows.push({ label: 'AI', value: who + (model ? ' (' + model + ')' : ''), level: 'ok' });
     }
-    if (s.drive && s.drive.mode !== 'off') rows.push({ label: 'Google Drive', value: s.drive.ready ? 'Ready' : 'Not ready', level: s.drive.ready ? 'ok' : 'warn', why: s.drive.ready ? null : s.drive.status });
     return rows;
   }
   function renderStatus() {
@@ -255,14 +254,12 @@
       renderStatus();
       $('ai-hint').textContent = s.ai.provider === 'off' ? 'deterministic' : 'AI: ' + String(s.ai.model || '').replace(/^openai\./, '');
       $('file-hint').textContent = 'max ' + s.limits.max_upload_mb + ' MB';
-      driveInit(s);
       loadProfiles();
     }).catch(function (err) {
       var t = err.code === 'signin_required' ? 'Signed out' : err.status === 401 ? 'API key needed' : err.code === 'account_not_allowed' ? 'Not allowed' : err.status === 503 ? 'Sign-in unavailable' : 'Offline';
       statusView.rows = err.code === 'signin_required' ? [] : [{ label: 'Server', value: t, level: 'bad', why: err.message }];
       statusView.failed = true;
       renderStatus();
-      driveInit(null, err);
       needKey(err);
     });
   }
@@ -342,15 +339,14 @@
       if (!needKey(err)) showFileError(err.message, function () { uploadBatch(files); });
     });
   }
-  // A trace from an upload or from Google Drive: the same view from here on.
+  // A trace from an upload: the same view from here on.
   function traceLoaded(r) {
     setDropBusy(false);
     drop.classList.add('compact');
     drop.querySelector('strong').textContent = 'Load another .sor';
     $('drop-sub').textContent = '';
-    var src = r.drive ? 'Google Drive' + (r.drive.modified_time ? ', modified ' + String(r.drive.modified_time).slice(0, 16).replace('T', ' ') : '') : null;
-    addSession(r, src);
-    return openLoaded(r, src);
+    addSession(r, null);
+    return openLoaded(r, null);
   }
   function openLoaded(r, src) {
     state.source = src || null;
@@ -403,114 +399,6 @@
     });
   }
 
-  // ───────────────────────── Google Drive ─────────────────────────
-  // Read-only, and only the folders the server is configured for. Names are shown with textContent.
-  var drive = { crumbs: [] };
-  // Always visible: without a key or without Drive set up, the section says what is missing.
-  function driveNote(nodes) {
-    var n = clear($('drive-note'));
-    n.hidden = false;
-    $('drive-ui').hidden = true;
-    $('drive-hint').textContent = '';
-    nodes.forEach(function (x) { n.appendChild(x); });
-  }
-  function driveInit(s, err) {
-    var d = s && s.drive;
-    if (!s) {
-      var why = !err ? 'The server is not reachable.'
-        : err.code === 'signin_required' ? 'Your sign-in has ended. Reload the page to sign in again.'
-        : err.status === 401 ? 'Enter the API key at the top right to load files from Google Drive.'
-        : err.message || 'The server is not reachable.';
-      driveNote([h('p', { text: why })]);
-      return;
-    }
-    if (!d || !d.ready) {
-      var code = function (t) { return h('code', { text: t }); };
-      if (d && d.mode && d.mode !== 'off') {
-        // Credentials are set but something else is missing (usually the folders): the server says what.
-        driveNote([h('p', { text: d.status || 'Google Drive is not ready.' }), h('p', null, 'Details: ', code('docs/google-drive.md'), '.')]);
-        return;
-      }
-      driveNote([
-        h('p', { text: 'Not set up yet. To load .sor files straight from Drive:' }),
-        h('ol', null,
-          h('li', null, 'Save a Desktop OAuth client JSON as ', code('secrets/gdrive-client.json'), ' (or a service account key as ', code('secrets/gdrive-sa.json'), ').'),
-          h('li', null, 'In ', code('.env'), ' set ', code('GDRIVE_OAUTH_CLIENT_FILE'), ', ', code('GDRIVE_TOKEN_FILE'), ' and ', code('GDRIVE_FOLDER_IDS'), ' (the traces folder link).'),
-          h('li', null, 'Sign in once: ', code('docker compose run --rm --service-ports drive-login'), ', then ', code('docker compose up -d'), '.')),
-        h('p', null, 'Details: ', code('docs/google-drive.md'), '. Read-only, and only the folders you list.')
-      ]);
-      return;
-    }
-    $('drive-note').hidden = true;
-    $('drive-ui').hidden = false;
-    $('drive-hint').textContent = 'read-only, allowed folders only';
-    drive.crumbs = [];
-    driveOpen(null, 'Folders');
-  }
-  function driveOpen(folder, name) {
-    if (folder === null) drive.crumbs = [];
-    else {
-      var at = drive.crumbs.findIndex(function (c) { return c.id === folder; });
-      if (at >= 0) drive.crumbs = drive.crumbs.slice(0, at + 1);
-      else drive.crumbs.push({ id: folder, name: name });
-    }
-    renderCrumbs();
-    driveLoad('/v1/drive/files' + (folder ? '?folder=' + encodeURIComponent(folder) : ''));
-  }
-  function renderCrumbs(extra) {
-    var nav = clear($('drive-crumbs'));
-    nav.appendChild(h('button', { type: 'button', text: 'Folders', onclick: function () { driveOpen(null); } }));
-    drive.crumbs.forEach(function (c) {
-      nav.appendChild(document.createTextNode(' / '));
-      nav.appendChild(h('button', { type: 'button', text: c.name, onclick: function () { driveOpen(c.id, c.name); } }));
-    });
-    if (extra) { nav.appendChild(document.createTextNode(' / ')); nav.appendChild(h('span', { text: extra })); }
-  }
-  function driveLoad(path) {
-    var ul = clear($('drive-list'));
-    ul.appendChild(h('li', null, waitLine('Loading the folder')));
-    return api(path).then(function (r) {
-      clear(ul);
-      (r.items || []).forEach(function (x) {
-        var folder = x.kind === 'folder';
-        var sub = folder ? '' : [x.size !== null && x.size !== undefined ? fmt(x.size / 1024) + ' KB' : '', x.modified_time ? String(x.modified_time).slice(0, 16).replace('T', ' ') : ''].filter(Boolean).join(' | ');
-        var b = h('button', { type: 'button', class: 'route' + (folder ? '' : ' sor') },
-          h('span', { class: 'kind', text: folder ? 'folder' : '.sor' }),
-          h('div', null, h('div', { class: 'rn', text: x.name }), sub ? h('div', { class: 'rs', text: sub }) : null));
-        b.addEventListener('click', function () { if (folder) driveOpen(x.id, x.name); else driveImport(x.id, x.name); });
-        ul.appendChild(h('li', null, b));
-      });
-      if (!(r.items || []).length) ul.appendChild(h('li', { class: 'muted', text: 'No folders or .sor files here.' }));
-      if (r.other_files) ul.appendChild(h('li', { class: 'muted', text: r.other_files + ' other file' + (r.other_files === 1 ? '' : 's') + ' not shown.' }));
-      if (r.next_page) {
-        var more = h('button', { type: 'button', class: 'btn', text: 'More' });
-        more.addEventListener('click', function () { driveLoad('/v1/drive/files?folder=' + encodeURIComponent(r.folder.id) + '&page=' + encodeURIComponent(r.next_page)); });
-        ul.appendChild(h('li', null, more));
-      }
-    }).catch(function (err) {
-      clear(ul);
-      if (!needKey(err)) ul.appendChild(h('li', null, errBox(err.message, function () { driveLoad(path); })));
-    });
-  }
-  function driveImport(file, name) {
-    setDropBusy(true, 'Reading ' + (name || 'the file') + ' from Google Drive');
-    return api('/v1/drive/import', { json: { file: file } }).then(traceLoaded).catch(function (err) {
-      setDropBusy(false);
-      if (!needKey(err)) showFileError(err.message, function () { driveImport(file, name); });
-    });
-  }
-  $('drive-link').addEventListener('submit', function (e) {
-    e.preventDefault();
-    var v = $('dlink').value.trim();
-    if (v) driveImport(v, 'the linked file');
-  });
-  $('drive-search').addEventListener('submit', function (e) {
-    e.preventDefault();
-    var q = $('dq').value.trim();
-    if (!q) { driveOpen(null); return; }
-    renderCrumbs('search "' + q + '"');
-    driveLoad('/v1/drive/files?q=' + encodeURIComponent(q));
-  });
   // An error in the File card. Retry runs the failed action again; the box goes first (the open trace's details return if it works or not).
   function showFileError(msg, retry) {
     var m = clear($('file-meta'));

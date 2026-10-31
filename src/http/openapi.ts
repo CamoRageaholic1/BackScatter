@@ -1,7 +1,7 @@
 /** OpenAPI 3.1 document generated from the zod request schemas. */
 import { z } from 'zod';
 import type { Config } from '../config.js';
-import { AskJsonBody, CableBody, CableReportBody, CompareBody, DriveFilesQuery, DriveImportBody, ErrorBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, QualityQuery, ReportQuery, SamplesQuery, TraceIdParam, UploadQuery } from './schemas.js';
+import { AskJsonBody, CableBody, CableReportBody, CompareBody, ErrorBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, QualityQuery, ReportQuery, SamplesQuery, TraceIdParam, UploadQuery } from './schemas.js';
 
 interface Op {
   method: 'get' | 'post' | 'delete';
@@ -38,9 +38,6 @@ const OPS: Op[] = [
   { method: 'get', path: '/v1/traces/{id}/labeled.sor', summary: 'The .sor with the labeled and hand-added event table (same samples and settings)', auth: true, params: TraceIdParam, ok: { status: 200, description: 'application/octet-stream attachment', contentType: 'application/octet-stream' } },
   { method: 'post', path: '/v1/cable/report.pdf', summary: 'Cable report (PDF)', auth: true, json: CableReportBody, ok: { status: 200, description: 'application/pdf attachment', contentType: 'application/pdf' } },
   { method: 'post', path: '/v1/cable/report.csv', summary: 'Cable summary (CSV)', auth: true, json: CableReportBody, ok: { status: 200, description: 'text/csv attachment', contentType: 'text/csv' } },
-  { method: 'get', path: '/v1/drive', summary: 'Google Drive status: mode, account, the configured folders and shared drives', auth: true, ok: { status: 200, description: '{ ready, status, mode, account, roots }' } },
-  { method: 'get', path: '/v1/drive/files', summary: 'List a Drive folder (folders and .sor files) or search by name, inside the configured folders only', auth: true, query: DriveFilesQuery, ok: { status: 200, description: '{ folder, items, other_files, next_page }' } },
-  { method: 'post', path: '/v1/drive/import', summary: 'Load a .sor file from Google Drive and analyze it like an upload', auth: true, json: DriveImportBody, ok: { status: 201, description: '{ id, trace, fault, expires_at, drive }' } },
   { method: 'post', path: '/v1/ask', summary: 'Ask where the fault is along the fiber: AI agent when enabled, otherwise deterministic. multipart (file, note, expected_length_m, launch_m) or JSON', auth: true, json: AskJsonBody, upload: 'ask', ok: { status: 200, description: '{ answer, finding, fault, nextSteps, grade, toolTrace, model, usage, deterministic, fallback, ... }' } },
   { method: 'get', path: '/openapi.json', summary: 'This document', auth: true, ok: { status: 200, description: 'OpenAPI 3.1' } },
   { method: 'post', path: '/mcp', summary: 'MCP Streamable HTTP endpoint (JSON-RPC, stateless)', auth: true, ok: { status: 200, description: 'JSON-RPC response' } },

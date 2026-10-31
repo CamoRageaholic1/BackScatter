@@ -6,10 +6,8 @@
  *   bsx serve
  *   bsx mcp
  *   bsx eval make|run|baseline|mock [models...] [--api chat|responses] [--provider anthropic] [--limit n] [--filter text]
- *   bsx drive login|status|ls
- * Any <file> can also be a Google Drive link or drive:<id> (inside GDRIVE_FOLDER_IDS / GDRIVE_DRIVE_IDS).
  */
-import { existsSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { readFileSync, statSync } from 'node:fs';
 import { basename } from 'node:path';
@@ -21,7 +19,6 @@ import { defaultDeps } from './tools/deps.js';
 import { cleanText, round } from './tools/sanitize.js';
 import { analyzeBytes, makeAnalyzer, ServiceError } from './tools/service.js';
 import type { ServiceCtx } from './tools/types.js';
-import { importDriveTrace, parseDriveRef } from './drive/index.js';
 
 const USAGE = `bsx: OTDR .sor in, the fault along the fiber out.
 
@@ -39,9 +36,6 @@ const USAGE = `bsx: OTDR .sor in, the fault along the fiber out.
   bsx eval run [model ...] [--api chat|responses] [--provider anthropic] [--limit n] [--filter text]
                                                    real models on Bedrock Mantle (EVAL_MODELS or openai.gpt-oss-20b),
                                                    or on the Anthropic API with --provider anthropic (claude-opus-5-5)
-  bsx drive login|status|ls [folder] [--q text]    Google Drive (read-only): sign in, check, list .sor files
-
-  Any <file> above can be a Google Drive link or drive:<id> instead of a path (bsx drive ls lists them).
 `;
 
 interface Args {
@@ -87,14 +81,8 @@ function localCtx(): { ctx: ServiceCtx; config: Config } {
   return { ctx: { config, store, deps, owner: 'local' }, config };
 }
 
-/** A local path, or when no such file exists, a Google Drive link / drive:<id>. */
-function driveRefOf(file: string): string | null {
-  return !existsSync(file) && parseDriveRef(file) ? file : null;
-}
-
 async function readSor(ctx: ServiceCtx, file: string | undefined, launchM?: number) {
   if (!file) die('Give a .sor file.\n\n' + USAGE);
-  if (driveRefOf(file)) return importDriveTrace(ctx, file, { launchM });
   let st;
   try {
     st = statSync(file);
@@ -204,13 +192,6 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       }
       case 'eval':
         return await cmdEval(a);
-      case 'drive': {
-        const { runDriveCli } = await import('./drive/cli.js');
-        const { ctx, config } = localCtx();
-        const code = await runDriveCli(a.pos[1], a, { ctx, config, out });
-        if (code) process.exitCode = code;
-        return;
-      }
       case undefined:
       case 'help':
         out(USAGE);
@@ -222,7 +203,6 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   } catch (err) {
     if (err instanceof ServiceError) die(`${err.code}: ${err.message}`);
     if (err instanceof ConfigError) die(err.message, 2);
-    if (err instanceof Error && err.name === 'DriveAuthError') die(err.message);
     throw err;
   }
 }

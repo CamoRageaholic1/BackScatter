@@ -2,7 +2,7 @@
 #   docker build -t backscatter-api .
 #   docker run --rm -p 127.0.0.1:8080:8080 --read-only --tmpfs /tmp -e API_KEYS=... backscatter-api
 # The CLI is in the image as `bsx`:  docker run --rm ... backscatter-api bsx help
-# Local use with secrets and Drive login: see docker-compose.yml and docs/docker.md.
+# Local use with secrets: see docker-compose.yml and docs/docker.md.
 # Behind a TLS-inspecting proxy, pass its CA as a build secret (used for npm ci only, never stored in a layer):
 #   docker build --secret id=build_ca,src=/path/to/corp-ca.pem -t backscatter-api .
 

@@ -20,21 +20,6 @@ export const AskJsonBody = z
   })
   .strict();
 
-export const DriveFilesQuery = z
-  .object({
-    folder: z.string().min(1).max(2048).optional().describe('Drive folder id or link (default: the configured folders)'),
-    q: z.string().min(1).max(80).optional().describe('Name search inside the configured folders'),
-    page: z.string().min(1).max(2048).optional().describe('next_page from the previous listing'),
-  })
-  .strict();
-
-export const DriveImportBody = z
-  .object({
-    file: z.string().min(1).max(2048).describe('Drive file id, drive:<id>, or a drive.google.com link to a .sor file'),
-    launch_m: z.number().min(0).max(50000).optional().describe('Launch cable length in meters (overrides detection)'),
-  })
-  .strict();
-
 export const ErrorBody = z.object({
   error: z.object({ code: z.string(), message: z.string(), request_id: z.string(), issues: z.array(z.object({ path: z.string(), message: z.string() })).optional() }),
 });

@@ -87,7 +87,7 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
-            # Optional files (a Google Drive service account key): kubectl create secret generic backscatter-files ...
+            # Optional secret files (API_KEYS_FILE, BEDROCK_API_KEY_FILE, ANTHROPIC_API_KEY_FILE): kubectl create secret generic backscatter-files ...
             - name: files
               mountPath: /run/secrets
               readOnly: true
