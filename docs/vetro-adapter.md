@@ -53,6 +53,7 @@ The registry picks (1) when `VETRO_TOKEN` or `VETRO_TOKEN_FILE` is set and `VETR
 | `VETRO_LAYERS` | JSON: which layers play a role, by layer id, when `feature_type` does not find them (e.g. `{"closure":[105],"slack":[103]}`). Roles: `cable`, `duct`, `pole`, `slack`, `point`, `junction`, `co`, `closure`. |
 | `VETRO_PAGE_LIMIT`, `VETRO_MAX_PAGES`, `VETRO_TIMEOUT_MS`, `VETRO_MAX_RESPONSE_MB` | Paging (default 5000 per page, 100 pages), request timeout (60 s), response size limit (64 MB). |
 | `VETRO_WEBHOOK_SECRET` | Turns on the webhook receiver (below). At least 32 URL-safe characters. |
+| `VETRO_WEBHOOK_SECRET_FILE` | A file holding the webhook secret (a mounted secret), read at startup when `VETRO_WEBHOOK_SECRET` is empty; the variable wins when both are set. An empty or unreadable file stops startup without echoing the secret or the path. The same length and URL-safe rules apply. |
 
 ### What it calls
 

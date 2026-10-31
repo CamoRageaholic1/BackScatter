@@ -14,6 +14,9 @@
  *   mock-long / mock-always-long   stop_reason max_tokens (first attempt under 8000 / every attempt)
  *   mock-slow                      answers after 3 s
  *   mock-refuse                    stop_reason refusal on the first call
+ *   mock-multi-<n>                 like mock-good, but the first assistant turn carries n tool_use blocks
+ *                                  (the locate_fault call, then n-1 read-only analyze_trace calls), to
+ *                                  test several calls in one turn and the per-turn cap
  * failNext(n, status) answers the next n requests with an API error body: 429 rate_limit_error,
  * 529 overloaded_error, other 5xx api_error.
  */
@@ -140,12 +143,15 @@ export async function startAnthropicMockServer(opts: { apiKey?: string; port?: n
         else if (m.role === 'assistant' && b.type === 'tool_use') evs.push({ kind: 'call', name: String(b.name), args: JSON.stringify(b.input ?? {}), id: String(b.id) });
       }
     }
-    const act = script(behavior, evs);
+    const multi = /^mock-multi-(\d+)$/.exec(behavior);
+    const act = script(multi ? 'mock-good' : behavior, evs);
     if ('tool' in act) {
-      const useId = nextId('toolu');
-      const content: Block[] = [thinking, { type: 'tool_use', id: useId, name: act.tool, input: act.args }];
+      const content: Block[] = [thinking, { type: 'tool_use', id: nextId('toolu'), name: act.tool, input: act.args }];
+      if (multi && !evs.some((e) => e.kind === 'call')) {
+        for (let i = 1; i < Number(multi[1]); i++) content.push({ type: 'tool_use', id: nextId('toolu'), name: 'analyze_trace', input: { trace_id: act.args.trace_id } });
+      }
       issued.set(id, content);
-      toolUseOwner.set(useId, id);
+      for (const b of content) if (b.type === 'tool_use') toolUseOwner.set(String(b.id), id);
       return reply(content, 'tool_use', 40);
     }
     return reply([thinking, { type: 'text', text: act.text }], 'end_turn', 40);
