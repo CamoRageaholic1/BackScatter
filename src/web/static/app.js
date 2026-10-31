@@ -189,40 +189,93 @@
     return true;
   }
   function signedOut(msg) {
-    var chips = $('chips');
-    if (chips.querySelector('.signout')) return;
-    chips.insertBefore(h('button', { class: 'chip bad signout', type: 'button', text: 'Signed out: reload', title: msg || 'Reload the page to sign in again.', onclick: function () { location.reload(); } }), chips.firstChild);
-  }
-  function authChip(a) {
-    if (a.mode === 'proxy' && a.via === 'gate') return h('span', { class: 'chip ok user', text: a.user || 'signed in', title: 'Signed in' + (a.name ? ' as ' + a.name : '') + ' through ' + ({ alb: 'the AWS load balancer', cloudflare: 'Cloudflare Access', iap: 'Google IAP', oidc: 'the sign-in proxy' }[a.gate] || 'the sign-in gate') });
-    if (a.mode === 'local') return h('span', { class: 'chip', text: 'this computer', title: 'No sign-in: this server only answers to this computer (AUTH_MODE=local)' });
-    if (a.mode === 'disabled') return h('span', { class: 'chip warn', text: 'auth off' });
-    return h('span', { class: 'chip ok', text: 'key ok', title: 'API key ' + a.key_id });
+    statusView.signedOut = msg || 'Reload the page to sign in again.';
+    renderStatus();
   }
 
-  // ───────────────────────── status ─────────────────────────
+  // ───────────────────────── header status ─────────────────────────
+  // One "Status" dropdown. Each row is { label, value, level: ok | warn | bad | '', why }. The dot shows the worst level.
+  var statusView = { rows: null, failed: false, signedOut: null };
+  var PROVIDER_LABEL = { backscatter: 'Route data', file: 'Route file', vetro: 'VETRO' };
+  function authRow(a) {
+    if (a.mode === 'proxy' && a.via === 'gate') {
+      var through = { alb: 'the AWS load balancer', cloudflare: 'Cloudflare Access', iap: 'Google IAP', oidc: 'the sign-in proxy' }[a.gate] || 'the sign-in gate';
+      return { label: 'Signed in', value: a.user || 'Signed in', level: 'ok', why: 'Signed in' + (a.name ? ' as ' + a.name : '') + ' through ' + through + '.' };
+    }
+    if (a.mode === 'local') return { label: 'Signed in', value: 'This computer', level: '', why: 'No sign-in: this server only answers to this computer.' };
+    if (a.mode === 'disabled') return { label: 'Signed in', value: 'Sign-in off', level: 'warn', why: 'Authentication is turned off (AUTH_MODE=disabled).' };
+    return { label: 'Signed in', value: 'API key accepted', level: 'ok', why: a.key_id ? 'API key ' + a.key_id : null };
+  }
+  function statusRows(s) {
+    var rows = [authRow(s.auth)];
+    if (s.ai.provider === 'off') rows.push({ label: 'AI', value: 'Off', level: '', why: 'Answers are deterministic.' });
+    else {
+      var model = String(s.ai.model || '').replace(/^openai\./, '');
+      var who = s.ai.provider === 'anthropic' ? 'Claude' : s.ai.provider === 'bedrock_mantle' ? 'Bedrock' : String(s.ai.provider);
+      rows.push({ label: 'AI', value: who + (model ? ' (' + model + ')' : ''), level: 'ok' });
+    }
+    (s.providers || []).forEach(function (p) {
+      var name = String(p.name || '');
+      rows.push({ label: PROVIDER_LABEL[name] || name.charAt(0).toUpperCase() + name.slice(1), value: p.ready ? 'Ready' : 'Not ready', level: p.ready ? 'ok' : 'warn', why: p.ready ? null : p.status });
+    });
+    if (s.drive && s.drive.mode !== 'off') rows.push({ label: 'Google Drive', value: s.drive.ready ? 'Ready' : 'Not ready', level: s.drive.ready ? 'ok' : 'warn', why: s.drive.ready ? null : s.drive.status });
+    return rows;
+  }
+  function renderStatus() {
+    var v = statusView, panel = clear($('status-panel')), rows = v.rows || [], level, label;
+    if (v.signedOut) rows = [{ label: 'Signed in', value: 'Signed out', level: 'bad', why: v.signedOut, reload: true }].concat(rows.filter(function (r) { return r.label !== 'Signed in'; }));
+    if (!rows.length) {
+      panel.appendChild(h('p', { class: 'st-note', text: 'Checking the server...' }));
+    } else {
+      panel.appendChild(h('ul', { class: 'st-list' }, rows.map(function (r) {
+        return h('li', { class: 'st-row ' + r.level },
+          h('span', { class: 'st-k', text: r.label }),
+          h('span', { class: 'st-v', text: r.value }),
+          r.why ? h('p', { class: 'st-why', text: r.why }) : null,
+          r.reload ? h('button', { class: 'btn small st-act', type: 'button', text: 'Reload to sign in', onclick: function () { location.reload(); } }) : null);
+      })));
+    }
+    var bad = rows.filter(function (r) { return r.level === 'bad'; }).length;
+    var warn = rows.filter(function (r) { return r.level === 'warn'; }).length;
+    if (!rows.length) { level = ''; label = 'checking'; }
+    else if (v.failed || bad) { level = 'bad'; label = v.signedOut ? 'signed out' : 'unavailable'; }
+    else if (warn) { level = 'warn'; label = warn + (warn === 1 ? ' item not ready' : ' items not ready'); }
+    else { level = 'ok'; label = 'all ready'; }
+    $('status-dot').className = 'dot ' + level;
+    $('status-sr').textContent = ': ' + label;
+  }
+  function closeStatus(refocus) {
+    var d = $('status');
+    if (!d.open) return;
+    d.open = false;
+    if (refocus) $('status-sum').focus();
+  }
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && $('status').open) { e.preventDefault(); closeStatus(true); }
+  });
+  document.addEventListener('click', function (e) { if (!$('status').contains(e.target)) closeStatus(false); });
+  $('status').addEventListener('focusout', function (e) { if (e.relatedTarget && !$('status').contains(e.relatedTarget)) closeStatus(false); });
+
   function loadStatus() {
-    var chips = clear($('chips'));
     return api('/v1/status').then(function (s) {
       state.status = s;
       $('apikey').classList.remove('need');
       // The key box only where a key is how you get in.
       $('keyform').hidden = !(s.auth.mode === 'apikey' || s.auth.via === 'key');
       $('ver').textContent = 'v' + s.version;
-      chips.appendChild(authChip(s.auth));
-      var ai = s.ai.provider === 'off' ? 'AI off' : 'AI ' + String(s.ai.model || '').replace(/^openai\./, '');
-      chips.appendChild(h('span', { class: 'chip ' + (s.ai.provider === 'off' ? '' : 'ok'), text: ai, title: s.ai.provider === 'off' ? 'Answers are deterministic' : 'Model: ' + s.ai.model }));
-      (s.providers || []).forEach(function (p) {
-        chips.appendChild(h('span', { class: 'chip ' + (p.ready ? 'ok' : 'warn'), text: p.name + (p.ready ? '' : ' (not ready)'), title: p.status }));
-      });
+      statusView.rows = statusRows(s);
+      statusView.signedOut = null;
+      statusView.failed = false;
+      renderStatus();
       $('ai-hint').textContent = s.ai.provider === 'off' ? 'deterministic' : String(s.ai.model || '');
       $('file-hint').textContent = 'max ' + s.limits.max_upload_mb + ' MB';
-      if (s.drive && s.drive.mode !== 'off') chips.appendChild(h('span', { class: 'chip ' + (s.drive.ready ? 'ok' : ''), text: s.drive.ready ? 'drive' : 'drive off', title: s.drive.status }));
       driveInit(s);
       loadProfiles();
     }).catch(function (err) {
-      var t = err.code === 'signin_required' ? 'signed out' : err.status === 401 ? 'API key needed' : err.code === 'account_not_allowed' ? 'not allowed' : err.status === 503 ? 'sign-in unavailable' : 'offline';
-      if (err.code !== 'signin_required') chips.appendChild(h('span', { class: 'chip bad', text: t, title: err.message }));
+      var t = err.code === 'signin_required' ? 'Signed out' : err.status === 401 ? 'API key needed' : err.code === 'account_not_allowed' ? 'Not allowed' : err.status === 503 ? 'Sign-in unavailable' : 'Offline';
+      statusView.rows = err.code === 'signin_required' ? [] : [{ label: 'Server', value: t, level: 'bad', why: err.message }];
+      statusView.failed = true;
+      renderStatus();
       driveInit(null, err);
       needKey(err);
     });

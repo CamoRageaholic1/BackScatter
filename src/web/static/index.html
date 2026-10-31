@@ -16,7 +16,10 @@
     <h1>Back<span>scatter</span></h1>
     <span class="sub">Trace to pole</span>
   </div>
-  <div class="chips" id="chips" aria-live="polite"><span class="chip">connecting</span></div>
+  <details class="status" id="status">
+    <summary id="status-sum"><span class="dot" id="status-dot" aria-hidden="true"></span><span>Status</span><span class="sr-only" id="status-sr">: checking</span></summary>
+    <div class="st-panel" id="status-panel"><p class="st-note">Checking the server...</p></div>
+  </details>
   <form class="key" id="keyform" autocomplete="off" hidden>
     <div class="key-row">
       <label for="apikey">API key</label>
