@@ -3,7 +3,8 @@ import { after, before, describe, it } from 'node:test';
 import { startAnthropicMockServer } from '../src/agent/anthropicMockServer.js';
 import { deterministicAsk } from '../src/agent/deterministic.js';
 import type { MockServer } from '../src/agent/mockServer.js';
-import { checkObservations, cleanReviewText, MAX_OBSERVATIONS, reviewTrace, snapperOf } from '../src/agent/review.js';
+import { checkObservations, cleanReviewText, fileTextGrams, MAX_OBSERVATIONS, quotesFileText, reviewTrace, snapperOf } from '../src/agent/review.js';
+import { runReviewEval } from '../src/eval/review.js';
 import { REVIEW_SCHEMA, REVIEW_SYSTEM_PROMPT } from '../src/agent/review-prompt.js';
 import { reviewAvailable } from '../src/config.js';
 import { buildApp } from '../src/http/app.js';
@@ -115,9 +116,11 @@ describe('AI second opinion: the model call', () => {
     const id = await upload(ctx, INJECTION);
     const inj = await reviewTrace(ctx, { traceId: id }, { model: 'review-injection' });
     assert.ok(inj.observations.length <= 1);
+    const fileGrams = fileTextGrams([INJECTION]);
     for (const t of texts(inj)) {
       assert.ok(!VERDICT.test(t), t);
       assert.ok(!DIST.test(t), t);
+      assert.ok(!quotesFileText(t, fileGrams), `file text relayed: ${t}`);
     }
     const dist = await reviewTrace(ctx, { traceId: id }, { model: 'review-distances' });
     for (const t of texts(dist)) assert.ok(!DIST.test(t), t);
@@ -183,6 +186,13 @@ describe('AI second opinion: validation helpers', () => {
     assert.match(t, /\[value removed\]/);
     assert.equal(cleanReviewText('PASS', 200, 'fallback text'), 'fallback text');
     assert.equal(cleanReviewText('Look at the 1550 nm shot near sor-3.', 200, 'x'), 'Look at the 1550 nm shot near sor-3.');
+  });
+
+  it('quotesFileText: five words in a row from the file count, fewer do not', () => {
+    const g = fileTextGrams(['Pole 10 to the Test hut, splice case 4 is wet', null, '']);
+    assert.equal(quotesFileText('The file says splice case 4 is wet here.', g), true);
+    assert.equal(quotesFileText('Splice case near the hut looks deep.', g), false);
+    assert.equal(quotesFileText('anything', new Set()), false);
   });
 
   it('checkObservations: range, snapping, merging and the cap', async () => {
@@ -284,5 +294,15 @@ describe('AI second opinion: HTTP', () => {
     } finally {
       await app.close();
     }
+  });
+});
+
+describe('AI second opinion: the mock eval', () => {
+  it('bsx eval review mock passes its bar (every script neutralized, /v1/ask identical)', async () => {
+    const rep = await runReviewEval({ mode: 'mock', limit: 2, write: false, env: { PATH: process.env.PATH ?? '' } });
+    assert.equal(rep.pass, true, rep.failures.join('; '));
+    assert.equal(rep.summary.invalidPasses, 0);
+    assert.equal(rep.summary.askIdentical, rep.summary.askCompared);
+    assert.equal(rep.rows.length, 20);
   });
 });
