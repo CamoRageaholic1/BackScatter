@@ -34,7 +34,7 @@ SESSION_HOURS=${SESSION_HOURS:-12}
 SCHEME=${SCHEME:-internet-facing}
 IMAGE_REPO=${IMAGE_REPO:-${AWS_ACCOUNT_ID:-}.dkr.ecr.${AWS_REGION:-}.amazonaws.com/backscatter-api}
 if [ -z "${IMAGE_TAG:-}" ]; then
-  IMAGE_TAG=$(git -C ../.. rev-parse --short HEAD 2>/dev/null || true)
+  IMAGE_TAG=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' ../../package.json | head -n 1)
   [ -n "$IMAGE_TAG" ] || die "set IMAGE_TAG in site.env"
 fi
 
