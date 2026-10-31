@@ -114,3 +114,5 @@ It cannot be combined with `TRUST_PROXY=true` or non-localhost `CORS_ORIGINS`. K
 ## Keys (`AUTH_MODE=apikey`)
 
 `API_KEYS=key1,key2:read+locate`, 16+ characters each (`openssl rand -hex 24`), compared as sha256 digests in constant time. The page asks for one and keeps it in memory for the tab only.
+
+**Keys from a mounted file.** `API_KEYS_FILE` names a file that holds the same list (comma separated, or one entry per line; a trailing newline is ignored). It is read at startup, only when `API_KEYS` is empty: when both are set, `API_KEYS` wins and the file is not opened. Startup fails with `API_KEYS_FILE is empty` or `API_KEYS_FILE cannot be read`; the message never contains the keys or the path. File keys get the same checks as the variable (length, whitespace, duplicates, scopes) and are never logged or shown in `/v1/status`, which reports only how many keys are configured. It applies to `AUTH_MODE=apikey` and `proxy`. This lets AWS Secrets Manager (or any secrets manager) deliver the list as a mounted file instead of an environment variable; see [eks.md](eks.md).

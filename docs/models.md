@@ -76,6 +76,8 @@ Wire details: custom tools from the same zod schemas, `tool_choice: auto` (curre
 
 **The key.** `ANTHROPIC_API_KEY`, or `ANTHROPIC_API_KEY_FILE` naming a file that holds it (read at startup, used when the variable is empty; the same pattern as `VETRO_TOKEN_FILE`). Startup fails with a clear error when `AI_PROVIDER=anthropic` and neither gives a key. The key is passed to the SDK as its only credential (no other environment variable or profile is read), is never logged (the SDK's own log level is pinned to `warn`), and `/v1/status` shows only `keySet`.
 
+**Bedrock Mantle key from a file.** `BEDROCK_API_KEY_FILE` works the same way for `AI_PROVIDER=bedrock_mantle`: a file holding the Bedrock API key, read at startup only when `BEDROCK_API_KEY` is empty (the variable wins when both are set; the file is not opened). An empty or unreadable file stops startup with `BEDROCK_API_KEY_FILE is empty` / `cannot be read`, never echoing the key or the path. `/v1/status` shows only `keySet`, whichever way the key arrived.
+
 - *Local development*: `ANTHROPIC_API_KEY=...` in your shell or in `.env` (gitignored).
 - *Production*: keep the key in AWS Secrets Manager (or another secrets manager) and let the platform hand it to the process. On EKS, sync it with the External Secrets Operator or the Secrets Store CSI driver into the `backscatter-secrets` Secret as `ANTHROPIC_API_KEY` (the Deployment already loads that Secret with `envFrom`), or into the `backscatter-files` Secret mounted at `/run/secrets` with `ANTHROPIC_API_KEY_FILE=/run/secrets/anthropic-key` ([docs/eks.md](eks.md)). On ECS, a task definition `secrets` entry. With Docker Compose, a file in `./secrets` (mounted read-only at `/run/secrets`). No code change, and no secrets-manager SDK in the service.
 

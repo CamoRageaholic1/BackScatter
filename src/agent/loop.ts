@@ -38,7 +38,7 @@ export { TruncatedError } from './driver.js';
 /** The Bedrock Mantle drivers take the OpenAI-compatible client. */
 type MantleDriverOpts = DriverOpts & { client: OpenAI };
 
-const MAX_CALLS_PER_TURN = 4;
+export const MAX_CALLS_PER_TURN = 4;
 
 /** Tool-trace args keep structured fields only: no free text from the model (it can carry injected text). */
 const TRACE_ARG_KEYS = ['trace_id', 'route_id', 'event_id', 'span_from', 'span_to', 'offset_ft', 'structure', 'direction', 'launch_m', 'helix_factor_pct', 'calibrate', 'confidence'];

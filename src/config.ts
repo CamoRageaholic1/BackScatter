@@ -1,6 +1,6 @@
 /**
  * Environment configuration, validated with zod. Every setting the service reads comes through here.
- * Secrets (API_KEYS, BEDROCK_API_KEY, ANTHROPIC_API_KEY) are never logged: use redactedConfig() for anything printed.
+ * Secrets (API_KEYS, BEDROCK_API_KEY, ANTHROPIC_API_KEY, VETRO_WEBHOOK_SECRET; each also from a mounted file via its _FILE twin) are never logged: use redactedConfig() for anything printed.
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { parseIdList } from './drive/refs.js';
@@ -154,6 +154,7 @@ const EnvSchema = z.object({
   TRUST_PROXY: boolStr(false),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).optional().default('info'),
   API_KEYS: listStr,
+  API_KEYS_FILE: optStr,
   MAX_UPLOAD_MB: intStr(20, 1, 200),
   TRACE_TTL_MIN: intStr(60, 1, 7 * 24 * 60),
   TRACE_MAX: intStr(200, 1, 100000),
@@ -176,6 +177,7 @@ const EnvSchema = z.object({
   AI_PROVIDER: z.enum(['bedrock_mantle', 'anthropic', 'off']).optional().default('off'),
   BEDROCK_MANTLE_BASE_URL: z.string().trim().optional().transform((v) => v || DEFAULT_BEDROCK_BASE_URL),
   BEDROCK_API_KEY: optStr,
+  BEDROCK_API_KEY_FILE: optStr,
   BEDROCK_MODEL: z.string().trim().optional().transform((v) => v || 'openai.gpt-oss-20b'),
   ANTHROPIC_API_KEY: optStr,
   ANTHROPIC_API_KEY_FILE: optStr,
@@ -193,6 +195,7 @@ const EnvSchema = z.object({
   RATE_LIMIT_PER_MIN: intStr(120, 1, 100000),
   RATE_LIMIT_BURST: intStr(60, 1, 100000),
   VETRO_WEBHOOK_SECRET: optStr,
+  VETRO_WEBHOOK_SECRET_FILE: optStr,
   GDRIVE_SERVICE_ACCOUNT_FILE: optStr,
   GDRIVE_IMPERSONATE: optStr,
   GDRIVE_OAUTH_CLIENT_FILE: optStr,
@@ -307,8 +310,14 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
         /* reported below */
       }
     }
-  } else if (e.AUTH_MODE === 'apikey' && e.API_KEYS.length === 0) {
-    issues.push('AUTH_MODE=apikey needs at least one key in API_KEYS (comma separated), e.g. from `openssl rand -hex 24`');
+  } else if (e.AUTH_MODE === 'apikey' || e.AUTH_MODE === 'proxy') {
+    if (e.API_KEYS.length === 0 && e.API_KEYS_FILE) {
+      const text = secretFromFile('API_KEYS_FILE', e.API_KEYS_FILE, issues);
+      if (text) e.API_KEYS = text.split(/[,\r\n]/).map((x) => x.trim()).filter(Boolean);
+    }
+    if (e.AUTH_MODE === 'apikey' && e.API_KEYS.length === 0 && !e.API_KEYS_FILE) {
+      issues.push('AUTH_MODE=apikey needs at least one key in API_KEYS (comma separated, or API_KEYS_FILE, a file holding them), e.g. from `openssl rand -hex 24`');
+    }
   }
   if (e.AUTH_MODE === 'apikey' || e.AUTH_MODE === 'proxy') {
     for (const [i, k] of e.API_KEYS.map((x) => parseKeyEntry(x).key).entries()) {
@@ -333,7 +342,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       issues.push('BEDROCK_MANTLE_BASE_URL is not a URL');
     }
   }
-  if (e.AI_PROVIDER === 'bedrock_mantle' && !e.BEDROCK_API_KEY) issues.push('AI_PROVIDER=bedrock_mantle needs BEDROCK_API_KEY');
+  if (e.AI_PROVIDER === 'bedrock_mantle') {
+    if (!e.BEDROCK_API_KEY && e.BEDROCK_API_KEY_FILE) e.BEDROCK_API_KEY = secretFromFile('BEDROCK_API_KEY_FILE', e.BEDROCK_API_KEY_FILE, issues);
+    if (!e.BEDROCK_API_KEY && !e.BEDROCK_API_KEY_FILE) issues.push('AI_PROVIDER=bedrock_mantle needs BEDROCK_API_KEY (or BEDROCK_API_KEY_FILE, a file holding the key)');
+  }
   if (!/^[A-Za-z0-9._:\-/]{1,128}$/.test(e.BEDROCK_MODEL)) issues.push('BEDROCK_MODEL has unexpected characters');
   const anthropic = anthropicSettings(e, issues);
 
@@ -371,6 +383,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const auditLog = absOrNull(e.AUDIT_LOG);
 
   // VETRO webhook receiver: the secret is the only thing protecting it (the Guides describe no signature)
+  if (!e.VETRO_WEBHOOK_SECRET && e.VETRO_WEBHOOK_SECRET_FILE) e.VETRO_WEBHOOK_SECRET = secretFromFile('VETRO_WEBHOOK_SECRET_FILE', e.VETRO_WEBHOOK_SECRET_FILE, issues);
   if (e.VETRO_WEBHOOK_SECRET !== null) {
     if (e.VETRO_WEBHOOK_SECRET.length < 32) issues.push('VETRO_WEBHOOK_SECRET must be at least 32 characters (e.g. `openssl rand -hex 24`)');
     if (!/^[A-Za-z0-9_-]+$/.test(e.VETRO_WEBHOOK_SECRET)) issues.push('VETRO_WEBHOOK_SECRET must be URL safe: letters, digits, _ and - only (it is a path segment)');
@@ -430,6 +443,23 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 }
 
 /**
+ * Read a secret from the file named by an `*_FILE` setting (a mounted secret, as with VETRO_TOKEN_FILE).
+ * The text is trimmed, so a trailing newline is harmless. An unreadable or empty file records an issue and
+ * returns null; the issue names the setting, never the path or the contents. Callers read a file only when
+ * the plain variable is empty (the variable wins when both are set).
+ */
+function secretFromFile(setting: string, file: string, issues: string[]): string | null {
+  try {
+    const text = readFileSync(file, 'utf8').trim();
+    if (text) return text;
+    issues.push(`${setting} is empty`);
+  } catch {
+    issues.push(`${setting} cannot be read`);
+  }
+  return null;
+}
+
+/**
  * AI_PROVIDER=anthropic: the Anthropic Messages API. The key comes from ANTHROPIC_API_KEY, or from the
  * file named by ANTHROPIC_API_KEY_FILE (a mounted secret, as with VETRO_TOKEN_FILE); either can be
  * filled from AWS Secrets Manager or another secrets manager by the platform, no code change. The base
@@ -439,14 +469,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 function anthropicSettings(e: z.infer<typeof EnvSchema>, issues: string[]): { baseUrl: string; apiKey: string | null; model: string } {
   const selected = e.AI_PROVIDER === 'anthropic';
   let key = e.ANTHROPIC_API_KEY;
-  if (!key && e.ANTHROPIC_API_KEY_FILE && selected) {
-    try {
-      key = readFileSync(e.ANTHROPIC_API_KEY_FILE, 'utf8').trim() || null;
-      if (!key) issues.push('ANTHROPIC_API_KEY_FILE is empty');
-    } catch {
-      issues.push('ANTHROPIC_API_KEY_FILE cannot be read');
-    }
-  }
+  if (!key && e.ANTHROPIC_API_KEY_FILE && selected) key = secretFromFile('ANTHROPIC_API_KEY_FILE', e.ANTHROPIC_API_KEY_FILE, issues);
   if (selected && !key && !e.ANTHROPIC_API_KEY_FILE) issues.push('AI_PROVIDER=anthropic needs ANTHROPIC_API_KEY (or ANTHROPIC_API_KEY_FILE, a file holding the key)');
   if (selected && key && /\s/.test(key)) issues.push('ANTHROPIC_API_KEY contains whitespace');
   let baseUrl = DEFAULT_ANTHROPIC_BASE_URL;

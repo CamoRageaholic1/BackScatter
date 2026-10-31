@@ -8,7 +8,7 @@ import { createAnthropicClient } from '../src/agent/anthropic.js';
 import { startAnthropicMockServer } from '../src/agent/anthropicMockServer.js';
 import { withRetry } from '../src/agent/client.js';
 import { ask } from '../src/agent/index.js';
-import { runAgent } from '../src/agent/loop.js';
+import { MAX_CALLS_PER_TURN, runAgent } from '../src/agent/loop.js';
 import type { MockServer } from '../src/agent/mockServer.js';
 import { SYSTEM_PROMPT } from '../src/agent/prompt.js';
 import { ConfigError, loadConfig, redactedConfig } from '../src/config.js';
@@ -323,6 +323,71 @@ describe('Anthropic provider: configuration', () => {
     assert.equal(c.baseURL, 'https://api.anthropic.com');
     assert.equal(c.maxRetries, 0);
     assert.equal(c.apiKey, ANTHROPIC_KEY);
+  });
+
+  describe('several tool_use blocks in one assistant turn', () => {
+    const assistantUses = (m: Msg) => (Array.isArray(m.content) ? m.content : []).filter((b) => b.type === 'tool_use').map((b) => String(b.id));
+    const resultsOf = (m: Msg) => (Array.isArray(m.content) ? m.content : []).filter((b) => b.type === 'tool_result');
+
+    /** Every tool_use of every assistant turn in the last request has its tool_result in the very next user message. */
+    function checkPairing(msgs: Msg[]): { uses: string[]; results: Block[] } {
+      const all: string[] = [];
+      const allResults: Block[] = [];
+      for (let i = 0; i < msgs.length; i++) {
+        if (msgs[i].role !== 'assistant') continue;
+        const uses = assistantUses(msgs[i]);
+        if (!uses.length) continue;
+        const next = msgs[i + 1];
+        assert.ok(next && next.role === 'user', 'a user message follows the tool_use turn');
+        const res = resultsOf(next);
+        assert.deepEqual(res.map((r) => String(r.tool_use_id)), uses, 'results come back in one message, in call order, one per id');
+        all.push(...uses);
+        allResults.push(...res);
+      }
+      return { uses: all, results: allResults };
+    }
+
+    it('two tool_use blocks in one turn: both ids get a tool_result in the next user message', async () => {
+      const ctx = aiCtx();
+      const id = await upload(ctx);
+      const n = mock.requests.length;
+      const r = await ask(ctx, { traceId: id, note: 'Customers down. Shot strand 1 from the hut, 1 km launch.' }, { model: 'mock-multi-2' });
+      noShapeErrors(n);
+      assert.equal(r.fallback, false, r.fallbackReason ?? '');
+      assert.equal(r.location?.source, 'model');
+      const reqs = since(n);
+      const second = reqs[1].body.messages as Msg[];
+      const firstTurn = second[1];
+      assert.equal(assistantUses(firstTurn).length, 2, 'the mock returned two tool_use blocks');
+      const { uses, results } = checkPairing(second);
+      assert.equal(uses.length, 2);
+      assert.equal(results.length, 2);
+      assert.ok(results.every((x) => !String(x.content).includes('Too many tool calls')), 'under the cap, both calls ran');
+      assert.deepEqual(r.toolTrace.map((t) => t.tool).slice(0, 2), ['locate_fault', 'analyze_trace']);
+      checkPairing(reqs[reqs.length - 1].body.messages as Msg[]);
+    });
+
+    it(`the per-turn cap (${MAX_CALLS_PER_TURN}) refuses the extra calls and still answers every id`, async () => {
+      const total = MAX_CALLS_PER_TURN + 2;
+      const ctx = aiCtx();
+      const id = await upload(ctx);
+      const n = mock.requests.length;
+      const r = await ask(ctx, { traceId: id, note: 'Customers down. Shot strand 1 from the hut, 1 km launch.' }, { model: `mock-multi-${total}` });
+      noShapeErrors(n);
+      assert.equal(r.fallback, false, r.fallbackReason ?? '');
+      assert.equal(r.location?.source, 'model');
+      const reqs = since(n);
+      const second = reqs[1].body.messages as Msg[];
+      assert.equal(assistantUses(second[1]).length, total, 'the mock returned more calls than the cap');
+      const { uses, results } = checkPairing(second);
+      assert.equal(results.length, total, 'every id is answered');
+      assert.equal(new Set(uses).size, total);
+      const refused = results.filter((x) => String(x.content).includes('Too many tool calls'));
+      assert.equal(refused.length, total - MAX_CALLS_PER_TURN, 'only the calls past the cap are refused');
+      assert.deepEqual(results.slice(MAX_CALLS_PER_TURN).map((x) => x.is_error), refused.map(() => true), 'refusals are marked is_error');
+      assert.ok(results.slice(0, MAX_CALLS_PER_TURN).every((x) => !String(x.content).includes('Too many tool calls')), 'the first calls ran');
+      assert.equal(r.toolTrace.filter((t) => t.error === 'too many calls in one turn').length, total - MAX_CALLS_PER_TURN);
+    });
   });
 
   it('the key is never in /v1/status, the printed config, the answer or the logs', async () => {
