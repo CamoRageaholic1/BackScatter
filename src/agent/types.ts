@@ -34,7 +34,8 @@ export interface AskResult {
   locate: Record<string, unknown> | null;
   toolTrace: ToolTraceEntry[];
   model: string | null;
-  api: 'chat' | 'responses' | null;
+  /** chat / responses: Bedrock Mantle; messages: the Anthropic API */
+  api: 'chat' | 'responses' | 'messages' | null;
   usage: AskUsage | null;
   deterministic: boolean;
   fallback: boolean;

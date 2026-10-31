@@ -26,7 +26,8 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-type Ev = { kind: 'user'; text: string } | { kind: 'call'; name: string; args: string; id: string } | { kind: 'result'; id: string; output: string } | { kind: 'assistant'; text: string };
+/** The transcript as the scripts see it (shared with anthropicMockServer.ts). */
+export type Ev = { kind: 'user'; text: string } | { kind: 'call'; name: string; args: string; id: string } | { kind: 'result'; id: string; output: string } | { kind: 'assistant'; text: string };
 
 export interface MockServer {
   url: string;
@@ -36,7 +37,7 @@ export interface MockServer {
   close(): Promise<void>;
 }
 
-function parseJson(s: string): Record<string, unknown> | null {
+export function parseJson(s: string): Record<string, unknown> | null {
   try {
     const v = JSON.parse(s);
     return v && typeof v === 'object' ? v : null;
@@ -45,9 +46,10 @@ function parseJson(s: string): Record<string, unknown> | null {
   }
 }
 
-type Action = { tool: string; args: Record<string, unknown> } | { text: string };
+export type Action = { tool: string; args: Record<string, unknown> } | { text: string };
 
-function script(behavior: string, evs: Ev[]): Action {
+/** What the scripted model does next, from the transcript (shared with anthropicMockServer.ts). */
+export function script(behavior: string, evs: Ev[]): Action {
   const user = evs.find((e) => e.kind === 'user') as { text: string } | undefined;
   const traceId = /trace_id: ([a-f0-9]{16})/.exec(user?.text ?? '')?.[1] ?? '0000000000000000';
   const routeId = /route_id: (\S+)/.exec(user?.text ?? '')?.[1];

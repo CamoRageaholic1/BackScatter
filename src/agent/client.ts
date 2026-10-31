@@ -1,8 +1,10 @@
 /**
  * Bedrock Mantle client: the `openai` SDK pointed at https://bedrock-mantle.<region>.api.aws/v1 with a
  * Bedrock API key as the bearer token. SDK retries are off; withRetry() below owns retries so the
- * policy (429 / 5xx / connection errors, full jitter, Retry-After honoured, bounded) is explicit.
+ * policy (429 / 5xx / connection errors, full jitter, Retry-After honoured, bounded) is explicit. The
+ * same policy covers the Anthropic SDK's errors (AI_PROVIDER=anthropic; 529 overloaded is a 5xx).
  */
+import { APIConnectionError as AnthropicConnectionError, APIError as AnthropicAPIError, APIUserAbortError as AnthropicUserAbortError } from '@anthropic-ai/sdk';
 import OpenAI, { APIConnectionError, APIError, APIUserAbortError } from 'openai';
 import type { Config } from '../config.js';
 import { BEDROCK_MANTLE_URL_RE } from '../config.js';
@@ -21,10 +23,13 @@ export function createModelClient(config: Config): OpenAI {
   });
 }
 
+/** An HTTP error from either SDK (both carry status and Headers). */
+const isHttpError = (err: unknown): err is { status?: number; headers?: unknown } => err instanceof APIError || err instanceof AnthropicAPIError;
+
 export function isRetryable(err: unknown): boolean {
-  if (err instanceof APIUserAbortError) return false;
-  if (err instanceof APIConnectionError) return true; // includes timeouts
-  if (err instanceof APIError) {
+  if (err instanceof APIUserAbortError || err instanceof AnthropicUserAbortError) return false;
+  if (err instanceof APIConnectionError || err instanceof AnthropicConnectionError) return true; // includes timeouts
+  if (isHttpError(err)) {
     const s = err.status as number | undefined;
     return s === 408 || s === 409 || s === 429 || (typeof s === 'number' && s >= 500);
   }
@@ -32,7 +37,7 @@ export function isRetryable(err: unknown): boolean {
 }
 
 function retryAfterMs(err: unknown): number | null {
-  if (!(err instanceof APIError)) return null;
+  if (!isHttpError(err)) return null;
   const h = err.headers as unknown as { get?: (k: string) => string | null } | undefined;
   const v = h?.get?.('retry-after-ms') ?? null;
   if (v && /^\d+(\.\d+)?$/.test(v)) return Number(v);
@@ -84,7 +89,7 @@ export async function withRetry<T>(fn: (attempt: number) => Promise<T>, o: Retry
       const jitter = Math.round(rnd() * cap); // full jitter
       const hinted = retryAfterMs(err);
       const delayMs = hinted !== null ? Math.min(Math.max(hinted, jitter), 20000) : jitter;
-      o.onRetry?.({ attempt: attempt + 1, delayMs, status: err instanceof APIError ? ((err.status as number) ?? null) : null });
+      o.onRetry?.({ attempt: attempt + 1, delayMs, status: isHttpError(err) ? (err.status ?? null) : null });
       await sleep(delayMs);
       if (o.signal?.aborted) throw err;
       attempt++;

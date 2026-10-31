@@ -1,0 +1,174 @@
+/**
+ * A scripted, local Anthropic Messages API server (POST /v1/messages) for the AI_PROVIDER=anthropic
+ * tests and `bsx eval mock --provider anthropic`. It is NOT a model: it runs the same scripts as the
+ * OpenAI-compatible mock (mockServer.ts, chosen by the model name) over the Messages wire format, and
+ * it is strict about request shapes, so the tests catch wire-format regressions (400 on):
+ *   - a missing anthropic-version header; 401 on a wrong key (the SDK sends the key as
+ *     Authorization: Bearer; x-api-key is accepted too);
+ *   - no max_tokens, no system prompt, a first message that is not the user's;
+ *   - thinking other than adaptive, an effort that is not low / medium / high, sampling parameters,
+ *     forced tool_choice (any / tool), tools without an object input_schema;
+ *   - an assistant turn that is not re-sent exactly as this server returned it (thinking signature
+ *     included), or a tool_use whose tool_result blocks are not all in the next user message.
+ * Extra behaviours on top of the shared scripts:
+ *   mock-long / mock-always-long   stop_reason max_tokens (first attempt under 8000 / every attempt)
+ *   mock-slow                      answers after 3 s
+ *   mock-refuse                    stop_reason refusal on the first call
+ * failNext(n, status) answers the next n requests with an API error body: 429 rate_limit_error,
+ * 529 overloaded_error, other 5xx api_error.
+ */
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { isDeepStrictEqual } from 'node:util';
+import { parseJson, script, type Ev, type MockServer } from './mockServer.js';
+
+const EFFORTS = new Set(['low', 'medium', 'high']);
+const posInt = (v: unknown) => typeof v === 'number' && Number.isInteger(v) && v > 0;
+let seq = 0;
+const nextId = (p: string) => `${p}_${Date.now().toString(36)}${(seq++).toString(36)}`;
+
+type Block = Record<string, unknown>;
+type Msg = { role?: unknown; content?: unknown };
+const blocksOf = (m: Msg): Block[] => (typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : Array.isArray(m.content) ? (m.content as Block[]) : []);
+
+const ERROR_TYPES: Record<number, string> = { 400: 'invalid_request_error', 401: 'authentication_error', 404: 'not_found_error', 429: 'rate_limit_error', 529: 'overloaded_error' };
+
+export async function startAnthropicMockServer(opts: { apiKey?: string; port?: number } = {}): Promise<MockServer> {
+  const requests: MockServer['requests'] = [];
+  let fail = { n: 0, status: 429, retryAfterS: 0 };
+  // assistant turns this server returned, by message id, as returned (to check they come back unchanged)
+  const issued = new Map<string, Block[]>();
+  const toolUseOwner = new Map<string, string>(); // tool_use id -> message id
+
+  const check = (b: Record<string, unknown>): string | null => {
+    if (!posInt(b.max_tokens)) return 'max_tokens: Field required';
+    if (typeof b.model !== 'string' || !b.model) return 'model: Field required';
+    if (typeof b.system !== 'string' || !b.system) return 'the system prompt is required here';
+    for (const k of ['temperature', 'top_p', 'top_k']) if (k in b) return `${k}: sampling parameters are not supported for this model`;
+    const thinking = b.thinking as { type?: string; budget_tokens?: unknown } | undefined;
+    if (!thinking || thinking.type !== 'adaptive' || 'budget_tokens' in thinking) return 'thinking: only {"type":"adaptive"} is supported for this model';
+    if (!EFFORTS.has(String((b.output_config as { effort?: string } | undefined)?.effort))) return 'output_config.effort must be low, medium or high';
+    const tc = b.tool_choice as { type?: string } | undefined;
+    if (tc && tc.type !== 'auto' && tc.type !== 'none') return 'tool_choice: type "tool" and "any" are not supported for this model.';
+    for (const t of (b.tools as Block[] | undefined) ?? []) {
+      if (typeof t.name !== 'string' || !t.name) return 'tools: name is required';
+      if ((t.input_schema as { type?: string } | undefined)?.type !== 'object') return `tools.${t.name}.input_schema.type must be "object"`;
+    }
+    const msgs = (b.messages as Msg[] | undefined) ?? [];
+    if (!msgs.length || msgs[0].role !== 'user') return 'messages: the first message must use the "user" role';
+    let pending: string[] = [];
+    for (let i = 0; i < msgs.length; i++) {
+      const m = msgs[i];
+      const blocks = blocksOf(m);
+      if (m.role === 'assistant') {
+        if (pending.length) return `tool_use ids were found without tool_result blocks immediately after: ${pending.join(', ')}`;
+        const uses = blocks.filter((x) => x.type === 'tool_use').map((x) => String(x.id));
+        if (uses.length) {
+          const owner = toolUseOwner.get(uses[0]);
+          if (!owner || !isDeepStrictEqual(blocks, issued.get(owner))) return 'an assistant turn with tool use must be re-sent exactly as returned (thinking blocks and signatures included)';
+        }
+        pending = uses;
+      } else if (m.role === 'user') {
+        const results = blocks.filter((x) => x.type === 'tool_result');
+        if (pending.length) {
+          const ids = new Set(results.map((x) => String(x.tool_use_id)));
+          const missing = pending.filter((id) => !ids.has(id));
+          if (missing.length) return `tool_use ids were found without tool_result blocks immediately after: ${missing.join(', ')}`;
+        } else if (results.length) return 'tool_result blocks must follow an assistant tool_use';
+        for (const r of results) if (typeof r.content !== 'string' && !Array.isArray(r.content)) return 'tool_result.content must be text';
+        pending = [];
+      } else return `messages.${i}.role: Input should be 'user' or 'assistant'`;
+    }
+    if (pending.length) return `tool_use ids were found without tool_result blocks immediately after: ${pending.join(', ')}`;
+    return null;
+  };
+
+  const handler = async (req: IncomingMessage, res: ServerResponse) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const raw = Buffer.concat(chunks).toString('utf8');
+    const body = (parseJson(raw) ?? {}) as Record<string, unknown>;
+    const path = (req.url ?? '').split('?')[0];
+    const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1];
+    const xKey = req.headers['x-api-key'];
+    const key = bearer ?? (typeof xKey === 'string' ? xKey : undefined);
+    const rec: MockServer['requests'][number] = { path, body, auth: key, status: 200 };
+    requests.push(rec);
+    const send = (status: number, obj: unknown, headers: Record<string, string> = {}) => {
+      rec.status = status;
+      if (res.destroyed) return;
+      res.writeHead(status, { 'content-type': 'application/json', 'request-id': nextId('req'), ...headers });
+      res.end(JSON.stringify(obj));
+    };
+    const apiError = (status: number, message: string, headers: Record<string, string> = {}) =>
+      send(status, { type: 'error', error: { type: ERROR_TYPES[status] ?? 'api_error', message } }, headers);
+
+    if (opts.apiKey && key !== opts.apiKey) return apiError(401, 'invalid API key');
+    if (typeof req.headers['anthropic-version'] !== 'string') return apiError(400, 'anthropic-version header is required');
+    if (fail.n > 0) {
+      fail.n--;
+      return apiError(fail.status, 'scripted failure', fail.retryAfterS ? { 'retry-after': String(fail.retryAfterS) } : {});
+    }
+    if (req.method !== 'POST' || !path.endsWith('/v1/messages')) return apiError(404, 'not found');
+    const bad = check(body);
+    if (bad) {
+      rec.error = bad;
+      return apiError(400, bad);
+    }
+
+    const behavior = String(body.model);
+    if (behavior === 'mock-slow') await new Promise((r) => setTimeout(r, 3000));
+    if (res.destroyed) return;
+    const inputTokens = Math.ceil(raw.length / 4);
+    const msgs = body.messages as Msg[];
+    // After the first turn the prefix (tools, system, earlier turns) is read from the cache.
+    const cached = msgs.length > 1 ? Math.floor(inputTokens * 0.8) : 0;
+    const usage = (out: number) => ({ input_tokens: inputTokens - cached, output_tokens: out, cache_read_input_tokens: cached, cache_creation_input_tokens: msgs.length > 1 ? 0 : inputTokens });
+    const thinking: Block = { type: 'thinking', thinking: '', signature: 'sig_' + nextId('th') };
+    const id = nextId('msg');
+    const reply = (content: Block[], stop: string, out: number) => send(200, { id, type: 'message', role: 'assistant', model: behavior, content, stop_reason: stop, stop_sequence: null, usage: usage(out) });
+
+    if (behavior === 'mock-always-long' || (behavior === 'mock-long' && Number(body.max_tokens) < 8000)) return reply([thinking], 'max_tokens', Number(body.max_tokens));
+    if (behavior === 'mock-refuse') return reply([], 'refusal', 0);
+
+    const evs: Ev[] = [];
+    for (const m of msgs) {
+      for (const b of blocksOf(m)) {
+        if (m.role === 'user' && b.type === 'text') evs.push({ kind: 'user', text: String(b.text ?? '') });
+        else if (m.role === 'user' && b.type === 'tool_result') evs.push({ kind: 'result', id: String(b.tool_use_id), output: typeof b.content === 'string' ? b.content : JSON.stringify(b.content) });
+        else if (m.role === 'assistant' && b.type === 'text') evs.push({ kind: 'assistant', text: String(b.text ?? '') });
+        else if (m.role === 'assistant' && b.type === 'tool_use') evs.push({ kind: 'call', name: String(b.name), args: JSON.stringify(b.input ?? {}), id: String(b.id) });
+      }
+    }
+    const act = script(behavior, evs);
+    if ('tool' in act) {
+      const useId = nextId('toolu');
+      const content: Block[] = [thinking, { type: 'tool_use', id: useId, name: act.tool, input: act.args }];
+      issued.set(id, content);
+      toolUseOwner.set(useId, id);
+      return reply(content, 'tool_use', 40);
+    }
+    return reply([thinking, { type: 'text', text: act.text }], 'end_turn', 40);
+  };
+
+  const server: Server = createServer((req, res) => {
+    handler(req, res).catch(() => {
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+    });
+  });
+  await new Promise<void>((r) => server.listen(opts.port ?? 0, '127.0.0.1', () => r()));
+  const port = (server.address() as AddressInfo).port;
+  return {
+    url: `http://127.0.0.1:${port}`,
+    requests,
+    failNext(n, status = 429, retryAfterS = 0) {
+      fail = { n, status, retryAfterS };
+    },
+    close: () =>
+      new Promise<void>((r) => {
+        server.closeAllConnections?.();
+        server.close(() => r());
+      }),
+  };
+}

@@ -2,13 +2,18 @@
  * Run eval cases through the service and score them with BSRoute.judge.
  *   mode 'baseline': deterministic locate_fault, no LLM (must hit every case, or the report says why)
  *   mode 'mock':     a scripted fake model over a local OpenAI-compatible server (exercises the loop, CI)
- *   mode 'agent':    real models on Bedrock Mantle (needs BEDROCK_API_KEY; the user runs this)
+ *   mode 'agent':    real models on Bedrock Mantle (needs BEDROCK_API_KEY; the user runs this), or on the
+ *                    Anthropic API with provider 'anthropic' (needs ANTHROPIC_API_KEY)
+ * provider 'anthropic' runs mock and agent modes over the Anthropic Messages API instead.
  * Reports hit rate, mean |error| ft, steps, invalid tool calls, fallbacks, latency and tokens, as JSON
  * and a markdown table in eval/out/.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import type Anthropic from '@anthropic-ai/sdk';
 import type OpenAI from 'openai';
+import { createAnthropicClient } from '../agent/anthropic.js';
+import { startAnthropicMockServer } from '../agent/anthropicMockServer.js';
 import { deterministicAsk } from '../agent/deterministic.js';
 import { runAgent } from '../agent/loop.js';
 import type { AskResult } from '../agent/types.js';
@@ -68,7 +73,7 @@ export interface ModelSummary {
 
 export interface EvalReport {
   mode: 'baseline' | 'mock' | 'agent';
-  api: 'chat' | 'responses' | null;
+  api: 'chat' | 'responses' | 'messages' | null;
   generated: string;
   summaries: ModelSummary[];
   results: CaseResult[];
@@ -82,6 +87,8 @@ export interface RunOptions {
   casesDir?: string;
   outDir?: string;
   api?: 'chat' | 'responses';
+  /** bedrock_mantle (default) or anthropic; for agent mode AI_PROVIDER=anthropic in the env also selects it */
+  provider?: 'bedrock_mantle' | 'anthropic';
   limit?: number;
   filter?: string;
   env?: Record<string, string | undefined>;
@@ -179,25 +186,35 @@ export async function runEval(o: RunOptions): Promise<EvalReport> {
 
   const env = { ...(o.env ?? process.env) };
   let mock: Awaited<ReturnType<typeof startMockModelServer>> | null = null;
-  let models = o.models && o.models.length ? o.models : ['openai.gpt-oss-20b'];
-  if (o.mode === 'mock') {
+  const anthropic = o.provider === 'anthropic' || (o.mode === 'agent' && !o.provider && env.AI_PROVIDER === 'anthropic');
+  let models = o.models && o.models.length ? o.models : [anthropic ? 'claude-opus-5-5' : 'openai.gpt-oss-20b'];
+  if (o.mode === 'mock' && anthropic) {
+    mock = await startAnthropicMockServer({ apiKey: 'mock-key' });
+    Object.assign(env, { AI_PROVIDER: 'anthropic', ANTHROPIC_BASE_URL: mock.url, AGENT_ALLOW_NON_AWS: 'true', ANTHROPIC_API_KEY: 'mock-key', ENVIRONMENT: 'development' });
+    models = o.models && o.models.length ? o.models : ['mock-good', 'mock-explorer'];
+  } else if (o.mode === 'mock') {
     mock = await startMockModelServer({ apiKey: 'mock-key' });
     Object.assign(env, { AI_PROVIDER: 'bedrock_mantle', BEDROCK_MANTLE_BASE_URL: mock.url, AGENT_ALLOW_NON_AWS: 'true', BEDROCK_API_KEY: 'mock-key', ENVIRONMENT: 'development' });
     models = o.models && o.models.length ? o.models : ['mock-good', 'mock-explorer'];
   }
-  if (o.mode === 'agent') {
+  if (o.mode === 'agent' && anthropic) {
+    env.AI_PROVIDER = 'anthropic';
+    if (!env.ANTHROPIC_API_KEY && !env.ANTHROPIC_API_KEY_FILE) {
+      throw new Error('eval run --provider anthropic needs ANTHROPIC_API_KEY (or ANTHROPIC_API_KEY_FILE). Example:\n  ANTHROPIC_API_KEY=... node dist/src/cli.js eval run --provider anthropic claude-opus-5-5');
+    }
+  } else if (o.mode === 'agent') {
     env.AI_PROVIDER = 'bedrock_mantle';
     if (!env.BEDROCK_API_KEY) {
       throw new Error('eval run needs BEDROCK_API_KEY (a Bedrock API key). Example:\n  BEDROCK_API_KEY=... npx tsx src/cli.ts eval run openai.gpt-oss-20b openai.gpt-oss-120b');
     }
   }
   const config: Config = loadConfig(env, { local: true });
-  const api = o.api ?? config.ai.api;
+  const api: EvalReport['api'] = anthropic ? 'messages' : (o.api ?? config.ai.api);
   const deps = o.deps ?? defaultDeps(config);
   const store = new TraceStore({ ttlMs: 6 * 3600_000, maxEntries: 10000, maxBytes: 4 * 1024 * 1024 * 1024, persistDir: null, analyze: makeAnalyzer(deps), sweepIntervalMs: 0 });
   const ctx: ServiceCtx = { config, store, deps, owner: 'eval' };
-  let client: OpenAI | undefined;
-  if (o.mode !== 'baseline') client = createModelClient(config);
+  let client: OpenAI | Anthropic | undefined;
+  if (o.mode !== 'baseline') client = anthropic ? createAnthropicClient(config) : createModelClient(config);
 
   const results: CaseResult[] = [];
   const runModels = o.mode === 'baseline' ? ['deterministic'] : models;
@@ -234,7 +251,7 @@ export async function runEval(o: RunOptions): Promise<EvalReport> {
           const r: AskResult =
             o.mode === 'baseline'
               ? await deterministicAsk(ctx, { traceId: stored.id })
-              : await runAgent(ctx, { traceId: stored.id, note: c.note }, { client, model, api });
+              : await runAgent(ctx, { traceId: stored.id, note: c.note }, { client, model, ...(api === 'messages' ? {} : { api }) });
           row.latencyMs = r.latencyMs;
           row.steps = r.steps;
           row.invalidToolCalls = r.invalidToolCalls;

@@ -35,7 +35,7 @@ Both on one ALB is possible with two hostnames (one rule each); `AUTH_ALB_ISSUER
 cd deploy/eks
 cp site.env.example site.env          # region, account, hostname, certificate ARN, IDP=entra, ENTRA_TENANT_ID
 cp config.env.example config.env      # service settings: AUTH_ALLOWED_DOMAINS, VETRO, Drive folders, AI on/off
-cp secrets.env.example secrets.env    # BEDROCK_API_KEY, VETRO_TOKEN, optional API_KEYS
+cp secrets.env.example secrets.env    # BEDROCK_API_KEY or ANTHROPIC_API_KEY, VETRO_TOKEN, optional API_KEYS
 cp oidc.env.example oidc.env          # clientID and clientSecret from step 1
 chmod 600 secrets.env oidc.env
 ```
@@ -99,7 +99,7 @@ They cannot sign in through a browser. `OPEN_WEBHOOK=true` and/or `OPEN_MCP=true
 - **One replica.** Analyzed traces live in the pod's memory, so a second replica would not see traces uploaded to the first. A restart or a new version drops traces in flight (people upload again). Running several replicas needs a shared trace store; that is the next piece of work if you need it.
 - **Sign-out**: there is no sign-out button yet. The ALB session lasts `SESSION_HOURS` (default 12); removing someone from the Entra group stops their next sign-in.
 - **Reaching the pod.** From outside the cluster only the ALB does (the controller opens the pod port to the ALB's security group). Other pods in the cluster can still reach it over the cluster network; a NetworkPolicy closes that if your CNI enforces one. Either way nothing can forge the signed header: the ARN check rejects tokens from any other load balancer, and requests without it get `signin_required`.
-- **Secrets**: `secrets.env` and `oidc.env` become Kubernetes Secrets. For production, keep them in AWS Secrets Manager and sync them with the External Secrets Operator or the Secrets Store CSI driver instead of files on your Mac; the names the pod reads stay the same.
+- **Secrets**: `secrets.env` and `oidc.env` become Kubernetes Secrets. For production, keep them in AWS Secrets Manager and sync them with the External Secrets Operator or the Secrets Store CSI driver instead of files on your Mac; the names the pod reads stay the same (for the Anthropic provider, `ANTHROPIC_API_KEY`, or a file in `backscatter-files` with `ANTHROPIC_API_KEY_FILE=/run/secrets/<name>`; see [models.md](models.md#anthropic-api)).
 - **Pod**: non-root (uid 1000), read-only root filesystem, no capabilities, no privilege escalation, `RuntimeDefault` seccomp, no service account token, and the namespace enforces the `restricted` Pod Security Standard.
 - **Optional**: AWS WAF on the ALB (`alb.ingress.kubernetes.io/wafv2-acl-arn`), ALB access logs to S3 (`load-balancer-attributes`), and `SCHEME=internal` if it should only be reachable over VPN (the ALB then needs a NAT gateway to reach the sign-in endpoints).
 - Claims the ALB passes are capped at 11 KB by AWS (it returns 500 over that); Entra's user info is well under it.

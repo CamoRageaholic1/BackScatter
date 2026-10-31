@@ -146,7 +146,7 @@ Response: `{ trace_id, route_id, route_name, answer (plain text), confidence, fa
 
 Either multipart (`file`, `note`, optional `route_id`, `launch_m`), which uploads first, or JSON `{ "trace_id": "...", "note": "Customers down on Rt 186 ...", "route_id": "optional" }`.
 
-With `AI_PROVIDER=bedrock_mantle` the agent runs (tools, then `report_location`); otherwise the deterministic one-shot answers.
+With `AI_PROVIDER=bedrock_mantle` or `anthropic` the agent runs (tools, then `report_location`); otherwise the deterministic one-shot answers.
 
 ```json
 {
