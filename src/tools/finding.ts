@@ -3,13 +3,15 @@
  * and distance past the launch cable, with the +/- of the shot), what it is (loss, reflectance), the
  * pass / fail verdict, the worst shot-quality finding, and templated next steps.
  *
- *   findFault      the one-shot answer: the deterministic pick (refinePick with the expected length)
+ *   findFault      the one-shot answer: the deterministic pick (refinePick with the expected length), with
+ *                  a possible-gainer flag (low confidence, the other-end step) on a loss pick past a gainer
  *   describeEvent  the same view of one event the caller names (event id or "end")
  *
  * Deterministic: every number here is code. The agent's report_finding must copy report_finding_args from
  * one of these results; the answer text is built from them, never from model text.
  */
 import type { AnalyzedTrace, FaultPick, TraceEvent } from '../contract.js';
+import { isGainerReading, spliceLoss } from '../measure/measure.js';
 import type { StoredTrace } from '../store.js';
 import { labelsNote } from '../trace/labels.js';
 import { cleanList, cleanText, round } from './sanitize.js';
@@ -97,6 +99,54 @@ function continuityGrade(t: AnalyzedTrace, e: TraceEvent, expectedEndM: number |
   return { pass: false, profile: grade?.profile ?? 'continuity', summary: `FAIL: the fiber ends at ${fmtM(e.xM)}, short of the expected far end (about ${fmtM(expectedEndM)}): no continuity (break).` };
 }
 
+/** The exact next step for a possible gainer (the page's Compare panel, "The other end"). */
+export const GAINER_STEP = 'Shoot from the other end and use the two-way average (Compare: The other end) to confirm.';
+
+/**
+ * Possible gainers before (or at) a picked loss event on this one-way shot: an event the analysis reads as
+ * a gain, confirmed by the 5-point loss at it being negative beyond its own noise (isGainerReading, the
+ * rule the cursor splice loss uses). From one end a splice onto fiber that backscatters more reads as a
+ * gain and the splices past such a change read low or high, so the pick may be the wrong splice. Only
+ * loss picks are flagged: a break or the far end is found by where the light stops, not by a loss
+ * reading. A pick a person marked as the fault is never second-guessed.
+ */
+export function possibleGainers(stored: StoredTrace, pick: TraceEvent): Array<{ event: TraceEvent; lossDb: number }> {
+  const t = stored.trace;
+  if (pick.role === 'fault' || pick.type === 'end' || pick.type === 'front') return [];
+  const W = resolutionM(t) ?? 10;
+  const tolX = Math.max(2 * W, 5, 2 * (t.meta.spacingM || 0));
+  // the merged event list (the OTDR's events, engine-only ones flagged): one entry per position
+  const candidates = (t.events ?? []).filter(
+    (e) =>
+      (e.type === 'gain' || (e.lossDb !== null && e.lossDb < 0)) &&
+      e.type !== 'front' &&
+      e.type !== 'end' &&
+      e.role !== 'ghost' &&
+      !e.flags.includes('possible-ghost') &&
+      !e.flags.includes('ignored') &&
+      !e.flags.includes('beyond-end') &&
+      e.xM > 0 &&
+      e.xM <= pick.xM + tolX,
+  );
+  if (!candidates.length) return [];
+  const neighbors = t.events.filter((e) => e.type !== 'front').map((e) => e.xM);
+  const out: Array<{ event: TraceEvent; lossDb: number }> = [];
+  for (const e of candidates) {
+    try {
+      const m = spliceLoss(stored.sor, e.xM, { neighbors });
+      if (isGainerReading(m.lossDb, m.lossSeDb)) out.push({ event: e, lossDb: m.lossDb as number });
+    } catch {
+      // not measurable here (dead zone, edge of the record): not flagged
+    }
+  }
+  return out;
+}
+
+function gainerWarning(g: Array<{ event: TraceEvent; lossDb: number }>): string {
+  const at = g.slice(0, 2).map((x) => `${fmtM(x.event.xM)} (${x.lossDb.toFixed(2)} dB)`).join(' and ');
+  return `Possible gainer at ${at}: this one-way shot reads a gain there, where two fiber types may meet. Past such a change the splice losses read too low or too high from one end, so this pick may be the wrong splice. Low confidence until the two-way average confirms it.`;
+}
+
 function launchWarning(stored: StoredTrace): string | null {
   const t = stored.trace;
   if (t.launch?.detected) return null;
@@ -106,7 +156,7 @@ function launchWarning(stored: StoredTrace): string | null {
 }
 
 /** Plain next steps for the tech, from the event type and the checks. No model text. */
-export function nextStepsFor(f: Pick<FaultFinding, 'point' | 'fault' | 'quality' | 'expectedLengthM' | 'confidence'>, lowSignal = false): string[] {
+export function nextStepsFor(f: Pick<FaultFinding, 'point' | 'fault' | 'quality' | 'expectedLengthM' | 'confidence'>, lowSignal = false, gainer = false): string[] {
   const e = f.point.event;
   const past = fmtM(f.point.pastLaunchM);
   const pm = fmtM(f.point.plusMinusM);
@@ -125,10 +175,12 @@ export function nextStepsFor(f: Pick<FaultFinding, 'point' | 'fault' | 'quality'
     steps.push('This reads as a gain: shoot from the other end and average the two before calling it a good or bad splice.');
   } else {
     steps.push(`Check the splice case or the cable about ${past} ${from} (+/- ${pm}) for a bad splice, a bend or a crush.`);
+    if (gainer) steps.push(GAINER_STEP);
     steps.push('Shoot 1550 and 1625 nm too: a bend loses more at the longer wavelength, a splice does not.');
-    steps.push('A one-way splice loss reads high or low where two fiber types meet: average it with a shot from the other end (compare_traces bidirectional) before re-splicing.');
+    if (!gainer) steps.push('A one-way splice loss reads high or low where two fiber types meet: average it with a shot from the other end (compare_traces bidirectional) before re-splicing.');
   }
-  if (lowSignal || f.confidence === 'low') steps.push('Low confidence: confirm from the other end or at another wavelength.');
+  if (gainer && !steps.includes(GAINER_STEP)) steps.splice(e.role === 'fault' ? 1 : 0, 0, GAINER_STEP);
+  else if (!gainer && (lowSignal || f.confidence === 'low')) steps.push('Low confidence: confirm from the other end or at another wavelength.');
   if (f.quality && f.quality.suggestion) steps.push(`Shot quality (${f.quality.code}): ${f.quality.suggestion}`);
   return cleanList(steps, 5, 300);
 }
@@ -147,14 +199,19 @@ export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<Faul
   const around0 = await around(ctx, stored, expectedEndM);
   const quality = around0.quality;
   const grade = continuityGrade(t, fault.event, expectedEndM, around0.grade);
+  const gainers = possibleGainers(stored, fault.event);
   const lw = launchWarning(stored);
-  const warnings = cleanList([...pick.notes, ...(lw ? [lw] : [])], 8, 600);
+  const warnings = cleanList([...(gainers.length ? [gainerWarning(gainers)] : []), ...pick.notes, ...(lw ? [lw] : [])], 8, 600);
   let confidence: FaultFinding['confidence'] = 'high';
   if (warnings.length || (expectedLengthM === null && fault.event.type === 'end' && fault.event.role !== 'fault')) confidence = 'medium';
-  if (pick.lowSignal || quality?.severity === 'fail') confidence = 'low';
-  const alternatives = (fault.alternatives ?? []).slice(0, 3).map((x) => ({ event: x.event, why: cleanText(x.why, 200), pastLaunchM: x.event.xM - launchM }));
+  if (pick.lowSignal || quality?.severity === 'fail' || gainers.length) confidence = 'low';
+  const alts = (fault.alternatives ?? []).filter((x) => x.event.id !== fault.event.id).slice(0, 3);
+  // The gainer itself is a candidate: the splice where the fiber type changes may be the bad one.
+  const g0 = gainers.find((g) => g.event.id !== fault.event.id && !alts.some((x) => x.event.id === g.event.id));
+  if (g0) alts.push({ event: g0.event, why: `possible gainer (reads ${g0.lossDb.toFixed(2)} dB from this end): a splice between two fiber types; its true loss needs the two-way average` });
+  const alternatives = alts.map((x) => ({ event: x.event, why: cleanText(x.why, 200), pastLaunchM: x.event.xM - launchM }));
   const base = { point, fault, quality, expectedLengthM, confidence };
-  return { stored, how: 'find_fault', fault, point, alternatives, grade, quality, nextSteps: nextStepsFor(base, pick.lowSignal), warnings, confidence, expectedLengthM, labeled: labelsNote(t) };
+  return { stored, how: 'find_fault', fault, point, alternatives, grade, quality, nextSteps: nextStepsFor(base, pick.lowSignal, gainers.length > 0), warnings, confidence, expectedLengthM, labeled: labelsNote(t) };
 }
 
 /** The same view of one event the caller names: an event id from analyze_trace, or "end". */

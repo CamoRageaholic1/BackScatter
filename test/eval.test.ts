@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { BS_SCENARIOS } from '../src/engine.js';
 import { makeCases, type EvalCase } from '../src/eval/make-cases.js';
-import { runEval } from '../src/eval/run.js';
+import { isOneWayGainerCase, runEval } from '../src/eval/run.js';
 import { parseSor } from '../src/sor/parse.js';
 
 let dir = '';
@@ -77,6 +77,14 @@ describe('eval baseline (deterministic find_fault, no LLM)', () => {
     const s = rep.summaries[0];
     assert.equal(s.cases, cases.length);
     assert.ok(s.hits >= cases.length - 5, `${s.hits}/${s.cases}`);
+    // Every one-way gainer miss is flagged honestly; nothing else is.
+    const gainer = rep.results.filter(isOneWayGainerCase);
+    assert.equal(gainer.length, 5);
+    assert.deepEqual(gainer.filter((r) => !r.gainerFlagged).map((r) => r.case), [], 'each one-way gainer case says "Possible gainer" at low confidence');
+    assert.deepEqual(s.falseGainerFlags, [], 'no gainer warning outside the gainer scenario');
+    assert.equal(s.gainerFlagged, 5);
+    assert.equal(s.gainerGate, true);
+    assert.match(rep.markdown, /\| deterministic \| 5\/5 \| 0 \| pass \|/);
     assert.ok(existsSync(join(dir, 'out', 'latest-baseline.md')));
     assert.match(rep.markdown, /\| deterministic \| \d+ \| /);
   });

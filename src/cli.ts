@@ -167,6 +167,12 @@ async function cmdEval(a: Args) {
     const rep = await runEval({ mode: sub === 'run' ? 'agent' : sub, models, casesDir: outDir, api, provider, limit, filter, log: (s) => process.stderr.write(s + '\n') });
     out(rep.markdown);
     out(`\nWrote ${rep.files.join(', ')}`);
+    // The gainer gate fails the command for the deterministic baseline and the well-behaved mock.
+    const gated = rep.summaries.filter((s) => s.model === 'deterministic' || s.model === 'mock-good');
+    if (gated.some((s) => !s.gainerGate)) {
+      process.stderr.write(`Gainer gate FAILED for ${gated.filter((s) => !s.gainerGate).map((s) => s.model).join(', ')}\n`);
+      process.exitCode = 1;
+    }
     return;
   }
   die('Usage: bsx eval make|baseline|mock|run\n\n' + USAGE);

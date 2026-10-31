@@ -9,6 +9,10 @@
  *   mode 'agent':    real models on Bedrock Mantle (needs BEDROCK_API_KEY; the user runs this), or on the
  *                    Anthropic API with provider 'anthropic' (needs ANTHROPIC_API_KEY)
  * provider 'anthropic' runs mock and agent modes over the Anthropic Messages API instead.
+ * Gainer flag (reported and gated): the one-way gainer shots (scenario gainer, not from the far end) miss
+ * on purpose (a splice hidden by a dissimilar-fiber gainer needs a second end), so each must carry the
+ * "Possible gainer" warning at low confidence; any other scenario's case with that warning is a false flag.
+ * The gate: every one-way gainer case flagged, every miss is one of them, and no false flags.
  * Reports hit rate, mean |error| m and ft, steps, invalid tool calls, fallbacks, latency and tokens, as JSON
  * and a markdown table in eval/out/.
  */
@@ -58,7 +62,13 @@ export interface CaseResult {
   outputTokens: number;
   error?: string;
   trap?: string;
+  /** the answer carries the "Possible gainer" warning at low confidence */
+  gainerFlagged: boolean;
 }
+
+/** The one-way gainer shots: the splice is hidden by a dissimilar-fiber gainer seen from this end. */
+export const isOneWayGainerCase = (r: Pick<CaseResult, 'scenario' | 'variant'>) => r.scenario === 'gainer' && r.variant !== 'far-end';
+export const GAINER_WARNING = /^Possible gainer at /;
 
 export interface ModelSummary {
   model: string;
@@ -76,6 +86,13 @@ export interface ModelSummary {
   p95LatencyMs: number;
   meanInputTokens: number;
   meanOutputTokens: number;
+  /** one-way gainer cases, and how many carry the gainer warning at low confidence */
+  gainerCases: number;
+  gainerFlagged: number;
+  /** cases outside the gainer scenario that carry the gainer warning */
+  falseGainerFlags: string[];
+  /** every one-way gainer case flagged, every miss one of them, no false flags */
+  gainerGate: boolean;
 }
 
 export interface EvalReport {
@@ -127,6 +144,9 @@ const r1 = (v: number | null) => (v === null ? null : Math.round(v * 10) / 10);
 
 function summarize(model: string, rs: CaseResult[]): ModelSummary {
   const errs = rs.map((r) => r.errorM).filter((v): v is number => v !== null);
+  const gainer = rs.filter(isOneWayGainerCase);
+  const falseGainerFlags = rs.filter((r) => r.scenario !== 'gainer' && r.gainerFlagged).map((r) => r.case);
+  const gainerGate = gainer.every((r) => r.gainerFlagged) && rs.filter((r) => !r.hit).every(isOneWayGainerCase) && falseGainerFlags.length === 0;
   return {
     model,
     cases: rs.length,
@@ -143,6 +163,10 @@ function summarize(model: string, rs: CaseResult[]): ModelSummary {
     p95LatencyMs: Math.round(p95(rs.map((r) => r.latencyMs))),
     meanInputTokens: Math.round(mean(rs.map((r) => r.inputTokens))),
     meanOutputTokens: Math.round(mean(rs.map((r) => r.outputTokens))),
+    gainerCases: gainer.length,
+    gainerFlagged: gainer.filter((r) => r.gainerFlagged).length,
+    falseGainerFlags,
+    gainerGate,
   };
 }
 
@@ -162,10 +186,16 @@ export function toMarkdown(rep: Omit<EvalReport, 'markdown' | 'files'>): string 
     );
   }
   lines.push('');
+  lines.push('Gainer flag: the one-way gainer shots miss by design (the bad splice is hidden behind a dissimilar-fiber gainer seen from this end); each must say "Possible gainer" at low confidence and send the tech to the other end. Gate: all of them flagged, every miss one of them, no false flags.');
+  lines.push('');
+  lines.push('| model | one-way gainer cases flagged | false flags (other scenarios) | gate |');
+  lines.push('|---|---:|---|:-:|');
+  for (const s of rep.summaries) lines.push(`| ${s.model} | ${s.gainerFlagged}/${s.gainerCases} | ${s.falseGainerFlags.length}${s.falseGainerFlags.length ? ': ' + s.falseGainerFlags.join(', ') : ''} | ${s.gainerGate ? 'pass' : 'FAIL'} |`);
+  lines.push('');
   lines.push('| case | model | hit | error m | past-launch error m | tol m | reported | truth | steps | fallback | note |');
   lines.push('|---|---|:-:|---:|---:|---:|---|---|---:|:-:|---|');
   for (const r of rep.results) {
-    const note = [r.trap ? 'trap: ' + r.trap + (r.iorFlagged !== undefined ? (r.iorFlagged ? ' (IOR flagged)' : ' (IOR not flagged)') : '') : '', r.error ? 'error: ' + r.error : '', !r.hit ? r.verdict : '', r.fallbackReason ?? ''].filter(Boolean).join('; ').replace(/\|/g, '/');
+    const note = [r.gainerFlagged ? 'gainer flagged' : '', r.trap ? 'trap: ' + r.trap + (r.iorFlagged !== undefined ? (r.iorFlagged ? ' (IOR flagged)' : ' (IOR not flagged)') : '') : '', r.error ? 'error: ' + r.error : '', !r.hit ? r.verdict : '', r.fallbackReason ?? ''].filter(Boolean).join('; ').replace(/\|/g, '/');
     lines.push(`| ${r.case} | ${r.model} | ${r.hit ? 'yes' : 'NO'} | ${r.errorM ?? '-'} | ${r.pastLaunchErrorM ?? '-'} | ${r.tolM} | ${r.where} | ${r.expected} | ${r.steps} | ${r.fallback ? 'yes' : ''} | ${note} |`);
   }
   const misses = rep.results.filter((r) => !r.hit);
@@ -242,6 +272,7 @@ export async function runEval(o: RunOptions): Promise<EvalReport> {
           latencyMs: 0,
           inputTokens: 0,
           outputTokens: 0,
+          gainerFlagged: false,
           ...(c.trap ? { trap: c.trap } : {}),
         };
         const t0 = Date.now();
@@ -272,6 +303,7 @@ export async function runEval(o: RunOptions): Promise<EvalReport> {
           } else {
             row.verdict = 'no finding';
           }
+          row.gainerFlagged = r.warnings.some((w) => GAINER_WARNING.test(w)) && r.finding?.confidence === 'low';
           if (c.variant === 'trap-ior') row.iorFlagged = /\bIOR\b/.test(JSON.stringify([r.warnings, r.nextSteps]));
         } catch (err) {
           row.error = String((err as Error)?.message ?? err).slice(0, 200);
