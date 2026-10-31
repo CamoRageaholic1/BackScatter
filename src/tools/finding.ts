@@ -7,6 +7,15 @@
  *                  a possible-gainer flag (low confidence, the other-end step) on a loss pick past a gainer
  *   describeEvent  the same view of one event the caller names (event id or "end")
  *
+ * Every finding carries an outcome, so no answer calls a healthy fiber or a marginal connector a break:
+ *   break             the light ends short of the expected length (not just fading into the noise)
+ *   end_of_fiber      the end of the light with no expected length (or one that fades into the noise):
+ *                     where the light stops, not proof of a break
+ *   reaches_expected  the fiber reaches the expected length and the picked event is under its limits
+ *   event_of_concern  a loss or reflectance over its limit, or within a small margin of it ("marginal")
+ *   marked_fault      a person marked this event as the fault
+ *   no_clear_fault    no expected length, no end of the light, and nothing near a limit
+ *
  * Deterministic: every number here is code. The agent's report_finding must copy report_finding_args from
  * one of these results; the answer text is built from them, never from model text.
  */
@@ -32,8 +41,30 @@ export interface FindingPoint {
   plusMinusM: number;
 }
 
+export type FindingOutcome = 'break' | 'end_of_fiber' | 'reaches_expected' | 'event_of_concern' | 'marked_fault' | 'no_clear_fault';
+export const FINDING_OUTCOMES: readonly FindingOutcome[] = ['break', 'end_of_fiber', 'reaches_expected', 'event_of_concern', 'marked_fault', 'no_clear_fault'];
+
+/** How the picked event reads against its limit (the default grade's check, else the pick's own loss limit). */
+export interface Concern {
+  check: 'event loss' | 'reflectance';
+  value: number;
+  limit: number;
+  /** over the limit */
+  over: boolean;
+  /** within the margin of the limit, on either side (loss: 0.05 dB or 10 %; reflectance: 1 dB) */
+  marginal: boolean;
+}
+
 export interface FaultFinding {
   stored: StoredTrace;
+  /** what kind of answer this is (see the file comment) */
+  outcome: FindingOutcome;
+  /** how the picked event reads against its limit, when it is over or near it */
+  concern: Concern | null;
+  /** where the light ends, m past the launch cable (null when no end was found) */
+  fiberEndPastLaunchM: number | null;
+  /** with an expected length: does the light reach it (null without one) */
+  reachesExpected: boolean | null;
   /** find_fault: the deterministic pick; describe_event: the event the caller named */
   how: 'find_fault' | 'describe_event';
   fault: FaultPick;
@@ -74,9 +105,11 @@ function checkExpected(v: number | undefined): number | null {
 /** The verdict, the worst quality finding and the warnings both views share. */
 async function around(ctx: ServiceCtx, stored: StoredTrace, expectedEndM: number | null) {
   let grade: FaultFinding['grade'] = null;
+  let checks: GradeCheck[] = [];
   try {
     const g = await gradeTrace(ctx, stored.id, {});
     grade = { pass: g.grade.pass, profile: g.grade.profile.name, summary: cleanText(g.grade.summary, 300) };
+    checks = g.grade.events.flatMap((e) => e.checks.map((c) => ({ ...c, eventId: c.eventId ?? e.eventId })));
   } catch {
     grade = null;
   }
@@ -88,15 +121,82 @@ async function around(ctx: ServiceCtx, stored: StoredTrace, expectedEndM: number
   } catch {
     quality = null;
   }
-  return { grade, quality };
+  return { grade, quality, checks };
 }
 
-/** FAIL when the fiber ends short of its expected far end: no continuity, whatever its events grade as. */
-function continuityGrade(t: AnalyzedTrace, e: TraceEvent, expectedEndM: number | null, grade: FaultFinding['grade']): FaultFinding['grade'] {
-  if (expectedEndM === null || e.type !== 'end' || e.role === 'fault') return grade;
+type GradeCheck = { name: string; value: number | null; limit: number | null; pass: boolean | null; eventId?: string };
+
+/** Loss limits when the grade has no check for the event (TIA-568 maxima, as the pick uses them). */
+const CONNECTOR_MAX_DB = 0.75;
+const SPLICE_MAX_DB = 0.3;
+const LOSS_MARGIN = (limit: number) => Math.max(0.05, 0.1 * limit);
+const REFL_MARGIN_DB = 1;
+
+/**
+ * The picked event against its limits: the default grade's event loss and reflectance checks (the worst
+ * of them), else its loss against the connector or splice maximum. Null when it is well under them.
+ */
+export function concernOf(e: TraceEvent, checks: GradeCheck[]): Concern | null {
+  if (e.type === 'end' || e.type === 'front') return null;
+  const mine = checks.filter((c) => c.eventId === e.id && (c.name === 'event loss' || c.name === 'reflectance') && typeof c.value === 'number' && typeof c.limit === 'number');
+  const all: Concern[] = mine.map((c) => {
+    const value = c.value as number;
+    const limit = c.limit as number;
+    const margin = c.name === 'reflectance' ? REFL_MARGIN_DB : LOSS_MARGIN(limit);
+    return { check: c.name as Concern['check'], value, limit, over: c.pass === false || value > limit, marginal: Math.abs(value - limit) <= margin };
+  });
+  if (!mine.some((c) => c.name === 'event loss') && e.lossDb !== null && e.lossDb > 0) {
+    const limit = e.type === 'launch' || e.type === 'reflective' || e.reflDb !== null || e.role === 'patch' || e.role === 'launch' ? CONNECTOR_MAX_DB : SPLICE_MAX_DB;
+    all.push({ check: 'event loss', value: e.lossDb, limit, over: e.lossDb > limit, marginal: Math.abs(e.lossDb - limit) <= LOSS_MARGIN(limit) });
+  }
+  const flagged = all.filter((c) => c.over || c.marginal);
+  if (!flagged.length) return null;
+  // over and clearly over first, then over but marginal, then near (under) the limit
+  const rank = (c: Concern) => (c.over && !c.marginal ? 0 : c.over ? 1 : 2);
+  return flagged.sort((a, b) => rank(a) - rank(b))[0];
+}
+
+/** The end of the light the analysis found, as an event on the labeled view. */
+function lightEnd(t: AnalyzedTrace): TraceEvent | null {
+  const ends = (t.events ?? []).filter((e) => e.type === 'end' && !e.flags.includes('beyond-end'));
+  return ends.find((e) => e.source === 'sor') ?? ends[0] ?? null;
+}
+
+/** The tolerance on the expected far end (the same as refinePick and continuityGrade). */
+function endTolerance(t: AnalyzedTrace, expectedEndM: number): number {
   const W = resolutionM(t) ?? 10;
-  const tolEnd = Math.max(0.02 * expectedEndM, 50, 4 * W, 2 * (t.meta.spacingM || 0));
-  if (e.xM >= expectedEndM - tolEnd) return grade;
+  return Math.max(0.02 * expectedEndM, 50, 4 * W, 2 * (t.meta.spacingM || 0));
+}
+
+const fades = (e: TraceEvent) => e.flags.includes('in-noise') || e.flags.includes('near-noise');
+
+/** Which kind of answer the picked event is. A verdict never comes from this: only from the grade or the ends-short check. */
+export function outcomeOf(t: AnalyzedTrace, e: TraceEvent, expectedEndM: number | null, concern: Concern | null): FindingOutcome {
+  if (e.role === 'fault') return 'marked_fault';
+  if (e.type === 'end') {
+    if (expectedEndM === null) return 'end_of_fiber';
+    if (e.xM < expectedEndM - endTolerance(t, expectedEndM)) return fades(e) ? 'end_of_fiber' : 'break';
+    return 'reaches_expected';
+  }
+  if (concern) return 'event_of_concern';
+  if (reaches(t, expectedEndM)) return 'reaches_expected';
+  return 'no_clear_fault';
+}
+
+/** With an expected far end: the light reaches it (or runs past the range). Null without one. */
+function reaches(t: AnalyzedTrace, expectedEndM: number | null): boolean | null {
+  if (expectedEndM === null) return null;
+  const end = lightEnd(t);
+  return end === null || end.xM >= expectedEndM - endTolerance(t, expectedEndM);
+}
+
+/**
+ * FAIL when the fiber ends short of its expected far end: no continuity, whatever its events grade as. An
+ * end that only fades into the noise is the end of the dynamic range, not proof of a break: no FAIL from it.
+ */
+function continuityGrade(t: AnalyzedTrace, e: TraceEvent, expectedEndM: number | null, grade: FaultFinding['grade']): FaultFinding['grade'] {
+  if (expectedEndM === null || e.type !== 'end' || e.role === 'fault' || fades(e)) return grade;
+  if (e.xM >= expectedEndM - endTolerance(t, expectedEndM)) return grade;
   return { pass: false, profile: grade?.profile ?? 'continuity', summary: `FAIL: the fiber ends at ${fmtDist(e.xM)}, short of the expected far end (about ${fmtDist(expectedEndM)}): no continuity (break).` };
 }
 
@@ -156,18 +256,23 @@ function launchWarning(stored: StoredTrace): string | null {
   return `No launch cable was detected. If the reflective event at ${fmtDist(c.xM)} is the end of a launch cable, load the trace again with launch_m ${round(c.xM, 1)} so distances are measured past it; if there was no launch cable, ignore this.`;
 }
 
-/** Plain next steps for the tech, from the event type and the checks. No model text. */
-export function nextStepsFor(f: Pick<FaultFinding, 'point' | 'fault' | 'quality' | 'expectedLengthM' | 'confidence'>, lowSignal = false, gainer = false): string[] {
+/** Plain next steps for the tech, from the outcome, the event type and the checks. No model text. */
+export function nextStepsFor(f: Pick<FaultFinding, 'point' | 'fault' | 'quality' | 'expectedLengthM' | 'confidence' | 'outcome'>, lowSignal = false, gainer = false): string[] {
   const e = f.point.event;
   const past = fmtDist(f.point.pastLaunchM, true);
   const pm = fmtDist(f.point.plusMinusM);
   const from = f.point.launchM > 0 ? 'past the end of the launch cable' : 'from the OTDR port';
   const steps: string[] = [];
   if (e.role === 'fault') steps.push('A person marked this event as the fault; the answer uses that label.');
-  if (e.type === 'end') {
+  if (e.type === 'end' && (f.outcome === 'break' || f.outcome === 'marked_fault')) {
     steps.push(`Look for a break about ${past} ${from} (the OTDR reads ${fmtDist(f.point.displayM, true)}), within +/- ${pm}.`);
     steps.push('Shoot the fiber from the far end too: the two distances should add up to the fiber length, which confirms the spot before anyone digs.');
-    if (f.expectedLengthM === null) steps.push('If this is the known length of the fiber, give the expected length so the loss events are checked instead.');
+  } else if (e.type === 'end' && f.outcome === 'end_of_fiber') {
+    if (f.expectedLengthM === null) steps.push(`Enter the expected fiber length from the records: if the light should go further than ${past} ${from}, that is a break; if not, the loss events are checked instead.`);
+    else steps.push('The trace fades into the noise before the expected far end: shoot again with a longer pulse or more averaging before calling it a break.');
+    steps.push('Shoot the fiber from the far end too: the two distances should add up to the fiber length.');
+  } else if (e.type === 'end') {
+    steps.push('No break found. If service is still down, check the far-end equipment and connection, the other wavelength, and the connectors at both ends.');
   } else if (e.type === 'launch' || (f.point.launchM > 0 && Math.abs(e.xM - f.point.launchM) < 1)) {
     steps.push('Clean and scope the FDP port and the jumper at the launch end first, then shoot again.');
   } else if (e.type === 'reflective') {
@@ -200,6 +305,8 @@ export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<Faul
   const around0 = await around(ctx, stored, expectedEndM);
   const quality = around0.quality;
   const grade = continuityGrade(t, fault.event, expectedEndM, around0.grade);
+  const concern = concernOf(fault.event, around0.checks);
+  const outcome = outcomeOf(t, fault.event, expectedEndM, concern);
   const gainers = possibleGainers(stored, fault.event);
   const lw = launchWarning(stored);
   const warnings = cleanList([...(gainers.length ? [gainerWarning(gainers)] : []), ...pick.notes, ...(lw ? [lw] : [])], 8, 600);
@@ -211,8 +318,12 @@ export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<Faul
   const g0 = gainers.find((g) => g.event.id !== fault.event.id && !alts.some((x) => x.event.id === g.event.id));
   if (g0) alts.push({ event: g0.event, why: `possible gainer (reads ${g0.lossDb.toFixed(2)} dB from this end): a splice between two fiber types; its true loss needs the two-way average` });
   const alternatives = alts.map((x) => ({ event: x.event, why: cleanText(x.why, 200), pastLaunchM: x.event.xM - launchM }));
-  const base = { point, fault, quality, expectedLengthM, confidence };
-  return { stored, how: 'find_fault', fault, point, alternatives, grade, quality, nextSteps: nextStepsFor(base, pick.lowSignal, gainers.length > 0), warnings, confidence, expectedLengthM, labeled: labelsNote(t) };
+  const base = { point, fault, quality, expectedLengthM, confidence, outcome };
+  const end = lightEnd(t);
+  return {
+    stored, outcome, concern, fiberEndPastLaunchM: end ? end.xM - launchM : null, reachesExpected: reaches(t, expectedEndM), how: 'find_fault', fault, point, alternatives, grade, quality,
+    nextSteps: nextStepsFor(base, pick.lowSignal, gainers.length > 0), warnings, confidence, expectedLengthM, labeled: labelsNote(t),
+  };
 }
 
 /** The same view of one event the caller names: an event id from analyze_trace, or "end". */
@@ -239,6 +350,8 @@ export async function describeEvent(ctx: ServiceCtx, a: { traceId: string; event
   const around0 = await around(ctx, stored, expectedEndM);
   const quality = around0.quality;
   const grade = continuityGrade(t, event, expectedEndM, around0.grade);
+  const concern = concernOf(event, around0.checks);
+  const outcome = outcomeOf(t, event, expectedEndM, concern);
   const lw = launchWarning(stored);
   // The same gainer rule as find_fault (possibleGainers: loss picks only, the 5-point loss window): an event
   // the caller names, such as the model's alternative after a disagreement, must not look safer than it is.
@@ -249,6 +362,10 @@ export async function describeEvent(ctx: ServiceCtx, a: { traceId: string; event
   const alternatives = g0
     ? [{ event: g0.event, why: cleanText(`possible gainer (reads ${g0.lossDb.toFixed(2)} dB from this end): a splice between two fiber types; its true loss needs the two-way average`, 200), pastLaunchM: g0.event.xM - launchM }]
     : [];
-  const base = { point, fault, quality, expectedLengthM, confidence };
-  return { stored, how: 'describe_event', fault, point, alternatives, grade, quality, nextSteps: nextStepsFor(base, false, gainers.length > 0), warnings, confidence, expectedLengthM, labeled: labelsNote(t) };
+  const base = { point, fault, quality, expectedLengthM, confidence, outcome };
+  const end = lightEnd(t);
+  return {
+    stored, outcome, concern, fiberEndPastLaunchM: end ? end.xM - launchM : null, reachesExpected: reaches(t, expectedEndM), how: 'describe_event', fault, point, alternatives, grade, quality,
+    nextSteps: nextStepsFor(base, false, gainers.length > 0), warnings, confidence, expectedLengthM, labeled: labelsNote(t),
+  };
 }

@@ -3,7 +3,7 @@
  * and as the fallback (and the cross-check) when a model does not finish with a valid report_finding.
  */
 import { compactFinding, findingNumbers } from '../tools/compact.js';
-import { findFault, type FaultFinding } from '../tools/finding.js';
+import { FINDING_OUTCOMES, findFault, type FaultFinding, type FindingOutcome } from '../tools/finding.js';
 import { brief, cleanList, cleanText, round } from '../tools/sanitize.js';
 import type { ServiceCtx } from '../tools/types.js';
 import { fmtDist, withDefaultUnits } from '../units.js';
@@ -28,21 +28,79 @@ const WHAT: Record<string, string> = {
   unknown: 'an event',
 };
 
+const OUTCOMES = new Set(FINDING_OUTCOMES as readonly string[]);
+/** The outcome of a compact tool output, or null (a position-only view has none). */
+export function outcomeFrom(d: Record<string, unknown>): FindingOutcome | null {
+  return typeof d.outcome === 'string' && OUTCOMES.has(d.outcome) ? (d.outcome as FindingOutcome) : null;
+}
+
+function concernFrom(d: Record<string, unknown>): AskFinding['concern'] {
+  const c = d.concern as Record<string, unknown> | undefined;
+  if (!c || (c.check !== 'event loss' && c.check !== 'reflectance') || typeof c.value !== 'number' || typeof c.limit !== 'number') return null;
+  return { check: c.check, value: c.value, limit: c.limit, over: c.over === true, marginal: c.marginal === true };
+}
+
+/**
+ * The first sentences of the answer: what kind of answer this is and where. Built only from a compact
+ * find_fault / describe_event tool output. A marginal connector or a healthy fiber's far end is never
+ * called a fault or a break here: only the `break` outcome (the light ends short of the expected length) is.
+ */
+export function headlineFromCompact(d: Record<string, unknown>): string {
+  const f = (d.finding ?? {}) as Record<string, unknown>;
+  const type = String(f.type ?? 'unknown');
+  const what = WHAT[type] ?? WHAT.unknown;
+  const id = cleanText(f.event_id, 20);
+  const launch = typeof f.launch_m === 'number' && f.launch_m > 0;
+  const at = `${dist(f.past_launch_m, true)} ${launch ? 'past the end of the launch cable' : 'from the OTDR port'} (the OTDR reads ${dist(f.display_m, true)}, +/- ${dist(f.plus_minus_m)})`;
+  const exp = typeof d.expected_length_m === 'number' ? d.expected_length_m : null;
+  const reached = exp !== null && d.reaches_expected_length === true ? `No break found: the fiber reaches its expected length (${dist(exp, true)}). ` : '';
+  switch (outcomeFrom(d)) {
+    case 'break': {
+      const short = exp !== null && typeof f.past_launch_m === 'number' ? `, ${dist(exp - f.past_launch_m, true)} short of the expected length (${dist(exp, true)})` : '';
+      return `Break: the light ends at ${at}${short}, event ${id}.`;
+    }
+    case 'end_of_fiber':
+      return exp === null
+        ? `Far end of the light at ${at}, event ${id}. This is not proof of a break; enter the expected length to check for one.`
+        : `The light fades into the noise at ${at}, event ${id}, short of the expected length (${dist(exp, true)}). This is not proof of a break: the shot may not reach that far.`;
+    case 'reaches_expected':
+      return type === 'end'
+        ? `No break found: the fiber reaches its expected length (${exp === null ? '?' : dist(exp, true)}); the light ends at ${at}, event ${id}.`
+        : `${reached || 'No break found. '}The largest event is ${what}, event ${id}, at ${at}, under its limits.`;
+    case 'event_of_concern': {
+      const c = (d.concern ?? {}) as Record<string, unknown>;
+      const check = c.check === 'reflectance' ? 'reflectance' : 'loss';
+      const fixed = (x: unknown, dp: number) => (typeof x === 'number' && Number.isFinite(x) ? x.toFixed(dp) : '?');
+      const v = `${fixed(c.value, check === 'reflectance' ? 1 : 2)} dB`;
+      const lim = `${fixed(c.limit, check === 'reflectance' ? 1 : 2)} dB`;
+      const rel = c.over === true ? (c.marginal === true ? `just over the ${lim} limit (marginal)` : `over the ${lim} limit`) : `close to the ${lim} limit (marginal)`;
+      return `${reached}${c.marginal === true ? 'Marginal event' : 'Event of concern'}, not a break: ${what}, event ${id}, at ${at}. Its ${check} reads ${v}, ${rel}.`;
+    }
+    case 'marked_fault':
+      return `Marked by hand as the fault: ${what}, event ${id}, at ${at}.`;
+    case 'no_clear_fault':
+      return `No clear fault: no end of the light was found and no event is near its limit. The largest event is ${what}, event ${id}, at ${at}.`;
+    default:
+      return `The pick is ${what}, event ${id}, at ${at}.`;
+  }
+}
+
 /** The plain-language answer, built only from a compact find_fault / describe_event tool output. */
 export function templateFromCompact(d: Record<string, unknown>): string {
   const f = (d.finding ?? {}) as Record<string, unknown>;
-  const lines: string[] = [];
-  const type = String(f.type ?? 'unknown');
-  const launch = typeof f.launch_m === 'number' && f.launch_m > 0;
-  lines.push(
-    `The fault is ${WHAT[type] ?? WHAT.unknown}, event ${cleanText(f.event_id, 20)}, at ${dist(f.display_m, true)} on the OTDR: ${dist(f.past_launch_m, true)} past the ${launch ? 'end of the launch cable' : 'OTDR port'} (+/- ${dist(f.plus_minus_m)}).`,
-  );
+  const lines: string[] = [headlineFromCompact(d)];
+  // (the value an event of concern is judged on is already in the headline)
+  const said = outcomeFrom(d) === 'event_of_concern' ? String(((d.concern ?? {}) as Record<string, unknown>).check ?? '') : '';
   const parts: string[] = [];
-  if (typeof f.loss_db === 'number') parts.push(`loss ${fmt(f.loss_db, 2)} dB`);
-  if (typeof f.refl_db === 'number') parts.push(`reflectance ${fmt(f.refl_db, 1)} dB`);
+  if (typeof f.loss_db === 'number' && said !== 'event loss') parts.push(`loss ${fmt(f.loss_db, 2)} dB`);
+  if (typeof f.refl_db === 'number' && said !== 'reflectance') parts.push(`reflectance ${fmt(f.refl_db, 1)} dB`);
   if (parts.length) lines.push(`It reads ${parts.join(', ')}.`);
   const g = d.grade as AskGrade | null | undefined;
-  if (g && typeof g.pass === 'boolean') lines.push(`Verdict: ${g.pass ? 'PASS' : 'FAIL'} against ${cleanText(g.profile, 80)}.`);
+  // The verdict is the grade's (with its reason) or the ends-short check's; never inferred from the pick.
+  if (g && typeof g.pass === 'boolean') {
+    const why = cleanText(g.summary, 300);
+    lines.push(why ? `Verdict: ${why}` : `Verdict: ${g.pass ? 'PASS' : 'FAIL'} against ${cleanText(g.profile, 80)}.`);
+  }
   if (typeof d.marked_by_hand === 'string') lines.push(cleanText(d.marked_by_hand, 400));
   const steps = cleanList(d.next_steps, 3, 300);
   if (steps.length) lines.push('Next: ' + steps.join(' '));
@@ -65,6 +123,10 @@ export function askFindingOf(d: Record<string, unknown>, source: AskFinding['sou
     loss_db: num(f.loss_db),
     refl_db: num(f.refl_db),
     confidence,
+    outcome: outcomeFrom(d),
+    headline: headlineFromCompact(d),
+    concern: concernFrom(d),
+    reaches_expected: typeof d.reaches_expected_length === 'boolean' ? d.reaches_expected_length : null,
     explanation: templateFromCompact(d),
     source,
   };
@@ -90,6 +152,7 @@ export function positionOnly(d: Record<string, unknown>): Record<string, unknown
   return {
     trace_id: d.trace_id,
     finding: d.finding,
+    ...(typeof d.expected_length_m === 'number' ? { expected_length_m: d.expected_length_m } : {}),
     ...(typeof d.marked_by_hand === 'string' ? { marked_by_hand: d.marked_by_hand } : {}),
   };
 }
@@ -114,6 +177,8 @@ async function deterministicAskIn(ctx: ServiceCtx, a: { traceId: string; expecte
   const c = compactFinding(f);
   return {
     answer: templateFromCompact(c.data),
+    outcome: f.outcome,
+    headline: headlineFromCompact(c.data),
     finding: askFindingOf(c.data, 'deterministic', f.confidence),
     fault: { ...findingNumbers(f), report_finding_args: c.data.report_finding_args },
     nextSteps: f.nextSteps,

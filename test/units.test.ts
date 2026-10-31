@@ -162,7 +162,7 @@ describe('units on the REST API', () => {
       assert.match(words(dflt.nextSteps), FT);
       assert.equal(dflt.answer, f.answer);
       for (const r of [q, b]) {
-        assert.match(r.answer, /7,999\.9 m on the OTDR: 6,999\.\d m past the end of the launch cable/);
+        assert.match(r.answer, /6,999\.\d m past the end of the launch cable \(the OTDR reads 7,999\.9 m/);
         assert.ok(!FT.test(r.answer) && !FT.test(words(r.nextSteps)));
         assert.match(words(r.nextSteps), M);
       }

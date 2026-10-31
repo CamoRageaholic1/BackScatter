@@ -42,7 +42,9 @@ describe('agent loop (Chat Completions)', () => {
     assert.equal(r.finding?.past_launch_m, 400);
     assert.deepEqual(r.toolTrace.map((t) => t.tool), ['find_fault', 'report_finding']);
     assert.equal(r.steps, 2);
-    assert.match(r.answer, /^The fault is the end of the light/);
+    assert.match(r.answer, /^Far end of the light at .*This is not proof of a break/);
+    assert.equal(r.outcome, 'end_of_fiber', 'no expected length: the end of the light, not a break');
+    assert.equal(r.finding?.outcome, 'end_of_fiber');
     assert.equal(r.finding?.explanation, r.answer, 'the explanation is the tool-built answer');
     assert.ok(r.nextSteps.length, 'next steps from the tool');
     assert.deepEqual((r.fault as { report_finding_args?: unknown })?.report_finding_args, { trace_id: id, event_id: 'sor-3' });

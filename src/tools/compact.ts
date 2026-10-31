@@ -97,11 +97,23 @@ export function findingNumbers(f: FaultFinding): Record<string, unknown> {
   return o;
 }
 
+/** One line per outcome for the model: what the outcome says and what it does not. */
+export const OUTCOME_MEANS: Record<FaultFinding['outcome'], string> = {
+  break: 'The light ends short of the expected length: a break.',
+  end_of_fiber: 'Where the light ends. Not proof of a break: no expected length was given, or the trace fades into the noise.',
+  reaches_expected: 'The fiber reaches its expected length. No break found; the event is under its limits.',
+  event_of_concern: 'A loss or reflectance over or near its limit. Not a break.',
+  marked_fault: 'A person marked this event as the fault.',
+  no_clear_fault: 'No end of the light and nothing near a limit: no clear fault.',
+};
+
 export function compactFinding(f: FaultFinding): { summary: string; data: Record<string, unknown> } {
   const t = f.stored.trace;
   const e = f.point.event;
   const data: Record<string, unknown> = {
     trace_id: t.id,
+    outcome: f.outcome,
+    outcome_means: OUTCOME_MEANS[f.outcome],
     finding: findingNumbers(f),
     why_this_event: cleanText(f.fault.why, 300),
     confidence: f.confidence,
@@ -109,7 +121,10 @@ export function compactFinding(f: FaultFinding): { summary: string; data: Record
     worst_quality_finding: f.quality,
     next_steps: f.nextSteps,
   };
+  if (f.concern) data.concern = { check: f.concern.check, value: round(f.concern.value, 2), limit: round(f.concern.limit, 2), over: f.concern.over, marginal: f.concern.marginal };
+  if (f.fiberEndPastLaunchM !== null) data.fiber_end_past_launch_m = round(f.fiberEndPastLaunchM, 1);
   if (f.expectedLengthM !== null) data.expected_length_m = round(f.expectedLengthM, 1);
+  if (f.reachesExpected !== null) data.reaches_expected_length = f.reachesExpected;
   if (f.alternatives.length) {
     data.alternatives = f.alternatives.map((a) => ({ event_id: a.event.id, type: a.event.type, display_m: round(a.event.xM, 1), past_launch_m: round(a.pastLaunchM, 1), why: cleanText(a.why, 160) }));
   }
@@ -118,7 +133,7 @@ export function compactFinding(f: FaultFinding): { summary: string; data: Record
   if (warnings.length) data.warnings = warnings;
   data.report_finding_args = reportFindingArgs(f);
   const summary = [
-    `${f.how === 'find_fault' ? 'Fault' : 'Event'}: ${e.type} event ${e.id} at ${fmtDist(f.point.displayM, true)} on the OTDR, ${fmtDist(f.point.pastLaunchM, true)} past the ${f.point.launchM > 0 ? 'launch cable' : 'OTDR port'} (+/- ${fmtDist(f.point.plusMinusM)}).`,
+    `${f.how === 'find_fault' ? `Outcome ${f.outcome}` : `Event (outcome ${f.outcome})`}: ${e.type} event ${e.id} at ${fmtDist(f.point.displayM, true)} on the OTDR, ${fmtDist(f.point.pastLaunchM, true)} past the ${f.point.launchM > 0 ? 'launch cable' : 'OTDR port'} (+/- ${fmtDist(f.point.plusMinusM)}).`,
     `${t.meta.wavelengthNm} nm, IOR ${round(t.meta.ior, 4)} set on the unit.`,
     f.grade ? `Verdict: ${f.grade.pass ? 'PASS' : 'FAIL'}.` : '',
     warnings.length ? `${warnings.length} warning(s).` : '',

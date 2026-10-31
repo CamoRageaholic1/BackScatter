@@ -54,7 +54,9 @@ describe('Anthropic provider: the agent loop over the Messages API', () => {
     assert.equal(r.finding?.event_id, 'sor-3');
     assert.deepEqual(r.toolTrace.map((t) => t.tool), ['find_fault', 'report_finding']);
     assert.equal(r.steps, 2);
-    assert.match(r.answer, /^The fault is the end of the light/);
+    assert.match(r.answer, /^Far end of the light at .*This is not proof of a break/);
+    assert.equal(r.outcome, 'end_of_fiber', 'no expected length: the end of the light, not a break');
+    assert.equal(r.finding?.outcome, 'end_of_fiber');
     assert.equal(r.finding?.explanation, r.answer, 'the answer is built from tool output');
     assert.ok(r.modelNote, "the model's words are a separate note");
     assert.ok((r.usage?.input_tokens ?? 0) > 0 && r.usage?.model_calls === 2);
