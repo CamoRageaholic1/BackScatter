@@ -34,7 +34,7 @@ import { getStored, ServiceError } from '../tools/service.js';
 import type { ServiceCtx } from '../tools/types.js';
 import { AnthropicDriver, createAnthropicClient } from './anthropic.js';
 import { createModelClient, withRetry } from './client.js';
-import { askFindingOf, deterministicAsk, gradeOf, templateFromCompact } from './deterministic.js';
+import { askFindingOf, deterministicAsk, gradeOf, NO_CROSS_CHECK_STEPS, positionOnly, templateFromCompact } from './deterministic.js';
 import { TruncatedError, withBudget, type Driver, type DriverOpts, type ModelCall, type ModelTurn, type ToolSpec } from './driver.js';
 import { buildUserMessage, NUDGE_MESSAGE, SYSTEM_PROMPT } from './prompt.js';
 import type { AskFinding, AskResult, AskUsage, ToolTraceEntry } from './types.js';
@@ -422,10 +422,12 @@ export async function runAgent(ctx: ServiceCtx, input: { traceId: string; note: 
       };
     }
 
-    // The model's pick, rebuilt at the caller's expected length (its own tool call is the fallback only
-    // when that fails).
-    const mine = (await asCallerAsked(ctx, hit.args, input.expectedLengthM)) ?? hit.data;
-    const mineConfidence = typeof mine.confidence === 'string' ? mine.confidence : hit.confidence;
+    // The model's pick, rebuilt at the caller's expected length. When that fails, only the position of the
+    // event is taken from the model's own tool call: its verdict, grade, next steps and confidence depend on
+    // the arguments the model chose, so they are dropped (the answer is then "could not cross-check").
+    const rebuilt = await asCallerAsked(ctx, hit.args, input.expectedLengthM);
+    const mine = rebuilt ?? positionOnly(hit.data);
+    const mineConfidence = rebuilt && typeof rebuilt.confidence === 'string' ? rebuilt.confidence : 'low';
     const modelFinding: AskFinding = askFindingOf(mine, 'model', minConfidence(report.confidence, mineConfidence));
 
     if (det && d) {
@@ -449,23 +451,27 @@ export async function runAgent(ctx: ServiceCtx, input: { traceId: string; note: 
     }
 
     // No cross-check (the deterministic finding failed): the model's pick as the caller asked, low confidence.
+    // When the pick could not be rebuilt at the caller's expected length either, there is no verdict and no
+    // grade, and the next steps are fixed text from the code.
     warnings.push(`Could not cross-check against the deterministic finding (${cleanText(detError, 160)}). Confirm before sending a crew.`);
-    const answer = templateFromCompact(mine);
+    const body = templateFromCompact(mine);
+    const answer = rebuilt ? body : `Could not cross-check this finding, so it has no verdict. ${body}`;
     const withhold = rejected > 0;
     if (withhold) warnings.push(WITHHELD);
+    if (!rebuilt) warnings.push("Could not rebuild the pick at the expected length either: no verdict is given and the next steps are generic.");
     return {
       ...base,
       answer,
       finding: { ...modelFinding, explanation: answer, confidence: 'low' },
       fault: { ...((mine.finding ?? {}) as Record<string, unknown>), report_finding_args: hit.args },
-      nextSteps: cleanList(mine.next_steps, 5, 300),
-      grade: gradeOf(mine),
+      nextSteps: rebuilt ? cleanList(rebuilt.next_steps, 5, 300) : [...NO_CROSS_CHECK_STEPS],
+      grade: rebuilt ? gradeOf(rebuilt) : null,
       ...(withhold ? { modelNoteWithheld: true } : { modelNote }),
       disagreement: false,
       alternative: null,
       fallback: false,
       latencyMs: Date.now() - t0,
-      warnings: cleanList([...warnings, ...((mine.warnings as string[] | undefined) ?? [])], 8, 600),
+      warnings: cleanList([...warnings, ...(rebuilt ? ((rebuilt.warnings as string[] | undefined) ?? []) : [])], 8, 600),
     };
   }
 

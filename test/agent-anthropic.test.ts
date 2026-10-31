@@ -7,7 +7,7 @@ import { APIError as AnthropicAPIError } from '@anthropic-ai/sdk';
 import { createAnthropicClient } from '../src/agent/anthropic.js';
 import { startAnthropicMockServer } from '../src/agent/anthropicMockServer.js';
 import { withRetry } from '../src/agent/client.js';
-import { deterministicAsk } from '../src/agent/deterministic.js';
+import { deterministicAsk, NO_CROSS_CHECK_STEPS } from '../src/agent/deterministic.js';
 import { ask } from '../src/agent/index.js';
 import { MAX_CALLS_PER_TURN, runAgent } from '../src/agent/loop.js';
 import type { MockServer } from '../src/agent/mockServer.js';
@@ -16,7 +16,7 @@ import { ConfigError, loadConfig, redactedConfig } from '../src/config.js';
 import { buildApp } from '../src/http/app.js';
 import { analyzeBytes } from '../src/tools/service.js';
 import type { ServiceCtx } from '../src/tools/types.js';
-import { fakeDeps, fakeSor, KEY, testConfig, testCtx } from './service-doubles.js';
+import { failAfterReport, fakeDeps, fakeSor, KEY, testConfig, testCtx } from './service-doubles.js';
 
 const ANTHROPIC_KEY = 'sk-ant-mock-0123456789abcdef';
 
@@ -120,6 +120,44 @@ describe('Anthropic provider: the agent loop over the Messages API', () => {
       assert.deepEqual(r.nextSteps, det.nextSteps, model);
     }
   });
+
+  for (const model of ['mock-drops-length', 'mock-describe-drops-length']) {
+    it(`no cross-check, rebuild works: the pick is rebuilt at the caller's expected length, not taken from the model's call (${model})`, async () => {
+      const ctx = aiCtx();
+      const id = await upload(ctx);
+      const det = await deterministicAsk(ctx, { traceId: id, expectedLengthM: 2000 });
+      const r = await runAgent(ctx, { traceId: id, note: 'x', expectedLengthM: 2000 }, { model, onEvent: failAfterReport(ctx, 'cross-check') });
+      assert.equal(r.fallback, false, r.fallbackReason ?? '');
+      assert.ok(!/"expected_length_m"/.test(r.toolTrace[0].args), 'the model left out the expected length');
+      assert.equal(r.finding?.event_id, 'sor-3');
+      assert.equal(r.finding?.confidence, 'low');
+      assert.ok(r.warnings.some((w) => /^Could not cross-check/.test(w)), r.warnings.join(' | '));
+      assert.equal(r.grade?.pass, false, 'the verdict is for the caller\'s expected length');
+      assert.match(r.grade?.summary ?? '', /short of the expected far end/);
+      assert.deepEqual(r.nextSteps, det.nextSteps);
+      assert.match(r.answer, /Verdict: FAIL/);
+      assert.ok(!/^Could not cross-check this finding, so it has no verdict/.test(r.answer));
+    });
+
+    it(`no cross-check, rebuild fails too: low confidence, no verdict, generic next steps built by the code (${model})`, async () => {
+      const ctx = aiCtx();
+      const id = await upload(ctx);
+      const r = await runAgent(ctx, { traceId: id, note: 'x', expectedLengthM: 2000 }, { model, onEvent: failAfterReport(ctx, 'both') });
+      assert.equal(r.fallback, false, r.fallbackReason ?? '');
+      assert.ok(!/"expected_length_m"/.test(r.toolTrace[0].args), 'the model left out the expected length');
+      assert.equal(r.finding?.event_id, 'sor-3', 'where the event is still comes from the model\'s result');
+      assert.equal(r.finding?.confidence, 'low');
+      assert.equal(r.grade, null, "the model's own call never sets the grade");
+      assert.deepEqual(r.nextSteps, [...NO_CROSS_CHECK_STEPS]);
+      assert.match(r.answer, /^Could not cross-check this finding, so it has no verdict\./);
+      assert.ok(!/Verdict:/.test(r.answer), 'no verdict line');
+      assert.ok(!/Next:.*give the expected length/.test(r.answer), "none of the model's call's next steps");
+      assert.ok(r.warnings.some((w) => /^Could not cross-check/.test(w)));
+      assert.ok(r.warnings.some((w) => /could not rebuild/i.test(w)), r.warnings.join(' | '));
+      assert.equal(r.disagreement, false);
+      assert.equal(r.alternative, null);
+    });
+  }
 
   it('prompt injection from a .sor comment is rejected; file text reaches the model only as untrusted_file_text', async () => {
     const ctx = aiCtx();

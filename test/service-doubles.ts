@@ -147,3 +147,22 @@ export function multipart(fields: Record<string, string>, file?: { name: string;
   parts.push(Buffer.from(`--${boundary}--\r\n`));
   return { body: Buffer.concat(parts), headers: { 'content-type': `multipart/form-data; boundary=${boundary}` } };
 }
+
+/**
+ * Makes the checks that run after the model reports fail, for the "no cross-check" tests. Pass the result as
+ * runAgent's onEvent. 'cross-check': find_fault (the deterministic pick) fails, describe_event still works, so the
+ * model's pick can be rebuilt at the caller's expected length. 'both': the trace is gone, so the rebuild fails too.
+ */
+export function failAfterReport(ctx: ServiceCtx, what: 'cross-check' | 'both'): (e: { type: string; detail?: string }) => void {
+  let broken = false;
+  const pick = ctx.deps.pickFaultEvent;
+  ctx.deps.pickFaultEvent = (...a: Parameters<typeof pick>) => {
+    if (broken) throw new Error('pick failed');
+    return pick(...a);
+  };
+  const get = ctx.store.get.bind(ctx.store);
+  if (what === 'both') ctx.store.get = ((...a: Parameters<typeof get>) => (broken ? undefined : get(...a))) as typeof ctx.store.get;
+  return (e) => {
+    if (e.type === 'tool' && (e.detail ?? '').startsWith('report_finding')) broken = true;
+  };
+}
