@@ -12,6 +12,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import type OpenAI from 'openai';
 import { ZodError, type z } from 'zod';
 import { ask } from '../agent/index.js';
+import { deterministicAsk } from '../agent/deterministic.js';
 import { reviewTrace } from '../agent/review.js';
 import type { Config, Scope } from '../config.js';
 import { agentApi, redactedConfig, reviewAvailable, verifyApiKey } from '../config.js';
@@ -565,6 +566,11 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
 
   app.post('/v1/ask', { bodyLimit: config.maxUploadBytes + 64 * 1024 }, async (req, reply) => {
     const ctx = ctxFor(req);
+    // The deterministic answer alone, in the caller's unit: no model call, so it does not count against the ask limits.
+    if (!req.isMultipart() && (req.body as { deterministic_only?: unknown } | null)?.deterministic_only === true) {
+      const b = parse(AskJsonBody, req.body);
+      return deterministicAsk(ctx, { traceId: b.trace_id, expectedLengthM: b.expected_length_m });
+    }
     // Concurrency: per key and in total (asks hold model calls open for up to AGENT_DEADLINE_MS).
     return withAskSlot(req, reply, async (signal) => {
       let traceId: string;

@@ -23,6 +23,7 @@ export const AskJsonBody = z
     note: z.string().max(4000).optional().default(''),
     expected_length_m: z.number().min(1).max(400000).optional().describe('Expected length of the fiber past the launch cable (m)'),
     units: UnitsField.optional(),
+    deterministic_only: z.boolean().optional().describe('Skip the AI: return only the deterministic answer (for re-reading it in another unit). Costs no model call.'),
   })
   .strict();
 
