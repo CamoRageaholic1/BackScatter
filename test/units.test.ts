@@ -18,10 +18,17 @@ import { currentUnits, fmtDist, formatDistance, parseUnits, reunitText, withUnit
 
 // ── the formatter: one table, checked against src/units.ts and the page (app.js, between its format markers) ──
 
-const js = readFileSync(join(process.cwd(), 'src/web/static/app.js'), 'utf8');
-const marked = /\/\/ <format>([\s\S]*?)\/\/ <\/format>/.exec(js);
-assert.ok(marked, 'format markers in app.js');
-const page = new Function(`${marked![1]}\nreturn { formatDistance };`)() as { formatDistance: (m: number, unit: 'ft' | 'm', withMiles?: boolean) => string };
+type PageFormat = { formatDistance: (m: number, unit: 'ft' | 'm', withMiles?: boolean) => string };
+let pageFormat: PageFormat | null = null;
+/** The page's <format> block, loaded on first use inside a test (so a missing marker fails that test). */
+function pageFmt(): PageFormat {
+  if (pageFormat) return pageFormat;
+  const js = readFileSync(join(process.cwd(), 'src/web/static/app.js'), 'utf8');
+  const marked = /\/\/ <format>([\s\S]*?)\/\/ <\/format>/.exec(js);
+  assert.ok(marked, 'format markers in app.js');
+  pageFormat = new Function(`${marked[1]}\nreturn { formatDistance };`)() as PageFormat;
+  return pageFormat;
+}
 
 type Row = [meters: number, unit: 'ft' | 'm', miles: boolean, text: string];
 const TABLE: Row[] = [
@@ -53,7 +60,7 @@ describe('distance formatter: src/units.ts and the page give the same text', () 
   for (const [m, unit, miles, text] of TABLE) {
     it(`${m} m as ${unit}${miles ? ' with miles' : ''} is ${text}`, () => {
       assert.equal(formatDistance(m, unit, miles), text);
-      assert.equal(page.formatDistance(m, unit, miles), text);
+      assert.equal(pageFmt().formatDistance(m, unit, miles), text);
     });
   }
   it('1,000 random distances in both units and styles are identical', () => {
@@ -61,7 +68,7 @@ describe('distance formatter: src/units.ts and the page give the same text', () 
     const rnd = () => ((seed = (seed * 1664525 + 1013904223) % 4294967296) / 4294967296);
     for (let i = 0; i < 1000; i++) {
       const m = (rnd() < 0.2 ? -1 : 1) * Math.pow(10, rnd() * 6 - 1.5);
-      for (const unit of ['ft', 'm'] as const) for (const miles of [false, true]) assert.equal(formatDistance(m, unit, miles), page.formatDistance(m, unit, miles), `${m} ${unit} ${miles}`);
+      for (const unit of ['ft', 'm'] as const) for (const miles of [false, true]) assert.equal(formatDistance(m, unit, miles), pageFmt().formatDistance(m, unit, miles), `${m} ${unit} ${miles}`);
     }
   });
   it('null and non-numbers are a dash; units are parsed strictly', () => {

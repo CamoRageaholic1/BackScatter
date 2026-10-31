@@ -105,7 +105,11 @@ export function fmtDistFine(m: number | null | undefined): string {
   return fixedNum(toUnit(m, u), 3) + ' ' + u;
 }
 
-const METER_TEXT = /(-?\d[\d,]*(?:\.\d+)?) (km|m)\b(?![/\w-])/g;
+// A number followed by " m" or " km". A match can only start at the first digit of a run of digits and commas (or at
+// a minus sign): a start in the middle of a run would scan to the same end and fail the same way, which made a long
+// run with no unit after it quadratic. The two lookbehinds skip those starts (a digit right after a digit, or after
+// only commas that follow a digit); each looks back over at most one run of commas, so the whole scan is linear.
+const METER_TEXT = /((?:-|(?<!\d)(?<!\d,+))\d[\d,]*(?:\.\d+)?) (km|m)\b(?![/\w-])/g;
 
 /**
  * Re-write the distances in text that was written in meters ("1,234.5 m", "12.346 km") in the current unit.
