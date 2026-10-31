@@ -76,6 +76,7 @@ button, input, textarea, select { font: inherit; color: inherit; }
 
 /* ── header ── */
 .top {
+  position: relative;
   display: flex; align-items: center; gap: var(--sp-4); flex-wrap: wrap;
   padding: var(--sp-3) var(--gut);
   background: var(--dev-body);
@@ -89,19 +90,36 @@ button, input, textarea, select { font: inherit; color: inherit; }
 }
 .brand h1 span { color: var(--accent); }
 .brand .sub { color: var(--dev-label); font: 600 var(--fs-2)/1 var(--f-mono); letter-spacing: .06em; text-transform: uppercase; }
-.chips { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
-.chip {
-  font: 600 var(--fs-1)/1 var(--f-mono); letter-spacing: .04em; text-transform: uppercase;
-  padding: var(--sp-1) var(--sp-2); border-radius: 999px; border: 1px solid var(--rule); color: var(--ink-2); background: var(--ground-2);
-  white-space: nowrap;
+/* header status: one "Status" dropdown (details/summary, works without JS); the dot is the worst state */
+details.status { position: relative; margin-top: 0; }
+.status > summary {
+  display: inline-flex; align-items: center; gap: var(--sp-2); list-style: none; cursor: pointer;
+  padding: var(--sp-2) var(--sp-3); border-radius: var(--r-2); border: 1px solid var(--dev-key); background: var(--dev-edge);
+  color: var(--dev-label); font: 600 var(--fs-2)/1 var(--f-mono); letter-spacing: .05em; text-transform: uppercase;
 }
-.chip.ok { border-color: #2E6B4A; color: var(--good); background: var(--good-soft); }
-.chip.warn { border-color: #6B5320; color: var(--warn); background: var(--warn-soft); }
-.chip.bad { border-color: #6E2A26; color: var(--crit); background: var(--crit-soft); }
-button.chip { cursor: pointer; appearance: none; }
-.chip.user { text-transform: none; letter-spacing: 0; }
-button.chip:hover { filter: brightness(1.15); }
-.chip { max-width: 28ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status > summary::-webkit-details-marker { display: none; }
+.status > summary::after { content: ""; width: 6px; height: 6px; margin: -3px 0 0 var(--sp-1); border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted); transform: rotate(45deg); transition: transform .12s; }
+.status[open] > summary::after { transform: rotate(-135deg); margin-top: 3px; }
+.status > summary:hover { color: var(--ink); border-color: var(--muted); }
+.dot { flex: 0 0 auto; width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+.dot.ok { background: var(--good); }
+.dot.warn { background: var(--warn); }
+.dot.bad { background: var(--crit); }
+.st-panel {
+  position: absolute; z-index: 20; top: calc(100% + var(--sp-2)); right: 0; width: min(380px, calc(100vw - 2 * var(--gut)));
+  padding: var(--sp-2) var(--sp-3); background: var(--panel); border: 1px solid var(--rule); border-radius: var(--r-2); box-shadow: var(--shadow);
+}
+.st-note { margin: var(--sp-1) 0; font: var(--t-note); color: var(--muted); }
+.st-list { list-style: none; margin: 0; padding: 0; }
+.st-row { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--sp-1) var(--sp-3); align-items: baseline; padding: var(--sp-2) 0; border-bottom: 1px solid var(--rule-2); }
+.st-row:last-child { border-bottom: 0; }
+.st-k { font: 600 var(--fs-1)/1.4 var(--f-mono); letter-spacing: .05em; text-transform: uppercase; color: var(--dev-label); }
+.st-v { font: 600 var(--fs-3)/1.4 var(--f-body); color: var(--ink); text-align: right; overflow-wrap: anywhere; }
+.st-row.ok .st-v { color: var(--good); }
+.st-row.warn .st-v { color: var(--warn); }
+.st-row.bad .st-v { color: var(--crit); }
+.st-why { grid-column: 1 / -1; margin: 0; font: var(--t-note); color: var(--muted); overflow-wrap: anywhere; }
+.st-act { grid-column: 1 / -1; justify-self: start; }
 .key { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-2); max-width: 340px; }
 .key-row { display: flex; align-items: center; gap: var(--sp-2); }
 .key label { font: 600 var(--fs-1)/1 var(--f-mono); color: var(--dev-label); text-transform: uppercase; letter-spacing: .05em; }
@@ -521,6 +539,8 @@ table.cable tr.in-cluster { background: rgba(255,122,112,.06); }
   .top { gap: var(--sp-3); }
   .brand h1 { font-size: var(--fs-7); }
   .brand .sub { display: none; }
+  details.status { position: static; }
+  .st-panel { left: var(--gut); right: var(--gut); width: auto; }
   .key { width: 100%; }
   .key-row { flex: 1 1 100%; }
   .key input { flex: 1; width: auto; }
