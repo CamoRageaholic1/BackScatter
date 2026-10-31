@@ -95,7 +95,7 @@ Ranked by score; the top change is `likelyFault: true`. Baseline events past a c
 
 `cableSummary(traces, opts?: { expectedLengthM?, tolM?, largeLossDb?, minFibers? })`.
 
-- `expectedLengthM` is the fiber length **from the fiber start** (display metres, launch cable excluded). A fiber reaches it within `max(2 % x expected, 50 m, 2 x tolerance)` (the `pickFaultEvent` convention for an as-built length). Without it, the longest group of fibers is taken to reach the far end (warned).
+- `expectedLengthM` is the fiber length **from the fiber start** (display metres, launch cable excluded). A fiber reaches it within `max(2 % x expected, 50 m, 2 x tolerance)` (the `pickFaultEvent` convention for a known length). Without it, the longest group of fibers is taken to reach the far end (warned).
 - Rows: trace id, fiber id (from the file, cleaned; `#n` when missing), cable id, wavelength, pulse, start, end, length (IOR-converted to the most common IOR at that wavelength), total loss, worst event, event count, `status` (`reaches-end`, `short`, `long`, `no-end`), `passFail: null` for the pass/fail module.
 - Clusters: fiber ends short of the expected length, and losses of `largeLossDb` (0.5 dB, named default) or more (reflective ones above the 0.75 dB connector limit, so a patch panel on every fiber is not damage), grouped by distance from the fiber start within `max(2 W, 5 m, 2 dx) + 0.2 %` of distance (fiber length spread between tubes, named default), anchored on each group's first point. `minFibers` (2) distinct fibers make a cluster: `cut` (ends), `damage` (losses), `cut-and-damage`, with the fibers involved and how far short of the expected length.
 - Outliers: a lone short fiber (single-fiber break), a lone large loss, a fiber longer than expected or with no end, and among fibers that reach the end at one wavelength (3 or more), a total loss beyond `max(0.5 dB, 3 x 1.4826 x MAD)` from the median, or an event count beyond `max(3, 3 x 1.4826 x MAD)`.
@@ -137,15 +137,15 @@ Ranked by score; the top change is `likelyFault: true`. Baseline events past a c
 
 ## Integration notes
 
-Wired in `src/tools/workbench.ts` (`compareTraces`, `cable`). Each route takes stored trace ids of the caller, uses the labeled views, and passes the parsed files, so the functions can measure on the samples ([api.md](api.md#the-otdr-workbench)):
+Wired in `src/tools/workbench.ts` (`compareTraces`, `cable`). Each endpoint takes stored trace ids of the caller, uses the labeled views, and passes the parsed files, so the functions can measure on the samples ([api.md](api.md#the-otdr-workbench)):
 
-- `POST /v1/compare` `{ kind: "bidirectional", a, b }`: `a` is the shot taken at the route's A end. With `locate: true`, `locate_fault` runs on each shot and the two answers are compared (`agreement_ft`).
+- `POST /v1/compare` `{ kind: "bidirectional", a, b }`: `a` is the shot taken from the A end, `b` from the B end. When the two lengths differ too much to be one fiber, the answer is `422 not_same_fiber`.
 - `POST /v1/compare` `{ kind: "wavelengths", a, b }`: either order; the response names `short` and `long`.
-- `POST /v1/compare` `{ kind: "baseline", a, b }`: `a` the baseline, `b` today. With `locate: true`, today's shot is placed on the route at `topChange.xM`.
-- `POST /v1/cable` `{ trace_ids, expected_length_m?, profile?, route_id? }`: also grades each fiber against the profile, and places the first 5 clusters on the route (each through its first fiber's `displayM`) when a route matches.
+- `POST /v1/compare` `{ kind: "baseline", a, b }`: `a` the baseline, `b` today.
+- `POST /v1/cable` `{ trace_ids, expected_length_m?, profile? }`: also grades each fiber against the profile.
 - The same through MCP: `compare_traces`, `cable_summary`.
 
-Not wired yet: the options (`receive_m`, `loss_change_db`, `refl_change_db`, ...), and feeding a bidirectional result into the fault locator in place of the one-way dissimilar-fiber correction in `refinePick` (measured averages, `lossDb` per event in the A->B frame). A bend result's `likely[0].xM` is on the shorter-wavelength trace and can be placed with `POST /v1/locate` on that trace.
+Not wired yet: the options (`receive_m`, `loss_change_db`, `refl_change_db`, ...), and feeding a bidirectional result into the fault locator in place of the one-way dissimilar-fiber correction in `refinePick` (measured averages, `lossDb` per event in the A->B frame). A bend result's `likely[0].xM` is on the shorter-wavelength trace.
 
 ## Limits
 

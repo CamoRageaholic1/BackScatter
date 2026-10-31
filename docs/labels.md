@@ -15,14 +15,14 @@ Code: `src/trace/labels.ts` (roles, `validateLabels`, `applyLabels`, `labelsNote
 
 | Role | Says | What it changes |
 |---|---|---|
-| `launch` | the end of the launch cable | The trace's launch becomes this event ("Set by hand"): locate removes this launch length, the span starts here, multi-trace alignment starts the fiber here, and the shot-quality launch checks use it. The undetected-launch hypothesis in `locate_fault` is skipped. Graded as a connector (0.75 dB). Calibration may anchor it only to the FDP. |
-| `patch` | a connector or patch | Fault pick and grading use the connector limit (0.75 dB), whatever it measured as. Calibration may anchor it only to patch points and the FDP. Reflectance is graded against the connector kind (`connector_kind`, `connector_kind_by_event`). |
-| `splice` | a splice | Splice limit (0.3 dB); a reflective one is graded as a mechanical splice. Calibration may anchor it only to splice cases and entrance splices. |
-| `splitter` | known plant | Never a fault candidate. Graded against the profile's splitter loss when it has one, else not graded. The cable batch does not count its loss as damage. Never a calibration anchor. |
-| `bend` | a real loss that is not a splice or connector | Held to the splice limit (0.3 dB). Stays a fault candidate. Never a calibration anchor. Grading: over the limit the fiber fails "as a bend"; under it, it passes with a note that a bend is not planned plant. |
-| `fault` | the fault | `locate_fault` answers with this event; the automatic pick becomes the first alternative, and the as-built refinements (far-end equipment, dissimilar fiber, launch connector) do not move it. Grading fails it. Never a calibration anchor. |
-| `end` | the far end of the fiber | `endM` moves to it; events past it are flagged `beyond-end` and are not fault candidates. The span ends here unless a receive cable start or length is given. The `.sor` export writes it as the end of fibre. Calibration may anchor it only to the far end. |
-| `ghost` | not a real event | Flagged `possible-ghost` and `ignored`: left out of the fault pick, calibration, the span, grading and the `.sor` export. The `ghosts` shot-quality finding drops to `info` once every ghost is labeled. |
+| `launch` | the end of the launch cable | The trace's launch becomes this event ("Set by hand"): the distance past the launch cable counts from here, the span starts here, multi-trace alignment starts the fiber here, and the shot-quality launch checks use it. The undetected-launch warning in `find_fault` is skipped. Graded as a connector (0.75 dB). |
+| `patch` | a connector or patch | Fault pick and grading use the connector limit (0.75 dB), whatever it measured as. Reflectance is graded against the connector kind (`connector_kind`, `connector_kind_by_event`). |
+| `splice` | a splice | Splice limit (0.3 dB); a reflective one is graded as a mechanical splice. |
+| `splitter` | known plant | Never a fault candidate. Graded against the profile's splitter loss when it has one, else not graded. The cable batch does not count its loss as damage. |
+| `bend` | a real loss that is not a splice or connector | Held to the splice limit (0.3 dB). Stays a fault candidate. Grading: over the limit the fiber fails "as a bend"; under it, it passes with a note that a bend is not planned plant. |
+| `fault` | the fault | `find_fault` answers with this event (outcome `marked_fault`); the automatic pick becomes the first alternative, and the refinements (far-end equipment, launch connector) do not move it. Grading fails it. |
+| `end` | the far end of the fiber | `endM` moves to it; events past it are flagged `beyond-end` and are not fault candidates. The span ends here unless a receive cable start or length is given. The `.sor` export writes it as the end of fibre. |
+| `ghost` | not a real event | Flagged `possible-ghost` and `ignored`: left out of the fault pick, the span, grading and the `.sor` export. The `ghosts` shot-quality finding drops to `info` once every ghost is labeled. |
 
 Rules, checked on every change (`validateLabels`; a failure is `400 invalid_label` with the reason):
 
@@ -34,7 +34,7 @@ Rules, checked on every change (`validateLabels`; a failure is `400 invalid_labe
 ## Where labels show
 
 - Each labeled event carries `role` and the flag `user-label`. The trace carries `labels: [{ eventId, role, engineType, xM }]`, where `engineType` is what the engine had called it.
-- Answers name them in one line, apart from the warnings: `Marked by hand: sor-3 at 3,000 m as connector / patch (engine: nonreflective).` This line is in the `/v1/locate-fault` answer text and in the `locate_fault` / `locate_event` tool outputs (`marked_by_hand`). `analyze_trace` lists the labeled events under `marked_by_hand`, with a note telling the model not to second-guess them.
+- Answers name them in one line, apart from the warnings: `Marked by hand: sor-3 at 3,000 m as connector / patch (engine: nonreflective).` This line is in the `/v1/ask` answer text and in the `find_fault` / `describe_event` tool outputs (`marked_by_hand`). `analyze_trace` lists the labeled events under `marked_by_hand`, with a note telling the model not to second-guess them.
 - Reports: the PDF event table shows `id*` and "marked by hand"; the CSV has `role` and `marked_by_hand` columns; the `.sor` export writes the event with origin code M and the role in its comment ([reports.md](reports.md)).
 
 ## Hand-added events
@@ -43,14 +43,14 @@ Rules, checked on every change (`validateLabels`; a failure is `400 invalid_labe
 
 - It is stored with an id `man-1`, `man-2`, ... (numbered after the highest one on the trace), `source: "manual"`, and the flags `user-marked` and `manual`. Its type is `reflective` or `nonreflective`; label it for anything else (`end`, `splice`, ...).
 - The measured values are stored as measured and never recomputed, also after a restart with `PERSIST_DIR`.
-- It is part of the trace from then on: the fault pick, locate, grading, comparisons, the cable batch and the exports all see it. It can be labeled like any other event.
+- It is part of the trace from then on: the fault pick, grading, comparisons, the cable batch and the exports all see it. It can be labeled like any other event.
 - A warning says when there is already an event at about that distance: label that one instead of adding a second.
 - At most 100 per trace (`400 too_many_events`). A cursor off the trace is `400 invalid_request`.
 - `DELETE /v1/traces/:id/events/man-1` removes it, and its label with it. Only hand-added events can be removed; an event from the file or the engine that is not real is labeled `ghost`.
 
 ## Who can change them
 
-A person, through the REST API: an API key with the `locate` scope, or a signed-in user whose `AUTH_USER_SCOPES` include `locate`. A read-only key gets `403 forbidden`. Labels and hand-added events change what the fault answer and the pass / fail verdict rest on, so they need the same scope as locating.
+A person, through the REST API: an API key with the `locate` scope, or a signed-in user whose `AUTH_USER_SCOPES` include `locate`. A read-only key gets `403 forbidden`. Labels and hand-added events change what the fault answer and the pass / fail verdict rest on, so they need the `locate` scope (the scope for uploading and editing a trace).
 
 Not the AI. No MCP or agent tool sets, clears, adds or removes them. The MCP workbench tools (`grade_trace`, `trace_quality`, `measure_trace`, `compare_traces`, `cable_summary`) only read what is stored; `measure_trace` with `tool: "event"` shows what an added event would measure, and stores nothing. The agent surface has none of these tools.
 
@@ -84,5 +84,5 @@ The simulated link in `test/workbench-e2e.test.ts`: a 1 km launch cable, an APC 
    ```
 
    `sor-3` stands for the connector's id in this trace's event table (`GET /v1/traces/$ID`).
-3. Now it is graded as a connector: 0.45 dB passes the 0.75 dB connector limit. The fault pick holds it to the connector limit too, and calibration may anchor it to a patch point on the as-built. Its reflectance is graded against the connector kind; with `"connector_kind": "apc"` (or `connector_kind_by_event`) the APC limit applies, and a connector with no measurable reflection passes.
+3. Now it is graded as a connector: 0.45 dB passes the 0.75 dB connector limit. The fault pick holds it to the connector limit too,. Its reflectance is graded against the connector kind; with `"connector_kind": "apc"` (or `connector_kind_by_event`) the APC limit applies, and a connector with no measurable reflection passes.
 4. `DELETE /v1/traces/$ID/labels` (or `{"event_id":"sor-3","role":null}`) clears it: the event is graded as a splice again, exactly as the engine read it.

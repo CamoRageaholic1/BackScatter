@@ -3,7 +3,7 @@
 The service runs as one pod behind an Application Load Balancer that the AWS Load Balancer Controller creates from an Ingress. The ALB signs people in with Microsoft Entra ID (or Google Workspace) before any request reaches the pod, and adds a signed `x-amzn-oidc-data` header. The pod runs `AUTH_MODE=proxy` with `AUTH_PROXY=alb` and checks that header: the ES256 signature, that it was signed by **this** ALB (`AUTH_ALB_ARN`), that it came from **your** identity provider (`AUTH_ALB_ISSUER`), and that it has not expired. No API key box, and the page shows who is signed in. Background on the checks: [auth.md](auth.md).
 
 ```
-browser ──HTTPS──> ALB (sign-in: Entra ID) ──x-amzn-oidc-data──> pod (checks it) ──> VETRO, Bedrock, Drive
+browser ──HTTPS──> ALB (sign-in: Entra ID) ──x-amzn-oidc-data──> pod (checks it) ──> Bedrock or Anthropic (optional)
 ```
 
 Everything is in `deploy/eks/`: templates, four settings files you fill in (all gitignored), and `deploy.sh`.
@@ -11,7 +11,7 @@ Everything is in `deploy/eks/`: templates, four settings files you fill in (all 
 ## What you need first
 
 - An EKS cluster with the **AWS Load Balancer Controller** installed (IngressClass `alb`), and subnets tagged for it (`kubernetes.io/role/elb=1` on public subnets for an internet-facing ALB).
-- Egress from the pods (a NAT gateway for private subnets) to: `public-keys.auth.elb.<region>.amazonaws.com` (the ALB's signing keys), and, if you use them, `bedrock-mantle.<region>.api.aws`, `api.vetro.io`, `www.googleapis.com` / `oauth2.googleapis.com`.
+- Egress from the pods (a NAT gateway for private subnets) to: `public-keys.auth.elb.<region>.amazonaws.com` (the ALB's signing keys), and, if you turn the AI on, `bedrock-mantle.<region>.api.aws` or `api.anthropic.com`.
 - An **ACM certificate** in the cluster's region for the name people will open (for example `backscatter.yourcompany.com`), and a DNS zone where you can point that name at the ALB.
 - On your Mac: `aws` (signed in to the account), `kubectl` (pointed at the cluster), and Docker with `buildx`.
 
@@ -34,21 +34,13 @@ Both on one ALB is possible with two hostnames (one rule each); `AUTH_ALB_ISSUER
 ```sh
 cd deploy/eks
 cp site.env.example site.env          # region, account, hostname, certificate ARN, IDP=entra, ENTRA_TENANT_ID
-cp config.env.example config.env      # service settings: AUTH_ALLOWED_DOMAINS, VETRO, Drive folders, AI on/off
-cp secrets.env.example secrets.env    # BEDROCK_API_KEY or ANTHROPIC_API_KEY, VETRO_TOKEN, optional API_KEYS
+cp config.env.example config.env      # service settings: AUTH_ALLOWED_DOMAINS, units, trace limits, AI on/off, the second opinion
+cp secrets.env.example secrets.env    # BEDROCK_API_KEY or ANTHROPIC_API_KEY, optional API_KEYS
 cp oidc.env.example oidc.env          # clientID and clientSecret from step 1
 chmod 600 secrets.env oidc.env
 ```
 
 No comments after values in these files (Kubernetes reads them literally). `config.env` cannot set sign-in: the Deployment pins `AUTH_MODE=proxy`, `AUTH_PROXY=alb`, `TRUST_PROXY=true` and `ENVIRONMENT=production`, and `deploy.sh` supplies the ALB ARN and issuer.
-
-Google Drive on the server: use a **service account** (option A in [google-drive.md](google-drive.md)), not your own login. Share the traces folder with it, then:
-
-```sh
-kubectl -n backscatter create secret generic backscatter-files --from-file=gdrive-sa.json=/path/to/key.json
-```
-
-and in `config.env`: `GDRIVE_SERVICE_ACCOUNT_FILE=/run/secrets/gdrive-sa.json`, `GDRIVE_FOLDER_IDS=<folder link>`.
 
 ## 3. Build and push the image
 
@@ -90,16 +82,16 @@ Then open `https://<name>` in a browser: Entra sign-in, then the page with your 
 
 Change the code, commit, `./deploy.sh image`, then `./deploy.sh apply`. Changing `config.env`, `secrets.env` or `oidc.env` and running `./deploy.sh apply` rolls the pod too (the generated names change with the content). `./deploy.sh render` writes `.build/` without applying, to read or diff.
 
-## VETRO webhooks and MCP clients
+## MCP clients
 
-They cannot sign in through a browser. `OPEN_WEBHOOK=true` and/or `OPEN_MCP=true` in `site.env` add a second Ingress on the same ALB, evaluated first, that lets `/v1/vetro/webhook/...` and `/mcp` through without the ALB sign-in. The service still checks them itself: the webhook by its path secret (`VETRO_WEBHOOK_SECRET`), MCP by an API key (`API_KEYS` in `secrets.env`). Leave both off until you use them.
+They cannot sign in through a browser. `OPEN_MCP=true` in `site.env` adds a second Ingress on the same ALB, evaluated first, that lets `/mcp` through without the ALB sign-in. The service still checks an API key itself (`API_KEYS` in `secrets.env`). Leave it off until you use it.
 
 ## Limits and hardening
 
 - **One replica.** Analyzed traces live in the pod's memory, so a second replica would not see traces uploaded to the first. A restart or a new version drops traces in flight (people upload again). Running several replicas needs a shared trace store; that is the next piece of work if you need it.
 - **Sign-out**: there is no sign-out button yet. The ALB session lasts `SESSION_HOURS` (default 12); removing someone from the Entra group stops their next sign-in.
 - **Reaching the pod.** From outside the cluster only the ALB does (the controller opens the pod port to the ALB's security group). Other pods in the cluster can still reach it over the cluster network; a NetworkPolicy closes that if your CNI enforces one. Either way nothing can forge the signed header: the ARN check rejects tokens from any other load balancer, and requests without it get `signin_required`.
-- **Secrets**: `secrets.env` and `oidc.env` become Kubernetes Secrets. For production, keep them in AWS Secrets Manager and sync them with the External Secrets Operator or the Secrets Store CSI driver instead of files on your Mac; the names the pod reads stay the same (for each of the secrets below, either the environment variable or a file in `backscatter-files` named by its `_FILE` twin in `config.env`, e.g. `ANTHROPIC_API_KEY_FILE=/run/secrets/<name>`; the variable wins when both are set). The pairs: `API_KEYS` / `API_KEYS_FILE`, `BEDROCK_API_KEY` / `BEDROCK_API_KEY_FILE`, `ANTHROPIC_API_KEY` / `ANTHROPIC_API_KEY_FILE` (see [models.md](models.md#anthropic-api)), `VETRO_TOKEN` / `VETRO_TOKEN_FILE`, `VETRO_WEBHOOK_SECRET` / `VETRO_WEBHOOK_SECRET_FILE`. So AWS Secrets Manager can deliver any of them as an env var (into `backscatter-secrets`) or as a mounted file (into `backscatter-files`).
-- **Pod**: non-root (uid 10001), read-only root filesystem, no capabilities, no privilege escalation, `RuntimeDefault` seccomp, no service account token, and the namespace enforces the `restricted` Pod Security Standard.
+- **Secrets**: `secrets.env` and `oidc.env` become Kubernetes Secrets. For production, keep them in AWS Secrets Manager and sync them with the External Secrets Operator or the Secrets Store CSI driver instead of files on your Mac; the names the pod reads stay the same (for each of the secrets below, either the environment variable or a file in `backscatter-files` named by its `_FILE` twin in `config.env`, e.g. `ANTHROPIC_API_KEY_FILE=/run/secrets/<name>`; the variable wins when both are set). The pairs: `API_KEYS` / `API_KEYS_FILE`, `BEDROCK_API_KEY` / `BEDROCK_API_KEY_FILE`, `ANTHROPIC_API_KEY` / `ANTHROPIC_API_KEY_FILE` (see [models.md](models.md#anthropic-api)). So AWS Secrets Manager can deliver any of them as an env var (into `backscatter-secrets`) or as a mounted file (into `backscatter-files`, which you can also create by hand: `kubectl -n backscatter create secret generic backscatter-files --from-file=anthropic-key=/path/to/key`).
+- **Pod**: non-root (uid 10001, the same user the image runs as; the image has no `npm`), read-only root filesystem, no capabilities, no privilege escalation, `RuntimeDefault` seccomp, no service account token, and the namespace enforces the `restricted` Pod Security Standard.
 - **Optional**: AWS WAF on the ALB (`alb.ingress.kubernetes.io/wafv2-acl-arn`), ALB access logs to S3 (`load-balancer-attributes`), and `SCHEME=internal` if it should only be reachable over VPN (the ALB then needs a NAT gateway to reach the sign-in endpoints).
 - Claims the ALB passes are capped at 11 KB by AWS (it returns 500 over that); Entra's user info is well under it.
