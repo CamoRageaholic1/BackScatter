@@ -101,7 +101,7 @@ export class AnalyzerPool {
       if (!job || m.id !== job.id) return;
       this.finish(slot);
       if (m.ok) job.resolve({ sor: m.sor, trace: m.trace } as Analysis);
-      else if (m.stage === 'parse') job.reject(new ServiceError(422, 'unreadable_sor', 'This file could not be read as a Telcordia SR-4731 (.sor) trace: ' + cleanText(m.message, 160)));
+      else if (m.stage === 'parse') job.reject(new ServiceError(422, 'unreadable_sor', 'This file could not be read as an OTDR trace file (.sor): ' + cleanText(m.message, 160)));
       else job.reject(new ServiceError(422, 'analysis_failed', 'The trace was read but could not be analyzed: ' + cleanText(m.message, 160)));
     });
     const dead = (why: string) => {

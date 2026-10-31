@@ -229,6 +229,11 @@ export async function compareTraces(ctx: ServiceCtx, kind: CompareKind, aId: str
   const out: Record<string, unknown> = { kind, a: A.id, b: B.id };
   if (kind === 'bidirectional') {
     const r = bidirectional(A.trace, B.trace, { sor: { ab: A.sor, ba: B.sor } });
+    // Two shots of one fiber measure about the same length from each end. When they do not, the pairing of events
+    // (and every distance from the other end) is nonsense: say so instead of printing it.
+    if (r.length.agree === false && r.length.differenceM !== null) {
+      throw new ServiceError(422, 'not_same_fiber', `These traces are not the same fiber: their lengths differ by ${fmtDist(Math.abs(r.length.differenceM), true)}. Pick the shot taken from the other end of this fiber.`);
+    }
     out.result = r;
   } else if (kind === 'wavelengths') {
     const [s, l] = A.trace.meta.wavelengthNm <= B.trace.meta.wavelengthNm ? [A, B] : [B, A];

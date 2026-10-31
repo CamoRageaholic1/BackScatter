@@ -26,7 +26,7 @@ import { BSEngine } from '../engine.js';
 import { timeToM } from '../sor/parse.js';
 import { modeForWavelength, type FiberMode } from '../span/profiles.js';
 import { deadZonesFor, isGhost, isReflective, meanLevel, samplesFor, type Span } from '../span/span.js';
-import { fmtDist as fm } from '../units.js';
+import { fmtDist as fm, reunitText } from '../units.js';
 
 export type Severity = 'info' | 'warn' | 'fail';
 
@@ -57,7 +57,8 @@ export interface QualityOptions {
 
 const f1 = (v: number) => (Math.round(v * 10) / 10).toFixed(1);
 const f2 = (v: number) => v.toFixed(2);
-const fkm = (v: number) => f1(v / 1000) + ' km';
+// A distance in the unit being used (feet, or meters and kilometers), never a fixed kilometer.
+const fkm = (v: number) => fm(v, true);
 const SEV_ORDER: Record<Severity, number> = { fail: 0, warn: 1, info: 2 };
 
 /**
@@ -360,7 +361,7 @@ export function shotQuality(t: AnalyzedTrace, sor: SorFile | null, opts: Quality
     const unlabeled = ghosts.filter((e) => e.role !== 'ghost');
     add({
       code: 'ghosts', severity: unlabeled.length ? 'warn' : 'info', source: 'default', eventIds: ghosts.map((e) => e.id),
-      message: `${ghosts.length === 1 ? 'A ghost' : `${ghosts.length} ghosts`} at ${ghosts.slice(0, 5).map((e) => { const g = e.flags.find((f) => f.startsWith('ghost-at ')); return fm(e.xM) + (g ? ` (${g.slice(9)})` : ''); }).join(', ')}: a double bounce between strong reflections, not a real event. It is left out of the fault pick and the span.`,
+      message: `${ghosts.length === 1 ? 'A ghost' : `${ghosts.length} ghosts`} at ${ghosts.slice(0, 5).map((e) => { const g = e.flags.find((f) => f.startsWith('ghost-at ')); return fm(e.xM) + (g ? ` (${reunitText(g.slice(9))})` : ''); }).join(', ')}: a double bounce between strong reflections, not a real event. It is left out of the fault pick and the span.`,
       suggestion: 'Clean or cap the strong reflections that make it (often the far-end connector: put it on a receive cable or index-match it), use an APC launch cable, or change the range so the ghost moves; a real event stays put.',
     });
   }

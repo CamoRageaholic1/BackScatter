@@ -41,7 +41,7 @@ export async function readSorConfined(root: string | null, requested: string, ma
   try {
     const st = await fh.stat();
     if (!st.isFile()) throw unavailable();
-    if (st.size > maxBytes) throw new ServiceError(413, 'payload_too_large', 'The file is larger than MAX_UPLOAD_MB.');
+    if (st.size > maxBytes) throw new ServiceError(413, 'payload_too_large', `The file is over the ${Math.max(1, Math.round(maxBytes / 1048576))} MB limit.`);
     const buf = Buffer.alloc(st.size);
     let off = 0;
     while (off < st.size) {

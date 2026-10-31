@@ -9,7 +9,7 @@ import type { AnalyzeFn, StoredTrace } from '../store.js';
 import { isTraceId } from '../store.js';
 import { cleanFileName, cleanList, cleanText } from './sanitize.js';
 import type { Deps, ServiceCtx } from './types.js';
-import { fmtDist, reunitText } from '../units.js';
+import { fmtDist, reunitText, withUnits } from '../units.js';
 import { applyLabels, EVENT_ID_RE, EVENT_ROLES, isRole, labelsNote, validateLabels, type Labels } from '../trace/labels.js';
 
 export class ServiceError extends Error {
@@ -34,11 +34,12 @@ export function makeAnalyzer(deps: Pick<Deps, 'parseSor' | 'analyzeTrace'>): Ana
     try {
       sor = deps.parseSor(bytes);
     } catch (err) {
-      throw new ServiceError(422, 'unreadable_sor', 'This file could not be read as a Telcordia SR-4731 (.sor) trace: ' + cleanText((err as Error)?.message ?? err, 160));
+      throw new ServiceError(422, 'unreadable_sor', 'This file could not be read as an OTDR trace file (.sor): ' + cleanText((err as Error)?.message ?? err, 160));
     }
     let trace: AnalyzedTrace;
     try {
-      trace = deps.analyzeTrace(sor, { fileName: info.fileName, sha256: info.sha256, launchM: info.launchM, keepResult: false });
+      // The words stored with a trace are written in meters; reunitText re-writes them in the reader's unit.
+      trace = withUnits('m', () => deps.analyzeTrace(sor, { fileName: info.fileName, sha256: info.sha256, launchM: info.launchM, keepResult: false }));
     } catch (err) {
       throw new ServiceError(422, 'analysis_failed', 'The trace was read but could not be analyzed: ' + cleanText((err as Error)?.message ?? err, 160));
     }
@@ -57,8 +58,8 @@ export function looksLikeSor(bytes: Uint8Array): boolean {
 
 export async function analyzeBytes(ctx: ServiceCtx, bytes: Uint8Array, fileName: string, opts: { launchM?: number } = {}): Promise<{ stored: StoredTrace; fault: FaultPick | null; reused: boolean }> {
   if (bytes.byteLength === 0) throw new ServiceError(400, 'empty_file', 'The upload is empty.');
-  if (bytes.byteLength > ctx.config.maxUploadBytes) throw new ServiceError(413, 'payload_too_large', `The file is larger than MAX_UPLOAD_MB (${ctx.config.maxUploadMb} MB).`);
-  if (!looksLikeSor(bytes)) throw new ServiceError(415, 'not_sor', 'This does not look like an OTDR .sor file (Telcordia SR-4731).');
+  if (bytes.byteLength > ctx.config.maxUploadBytes) throw new ServiceError(413, 'payload_too_large', `The file is over the ${ctx.config.maxUploadMb} MB limit.`);
+  if (!looksLikeSor(bytes)) throw new ServiceError(415, 'not_sor', 'This does not look like an OTDR trace file (.sor). Choose a file saved by the OTDR.');
   if (opts.launchM !== undefined && !(Number.isFinite(opts.launchM) && opts.launchM >= 0 && opts.launchM <= 50000)) {
     throw new ServiceError(400, 'invalid_request', 'launch_m must be 0 to 50000 meters.');
   }
@@ -150,6 +151,12 @@ export function safePick(deps: Pick<Deps, 'pickFaultEvent'>, trace: AnalyzedTrac
   }
 }
 
+/** Event flags are stored with distances in meters ("ghost-at 2 x 3,739.2 m - 100.0 m"); write them in the reader's unit. */
+function reunitFlags(list: TraceEvent[] | undefined): TraceEvent[] | undefined {
+  if (!list) return list;
+  return list.map((e) => (e.flags?.some((f) => f.startsWith('ghost-at ')) ? { ...e, flags: e.flags.map((f) => (f.startsWith('ghost-at ') ? reunitText(f) : f)) } : e));
+}
+
 /** AnalyzedTrace for clients: no engine result, file text cleaned. */
 export function publicTrace(t: AnalyzedTrace): Omit<AnalyzedTrace, 'result'> {
   const { result: _drop, ...rest } = t;
@@ -157,6 +164,9 @@ export function publicTrace(t: AnalyzedTrace): Omit<AnalyzedTrace, 'result'> {
   const m = t.meta;
   return {
     ...rest,
+    events: reunitFlags(t.events) as TraceEvent[],
+    sorEvents: reunitFlags(t.sorEvents) as TraceEvent[],
+    engineEvents: reunitFlags(t.engineEvents) as TraceEvent[],
     fileName: cleanFileName(t.fileName),
     meta: {
       ...m,
