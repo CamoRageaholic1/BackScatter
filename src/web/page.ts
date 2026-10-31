@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fingerprintAssetUrls } from './assets.js';
 
 export interface Page {
   html: string;
@@ -31,8 +32,9 @@ let cached: Page | null = null;
 export function loadPage(): Page {
   if (cached) return cached;
   const dir = staticDir();
-  const tpl = readFileSync(join(dir, 'index.html'), 'utf8');
-  const css = readFileSync(join(dir, 'app.css'), 'utf8');
+  // asset URLs get ?v=<content hash> before the CSS is inlined and hashed, so the CSP hash covers the final text
+  const tpl = fingerprintAssetUrls(readFileSync(join(dir, 'index.html'), 'utf8'), dir);
+  const css = fingerprintAssetUrls(readFileSync(join(dir, 'app.css'), 'utf8'), dir);
   const js = readFileSync(join(dir, 'app.js'), 'utf8');
   if (js.includes('</script') || css.includes('</style')) throw new Error('inline asset contains a closing tag');
   const html = tpl.replace('/*__CSS__*/', () => css).replace('/*__JS__*/', () => js);
