@@ -198,8 +198,9 @@ function continuityGrade(t: AnalyzedTrace, e: TraceEvent, expectedEndM: number |
   if (expectedEndM === null || e.type !== 'end' || e.role === 'fault' || fades(e)) return grade;
   if (e.xM >= expectedEndM - endTolerance(t, expectedEndM)) return grade;
   // Both distances on the same basis as the headline: past the launch cable (the OTDR's own reading is labeled).
+  // With no detected launch cable the OTDR's number is the only number: no basis label, no repeat.
   const launchM = launchOf(t);
-  const basis = launchM > 0 ? ' past the end of the launch cable' : ' from the OTDR port';
+  const basis = launchM > 0 ? ' past the end of the launch cable' : '';
   const reads = launchM > 0 ? ` (the OTDR reads ${fmtDist(e.xM)})` : '';
   return { pass: false, profile: grade?.profile ?? 'continuity', summary: `FAIL: the fiber ends at ${fmtDist(e.xM - launchM)}${basis}${reads}, short of the expected length (${fmtDist(expectedEndM - launchM)}${basis}): no continuity (break).` };
 }
@@ -249,7 +250,7 @@ export function possibleGainers(stored: StoredTrace, pick: TraceEvent): Array<{ 
 
 function gainerWarning(t: AnalyzedTrace, g: Array<{ event: TraceEvent; lossDb: number }>): string {
   const lm = launchOf(t);
-  const basis = lm > 0 ? ' past the end of the launch cable' : ' from the OTDR port';
+  const basis = lm > 0 ? ' past the end of the launch cable' : '';
   const at = g.slice(0, 2).map((x) => `${fmtDist(x.event.xM - lm, true)} (${x.lossDb.toFixed(2)} dB)`).join(' and ');
   return `Possible gainer at ${at}${basis}: this one-way shot reads a gain there, where two fiber types may meet. Past such a change the splice losses read too low or too high from one end, so this pick may be the wrong splice. Low confidence until the two-way average confirms it.`;
 }
@@ -267,14 +268,16 @@ export function nextStepsFor(f: Pick<FaultFinding, 'point' | 'fault' | 'quality'
   const e = f.point.event;
   const past = fmtDist(f.point.pastLaunchM, true);
   const pm = fmtDist(f.point.plusMinusM);
-  const from = f.point.launchM > 0 ? 'past the end of the launch cable' : 'from the OTDR port';
+  // With no launch cable there is one plain number: no basis label.
+  const from = f.point.launchM > 0 ? ' past the end of the launch cable' : '';
+  const reads = f.point.launchM > 0 ? ` (the OTDR reads ${fmtDist(f.point.displayM, true)})` : '';
   const steps: string[] = [];
   if (e.role === 'fault') steps.push('A person marked this event as the fault; the answer uses that label.');
   if (e.type === 'end' && (f.outcome === 'break' || f.outcome === 'marked_fault')) {
-    steps.push(`Look for a break about ${past} ${from} (the OTDR reads ${fmtDist(f.point.displayM, true)}), within +/- ${pm}.`);
+    steps.push(`Look for a break about ${past}${from}${reads}, within +/- ${pm}.`);
     steps.push('Shoot the fiber from the far end too: the two distances should add up to the fiber length, which confirms the spot before anyone digs.');
   } else if (e.type === 'end' && f.outcome === 'end_of_fiber') {
-    if (f.expectedLengthM === null) steps.push(`Enter the expected fiber length from the records: if the light should go further than ${past} ${from}, that is a break; if not, the loss events are checked instead.`);
+    if (f.expectedLengthM === null) steps.push(`Enter the expected fiber length from the records: if the light should go further than ${past}${from}, that is a break; if not, the loss events are checked instead.`);
     else steps.push('The trace fades into the noise before the expected far end: shoot again with a longer pulse or more averaging before calling it a break.');
     steps.push('Shoot the fiber from the far end too: the two distances should add up to the fiber length.');
   } else if (e.type === 'end') {
@@ -282,11 +285,11 @@ export function nextStepsFor(f: Pick<FaultFinding, 'point' | 'fault' | 'quality'
   } else if (e.type === 'launch' || (f.point.launchM > 0 && Math.abs(e.xM - f.point.launchM) < 1)) {
     steps.push('Clean and scope the FDP port and the jumper at the launch end first, then shoot again.');
   } else if (e.type === 'reflective') {
-    steps.push(`Check the connector or mechanical splice about ${past} ${from} (+/- ${pm}): clean and scope it, then shoot again.`);
+    steps.push(`Check the connector or mechanical splice about ${past}${from} (+/- ${pm}): clean and scope it, then shoot again.`);
   } else if (e.type === 'gain') {
     steps.push('This reads as a gain: shoot from the other end and average the two before calling it a good or bad splice.');
   } else {
-    steps.push(`Check the splice case or the cable about ${past} ${from} (+/- ${pm}) for a bad splice, a bend or a crush.`);
+    steps.push(`Check the splice case or the cable about ${past}${from} (+/- ${pm}) for a bad splice, a bend or a crush.`);
     if (gainer) steps.push(GAINER_STEP);
     steps.push('Shoot 1550 and 1625 nm too: a bend loses more at the longer wavelength, a splice does not.');
     if (!gainer) steps.push('A one-way splice loss reads high or low where two fiber types meet: average it with a shot from the other end (compare_traces bidirectional) before re-splicing.');

@@ -237,10 +237,10 @@ export function launchOf(t: AnalyzedTrace): number {
   return t.launch?.detected && Number.isFinite(t.launch.xM) && (t.launch.xM as number) > 0 ? (t.launch.xM as number) : 0;
 }
 
-/** A display position as text on the report basis: past the launch cable (labeled), or from the OTDR port when there is none. */
+/** A display position as text on the report basis: past the launch cable (labeled), or one plain number when there is none. */
 export function pastLaunchText(t: AnalyzedTrace, xM: number): string {
   const lm = launchOf(t);
-  return `${fmtDist(xM - lm)}${lm > 0 ? ' past the end of the launch cable' : ' from the OTDR port'}`;
+  return `${fmtDist(xM - lm)}${lm > 0 ? ' past the end of the launch cable' : ''}`;
 }
 
 /** The pulse width in display meters (the two-point resolution of the shot). */

@@ -51,7 +51,10 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
   const what = WHAT[type] ?? WHAT.unknown;
   const id = cleanText(f.event_id, 20);
   const launch = typeof f.launch_m === 'number' && f.launch_m > 0;
-  const at = `${dist(f.past_launch_m, true)} ${launch ? 'past the end of the launch cable' : 'from the OTDR port'} (the OTDR reads ${dist(f.display_m, true)}, +/- ${dist(f.plus_minus_m)})`;
+  // With a launch cable: the distance past it, then the OTDR's own reading. Without one: a single plain number.
+  const at = launch
+    ? `${dist(f.past_launch_m, true)} past the end of the launch cable (the OTDR reads ${dist(f.display_m, true)}, +/- ${dist(f.plus_minus_m)})`
+    : `${dist(f.display_m, true)} (+/- ${dist(f.plus_minus_m)})`;
   const exp = typeof d.expected_length_m === 'number' ? d.expected_length_m : null;
   const reached = exp !== null && d.reaches_expected_length === true ? `No break found: the fiber reaches its expected length (${dist(exp, true)}). ` : '';
   switch (outcomeFrom(d)) {

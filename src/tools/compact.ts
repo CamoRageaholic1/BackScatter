@@ -133,7 +133,7 @@ export function compactFinding(f: FaultFinding): { summary: string; data: Record
   if (warnings.length) data.warnings = warnings;
   data.report_finding_args = reportFindingArgs(f);
   const summary = [
-    `${f.how === 'find_fault' ? `Outcome ${f.outcome}` : `Event (outcome ${f.outcome})`}: ${e.type} event ${e.id} at ${fmtDist(f.point.displayM, true)} on the OTDR, ${fmtDist(f.point.pastLaunchM, true)} past the ${f.point.launchM > 0 ? 'launch cable' : 'OTDR port'} (+/- ${fmtDist(f.point.plusMinusM)}).`,
+    `${f.how === 'find_fault' ? `Outcome ${f.outcome}` : `Event (outcome ${f.outcome})`}: ${e.type} event ${e.id} at ${f.point.launchM > 0 ? `${fmtDist(f.point.displayM, true)} on the OTDR, ${fmtDist(f.point.pastLaunchM, true)} past the launch cable` : fmtDist(f.point.displayM, true)} (+/- ${fmtDist(f.point.plusMinusM)}).`,
     `${t.meta.wavelengthNm} nm, IOR ${round(t.meta.ior, 4)} set on the unit.`,
     f.grade ? `Verdict: ${f.grade.pass ? 'PASS' : 'FAIL'}.` : '',
     warnings.length ? `${warnings.length} warning(s).` : '',
