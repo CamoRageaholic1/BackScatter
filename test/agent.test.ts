@@ -142,7 +142,7 @@ describe('agent loop (Chat Completions)', () => {
       assert.equal(r.finding?.event_id, 'sor-3');
       assert.equal(r.finding?.source, 'model');
       assert.equal(r.grade?.pass, false);
-      assert.match(r.grade?.summary ?? '', /short of the expected far end/);
+      assert.match(r.grade?.summary ?? '', /short of the expected length \(.* past the end of the launch cable\)/);
       assert.match(r.answer, /Verdict: FAIL/);
       assert.ok(!r.nextSteps.some((x) => /give the expected length/.test(x)), 'next steps are the ones for the expected length the caller gave');
       assert.deepEqual(r.nextSteps, (await deterministicAsk(ctx, { traceId: id, expectedLengthM: 2000 })).nextSteps);
@@ -156,7 +156,7 @@ describe('agent loop (Chat Completions)', () => {
       assert.equal(r.fallback, false, r.fallbackReason ?? '');
       assert.equal(r.finding?.event_id, 'sor-3');
       assert.equal(r.grade?.pass, false);
-      assert.match(r.grade?.summary ?? '', /short of the expected far end/);
+      assert.match(r.grade?.summary ?? '', /short of the expected length \(.* past the end of the launch cable\)/);
       const det = await deterministicAsk(ctx, { traceId: id, expectedLengthM: 2000 });
       assert.equal(r.answer, det.answer, 'the answer is the deterministic one');
       assert.deepEqual(r.nextSteps, det.nextSteps);
@@ -178,7 +178,7 @@ describe('agent loop (Chat Completions)', () => {
       assert.equal(r.finding?.confidence, 'low');
       assert.ok(r.warnings.some((w) => /^Could not cross-check/.test(w)), r.warnings.join(' | '));
       assert.equal(r.grade?.pass, false, 'the verdict is for the caller\'s expected length');
-      assert.match(r.grade?.summary ?? '', /short of the expected far end/);
+      assert.match(r.grade?.summary ?? '', /short of the expected length \(.* past the end of the launch cable\)/);
       assert.deepEqual(r.nextSteps, det.nextSteps);
       assert.match(r.answer, /Verdict: FAIL/);
       assert.ok(!/^Could not cross-check this finding, so it has no verdict/.test(r.answer));

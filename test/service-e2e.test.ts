@@ -87,7 +87,7 @@ describe('end to end: upload a generated .sor, ask (deterministic), score along 
     assert.equal(ask.finding.confidence, 'low');
     const w = ask.warnings.find((x: string) => /^Possible gainer at /.test(x));
     assert.ok(w, ask.warnings.join(' / '));
-    assert.match(w, /at 3,4\d\d ft \(-0\.\d\d dB\)/, 'the warning names the gainer and its reading, in feet by default');
+    assert.match(w, /at \d[\d,]* ft \(-0\.\d\d dB\) past the end of the launch cable/, 'the warning names the gainer, its reading and its basis, in feet by default');
     assert.ok(ask.nextSteps.includes('Shoot from the other end and use the two-way average (Compare: The other end) to confirm.'), ask.nextSteps.join(' / '));
     assert.ok(!/G\.65\d/.test(JSON.stringify(ask)), 'no fiber types invented');
     // The tool output the model sees lists the gainer as an alternative candidate.

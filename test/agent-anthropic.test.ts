@@ -117,7 +117,7 @@ describe('Anthropic provider: the agent loop over the Messages API', () => {
       assert.ok(!/"expected_length_m"/.test(r.toolTrace[0].args), model);
       assert.equal(r.finding?.event_id, 'sor-3', model);
       assert.equal(r.grade?.pass, false, model);
-      assert.match(r.grade?.summary ?? '', /short of the expected far end/, model);
+      assert.match(r.grade?.summary ?? '', /short of the expected length \(.* past the end of the launch cable\)/, model);
       assert.equal(r.answer, det.answer, model);
       assert.deepEqual(r.nextSteps, det.nextSteps, model);
     }
@@ -135,7 +135,7 @@ describe('Anthropic provider: the agent loop over the Messages API', () => {
       assert.equal(r.finding?.confidence, 'low');
       assert.ok(r.warnings.some((w) => /^Could not cross-check/.test(w)), r.warnings.join(' | '));
       assert.equal(r.grade?.pass, false, 'the verdict is for the caller\'s expected length');
-      assert.match(r.grade?.summary ?? '', /short of the expected far end/);
+      assert.match(r.grade?.summary ?? '', /short of the expected length \(.* past the end of the launch cable\)/);
       assert.deepEqual(r.nextSteps, det.nextSteps);
       assert.match(r.answer, /Verdict: FAIL/);
       assert.ok(!/^Could not cross-check this finding, so it has no verdict/.test(r.answer));
