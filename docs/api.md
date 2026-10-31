@@ -31,7 +31,7 @@ Common error codes: `invalid_request`, `invalid_json`, `too_many_files` / `too_m
 
 ```json
 {
-  "service": "backscatter-api", "version": "0.1.0", "environment": "production",
+  "service": "backscatter-api", "version": "2.3.0", "environment": "production",
   "auth": { "mode": "proxy", "via": "gate", "key_id": "u1a2b3c4d5e6f7a8", "scopes": ["read", "locate", "ask"], "user": "tech@example.com", "name": "A. Tech", "gate": "cloudflare" },
   "providers": [
     { "name": "backscatter", "ready": true, "status": "8 Backscatter training routes (fictional Maine plant, Northline Fiber)." },
