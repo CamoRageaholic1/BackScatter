@@ -144,10 +144,10 @@ test('far end: in the noise, little dynamic range left, not found', () => {
 test('short-averaging: warn when the end is noisy, info when it is still clear, nothing at 30 s', () => {
   const noisy = shoot(longLink(60000), { lambda: 1550, pulseNs: 30, rangeM: 160000, avgSec: 5 });
   const w = find(shotQuality(noisy.t, noisy.sor, { expectedLengthM: 61000 }), 'short-averaging')!;
-  assert.ok(w && w.severity === 'warn' && w.value === 5 && /at least 30 s/.test(w.message) && /0.75 dB/.test(w.suggestion));
+  assert.ok(w && w.severity === 'warn' && w.value === 5 && /At least 30 s is needed/.test(w.message) && /0.75 dB/.test(w.suggestion));
   const quick = shoot(launchLink(300), { lambda: 1550, pulseNs: 100, rangeM: 20000, avgSec: 5 });
   const i = find(shotQuality(quick.t, quick.sor), 'short-averaging')!;
-  assert.ok(i && i.severity === 'info' && /at least 20 s/.test(i.message));
+  assert.ok(i && i.severity === 'info' && /At least 20 s is needed/.test(i.message));
   const ok = full(1550);
   assert.ok(!has(shotQuality(ok.t, ok.sor), 'short-averaging'));
 });
