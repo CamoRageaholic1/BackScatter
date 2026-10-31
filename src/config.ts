@@ -198,6 +198,11 @@ const EnvSchema = z.object({
   RATE_LIMIT_BURST: intStr(60, 1, 100000),
 });
 
+/** What one request costs the rate limiter, by route (the limiter takes this many tokens per request). */
+export const RATE_COST = { review: 6, ask: 5, cable: 4, heavy: 2, default: 1 } as const;
+/** The smallest RATE_LIMIT_BURST that lets the costliest route through at all. */
+export const MIN_RATE_BURST = Math.max(...Object.values(RATE_COST));
+
 /** Exactly localhost, ::1 or a dotted 127.x.y.z address (no "127.evil.example"). */
 export function isLoopbackHost(host: string): boolean {
   const h = host.trim().toLowerCase();
@@ -363,6 +368,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const persistDir = absOrNull(e.PERSIST_DIR);
   const mcpFileRoot = absOrNull(e.MCP_FILE_ROOT);
   if (mcpFileRoot && (mcpFileRoot === '/' || mcpFileRoot === resolve('/'))) issues.push('MCP_FILE_ROOT must not be the filesystem root');
+
+  if (e.RATE_LIMIT_BURST < MIN_RATE_BURST) {
+    issues.push(`RATE_LIMIT_BURST must be at least ${MIN_RATE_BURST} (the cost of the most expensive request, the AI second opinion); a smaller burst would refuse it with 429 forever`);
+  }
 
   const keys = apiKeys.map(parseKeyEntry);
   const withKeys = e.AUTH_MODE === 'apikey' || e.AUTH_MODE === 'proxy';

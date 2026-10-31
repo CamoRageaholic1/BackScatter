@@ -15,7 +15,7 @@ import { ask } from '../agent/index.js';
 import { deterministicAsk } from '../agent/deterministic.js';
 import { reviewTrace } from '../agent/review.js';
 import type { Config, Scope } from '../config.js';
-import { agentApi, redactedConfig, reviewAvailable, verifyApiKey } from '../config.js';
+import { agentApi, RATE_COST, redactedConfig, reviewAvailable, verifyApiKey } from '../config.js';
 import { createMcpServer } from '../mcp/server.js';
 import { TraceStore } from '../store.js';
 import { cleanFileName, cleanText } from '../tools/sanitize.js';
@@ -215,7 +215,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
         const g = await gate!.verify(req.headers);
         if (!g.ok) {
           req.log.warn({ reason: g.reason, present: g.present }, 'gate sign-in rejected');
-          if (g.status === 503) return fail(503, 'auth_unavailable', `Sign-in cannot be checked right now: ${g.reason}. Try again shortly.`);
+          if (g.status === 503) return fail(503, 'auth_unavailable', 'Sign-in cannot be checked right now. Try again shortly.');
           if (g.status === 403) return fail(403, 'account_not_allowed', 'This account is signed in but not allowed to use this service. Ask the administrator to add it.');
           return fail(401, 'signin_required', g.present ? `Your sign-in could not be verified (${g.reason}). Reload the page to sign in again.` : 'Not signed in. Open this service through its sign-in page.');
         }
@@ -239,11 +239,11 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     if (!auth.scopes.includes(need)) {
       return reply.code(403).send(errBody('forbidden', req.via === 'gate' ? `Your account is not allowed to do this here (it needs the "${need}" permission). Ask the administrator.` : `This API key does not have the "${need}" scope.`, req.id));
     }
-    const cost = /^POST \/v1\/traces\/[^/]+\/review$/.test(route) ? 6
-      : route.startsWith('POST /v1/ask') ? 5
-      : route.startsWith('POST /v1/cable') ? 4
-      : route === 'POST /v1/traces' || route.startsWith('POST /v1/compare') || /\/report\.pdf$/.test(route) || /\/plot\.png$/.test(route) ? 2
-      : 1;
+    const cost = /^POST \/v1\/traces\/[^/]+\/review$/.test(route) ? RATE_COST.review
+      : route.startsWith('POST /v1/ask') ? RATE_COST.ask
+      : route.startsWith('POST /v1/cable') ? RATE_COST.cable
+      : route === 'POST /v1/traces' || route.startsWith('POST /v1/compare') || /\/report\.pdf$/.test(route) || /\/plot\.png$/.test(route) ? RATE_COST.heavy
+      : RATE_COST.default;
     const rl = limiter.take(req.via === 'none' ? 'ip:' + ip : auth.keyId, cost);
     if (!rl.ok) {
       reply.header('retry-after', String(rl.retryAfterS));
@@ -384,7 +384,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   // The caller's own traces (never another key's): enough to rebuild the page's list after a reload. The full trace is
   // GET /v1/traces/:id.
   app.get('/v1/traces', async (req) => {
-    const rows = store.list(req.keyId).map((s) => {
+    const rows = store.listWithPersisted(req.keyId, config.traceMaxPerKey).map((s) => {
       const m = s.trace.meta;
       const lc = s.trace.launch;
       const launchM = lc && lc.detected && lc.xM !== null ? lc.xM : 0;
@@ -569,7 +569,18 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     // The deterministic answer alone, in the caller's unit: no model call, so it does not count against the ask limits.
     if (!req.isMultipart() && (req.body as { deterministic_only?: unknown } | null)?.deterministic_only === true) {
       const b = parse(AskJsonBody, req.body);
-      return deterministicAsk(ctx, { traceId: b.trace_id, expectedLengthM: b.expected_length_m });
+      const result = await deterministicAsk(ctx, { traceId: b.trace_id, expectedLengthM: b.expected_length_m });
+      const st = store.get(req.keyId, b.trace_id);
+      auditFor(req)({
+        action: 'ask',
+        trace_id: b.trace_id,
+        trace_sha: st?.sha256,
+        event_id: result.finding?.event_id,
+        display_m: result.finding?.display_m ?? null,
+        source: 'deterministic',
+        deterministic_only: true,
+      });
+      return result;
     }
     // Concurrency: per key and in total (asks hold model calls open for up to AGENT_DEADLINE_MS).
     return withAskSlot(req, reply, async (signal) => {

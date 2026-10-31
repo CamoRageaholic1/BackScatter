@@ -40,6 +40,8 @@ export interface AuditEvent {
   display_m?: number | null;
   source?: 'deterministic' | 'model';
   fallback?: boolean;
+  /** ask: true when the caller asked for the deterministic answer alone (no model call) */
+  deterministic_only?: boolean;
   tool?: string;
   ok?: boolean;
   /** label / event_add / event_remove / ask: the event, and the role set (or cleared) */

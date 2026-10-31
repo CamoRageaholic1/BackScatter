@@ -14,7 +14,7 @@ export interface AuditSink {
   close(): void;
 }
 
-const ALLOWED = ['action', 'key_id', 'user', 'request_id', 'trace_id', 'trace_sha', 'display_m', 'source', 'fallback', 'tool', 'ok', 'event_id', 'role', 'format'] as const;
+const ALLOWED = ['action', 'key_id', 'user', 'request_id', 'trace_id', 'trace_sha', 'display_m', 'source', 'fallback', 'deterministic_only', 'tool', 'ok', 'event_id', 'role', 'format'] as const;
 
 function clean(e: AuditEvent): Record<string, unknown> {
   const out: Record<string, unknown> = { ts: new Date().toISOString() };

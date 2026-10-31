@@ -256,6 +256,46 @@ export class TraceStore {
     return mine.sort((a, b) => a.createdAt - b.createdAt);
   }
 
+  /**
+   * list() plus this owner's persisted traces that are not in memory (after a restart, or after an LRU eviction).
+   * Reads only this owner's directory, newest `limit` by the stored upload time; each one is loaded (analyzed) like
+   * get() does, because the list rows need the trace's header fields. Expired files are skipped and removed.
+   */
+  listWithPersisted(owner: string, limit: number = this.opts.maxPerOwner): StoredTrace[] {
+    if (!OWNER_RE.test(owner)) return [];
+    const held = this.list(owner);
+    if (this.opts.persistDir) {
+      const have = new Set(held.map((e) => e.id));
+      const now = this.opts.now();
+      const dir = join(this.opts.persistDir, owner);
+      let files: string[] = [];
+      try {
+        files = readdirSync(dir).filter((f) => f.endsWith('.json'));
+      } catch {
+        files = [];
+      }
+      const found: Array<{ id: string; createdAt: number }> = [];
+      for (const f of files) {
+        const id = f.slice(0, -5);
+        if (!isTraceId(id) || have.has(id)) continue;
+        try {
+          const meta = JSON.parse(readFileSync(join(dir, f), 'utf8'));
+          if (typeof meta.expiresAt !== 'number' || meta.expiresAt <= now) continue;
+          found.push({ id, createdAt: typeof meta.createdAt === 'number' ? meta.createdAt : 0 });
+        } catch {
+          /* unreadable metadata: skip */
+        }
+      }
+      found.sort((a, b) => b.createdAt - a.createdAt);
+      const room = Math.max(0, limit - held.length);
+      for (const { id } of found.slice(0, room)) {
+        const e = this.loadPersisted(owner, id);
+        if (e) held.push(e);
+      }
+    }
+    return held.sort((a, b) => a.createdAt - b.createdAt).slice(-limit);
+  }
+
   /** Replace this trace's hand-added events (and optionally its labels in the same write). */
   setManual(owner: string, id: string, added: ManualEventRecord[], labels?: Labels): boolean {
     const e = this.get(owner, id);

@@ -232,7 +232,7 @@ export async function compareTraces(ctx: ServiceCtx, kind: CompareKind, aId: str
     // Two shots of one fiber measure about the same length from each end. When they do not, the pairing of events
     // (and every distance from the other end) is nonsense: say so instead of printing it.
     if (r.length.agree === false && r.length.differenceM !== null) {
-      throw new ServiceError(422, 'not_same_fiber', `These traces are not the same fiber: their lengths differ by ${fmtDist(Math.abs(r.length.differenceM), true)}. Pick the shot taken from the other end of this fiber.`);
+      throw new ServiceError(422, 'not_same_fiber', `These traces are not the same fiber: their lengths differ by ${fmtDist(Math.abs(r.length.differenceM), true)}. Pick the shot taken from the other end of this fiber. If one shot has no launch cable detected, set or label the launch cable end on that trace, then compare again.`);
     }
     out.result = r;
   } else if (kind === 'wavelengths') {

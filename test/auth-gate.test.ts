@@ -318,6 +318,7 @@ describe('sign-in gate (AUTH_MODE=proxy)', () => {
       const r = await status(app, { 'x-goog-iap-jwt-assertion': iap() });
       assert.equal(r.statusCode, 503);
       assert.equal(r.json().error.code, 'auth_unavailable');
+      assert.equal(r.json().error.message, 'Sign-in cannot be checked right now. Try again shortly.', 'a fixed message, no fetch error detail');
       ks.setDown(false);
       await new Promise((res) => setTimeout(res, 10));
     } finally {

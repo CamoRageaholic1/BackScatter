@@ -521,11 +521,11 @@ describe('HTTP API', () => {
 
 describe('HTTP limits and hardening', () => {
   it('rate limits per key with Retry-After', async () => {
-    const app = await buildApp({ config: testConfig({ RATE_LIMIT_BURST: '3', RATE_LIMIT_PER_MIN: '1' }), deps: fakeDeps(), logger: false });
+    const app = await buildApp({ config: testConfig({ RATE_LIMIT_BURST: '6', RATE_LIMIT_PER_MIN: '1' }), deps: fakeDeps(), logger: false });
     try {
       const codes: number[] = [];
-      for (let i = 0; i < 5; i++) codes.push((await app.inject({ method: 'GET', url: '/v1/status', headers: { authorization: `Bearer ${KEY}` } })).statusCode);
-      assert.deepEqual(codes, [200, 200, 200, 429, 429]);
+      for (let i = 0; i < 8; i++) codes.push((await app.inject({ method: 'GET', url: '/v1/status', headers: { authorization: `Bearer ${KEY}` } })).statusCode);
+      assert.deepEqual(codes, [200, 200, 200, 200, 200, 200, 429, 429]);
       const r = await app.inject({ method: 'GET', url: '/v1/status', headers: { authorization: `Bearer ${KEY}` } });
       assert.ok(Number(r.headers['retry-after']) >= 1);
       const other = await app.inject({ method: 'GET', url: '/v1/status', headers: { authorization: `Bearer ${KEY2}` } });
