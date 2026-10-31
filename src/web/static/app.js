@@ -40,6 +40,10 @@
     forms: {},                             // trace id -> { note, expM }: the tech note and expected length per trace
     restored: {},                          // trace id -> what a re-upload brought back (hand-added events, labels)
     ask: null,                             // last /v1/ask answer, kept so a unit change can redraw it
+    review: null,                          // last AI second opinion for the open trace (advisory; nothing reads it back)
+    reviewBusy: false, reviewCtl: null, reviewErr: null, reviewNote: null, reviewGone: false, reviewExpected: undefined,
+    reviewPicTry: 0, reviewPicDone: false,
+    showAi: true,                          // AI markers on the plot
     askDetUnit: null,                      // the unit its deterministic parts were last written in (after a no-AI re-read)
     askExpected: undefined,                // the expected length (m) that answer was asked with
     evNoteFn: null,                        // builds the note under the Events heading, so a unit change can rewrite it
@@ -198,7 +202,7 @@
     var body;
     if (opts.form) body = opts.form;
     else if (opts.json !== undefined) { headers['content-type'] = 'application/json'; body = JSON.stringify(opts.json); }
-    return fetch(withUnit(path), { method: opts.method || (body ? 'POST' : 'GET'), headers: headers, body: body, credentials: 'same-origin', redirect: 'manual', cache: 'no-store' })
+    return fetch(withUnit(path), { method: opts.method || (body ? 'POST' : 'GET'), headers: headers, body: body, credentials: 'same-origin', redirect: 'manual', cache: 'no-store', signal: opts.signal })
       .then(function (res) {
         if (res.type === 'opaqueredirect' || res.status === 0) {
           var r = new Error('Your sign-in has ended. Reload the page to sign in again.');
@@ -335,6 +339,8 @@
   function loadStatus() {
     return api('/v1/status').then(function (s) {
       state.status = s;
+      state.reviewGone = false;
+      renderReview();
       // With no choice made in this browser, start in the server's unit (DEFAULT_UNITS); the choice is not saved.
       if (!recall('bs-units') && s.config && (s.config.defaultUnits === 'ft' || s.config.defaultUnits === 'm')) setUnit(s.config.defaultUnits, true);
       $('apikey').classList.remove('need');
@@ -727,6 +733,7 @@
     clear($('dl-msg'));
     clear($('file-msg'));
     state.ask = null;
+    clearReview();
     renderFile();
     renderEvents();
     renderSession();
@@ -1193,6 +1200,7 @@
     draw();
   }
   function afterEdit(r) {
+    clearReview();
     if (state.finding) state.findingStale = true;
     applyTrace(r);
     measCache = {};
@@ -2264,6 +2272,229 @@
   }
   $('cable-close').addEventListener('click', function () { state.cable = null; renderCable(); });
 
+  // ───────────────────────── AI second opinion ─────────────────────────
+  // POST /v1/traces/:id/review: advisory notes from a vision model on a picture of the trace. It never runs by itself, never changes
+  // the fault, the verdict or the next steps, and nothing here feeds back into them. Every word the model wrote goes in with
+  // textContent (h() text or text nodes), never as markup. Positions are shown through the page's own distance formatter.
+  // <review>
+  var REVIEW_KIND = {
+    unmarked_event: 'Unmarked event', bend: 'Bend', ghost: 'Ghost', launch_problem: 'Launch problem', receive_problem: 'Receive problem',
+    gainer: 'Gainer', noise_floor: 'Noise floor', dynamic_range: 'Dynamic range', suspicious_splice: 'Suspicious splice', other: 'Other'
+  };
+  var REVIEW_LEVEL = { info: 'Info', check: 'Check', likely: 'Likely', low: 'Low', medium: 'Medium', high: 'High' };
+  // The section exists only when the server says the review is on and this key may ask.
+  function reviewOffered(s) {
+    var rv = s && s.ai && s.ai.review, a = s && s.auth;
+    return !!(rv && rv.available === true && (!a || !a.scopes || a.scopes.indexOf('ask') >= 0));
+  }
+  function reviewKindName(k) { return Object.prototype.hasOwnProperty.call(REVIEW_KIND, k) ? REVIEW_KIND[k] : 'Other'; }
+  function reviewLevelName(v) { return Object.prototype.hasOwnProperty.call(REVIEW_LEVEL, v) ? REVIEW_LEVEL[v] : 'Unknown'; }
+  // "about 13,615 ft", or "about 13,582 ft to 13,648 ft" when the server says the spot is a stretch (its own text has " to ").
+  function reviewWhere(o) {
+    var wide = typeof o.display === 'string' && o.display.indexOf(' to ') >= 0 && typeof o.from_m === 'number' && typeof o.to_m === 'number';
+    return wide ? 'about ' + D(o.from_m) + ' to ' + D(o.to_m) : 'about ' + D(o.x_m);
+  }
+  function reviewWait(sec) {
+    var n = Math.max(1, Math.round(sec));
+    return n < 90 ? n + (n === 1 ? ' second' : ' seconds') : Math.round(n / 60) + ' minutes';
+  }
+  function reviewErrorText(err) {
+    if (err.status === 429 || err.status === 503) {
+      return (err.status === 503 ? 'The server is busy with other requests. ' : 'Too many requests just now. ') +
+        (err.retryAfter ? 'Try again in about ' + reviewWait(err.retryAfter) + '.' : 'Try again in a moment.');
+    }
+    if (err.status === 504) return 'The second opinion took too long and was stopped. Nothing was changed. You can try again.';
+    return err.message;
+  }
+  // </review>
+  function reviewObs() {
+    var r = state.review;
+    return r && r.trace_id === state.traceId && Array.isArray(r.observations) ? r.observations : [];
+  }
+  function reviewMarks() { return state.showAi ? reviewObs() : []; }
+  function clearReview() {
+    if (state.reviewCtl) { try { state.reviewCtl.abort(); } catch (e) { /* already done */ } }
+    state.reviewCtl = null;
+    state.review = null;
+    state.reviewBusy = false;
+    state.reviewErr = null;
+    state.reviewNote = null;
+    state.reviewPicTry++;
+    var d = $('review-pic');
+    d.open = false;
+    d.hidden = true;
+    clear($('review-pic-body'));
+    state.reviewPicDone = false;
+    renderReview();
+  }
+  function renderReview() {
+    var show = reviewOffered(state.status) && !state.reviewGone, sec = $('review');
+    sec.hidden = !show;
+    var obs = reviewObs();
+    $('t-ai-wrap').hidden = !(show && obs.length);
+    renderLegend();
+    if (!show) { clear($('review-out')); return; }
+    var rv = state.status.ai.review;
+    $('review-model').textContent = rv.model ? 'Model: ' + rv.model : '';
+    var go = $('review-go');
+    go.disabled = !state.traceId || state.reviewBusy;
+    go.classList.toggle('busy', state.reviewBusy);
+    var out = clear($('review-out')), r = state.review;
+    if (state.reviewBusy) {
+      out.appendChild(h('div', { class: 'wait-block' },
+        waitLine('Claude is looking at the trace picture. This can take up to a minute.'),
+        h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn small', id: 'review-cancel', text: 'Cancel', onclick: cancelReview })),
+        h('div', { class: 'skel-lines', 'aria-hidden': 'true' }, h('span', { class: 'skel w60' }), h('span', { class: 'skel w100' }), h('span', { class: 'skel w80' }))));
+      return;
+    }
+    if (state.reviewErr) { out.appendChild(errBox(state.reviewErr, function () { runReview(); })); return; }
+    if (state.reviewNote) { out.appendChild(h('p', { class: 'muted', text: state.reviewNote })); return; }
+    if (!r || r.trace_id !== state.traceId) {
+      out.appendChild(h('p', { class: 'muted', text: state.traceId
+        ? 'Optional. Claude looks at a picture of the trace and may point out places worth a second look. Nothing runs until you press the button.'
+        : 'Load a trace first.' }));
+      return;
+    }
+    out.appendChild(h('h4', { class: 'rv-title', id: 'review-res-h', tabindex: '-1', text: resultTitle(r, obs) }));
+    if (r.status === 'ok' && obs.length) {
+      var ol = h('ol', { class: 'rv-list', 'aria-label': 'Second opinion observations' });
+      obs.forEach(function (o, i) { ol.appendChild(reviewCard(o, i)); });
+      out.appendChild(ol);
+    } else if (r.status === 'declined') {
+      out.appendChild(h('p', { class: 'rv-text', text: 'Claude declined to comment on this trace. Nothing was changed.' }));
+    } else if (r.status === 'invalid_output') {
+      out.appendChild(h('div', { class: 'btn-row' }, h('span', { class: 'rv-text', text: 'Claude’s answer could not be used. The fault finding above is unaffected.' }), h('button', { type: 'button', class: 'btn small', text: 'Try again', onclick: function () { runReview(); } })));
+    } else {
+      out.appendChild(h('p', { class: 'rv-text', text: 'Nothing extra spotted.' }));
+    }
+    var dropped = r.dropped && typeof r.dropped.count === 'number' ? r.dropped.count : 0;
+    var secs = typeof r.latency_ms === 'number' ? Math.max(1, Math.round(r.latency_ms / 1000)) : null;
+    var meta = [];
+    if (r.model) meta.push('Model: ' + r.model);
+    if (secs) meta.push('took ' + secs + ' s');
+    if (dropped) meta.push(plural(dropped, 'note') + ' set aside because the code could not check ' + (dropped === 1 ? 'it' : 'them'));
+    if (meta.length) out.appendChild(h('p', { class: 'ai-meta', text: meta.join('; ') + '.' }));
+  }
+  function resultTitle(r, obs) {
+    if (r.status === 'ok' && obs.length) return plural(obs.length, 'place') + ' worth a second look';
+    if (r.status === 'declined') return 'No opinion given';
+    if (r.status === 'invalid_output') return 'No usable answer';
+    return 'Second opinion: nothing found';
+  }
+  function reviewCard(o, i) {
+    var n = 'AI-' + (i + 1);
+    var near = typeof o.near_event_id === 'string' && o.near_event_id ? shortId({ id: o.near_event_id }) : '';
+    var m = o.measured && typeof o.measured.loss_db === 'number' ? o.measured : null;
+    return h('li', { class: 'rv-card' },
+      h('h5', { class: 'rv-h' }, h('span', { class: 'rv-n', text: n }), reviewKindName(o.kind), h('span', { class: 'badge b-ai', text: 'AI' })),
+      h('p', { class: 'rv-pos', text: cap(reviewWhere(o)) + (near ? ', near event ' + near : '') }),
+      h('p', { class: 'rv-badges' },
+        h('span', { class: 'badge b-neutral', text: 'Severity: ' + reviewLevelName(o.severity) }),
+        h('span', { class: 'badge b-neutral', text: 'Confidence: ' + reviewLevelName(o.confidence) })),
+      o.check_next ? h('p', { class: 'rv-text' }, h('b', { text: 'Check next: ' }), String(o.check_next)) : null,
+      o.rationale ? h('p', { class: 'rv-text' }, h('b', { text: 'Why: ' }), String(o.rationale)) : null,
+      m ? h('p', { class: 'rv-text' }, h('b', { text: 'Measured there: ' }), fmt(m.loss_db, 2) + ' dB loss') : null,
+      h('button', { type: 'button', class: 'btn small', text: 'Show on the trace', onclick: function () { showReviewOnTrace(o); } }));
+  }
+  // Put the chart cursor on the spot and bring the plot into view; the markers come on if they were off.
+  function showReviewOnTrace(o) {
+    if (!state.samples || typeof o.x_m !== 'number') return;
+    state.showAi = true;
+    $('t-ai').checked = true;
+    state.cur.active = 'a';
+    focusOn(o.x_m);
+    setCursor('a', o.x_m);
+    var sc = $('screen');
+    if (sc.scrollIntoView) sc.scrollIntoView({ block: 'nearest' });
+    sc.focus({ preventScroll: true });
+  }
+  function cancelReview() {
+    if (!state.reviewBusy) return;
+    var ctl = state.reviewCtl;
+    state.reviewCtl = null;
+    if (ctl) { try { ctl.abort(); } catch (e) { /* done */ } }
+    state.reviewBusy = false;
+    state.reviewNote = 'Cancelled. Nothing was changed.';
+    renderReview();
+    $('review-go').focus();
+  }
+  function runReview() {
+    if (!state.traceId || state.reviewBusy) return;
+    var id = state.traceId, ctl = typeof AbortController === 'function' ? new AbortController() : null, body = {};
+    try { var exp = expectedValue(); if (exp !== undefined) body.expected_length_m = exp; } catch (e) { /* the expected length only places the fault line in the picture */ }
+    state.reviewExpected = body.expected_length_m;
+    state.review = null;
+    state.reviewErr = null;
+    state.reviewNote = null;
+    state.reviewBusy = true;
+    state.reviewCtl = ctl;
+    state.reviewPicTry++;
+    var pd = $('review-pic');
+    pd.open = false;
+    pd.hidden = true;
+    clear($('review-pic-body'));
+    state.reviewPicDone = false;
+    renderReview();
+    api('/v1/traces/' + id + '/review', { method: 'POST', json: body, signal: ctl ? ctl.signal : undefined }).then(function (r) {
+      if (id !== state.traceId || ctl !== state.reviewCtl) return;
+      state.reviewBusy = false;
+      state.reviewCtl = null;
+      state.review = r;
+      state.showAi = true;
+      $('t-ai').checked = true;
+      $('review-pic').hidden = false;
+      renderReview();
+      draw();
+      var hd = $('review-res-h');
+      if (hd) hd.focus();
+    }).catch(function (err) {
+      if (id !== state.traceId || ctl !== state.reviewCtl) return;
+      state.reviewBusy = false;
+      state.reviewCtl = null;
+      if (err && err.name === 'AbortError') { state.reviewNote = 'Cancelled. Nothing was changed.'; renderReview(); return; }
+      if (needKey(err)) { renderReview(); return; }
+      // 409: this server cannot give a second opinion, so the whole section goes away.
+      if (err.status === 409) state.reviewGone = true;
+      else state.reviewErr = reviewErrorText(err);
+      renderReview();
+    });
+  }
+  $('review-go').addEventListener('click', runReview);
+  // The pictures the model saw: shown as data: images (the page's CSP allows only data: images), fetched when the details open.
+  function dataUrlOf(blob) {
+    return new Promise(function (resolve, reject) {
+      var fr = new FileReader();
+      fr.onload = function () { resolve(String(fr.result)); };
+      fr.onerror = function () { reject(new Error('The picture could not be read.')); };
+      fr.readAsDataURL(blob);
+    });
+  }
+  function reviewPicture(view) {
+    var r = state.review, im = r && Array.isArray(r.images) ? r.images.filter(function (x) { return x && x.view === view; })[0] : null;
+    if (im && typeof im.png_base64 === 'string' && /^[A-Za-z0-9+\/=]+$/.test(im.png_base64)) return Promise.resolve('data:image/png;base64,' + im.png_base64);
+    var q = '?view=' + view + (state.reviewExpected !== undefined ? '&expected_length_m=' + state.reviewExpected : '');
+    return send('/v1/traces/' + state.traceId + '/plot.png' + q, { accept: 'image/png' }).then(function (res) { return res.blob(); }).then(dataUrlOf);
+  }
+  function loadReviewPicture() {
+    var body = $('review-pic-body'), tryNo = ++state.reviewPicTry, id = state.traceId;
+    if (state.reviewPicDone || !state.review) return;
+    clear(body).appendChild(waitLine('Loading the picture'));
+    var views = [['overview', 'The whole trace, with the event markers the AI saw.'], ['ends', 'The launch end and the far end, zoomed.']];
+    Promise.all(views.map(function (v) { return reviewPicture(v[0]); })).then(function (urls) {
+      if (tryNo !== state.reviewPicTry || id !== state.traceId) return;
+      clear(body);
+      views.forEach(function (v, i) {
+        body.appendChild(h('figure', null, h('img', { src: urls[i], alt: v[1] + ' Distances on the axis are in meters.', width: 1536, height: i ? 384 : 768 }), h('figcaption', { text: v[1] + ' Distances on its axis are in meters.' })));
+      });
+      state.reviewPicDone = true;
+    }).catch(function (err) {
+      if (tryNo !== state.reviewPicTry || id !== state.traceId) return;
+      if (needKey(err)) return;
+      clear(body).appendChild(errBox(err.message, function () { loadReviewPicture(); }));
+    });
+  }
+  $('review-pic').addEventListener('toggle', function () { if ($('review-pic').open) loadReviewPicture(); });
+
   // ───────────────────────── trace plot ─────────────────────────
   var screen = $('screen'), cv = $('plot'), g = cv.getContext('2d');
   // Every canvas color comes from the page's CSS tokens (so light and dark follow the theme) and is read again when the theme changes.
@@ -2296,6 +2527,7 @@
       labelInk: tok('--ink'),
       sor: tok('--ink-2'), sorLine: rgba(tok('--ink-2'), 0.5),
       eng: tok('--accent'), engLine: rgba(tok('--accent'), 0.5),
+      ai: tok('--accent'), aiLine: rgba(tok('--accent'), 0.85),
       manual: tok('--manual'), manualLine: rgba(tok('--manual'), 0.7),
       fault: tok('--bad'),
       finding: tok('--ink'),
@@ -2563,6 +2795,20 @@
     }
     topMarks.forEach(function (m) { markLabel(m, topUsed, M.t + 1, m.kind === 'man' ? PAL.manual : PAL.sor); });
     botMarks.forEach(function (m) { markLabel(m, botUsed, eyc - 7, PAL.eng); });
+    // the AI second opinion: a long dash-dot line and a text label (AI-1, AI-2), in the neutral accent; advisory only
+    var aiUsed = [];
+    reviewMarks().forEach(function (o, i) {
+      if (typeof o.x_m !== 'number' || o.x_m < v.x0 || o.x_m > v.x1) return;
+      g.lineWidth = 1.5;
+      vline(o.x_m, PAL.aiLine, [10, 4, 2, 4]);
+      g.lineWidth = 1;
+      g.font = FONT.small;
+      var atxt = 'AI-' + (i + 1), aw = g.measureText(atxt).width, ax = X(o.x_m), alx = ax + 5;
+      if (alx + aw > M.l + pw - 2 || !slotFree(aiUsed, alx - 2, alx + aw + 2)) alx = ax - 5 - aw;
+      if (alx < M.l + 2 || !slotFree(aiUsed, alx - 2, alx + aw + 2)) return;
+      aiUsed.push([alx - 2, alx + aw + 2]);
+      plate(atxt, alx, M.t + ph - 56, PAL.ai, FONT.small, 14);
+    });
     // what a person said an event is: left of its line, else right, else a second row, else left out
     var rows = [[], []];
     all.forEach(function (e) {
@@ -2742,6 +2988,7 @@
   }
   toggle('t-sor', 'showSor');
   toggle('t-eng', 'showEng');
+$('t-ai').addEventListener('change', function () { state.showAi = $('t-ai').checked; renderLegend(); draw(); });
   function renderLegend() {
     var t = state.trace, ov = ovNow();
     if (t) $('lg-trace').textContent = t.meta.wavelengthNm + ' nm';
@@ -2750,6 +2997,7 @@
     $('lg-man').hidden = !(t && (t.events || []).some(function (e) { return e.source === 'manual'; }));
     $('lg-cur').hidden = state.cur.a === null && state.cur.b === null;
     $('lg-span').hidden = !spanNow();
+    $('lg-ai').hidden = !reviewMarks().length;
   }
   if (window.ResizeObserver) new ResizeObserver(function () { draw(); }).observe(screen);
   else window.addEventListener('resize', draw);
@@ -2828,6 +3076,7 @@
     renderCompare();
     renderCable();
     if (state.ask) renderAsk(state.ask, true);
+    renderReview();
     renderResult();
     draw();
     refreshServerText();
@@ -2899,6 +3148,7 @@
   renderGrade();
   renderSession();
   renderDownloads();
+  renderReview();
   draw();
   loadStatus();
 })();

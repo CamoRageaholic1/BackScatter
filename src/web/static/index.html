@@ -101,6 +101,7 @@
         <div class="group">
           <label class="check"><input type="checkbox" id="t-sor" checked> OTDR events</label>
           <label class="check"><input type="checkbox" id="t-eng" checked> Engine events</label>
+          <label class="check" id="t-ai-wrap" hidden><input type="checkbox" id="t-ai" checked> AI second opinion</label>
         </div>
         <div class="legend" aria-hidden="true">
           <span class="lg lg-trace" id="lg-trace">Trace</span>
@@ -108,6 +109,7 @@
           <span class="lg lg-otdr">OTDR event (O1)</span>
           <span class="lg lg-eng">Engine event (E1)</span>
           <span class="lg lg-man" id="lg-man" hidden>Added event (M1)</span>
+          <span class="lg lg-ai" id="lg-ai" hidden>AI second opinion (AI-1)</span>
           <span class="lg lg-fault">Fault finding</span>
           <span class="lg lg-cur" id="lg-cur" hidden>Cursors A / B</span>
           <span class="lg lg-span" id="lg-span" hidden>Graded span</span>
@@ -238,6 +240,16 @@
         <p class="hint" id="ask-note">The AI only calls the same tools; every distance comes from the trace analysis.</p>
         <div class="btn-row"><button type="button" class="btn btn-primary" id="ask" disabled>Find the fault</button><span class="hint" id="ai-hint"></span></div>
         <div class="result" id="ai-out" aria-live="polite"><p class="muted">Load a trace to see where the fault is along the fiber: the event, how far past the launch cable it is, the verdict and what to do next.</p></div>
+        <section class="review" id="review" aria-labelledby="review-h" hidden>
+          <div class="review-head"><h3 id="review-h" tabindex="-1">AI second opinion</h3><span class="badge b-ai">AI</span></div>
+          <p class="review-adv" id="review-adv">Advisory. Does not change the fault, verdict or next steps above.</p>
+          <div class="btn-row"><button type="button" class="btn" id="review-go" disabled>Get a second opinion</button><span class="hint" id="review-model"></span></div>
+          <div class="review-out" id="review-out" aria-live="polite"></div>
+          <details class="review-pic" id="review-pic" hidden>
+            <summary>Picture the AI saw</summary>
+            <div id="review-pic-body"></div>
+          </details>
+        </section>
       </div>
 
       <div class="panel-body" role="tabpanel" id="pane-grade" aria-labelledby="tab-grade" tabindex="0" hidden>
