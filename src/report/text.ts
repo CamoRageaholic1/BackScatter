@@ -69,10 +69,26 @@ export function fmtNm(v: unknown): string {
   return x === null ? '-' : String(Math.round(x));
 }
 
+/** s without the characters of `set` at its end. */
+function trimEndChars(s: string, set: string): string {
+  let end = s.length;
+  while (end > 0 && set.includes(s[end - 1])) end--;
+  return s.slice(0, end);
+}
+
+/** s without the characters of `set` at both ends. */
+function trimChars(s: string, set: string): string {
+  let start = 0;
+  while (start < s.length && set.includes(s[start])) start++;
+  return trimEndChars(s.slice(start), set);
+}
+
 /** A limit or other given number: up to d decimals, trailing zeros dropped ("0.3", "-35"). */
 export function fmtTrim(v: unknown, d = 3): string {
   const s = fmt(v, d);
-  return s.indexOf('.') >= 0 ? s.replace(/\.?0+$/, '') : s;
+  if (s.indexOf('.') < 0) return s;
+  const kept = trimEndChars(s, '0');
+  return kept.length === s.length ? s : kept.endsWith('.') ? kept.slice(0, -1) : kept;
 }
 
 /** Distance for people, in the unit of this request (feet or meters, see src/units.ts). Values are meters. */
@@ -117,9 +133,9 @@ export function reportDate(v: unknown): Date {
 export function safeDownloadName(parts: unknown[], ext: string, fallback = 'report'): string {
   const e = String(ext).replace(/[^A-Za-z0-9]/g, '').slice(0, 8) || 'bin';
   const words = parts
-    .map((p) => plain(p, 80).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/_+/g, '_').replace(/^[._-]+|[._-]+$/g, ''))
+    .map((p) => trimChars(plain(p, 80).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/_+/g, '_'), '._-'))
     .filter(Boolean);
-  let base = words.join('-').slice(0, 100).replace(/[._-]+$/, '');
+  let base = trimEndChars(words.join('-').slice(0, 100), '._-');
   if (!base) base = fallback;
   return `${base}.${e}`;
 }
