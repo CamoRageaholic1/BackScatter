@@ -167,7 +167,7 @@ export function fiberReportPdf(input: FiberReportInput): Uint8Array {
   const nLabeled = rows.filter((r) => r.labeled).length, nHand = rows.filter((r) => r.source === 'hand').length;
   const summary = [
     `${rows.length} event${rows.length === 1 ? '' : 's'}` + (nLabeled || nHand ? ` (${[nLabeled ? nLabeled + ' marked by hand' : '', nHand ? nHand + ' added by hand' : ''].filter(Boolean).join(', ')})` : ''),
-    span ? `span ${fmtDist(span.startM)} to ${fmtDist(span.endM)}: ${fmtDist(span.lengthM)}, ${num(span.lossDb) !== null ? fmt(span.lossDb, 2) + ' dB' : 'loss not measured'}${num(span.dbPerKm) !== null ? ' (' + fmt(span.dbPerKm, 3) + ' dB/km)' : ''}` : '',
+    span ? `span ${fmtDist(span.startM)} to ${fmtDist(span.endM)} on the OTDR: ${fmtDist(span.lengthM)}, ${num(span.lossDb) !== null ? fmt(span.lossDb, 2) + ' dB' : 'loss not measured'}${num(span.dbPerKm) !== null ? ' (' + fmt(span.dbPerKm, 3) + ' dB/km)' : ''}` : '',
   ].filter(Boolean).join('.   ');
   pdf.text(summary + '.', PAGE.left, pdf.y, { size: 8.5 }, CONTENT_W);
   pdf.y += 16;
@@ -181,7 +181,7 @@ export function fiberReportPdf(input: FiberReportInput): Uint8Array {
   const plotH = 185 + PLOT_EXTRA;
   const plot = drawTrace(pdf, { x: PAGE.left, y: pdf.y, w: CONTENT_W, h: plotH }, inp.trace, markers, span, file.lambda);
   pdf.y += plotH + 2;
-  const plotNote = [`Distances are display ${unitSym() === 'ft' ? 'feet' : 'meters'} at the IOR set on the unit.`, plot.omittedLabels ? `${plot.omittedLabels} event label${plot.omittedLabels === 1 ? ' is' : 's are'} left off where events are close together; the table lists every event.` : ''].filter(Boolean).join(' ');
+  const plotNote = [`Distances are OTDR readings, from the OTDR port (display ${unitSym() === 'ft' ? 'feet' : 'meters'} at the IOR set on the unit); a launch cable is included.`, plot.omittedLabels ? `${plot.omittedLabels} event label${plot.omittedLabels === 1 ? ' is' : 's are'} left off where events are close together; the table lists every event.` : ''].filter(Boolean).join(' ');
   pdf.text(plotNote, PAGE.left, pdf.y, { size: 6.5, color: INK.muted }, CONTENT_W);
   pdf.y += 14;
 

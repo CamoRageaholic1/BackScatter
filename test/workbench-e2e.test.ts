@@ -248,6 +248,10 @@ describe('workbench: review fixes', () => {
       assert.ok(shortRow, 'the broken fiber is short of the others');
       assert.equal(k.grades[shortRow.traceId].pass, false);
       assert.match(k.grades[shortRow.traceId].reasons[0], /short/);
+      // The reason names its basis: past the launch cable with the OTDR's reading labeled, or one plain number with no launch cable.
+      const why: string = k.grades[shortRow.traceId].reasons[0];
+      if (shortRow.startM > 0.5) assert.match(why, /^Ends at .+ past the end of the launch cable \(the OTDR reads .+\), short of the other fibers/);
+      else assert.ok(/^Ends at /.test(why) && !/OTDR reads|launch cable/.test(why), why);
       assert.equal(k.locate, undefined, 'no placement on a route');
     } finally {
       await a.close();

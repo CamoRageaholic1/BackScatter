@@ -182,7 +182,7 @@ export function cableReportPdf(input: CableReportInput): Uint8Array {
       pdf.y += h;
     }
     pdf.y += 2;
-    pdf.text(`Distances are display ${unitSym() === 'ft' ? 'feet' : 'meters'} on the OTDR (file IOR). Locate them on the as-built before digging.`, PAGE.left, pdf.y, { size: 6.5, color: INK.muted }, CONTENT_W);
+    pdf.text(`Distances are OTDR readings, from the OTDR port (display ${unitSym() === 'ft' ? 'feet' : 'meters'} on the OTDR, file IOR); a launch cable is included. Locate them on the as-built before digging.`, PAGE.left, pdf.y, { size: 6.5, color: INK.muted }, CONTENT_W);
     pdf.y += 12;
   }
 
