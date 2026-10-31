@@ -16,9 +16,15 @@ export interface AuditSink {
 
 const ALLOWED = ['action', 'key_id', 'user', 'request_id', 'trace_id', 'trace_sha', 'display_m', 'source', 'fallback', 'deterministic_only', 'tool', 'ok', 'event_id', 'role', 'format'] as const;
 
+const TOKEN = /^[a-z_]{1,32}$/;
+
 function clean(e: AuditEvent): Record<string, unknown> {
   const out: Record<string, unknown> = { ts: new Date().toISOString() };
   for (const k of ALLOWED) if (e[k] !== undefined) out[k] = e[k];
+  // Review fields: kept only when they have the expected plain shape (no model or file text can ride along).
+  if (typeof e.count === 'number' && Number.isFinite(e.count)) out.count = e.count;
+  if (Array.isArray(e.kinds) && e.kinds.length <= 10 && e.kinds.every((x) => typeof x === 'string' && TOKEN.test(x))) out.kinds = e.kinds;
+  if (typeof e.status === 'string' && TOKEN.test(e.status)) out.status = e.status;
   return out;
 }
 
