@@ -84,7 +84,9 @@ Change the code, commit, `./deploy.sh image`, then `./deploy.sh apply`. Changing
 
 ## MCP clients
 
-They cannot sign in through a browser. `OPEN_MCP=true` in `site.env` adds a second Ingress on the same ALB, evaluated first, that lets `/mcp` through without the ALB sign-in. The service still checks an API key itself (`API_KEYS` in `secrets.env`). Leave it off until you use it.
+They cannot sign in through a browser. `OPEN_MCP=true` in `site.env` adds `/mcp` to a second Ingress on the same ALB, evaluated first, that lets it through without the ALB sign-in. The service still checks an API key itself (`API_KEYS` in `secrets.env`). Leave it off until you use it.
+
+That second Ingress always carries `/.well-known/security.txt` (RFC 9116, an exact path): the security contact must be readable without signing in. It is fixed text with no data. The Deployment sets `PUBLIC_URL=https://<PUBLIC_HOST>` for its Canonical line, and `./deploy.sh check` confirms a signed-out request gets 200.
 
 ## Limits and hardening
 

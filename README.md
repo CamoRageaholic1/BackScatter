@@ -263,6 +263,7 @@ Everything is an environment variable, validated at startup (the service refuses
 | `MAX_UPLOAD_MB`, `ANALYZE_WORKERS`, `ANALYZE_PER_KEY` | upload size and how many files are analyzed at once |
 | `AI_PROVIDER`, `REVIEW_ENABLED` | the AI agent and the second opinion (both off by default) |
 | `CORS_ORIGINS` | exact origins only |
+| `PUBLIC_URL` | the https origin people open, e.g. `https://backscatter.example.com`; adds the Canonical line to `/.well-known/security.txt` (the EKS deploy sets it) |
 | `AUDIT_LOG` | an append-only JSON-lines record of who uploaded, asked, labeled and exported what (no file text) |
 
 ## Layout
@@ -293,6 +294,9 @@ src/report           PDFs, CSVs, the .sor export, the PNG trace pictures
   (`TRACE_TTL_MIN`), whether they are written to disk (`PERSIST_DIR`), which AI service receives data
   (`AI_PROVIDER`, `REVIEW_ENABLED`), and who can get in (`AUTH_MODE`). Open it directly with `/#legal` or
   `/#security`.
+- `/.well-known/security.txt` (RFC 9116) publishes the security contact without sign-in, the standard place
+  security researchers look. Its `Expires` date must be moved forward yearly (`SECURITY_TXT_EXPIRES` in
+  `src/web/security-txt.ts`); the tests fail and the server warns 30 days before.
 - No cookie banner is needed: the page sets no cookies and keeps only the unit and theme the user picked in
   local storage. Adding analytics, ads, third-party content or another cookie would change that, and the
   privacy notice with it.
