@@ -18,10 +18,17 @@
  * model does not finish, or picks another event, the deterministic answer is returned first
  * (fallback=true), with the model's pick only as a labelled alternative. The answer text is always built
  * from tool output; the model's own words are returned separately as modelNote.
+ * The model chooses the tool arguments, so a tool result it reports is never the answer as it stands: when
+ * its pick agrees, the answer, verdict, next steps and warnings are the deterministic find_fault's (the
+ * caller's expected length); its pick as an alternative, or when there is no cross-check, is rebuilt with
+ * describe_event at the caller's expected length. Leaving out or changing expected_length_m cannot weaken
+ * the verdict.
  */
 import Anthropic from '@anthropic-ai/sdk';
 import type OpenAI from 'openai';
+import { compactFinding } from '../tools/compact.js';
 import { callTool, jsonSchemaFor, ReportFindingSchema, toolResultText, toolsFor, type ReportFinding } from '../tools/defs.js';
+import { describeEvent } from '../tools/finding.js';
 import { brief, cleanList, cleanText } from '../tools/sanitize.js';
 import { getStored, ServiceError } from '../tools/service.js';
 import type { ServiceCtx } from '../tools/types.js';
@@ -194,6 +201,18 @@ const minConfidence = (a: 'low' | 'medium' | 'high', b: string | undefined): 'lo
   const bb = b === 'low' || b === 'medium' || b === 'high' ? b : 'medium';
   return RANK[a] <= RANK[bb] ? a : bb;
 };
+
+/**
+ * The reported event as the caller asked: describe_event with the caller's expected length, not with the
+ * arguments the model chose for its tool call. Null when it cannot be rebuilt.
+ */
+async function asCallerAsked(ctx: ServiceCtx, a: ToolFinding['args'], expectedLengthM: number | undefined): Promise<Record<string, unknown> | null> {
+  try {
+    return compactFinding(await describeEvent(ctx, { traceId: a.trace_id, eventId: a.event_id, expectedLengthM })).data;
+  } catch {
+    return null;
+  }
+}
 
 /** Does the report equal a tool result's report_finding_args (trace and event, exactly)? */
 export function reportMatches(r: Pick<ReportFinding, 'trace_id' | 'event_id'>, a: ToolFinding['args']): boolean {
@@ -378,11 +397,38 @@ export async function runAgent(ctx: ServiceCtx, input: { traceId: string; note: 
     // rejected report they may carry injected text, so they are withheld.
     const WITHHELD = "The AI's own note was withheld because its pick disagreed with the deterministic finding or it reported a finding no tool produced.";
     const modelNote = cleanText(report.explanation, 1200);
-    const modelFinding: AskFinding = askFindingOf(hit.data, 'model', minConfidence(report.confidence, hit.confidence));
     const d = det?.finding ?? null;
-    const agrees = !!d && d.trace_id === modelFinding.trace_id && d.event_id === modelFinding.event_id;
+    const agrees = !!d && d.trace_id === hit.args.trace_id && d.event_id.toLowerCase() === hit.args.event_id.toLowerCase();
 
-    if (det && d && !agrees) {
+    if (det && d && agrees) {
+      // Agreement: everything the tech acts on is the deterministic find_fault's (the caller's expected
+      // length and launch), never the model's tool call. The model adds only its labelled note, and can
+      // only lower the confidence.
+      const withhold = rejected > 0;
+      if (withhold) warnings.push(WITHHELD);
+      return {
+        ...base,
+        answer: det.answer,
+        finding: { ...d, source: 'model', confidence: minConfidence(d.confidence, report.confidence) },
+        fault: det.fault,
+        nextSteps: det.nextSteps,
+        grade: det.grade,
+        ...(withhold ? { modelNoteWithheld: true } : { modelNote }),
+        disagreement: false,
+        alternative: null,
+        fallback: false,
+        latencyMs: Date.now() - t0,
+        warnings: cleanList([...warnings, ...det.warnings], 8, 600),
+      };
+    }
+
+    // The model's pick, rebuilt at the caller's expected length (its own tool call is the fallback only
+    // when that fails).
+    const mine = (await asCallerAsked(ctx, hit.args, input.expectedLengthM)) ?? hit.data;
+    const mineConfidence = typeof mine.confidence === 'string' ? mine.confidence : hit.confidence;
+    const modelFinding: AskFinding = askFindingOf(mine, 'model', minConfidence(report.confidence, mineConfidence));
+
+    if (det && d) {
       // Disagreement: the deterministic answer comes first; the model's pick is only an alternative.
       const at = (f: AskFinding) => `${f.type} event ${f.event_id} at ${f.display_m ?? '?'} m (${f.past_launch_m ?? '?'} m past the launch)`;
       return {
@@ -401,23 +447,25 @@ export async function runAgent(ctx: ServiceCtx, input: { traceId: string; note: 
         warnings: cleanList([WITHHELD, `The model picked ${at(modelFinding)}; the deterministic answer is ${at(d)}. Shown first; confirm before sending a crew.`, ...warnings, ...det.warnings], 8, 600),
       };
     }
-    if (!det) warnings.push(`Could not cross-check against the deterministic finding (${cleanText(detError, 160)}). Confirm before sending a crew.`);
-    const answer = templateFromCompact(hit.data);
+
+    // No cross-check (the deterministic finding failed): the model's pick as the caller asked, low confidence.
+    warnings.push(`Could not cross-check against the deterministic finding (${cleanText(detError, 160)}). Confirm before sending a crew.`);
+    const answer = templateFromCompact(mine);
     const withhold = rejected > 0;
     if (withhold) warnings.push(WITHHELD);
     return {
       ...base,
       answer,
-      finding: { ...modelFinding, explanation: answer, confidence: det ? modelFinding.confidence : 'low' },
-      fault: { ...((hit.data.finding ?? {}) as Record<string, unknown>), report_finding_args: hit.args },
-      nextSteps: cleanList(hit.data.next_steps, 5, 300),
-      grade: gradeOf(hit.data),
+      finding: { ...modelFinding, explanation: answer, confidence: 'low' },
+      fault: { ...((mine.finding ?? {}) as Record<string, unknown>), report_finding_args: hit.args },
+      nextSteps: cleanList(mine.next_steps, 5, 300),
+      grade: gradeOf(mine),
       ...(withhold ? { modelNoteWithheld: true } : { modelNote }),
       disagreement: false,
       alternative: null,
       fallback: false,
       latencyMs: Date.now() - t0,
-      warnings: cleanList([...warnings, ...((hit.data.warnings as string[] | undefined) ?? [])], 8, 600),
+      warnings: cleanList([...warnings, ...((mine.warnings as string[] | undefined) ?? [])], 8, 600),
     };
   }
 

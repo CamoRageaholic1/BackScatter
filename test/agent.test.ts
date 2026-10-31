@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { APIError } from 'openai';
 import { withRetry } from '../src/agent/client.js';
+import { deterministicAsk } from '../src/agent/deterministic.js';
 import { reportMatches, runAgent } from '../src/agent/loop.js';
 import { startMockModelServer, type MockServer } from '../src/agent/mockServer.js';
 import { SYSTEM_PROMPT } from '../src/agent/prompt.js';
@@ -126,6 +127,42 @@ describe('agent loop (Chat Completions)', () => {
     assert.match(msgs[1].content, /expected_length_m: 400/);
     assert.match(r.toolTrace[0].args, /"expected_length_m":400/);
   });
+
+  for (const api of ['chat', 'responses'] as const) {
+    it(`a model that leaves out the expected length cannot weaken the verdict: find_fault (${api})`, async () => {
+      const ctx = aiCtx();
+      const id = await upload(ctx);
+      // The fake fiber ends 400 m past the launch; the records say 2,000 m.
+      const r = await runAgent(ctx, { traceId: id, note: 'x', expectedLengthM: 2000 }, { model: 'mock-drops-length', api });
+      assert.equal(r.fallback, false, r.fallbackReason ?? '');
+      assert.equal(r.disagreement, false);
+      assert.ok(!/"expected_length_m"/.test(r.toolTrace[0].args), 'the model called find_fault without the expected length');
+      assert.equal(r.finding?.event_id, 'sor-3');
+      assert.equal(r.finding?.source, 'model');
+      assert.equal(r.grade?.pass, false);
+      assert.match(r.grade?.summary ?? '', /short of the expected far end/);
+      assert.match(r.answer, /Verdict: FAIL/);
+      assert.ok(!r.nextSteps.some((x) => /give the expected length/.test(x)), 'next steps are the ones for the expected length the caller gave');
+      assert.deepEqual(r.nextSteps, (await deterministicAsk(ctx, { traceId: id, expectedLengthM: 2000 })).nextSteps);
+    });
+
+    it(`a model that leaves out the expected length cannot weaken the verdict: describe_event (${api})`, async () => {
+      const ctx = aiCtx();
+      const id = await upload(ctx);
+      const r = await runAgent(ctx, { traceId: id, note: 'x', expectedLengthM: 2000 }, { model: 'mock-describe-drops-length', api });
+      assert.deepEqual(r.toolTrace.map((t) => t.tool), ['describe_event', 'report_finding']);
+      assert.equal(r.fallback, false, r.fallbackReason ?? '');
+      assert.equal(r.finding?.event_id, 'sor-3');
+      assert.equal(r.grade?.pass, false);
+      assert.match(r.grade?.summary ?? '', /short of the expected far end/);
+      const det = await deterministicAsk(ctx, { traceId: id, expectedLengthM: 2000 });
+      assert.equal(r.answer, det.answer, 'the answer is the deterministic one');
+      assert.deepEqual(r.nextSteps, det.nextSteps);
+      assert.deepEqual(r.fault, det.fault);
+      assert.match(r.modelNote ?? '', /passes/, "the model's words stay a labelled note");
+      assert.ok(!r.answer.includes('passes'));
+    });
+  }
 
   it('a model that forgets report_finding gets one nudge, then the deterministic fallback (flagged)', async () => {
     const ctx = aiCtx();

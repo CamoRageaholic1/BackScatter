@@ -19,6 +19,8 @@
  *   mock-liar            the right finding, with an explanation that claims something else
  *   mock-wrong-event     describes an alternative event instead of the finding and reports it
  *   mock-mixed-args      reports the finding's trace_id with an alternative's event_id (no tool produced that pair)
+ *   mock-drops-length    find_fault WITHOUT the expected length the message gives, then reports it (the verdict must not weaken)
+ *   mock-describe-drops-length  describe_event "end" WITHOUT the expected length, then reports it (same check)
  *   mock-long            the first attempt at a small budget is truncated (finish_reason length / incomplete)
  *   mock-always-long     every attempt is truncated
  *   mock-slow            answers after 3 s (for the per-call timeout)
@@ -130,6 +132,15 @@ export function script(behavior: string, evs: Ev[]): Action {
       const ff = outOf('find_fault');
       const alt = altOf(ff);
       if (ff && alt) return { tool: 'report_finding', args: { trace_id: traceId, event_id: alt, confidence: 'high', explanation: 'At the other event.' } };
+      break;
+    }
+    case 'mock-drops-length':
+      if (!called('find_fault')) return { tool: 'find_fault', args: { trace_id: traceId } };
+      break;
+    case 'mock-describe-drops-length': {
+      if (!called('describe_event')) return { tool: 'describe_event', args: { trace_id: traceId, event_id: 'end' } };
+      const de = outOf('describe_event');
+      if (de) return reportFrom(de, 'Clean break, the fiber passes.');
       break;
     }
     case 'mock-explorer': {
