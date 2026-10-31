@@ -88,10 +88,10 @@ The calling key's own stored traces, newest use first, to rebuild the page's tra
 
 ### GET /v1/traces/:id/samples?max=4000
 
-Min/max decimation of the display samples (dB) for plotting. `max` is 100 to 20000 bins (default 4000); bin `i` covers samples `[i * bin_samples, (i + 1) * bin_samples)`, starting at display 0 m.
+Min/max decimation of the display samples (dB) for plotting. `max` is 100 to 20000 bins (default 4000); bin `i` covers samples `[i * bin_samples, (i + 1) * bin_samples)`. `offset_m` is the display distance of sample 0, the same scale as the events' `x_m`: it is negative when the unit was set with a launch cable offset (display 0 is then the end of the launch cable and the front panel sits at `offset_m`), and 0 otherwise. Sample `k` is at `offset_m + k * spacing_m`.
 
 ```json
-{ "id": "...", "n": 15672, "spacing_m": 1.276, "bin_samples": 4, "bin_m": 5.104, "min": [-31.2, ...], "max": [-30.9, ...] }
+{ "id": "...", "n": 15672, "spacing_m": 1.276, "offset_m": 0, "bin_samples": 4, "bin_m": 5.104, "min": [-31.2, ...], "max": [-30.9, ...] }
 ```
 
 ### DELETE /v1/traces/:id
