@@ -18,10 +18,12 @@
   </div>
   <div class="chips" id="chips" aria-live="polite"><span class="chip">connecting</span></div>
   <form class="key" id="keyform" autocomplete="off" hidden>
-    <label for="apikey">API key</label>
-    <input id="apikey" type="password" autocomplete="off" spellcheck="false" placeholder="held in this tab only" aria-describedby="keynote">
-    <button class="btn" type="submit">Use</button>
-    <span id="keynote" class="sr-only">The key is kept in memory for this tab and is never saved.</span>
+    <div class="key-row">
+      <label for="apikey">API key</label>
+      <input id="apikey" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your key" aria-describedby="keynote">
+      <button class="btn" type="submit">Use</button>
+    </div>
+    <p id="keynote" class="key-help">This server asks for a key before it will read traces. The key stays in this tab's memory and is sent only to this server. It is never saved, so reloading the page asks again.</p>
   </form>
 </header>
 
@@ -37,24 +39,43 @@
       <div class="bezel-top">
         <h2 class="title" id="scope-h">Trace</h2>
         <div class="legend" aria-hidden="true">
-          <span class="lg-trace" id="lg-trace">Backscatter</span>
-          <span class="lg-ovl" id="lg-ovl" hidden></span>
-          <span class="lg-otdr">OTDR event</span>
-          <span class="lg-eng">Engine event</span>
-          <span class="lg-man" id="lg-man" hidden>Added event</span>
-          <span class="lg-cur" id="lg-cur" hidden>Cursors A / B</span>
-          <span class="lg-span" id="lg-span" hidden>Graded span</span>
-          <span class="lg-fault">Fault</span>
+          <div class="lg-group"><span class="lg-h">Trace</span>
+            <span class="lg lg-trace" id="lg-trace">Backscatter</span>
+            <span class="lg lg-ovl" id="lg-ovl" hidden></span>
+          </div>
+          <div class="lg-group"><span class="lg-h">Events</span>
+            <span class="lg lg-otdr">OTDR event (O1)</span>
+            <span class="lg lg-eng">Engine event (E1)</span>
+            <span class="lg lg-man" id="lg-man" hidden>Added event (M1)</span>
+            <span class="lg lg-fault">Fault</span>
+          </div>
+          <div class="lg-group" id="lg-measure" hidden><span class="lg-h">Measure</span>
+            <span class="lg lg-cur" id="lg-cur" hidden>Cursors A / B</span>
+            <span class="lg lg-span" id="lg-span" hidden>Graded span</span>
+          </div>
         </div>
       </div>
       <div class="screen" id="screen" tabindex="0" role="group" aria-roledescription="trace plot" aria-label="OTDR trace plot. Load a .sor file to see it." aria-describedby="scope-help">
         <canvas id="plot"></canvas>
-        <div class="empty" id="plot-empty">No trace loaded.<br>Drop a .sor file anywhere on the page.</div>
+        <div class="empty" id="plot-empty">
+          <div class="empty-box" id="plot-idle">
+            <span class="empty-h">No trace loaded</span>
+            <p>Drop a .sor file anywhere on this page, or choose one. The trace appears here with its events marked.</p>
+            <button class="btn primary" type="button" id="plot-choose">Choose a .sor file</button>
+            <ol class="empty-steps"><li>1. Load a file (or several fibers of one cable)</li><li>2. Check the located fault and the events</li><li>3. Place cursors to measure, then grade pass or fail</li></ol>
+          </div>
+          <div class="empty-box" id="plot-busy" role="status" hidden>
+            <span class="spinner lg" aria-hidden="true"></span>
+            <span class="empty-h" id="plot-busy-text">Reading the trace</span>
+            <div class="skel-lines" aria-hidden="true"><span class="skel w80"></span><span class="skel w60"></span><span class="skel w100"></span></div>
+          </div>
+          <div class="empty-box" id="plot-fail" hidden></div>
+        </div>
         <div class="readout" id="readout" hidden></div>
       </div>
       <div class="keys" role="toolbar" aria-label="Trace view">
-        <button class="btn" type="button" id="zin" aria-label="Zoom in">Zoom +</button>
-        <button class="btn" type="button" id="zout" aria-label="Zoom out">Zoom -</button>
+        <button class="btn" type="button" id="zin">Zoom in</button>
+        <button class="btn" type="button" id="zout">Zoom out</button>
         <button class="btn" type="button" id="zfit">Full</button>
         <button class="btn" type="button" id="zfault">Fault</button>
         <button class="btn" type="button" id="t-sor" aria-pressed="true">OTDR events</button>
@@ -69,15 +90,15 @@
             <button class="btn cur-btn" type="button" id="cur-pick-b" aria-pressed="false" disabled>B</button>
           </div>
           <div class="cur-in">
-            <label for="cur-a">A m</label>
+            <label for="cur-a">Cursor A<span class="sr-only"> distance in meters</span></label>
             <button class="btn nudge" type="button" id="cur-a-dn" aria-label="Move cursor A left" disabled>&lt;</button>
-            <input class="field" id="cur-a" type="number" inputmode="decimal" step="0.1" min="0" disabled>
+            <span class="with-unit"><input class="field" id="cur-a" type="number" inputmode="decimal" step="0.1" min="0" disabled><span class="unit" aria-hidden="true">m</span></span>
             <button class="btn nudge" type="button" id="cur-a-up" aria-label="Move cursor A right" disabled>&gt;</button>
           </div>
           <div class="cur-in">
-            <label for="cur-b">B m</label>
+            <label for="cur-b">Cursor B<span class="sr-only"> distance in meters</span></label>
             <button class="btn nudge" type="button" id="cur-b-dn" aria-label="Move cursor B left" disabled>&lt;</button>
-            <input class="field" id="cur-b" type="number" inputmode="decimal" step="0.1" min="0" disabled>
+            <span class="with-unit"><input class="field" id="cur-b" type="number" inputmode="decimal" step="0.1" min="0" disabled><span class="unit" aria-hidden="true">m</span></span>
             <button class="btn nudge" type="button" id="cur-b-up" aria-label="Move cursor B right" disabled>&gt;</button>
           </div>
           <div class="cur-act">
@@ -93,6 +114,11 @@
     <div class="quality" id="quality" aria-live="polite" hidden></div>
   </section>
 
+  <section class="card located" aria-labelledby="loc-h" aria-live="polite">
+      <header><h2 id="loc-h">Located</h2><span class="hint" id="loc-hint"></span></header>
+      <div class="answer" id="located"><p class="muted">Load a trace to see where the fault is. The span, offset, uncertainty and expected jacket mark show here, with the math behind them.</p></div>
+  </section>
+
   <section class="events card" aria-labelledby="ev-h">
     <header><h2 id="ev-h">Events</h2><span class="hint" id="ev-hint">Select a row to locate that event</span><button class="btn small" type="button" id="ev-reset" disabled>Reset labels</button></header>
     <div id="ev-msg"></div>
@@ -100,30 +126,38 @@
       <table class="ev-table" role="table">
         <caption class="sr-only">Trace events. Press Enter on a row to place that event on the route. Use the What it is list to say what an event is.</caption>
         <thead role="rowgroup"><tr role="row"><th class="l" scope="col" role="columnheader">Event</th><th class="l c-src" scope="col" role="columnheader">Source</th><th class="l" scope="col" role="columnheader">What it is</th><th scope="col" role="columnheader">Distance m</th><th scope="col" role="columnheader">Loss dB</th><th scope="col" role="columnheader">Refl dB</th><th class="l" scope="col" role="columnheader">Grade</th><th class="l c-flags" scope="col" role="columnheader">Flags</th><th class="l" scope="col" role="columnheader"><span class="sr-only">Actions</span></th></tr></thead>
-        <tbody id="ev-body" role="rowgroup"><tr><td class="l muted" colspan="9">No trace loaded.</td></tr></tbody>
+        <tbody id="ev-body" role="rowgroup"><tr><td class="l muted" colspan="9">No trace loaded. Load a .sor file and its events are listed here.</td></tr></tbody>
       </table>
     </div>
   </section>
 
-  <section class="card grade-card" aria-labelledby="gr-h">
-    <header><h2 id="gr-h">Pass / fail</h2><span class="hint" id="gr-hint"></span></header>
+  <details class="card grade-card" id="grade-card">
+    <summary><h2 id="gr-h">Pass / fail</h2><span class="hint" id="gr-hint">grade against a standard</span></summary>
     <div class="body">
       <form class="form" id="grade-form" autocomplete="off">
-        <div class="fr"><label for="gr-profile">Limits</label><select class="field" id="gr-profile"><option value="">Loading</option></select></div>
-        <div class="fr"><label for="gr-conn">Connectors</label><select class="field" id="gr-conn"><option value="upc">UPC</option><option value="apc">APC</option><option value="multimode">Multimode</option></select></div>
-        <div class="fr"><label for="gr-launch">Launch end</label><div class="pair"><select class="field" id="gr-launch"><option value="auto">Automatic</option></select><input class="field" id="gr-launch-m" type="number" inputmode="decimal" min="0" step="0.1" placeholder="m" aria-label="Launch end distance in meters" hidden></div></div>
-        <div class="fr"><label for="gr-recv">Receive start</label><div class="pair"><select class="field" id="gr-recv"><option value="auto">Automatic</option></select><input class="field" id="gr-recv-m" type="number" inputmode="decimal" min="0" step="0.1" placeholder="m" aria-label="Receive cable start distance in meters" hidden></div></div>
-        <label class="check"><input type="checkbox" id="gr-ref"> Reference-grade launch and receive cords</label>
+        <fieldset class="grp">
+          <legend>Limits to grade against</legend>
+          <div class="fr"><label for="gr-profile">Limits</label><select class="field" id="gr-profile"><option value="">Loading limits...</option></select></div>
+          <div class="fr"><label for="gr-conn">Connectors</label><select class="field" id="gr-conn"><option value="upc">UPC</option><option value="apc">APC</option><option value="multimode">Multimode</option></select></div>
+          <label class="check"><input type="checkbox" id="gr-ref"> Reference-grade launch and receive cords</label>
+        </fieldset>
+        <fieldset class="grp">
+          <legend>Where the span starts and ends</legend>
+          <div class="fr"><label for="gr-launch">Launch end</label><div class="pair"><select class="field" id="gr-launch" aria-describedby="gr-launch-help"><option value="auto">Automatic</option></select><span class="with-unit" id="gr-launch-mw" hidden><label class="sr-only" for="gr-launch-m">Launch end distance in meters</label><input class="field" id="gr-launch-m" type="number" inputmode="decimal" min="0" step="0.1"><span class="unit" aria-hidden="true">m</span></span></div>
+            <p class="field-help" id="gr-launch-help">The event where the launch cable ends. Automatic uses your label or the detected one.</p></div>
+          <div class="fr"><label for="gr-recv">Receive start</label><div class="pair"><select class="field" id="gr-recv" aria-describedby="gr-recv-help"><option value="auto">Automatic</option></select><span class="with-unit" id="gr-recv-mw" hidden><label class="sr-only" for="gr-recv-m">Receive cable start distance in meters</label><input class="field" id="gr-recv-m" type="number" inputmode="decimal" min="0" step="0.1"><span class="unit" aria-hidden="true">m</span></span></div>
+            <p class="field-help" id="gr-recv-help">Where the receive cable starts. Leave on Automatic when there is none.</p></div>
+        </fieldset>
         <div class="row"><button class="btn primary" type="submit" id="gr-go" disabled>Grade</button><span class="muted">Labels in the event table change what each event is graded as.</span></div>
       </form>
       <div id="grade-out" aria-live="polite"></div>
     </div>
-  </section>
+  </details>
 
-  <section class="math card" aria-labelledby="math-h">
-    <header><h2 id="math-h">Math trail</h2><span class="hint" id="math-hint"></span></header>
-    <div class="body" id="math"><p class="muted">Every correction from the OTDR display distance to the ground offset, in order.</p></div>
-  </section>
+  <details class="math card" id="math-card">
+    <summary><h2 id="math-h">Math trail</h2><span class="hint" id="math-hint"></span></summary>
+    <div class="body" id="math"><p class="muted">Every correction from the OTDR display distance to the ground offset, in order. It fills in once a fault is located.</p></div>
+  </details>
  </div>
 
   <div class="col col-right side">
@@ -131,8 +165,9 @@
       <header><h2 id="file-h">File</h2><span class="hint" id="file-hint"></span></header>
       <label class="drop" id="drop">
         <input type="file" id="file" accept=".sor,application/octet-stream" multiple>
+        <span class="spinner" id="drop-spin" aria-hidden="true" hidden></span>
         <strong>Drop a .sor file</strong>
-        <span class="muted" id="drop-sub">or several fibers of one cable, or press to choose. Traces stay in memory on the server and expire.</span>
+        <span class="muted" id="drop-sub" role="status">or several fibers of one cable, or press to choose. Traces stay in memory on the server and expire.</span>
       </label>
       <div class="drive" id="drive">
         <div class="drive-head"><strong>Google Drive</strong><span class="muted" id="drive-hint"></span></div>
@@ -165,12 +200,6 @@
         <ul class="routes session-list" id="session-list"></ul>
       </div>
     </section>
-
-    <section class="card located" aria-labelledby="loc-h" aria-live="polite">
-      <header><h2 id="loc-h">Located</h2><span class="hint" id="loc-hint"></span></header>
-      <div class="answer" id="located"><p class="muted">Load a trace. The span, offset, uncertainty and expected jacket mark show here, with the math.</p></div>
-    </section>
-
 
     <section class="card compare-card" aria-labelledby="cmp-h">
       <header><h2 id="cmp-h">Compare</h2><span class="hint" id="cmp-hint"></span></header>
