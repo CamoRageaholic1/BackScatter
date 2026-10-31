@@ -17,13 +17,14 @@ it('app.js has the queue markers', () => {
 type Item = { qid: number; fileName: string; state: string; err: string | null; note: string; progress: number; tries: number; final: boolean; result: unknown };
 type Ctx = { signal: AbortSignal; progress: (f: number) => void; analyzing: () => void };
 type Queue = {
-  items: Item[]; active: () => number; waiting: () => number; pending: () => number;
+  items: Item[]; active: () => number; waiting: () => number; pending: () => number; pausedFor: () => number;
   add: (f: { name: string; size: number }) => Item; cancel: (i: Item) => void; cancelAll: () => void; retry: (i: Item) => void; remove: (i: Item) => void;
 };
 type Opts = {
   max?: number; maxTries?: number; check?: (f: { name: string; size: number }) => string | null;
   send: (it: Item, ctx: Ctx) => Promise<unknown>; setTimer: (f: () => void, ms: number) => number; clearTimer: (t: number) => void;
   onChange?: (items: Item[]) => void; onIdle?: (done: Item[]) => void; onAuthError?: (e: unknown) => void;
+  paceMs?: () => number; paceBurst?: number; now?: () => number;
 };
 const make = (o: Opts): Queue => (new Function(`${queueSource}\nreturn makeUploadQueue;`)() as (o: Opts) => Queue)(o);
 
@@ -34,7 +35,9 @@ function rig(extra: Partial<Opts> = {}) {
   const timers = new Map<number, { f: () => void; ms: number }>();
   let tid = 0;
   const idle: Item[][] = [];
+  const clock = { t: 1_000_000 };
   const q = make({
+    now: () => clock.t,
     max: 2,
     send: (it, ctx) => new Promise((resolve, reject) => {
       calls.push({ it, ctx, resolve, reject });
@@ -48,7 +51,7 @@ function rig(extra: Partial<Opts> = {}) {
   const file = (n: string, size = 10) => ({ name: n, size });
   const tick = () => new Promise((r) => setImmediate(r));
   const fire = () => { const [id, t] = [...timers.entries()][0]!; timers.delete(id); t.f(); };
-  return { q, calls, timers, idle, file, tick, fire };
+  return { q, calls, timers, idle, file, tick, fire, clock };
 }
 const states = (q: Queue) => q.items.map((i) => i.state).join(',');
 const rateLimited = (s = 3) => Object.assign(new Error('Too many requests'), { status: 429, code: 'rate_limited', retryAfter: s });
@@ -169,6 +172,50 @@ describe('upload queue: retry-after', () => {
     await r.tick();
     assert.equal(seen.length, 1);
     assert.equal(states(r.q), 'error,error,uploading');
+  });
+});
+
+describe('upload queue: pacing and the shared pause', () => {
+  it('spaces starts by paceMs after the burst, so a big batch does not meet the limit', async () => {
+    const r = rig({ paceMs: () => 1000, paceBurst: 2, max: 4 });
+    for (const n of ['a.sor', 'b.sor', 'c.sor', 'd.sor']) r.q.add(r.file(n));
+    assert.equal(r.calls.length, 2, 'the burst goes at once, the rest wait');
+    assert.equal([...r.timers.values()][0]!.ms, 1000);
+    r.clock.t += 1000;
+    r.fire();
+    assert.equal(r.calls.length, 3);
+    assert.equal([...r.timers.values()][0]!.ms, 1000, 'the next start is one gap later');
+    r.clock.t += 1000;
+    r.fire();
+    assert.equal(r.calls.length, 4);
+  });
+
+  it('a 429 pauses the whole line, counts down, never becomes an error, and slows the pace', async () => {
+    const r = rig({ paceMs: () => 1000, paceBurst: 2, max: 2 });
+    for (const n of ['a.sor', 'b.sor', 'c.sor']) r.q.add(r.file(n));
+    r.calls[0]!.reject(rateLimited(7));
+    await r.tick();
+    assert.equal(r.q.pausedFor(), 7);
+    r.clock.t += 3000;
+    assert.equal(r.q.pausedFor(), 4);
+    assert.ok(r.q.items.every((i) => i.state !== 'error'), 'a retried 429 is a wait, not a failure');
+    assert.equal(r.calls.length, 2, 'nothing starts during the pause');
+    r.clock.t += 4000;
+    r.fire();
+    assert.equal(r.q.pausedFor(), 0);
+    assert.equal(r.calls.length, 2, 'after the pause the pace gap applies again (no burst)');
+    const gap = [...r.timers.values()][0]!.ms;
+    assert.ok(gap >= 1500, `the gap widened after a 429 (${gap} ms)`);
+  });
+
+  it('a shorter Retry-After does not cut a longer pause short', async () => {
+    const r = rig();
+    r.q.add(r.file('a.sor')); r.q.add(r.file('b.sor'));
+    r.calls[0]!.reject(rateLimited(20));
+    await r.tick();
+    r.calls[1]!.reject(rateLimited(2));
+    await r.tick();
+    assert.equal(r.q.pausedFor(), 20);
   });
 });
 

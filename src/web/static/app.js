@@ -233,6 +233,7 @@
           e.code = data && data.error && data.error.code;
           var ra = Number(res.headers.get('retry-after'));
           if (ra > 0) e.retryAfter = ra;
+          if (e.code === 'trace_not_found') noteGone(e, path);
           throw e;
         });
       });
@@ -268,6 +269,20 @@
       if (err.status === 429 && tries > 0) return wait(Math.min(30, err.retryAfter || 2) * 1000).then(function () { return withRetry(fn, tries - 1); });
       throw err;
     });
+  }
+
+  // A 404 trace_not_found: the server no longer holds the trace (it expired, or the oldest were removed at the cap). Say which file,
+  // in plain words, instead of the raw id, and mark its row so the list offers to upload it again or remove it.
+  function goneText(name) {
+    var st = state.status || {}, ttl = st.store && st.store.ttl_min ? st.store.ttl_min : 60, cap = st.limits && st.limits.trace_max_per_key ? st.limits.trace_max_per_key : 200;
+    return (name ? name : 'This trace') + ' is no longer on the server. Traces expire after ' + ttl + ' minutes, and the oldest are removed when you reach ' + cap + '.';
+  }
+  function noteGone(e, path) {
+    var m = /^\/v1\/traces\/([0-9a-f]{6,})/.exec(path || '') || /\bNo trace ([0-9a-f]{6,})/.exec(e.message || '');
+    var ent = m ? sessionEntry(m[1]) : null;
+    if (ent && !ent.gone) { ent.gone = true; renderSoon(); }
+    e.traceId = m ? m[1] : null;
+    e.message = goneText(ent ? ent.fileName : '');
   }
 
   // A 401 means an API key is needed (the server is in API-key mode), or, behind a sign-in gate, that the sign-in ended.
@@ -382,6 +397,9 @@
   }
 
   // After a reload the server still holds this key's traces: list them again (and open the one used last).
+  function traceRowEntry(t) {
+    return { id: t.id, state: 'ok', fileName: t.file_name, nm: t.wavelength_nm, n: t.points, endM: t.end_m, lengthM: t.length_m, cableId: t.cable_id, fiberId: t.fiber_id, locationA: t.location_a, locationB: t.location_b, source: null, pf: t.graded ? !!t.graded.pass : null, file: null, gone: false };
+  }
   var restoreTried = false;
   function restoreTraces() {
     if (restoreTried) return;
@@ -391,7 +409,7 @@
       rows.forEach(function (t) {
         if (!last || String(t.last_used_at) > String(last.last_used_at)) last = t;
         if (sessionEntry(t.id)) return;
-        state.session.push({ id: t.id, state: 'ok', fileName: t.file_name, nm: t.wavelength_nm, n: t.points, endM: t.end_m, lengthM: t.length_m, cableId: t.cable_id, fiberId: t.fiber_id, locationA: t.location_a, locationB: t.location_b, source: null, pf: t.graded ? !!t.graded.pass : null });
+        state.session.push(traceRowEntry(t));
       });
       if (!rows.length) return;
       renderSession();
@@ -408,16 +426,21 @@
 
   // ───────────────────────── upload ─────────────────────────
   // <queue>
-  // The upload queue. At most opts.max uploads run at once (default 2, under the server's ANALYZE_PER_KEY of 4). A 429, or a 503
-  // "analyzer busy", pauses the queue for the server's Retry-After and the file goes again, up to 6 times. Every file keeps its own
+  // The upload queue. At most opts.max uploads run at once (default 2, under the server's ANALYZE_PER_KEY of 4). Starts are paced:
+  // opts.paceMs() is the least time between two starts (0 or no function: none), and opts.paceBurst starts may go at once, so a
+  // big batch stays under the server's rate limit instead of running into it. A 429, or a 503 "analyzer busy", still happens
+  // now and then (other tabs share the key's limit): it pauses the WHOLE queue for the server's Retry-After, widens the pace, and
+  // the file goes again, up to 6 times; a retried 429 is a wait, never a failure. Every file keeps its own
   // state: queued, uploading, analyzing, done, error, canceled or skipped. Cancel aborts an upload in flight; Retry puts an error
   // or a canceled file back in the line. No page code in here: opts.send(item, ctx) does the request, opts.setTimer / clearTimer
-  // default to the globals, opts.onChange(items) draws, opts.onIdle(doneItems) runs when the line empties.
+  // default to the globals, opts.now to Date.now, opts.onChange(items) draws, opts.onIdle(doneItems) runs when the line empties.
   function makeUploadQueue(opts) {
     var max = opts.max || 2, maxTries = opts.maxTries === undefined ? 6 : opts.maxTries;
     var setT = opts.setTimer || function (f, ms) { return setTimeout(f, ms); };
     var clearT = opts.clearTimer || function (t) { clearTimeout(t); };
-    var items = [], seq = 0, pauseTimer = null, finished = [], idlePending = false;
+    var nowMs = opts.now || function () { return Date.now(); };
+    var items = [], seq = 0, pauseTimer = null, pausedUntil = 0, paceTimer = null, finished = [], idlePending = false;
+    var paceTokens = null, paceAt = 0, paceScale = 1;
     function live(it) { return it.state === 'uploading' || it.state === 'analyzing'; }
     function active() { return items.filter(live).length; }
     function waiting() { return items.filter(function (it) { return it.state === 'queued'; }).length; }
@@ -425,15 +448,34 @@
     function retriable(err) {
       return !!err && (err.status === 429 || (err.status === 503 && (err.code === 'analyzer_busy' || err.code === 'busy')));
     }
+    // Pause the whole line until the server's Retry-After has passed; a shorter pause never cuts a longer one short.
     function pause(ms) {
-      if (pauseTimer !== null) clearT(pauseTimer);
+      var until = nowMs() + ms;
+      if (pauseTimer !== null) {
+        if (until <= pausedUntil) return;
+        clearT(pauseTimer);
+      }
+      pausedUntil = until;
       pauseTimer = setT(function () {
         pauseTimer = null;
+        pausedUntil = 0;
+        paceTokens = 0;
+        paceAt = nowMs();
         items.forEach(function (it) { if (it.state === 'queued') it.note = ''; });
         pump();
         notify();
         checkIdle();
       }, ms);
+    }
+    // Time to wait before the next start, 0 when one may go now (and then it is spent).
+    function paceWait() {
+      var g = opts.paceMs ? opts.paceMs() * paceScale : 0;
+      if (!(g > 0)) return 0;
+      var t = nowMs(), burst = (typeof opts.paceBurst === 'function' ? opts.paceBurst() : opts.paceBurst) || 1;
+      paceTokens = paceTokens === null ? burst : Math.min(burst, paceTokens + (t - paceAt) / g);
+      paceAt = t;
+      if (paceTokens >= 1) { paceTokens -= 1; return 0; }
+      return Math.max(50, Math.ceil((1 - paceTokens) * g));
     }
     function settle(it) {
       if (it.state === 'done') {
@@ -451,7 +493,8 @@
         it.tries++;
         it.state = 'queued';
         it.progress = 0;
-        it.note = 'The server asked for a pause. Trying again in ' + s + ' s.';
+        it.note = 'Waiting ' + s + ' s for the server\'s upload limit, then it goes again.';
+        paceScale = Math.min(4, paceScale * 1.5);
         pause(s * 1000);
         return settle(it);
       }
@@ -483,6 +526,7 @@
         it.ctl = null;
         it.state = 'done';
         it.result = r;
+        paceScale = Math.max(1, paceScale * 0.9);
         settle(it);
       }, function (err) {
         if (it.ctl !== ctl) return;
@@ -496,6 +540,11 @@
         var next = null;
         for (var i = 0; i < items.length && !next; i++) if (items[i].state === 'queued') next = items[i];
         if (!next) break;
+        var w = paceWait();
+        if (w > 0) {
+          if (paceTimer === null) paceTimer = setT(function () { paceTimer = null; pump(); notify(); }, w);
+          break;
+        }
         start(next);
       }
     }
@@ -512,6 +561,10 @@
       active: active,
       waiting: waiting,
       pending: function () { return active() + waiting(); },
+      // Seconds left of a pause the server asked for (a 429), 0 when the line is not paused.
+      // True while starts are being spaced out to stay under the server's rate limit.
+      pacing: function () { return paceTimer !== null; },
+      pausedFor: function () { return pauseTimer !== null ? Math.max(1, Math.ceil((pausedUntil - nowMs()) / 1000)) : 0; },
       add: function (file) {
         var it = { qid: ++seq, file: file, fileName: file.name, state: 'queued', err: null, note: '', progress: 0, tries: 0, ctl: null, result: null, final: false, open: false };
         var why = opts.check ? opts.check(file) : null;
@@ -526,6 +579,7 @@
       cancel: function (it) {
         if (it.state !== 'queued' && !live(it)) return;
         var c = it.ctl;
+        it.sent = live(it);
         it.ctl = null;
         it.state = 'canceled';
         it.note = '';
@@ -536,7 +590,7 @@
         checkIdle();
       },
       cancelAll: function () {
-        items.slice().forEach(function (it) { if (it.state === 'queued' || live(it)) { var c = it.ctl; it.ctl = null; it.state = 'canceled'; it.note = ''; if (c) c.abort(); } });
+        items.slice().forEach(function (it) { if (it.state === 'queued' || live(it)) { var c = it.ctl; it.sent = live(it); it.ctl = null; it.state = 'canceled'; it.note = ''; if (c) c.abort(); } });
         notify();
         checkIdle();
       },
@@ -572,10 +626,30 @@
   }
   // The text under "Drop several .sor files here": how many are held, or what the queue is doing.
   function dropText() {
-    var q = uploadQ, act = q.active(), wt = q.waiting();
-    if (act || wt) return act + ' uploading or analyzing, ' + wt + ' waiting. Two at a time.';
+    var q = uploadQ, act = q.active(), wt = q.waiting(), pf = q.pausedFor();
+    if (pf && (act || wt)) { tickPause(); return 'Waiting ' + pf + ' s for the server\'s upload limit. ' + plural(wt + act, 'file') + ' left.'; }
+    if (act || wt) return act + ' uploading or analyzing, ' + wt + ' waiting. ' + (q.pacing() ? 'Paced to stay under the server\'s upload limit.' : 'Two at a time.');
     var c = capInfo();
     return 'or press to choose. Up to ' + maxMb() + ' MB each' + (c ? ', ' + c.held + ' of ' + c.cap + ' traces held' : '') + '. Traces stay in memory on the server and expire.';
+  }
+  // While the line waits on the server's limit the seconds count down on the status line.
+  var pauseTick = null;
+  function tickPause() {
+    if (pauseTick !== null) return;
+    pauseTick = setTimeout(function () { pauseTick = null; renderDrop(); }, 1000);
+  }
+  // Least time between two upload starts. The server's limit is a token bucket (rate_limit_per_min tokens a minute) and an upload
+  // costs 2 of them (docs/api.md); the status gives the rate, not the burst, so a short burst is assumed and 25% is kept free for
+  // the page's own reads. Without the number from the status the pace is off and the server's Retry-After still pauses the line.
+  function uploadPaceMs() {
+    var per = state.status && state.status.limits ? Number(state.status.limits.rate_limit_per_min) : 0;
+    return per > 0 ? Math.ceil(2 * 60000 / per * 1.25) : 0;
+  }
+  // The burst is not in the status either; the server's default is half a minute of tokens, so start with an eighth of the rate
+  // in uploads (at most 8), which is a quarter of that burst.
+  function uploadPaceBurst() {
+    var per = state.status && state.status.limits ? Number(state.status.limits.rate_limit_per_min) : 0;
+    return Math.max(2, Math.min(8, Math.floor(per / 8)));
   }
   // fetch() reports no upload progress, so the upload runs through XMLHttpRequest, which does. The error carries the same
   // status, code and retryAfter as send(), so the queue and needKey() treat both alike.
@@ -612,6 +686,8 @@
   }
   var uploadQ = makeUploadQueue({
     max: 2,
+    paceMs: uploadPaceMs,
+    paceBurst: uploadPaceBurst,
     check: function (f) {
       if (!/\.sor$/i.test(f.name || '')) return 'Skipped: this is not a .sor file.';
       if (f.size > maxMb() * 1024 * 1024) return 'Skipped: ' + fmt(f.size / 1048576, 1) + ' MB is over the ' + maxMb() + ' MB limit.';
@@ -673,14 +749,14 @@
     var pushed = Math.min(c.held, sor.length - free);
     var actions = h('div', { class: 'btn-row' });
     if (free > 0) {
-      actions.appendChild(h('button', { type: 'button', class: 'btn btn-primary small', text: 'Upload only the ' + free + ' that fit', onclick: function () {
+      actions.appendChild(h('button', { type: 'button', class: 'btn btn-primary small', text: 'Upload only the ' + free + (free === 1 ? ' that fits' : ' that fit'), onclick: function () {
         // The first `free` .sor files go; the others are left out and not listed. Non-.sor files still get their "Skipped" row.
         var keep = 0;
         queueFiles(files.filter(function (f) { if (!/\.sor$/i.test(f.name || '')) return true; return keep++ < free; }));
         clear($('file-msg'));
       } }));
     }
-    actions.appendChild(h('button', { type: 'button', class: 'btn small', text: 'Upload all ' + sor.length + ' anyway', onclick: function () { clear($('file-msg')); queueFiles(files); } }));
+    actions.appendChild(h('button', { type: 'button', class: 'btn small', text: sor.length === 1 ? 'Upload it anyway' : 'Upload all ' + sor.length + ' anyway', onclick: function () { clear($('file-msg')); queueFiles(files); } }));
     actions.appendChild(h('button', { type: 'button', class: 'btn small', text: 'Cancel', onclick: function () { clear($('file-msg')); } }));
     box.appendChild(h('div', { class: 'callout warn', role: 'alert' },
       h('strong', { text: 'This is more than your trace limit' }),
@@ -773,8 +849,8 @@
       return openLoaded(r, ent ? ent.source : null);
     }).catch(function (err) {
       if (needKey(err)) return;
-      if (err.status === 404) dropSession(id);
-      showFileError(err.message, err.status === 404 ? null : function () { openTrace(id); });
+      if (err.code === 'trace_not_found') { showGone(id, err.message); return; }
+      showFileError(err.message, function () { openTrace(id); });
     });
   }
 
@@ -782,6 +858,28 @@
   function showFileError(msg, retry) {
     var m = clear($('file-msg'));
     m.appendChild(errBox(msg, retry ? function () { clear($('file-msg')); retry(); } : null));
+  }
+  // The trace is gone from the server: the message names the file and gives both causes, with the two things to do about it.
+  function showGone(id, msg) {
+    var ent = sessionEntry(id), box = clear($('file-msg'));
+    if (ent) ent.gone = true;
+    renderSession();
+    box.appendChild(h('div', { class: 'callout warn', role: 'alert' },
+      h('p', { text: msg || goneText(ent ? ent.fileName : '') }),
+      h('div', { class: 'btn-row' },
+        h('button', { type: 'button', class: 'btn btn-primary small', text: 'Upload it again', onclick: function () { uploadAgain(id); } }),
+        h('button', { type: 'button', class: 'btn small', text: 'Remove from the list', onclick: function () { removeGone(id); } }))));
+  }
+  function uploadAgain(id) {
+    var ent = sessionEntry(id);
+    clear($('file-msg'));
+    if (ent && ent.file) { queueFiles([ent.file]); return; }
+    $('file-msg').appendChild(h('div', { class: 'callout', role: 'status' }, h('p', { text: 'Choose ' + (ent ? ent.fileName : 'the file') + ' again. This page no longer has the file.' })));
+    $('file').click();
+  }
+  function removeGone(id) {
+    clear($('file-msg'));
+    dropSession(id);
   }
   function refreshTrace() {
     var id = state.traceId;
@@ -837,10 +935,10 @@
 
   // ───────────────────────── this tab's traces ─────────────────────────
   function sessionEntry(id) { return id ? state.session.filter(function (x) { return x.id === id; })[0] || null : null; }
-  function realSession() { return state.session.filter(function (x) { return !!x.id && x.state === 'ok'; }); }
+  function realSession() { return state.session.filter(function (x) { return !!x.id && x.state === 'ok' && !x.gone; }); }
   function addSession(r, source, pending) {
     var t = r.trace, m = t.meta, old = sessionEntry(r.id);
-    var ent = { id: r.id, state: 'ok', fileName: t.fileName, nm: m.wavelengthNm, n: m.n, endM: t.endM, lengthM: typeof t.endM === 'number' ? Math.max(0, t.endM - launchOffsetM(t)) : null, cableId: m.cableId, fiberId: m.fiberId, locationA: m.locationA, locationB: m.locationB, source: source || (old && old.source) || null, pf: old ? old.pf : null };
+    var ent = { id: r.id, state: 'ok', fileName: t.fileName, nm: m.wavelengthNm, n: m.n, endM: t.endM, lengthM: typeof t.endM === 'number' ? Math.max(0, t.endM - launchOffsetM(t)) : null, cableId: m.cableId, fiberId: m.fiberId, locationA: m.locationA, locationB: m.locationB, source: source || (old && old.source) || null, pf: old ? old.pf : null, file: (pending && pending.file) || (old && old.file) || null, gone: false };
     var at = pending ? state.session.indexOf(pending) : -1;
     if (at >= 0) { if (old) state.session.splice(state.session.indexOf(old), 1); state.session[state.session.indexOf(pending)] = ent; }
     else if (old) state.session[state.session.indexOf(old)] = ent;
@@ -868,18 +966,24 @@
     return out.slice(0, 6);
   }
   // The trace list: every file in this tab with its own state, in words.
+  var listShown = null;      // the trace id the list was last scrolled to
   var PENDING_WORD = { queued: 'Queued', uploading: 'Uploading', analyzing: 'Analyzing', error: 'Error', canceled: 'Canceled', skipped: 'Skipped' };
   function renderSession() {
     var keepFocus = document.activeElement && document.activeElement.getAttribute ? document.activeElement.getAttribute('data-k') : null;
-    var ul = clear($('session-list'));
+    var ul = $('session-list'), keepTop = ul.scrollTop;
+    clear(ul);
     if (!state.session.length) ul.appendChild(h('li', { class: 'tlist-empty muted', text: 'No traces yet. Add .sor files above.' }));
-    var n = { pass: 0, fail: 0, ok: 0, busy: 0, error: 0 };
+    var n = { pass: 0, fail: 0, ok: 0, busy: 0, error: 0, gone: 0 };
     state.session.forEach(function (x) {
       var cur = !!x.id && x.id === state.traceId, pending = !x.id;
       var live = x.state === 'queued' || x.state === 'uploading' || x.state === 'analyzing';
       var stuck = x.state === 'error' || x.state === 'canceled' || x.state === 'skipped';
       var badge, sub, bar = null;
-      if (pending) {
+      if (!pending && x.gone) {
+        n.gone++;
+        badge = h('span', { class: 'badge b-warn', text: 'Gone' });
+        sub = 'No longer on the server. Upload it again or remove it.';
+      } else if (pending) {
         if (live) n.busy++; else if (x.state === 'error') n.error++;
         badge = h('span', { class: 'badge ' + (x.state === 'error' ? 'b-bad' : x.state === 'skipped' || x.state === 'canceled' ? 'b-warn' : 'b-neutral'), text: PENDING_WORD[x.state] || 'Queued' });
         var size = x.file ? sizeText(x.file.size) : '';
@@ -890,7 +994,7 @@
           sub = size + ', the server is reading it';
           bar = h('span', { class: 'bar', 'aria-hidden': 'true' }, h('i'));
         } else if (x.state === 'queued') sub = x.note || (size + ', waiting its turn');
-        else if (x.state === 'canceled') sub = 'Canceled. Nothing was kept.';
+        else if (x.state === 'canceled') sub = x.sent && cancelBusy ? 'Canceled. Checking whether the server kept it.' : 'Canceled. Nothing was kept.';
         else sub = x.err;
       } else {
         if (x.pf === true) { n.pass++; badge = h('span', { class: 'badge b-ok', text: 'Pass' }); }
@@ -902,16 +1006,32 @@
         h('span', { class: 'tname', text: x.fileName, title: x.fileName }), badge,
         sub ? h('span', { class: 'tsub' + (x.state === 'error' ? ' t-bad' : ''), text: sub }) : null,
         bar);
-      if (!pending) b.addEventListener('click', function () { if (x.id !== state.traceId) openTrace(x.id); });
+      if (!pending) b.addEventListener('click', function () { if (x.gone) showGone(x.id); else if (x.id !== state.traceId) openTrace(x.id); });
       var li = h('li', null, b);
+      if (!pending && x.gone) {
+        li.appendChild(h('div', { class: 'tlist-act btn-row' },
+          h('button', { type: 'button', class: 'btn small', text: 'Upload it again', 'data-k': 'u' + x.id, 'aria-label': 'Upload ' + x.fileName + ' again', onclick: function () { uploadAgain(x.id); } }),
+          h('button', { type: 'button', class: 'btn small', text: 'Remove from the list', 'data-k': 'g' + x.id, 'aria-label': 'Remove ' + x.fileName + ' from the list', onclick: function () { removeGone(x.id); } })));
+      }
       if (pending) {
         li.appendChild(h('div', { class: 'tlist-act btn-row' },
-          live ? h('button', { type: 'button', class: 'btn small', text: 'Cancel', 'data-k': 'c' + x.qid, 'aria-label': 'Cancel ' + x.fileName, onclick: function () { uploadQ.cancel(x); } }) : null,
+          live ? h('button', { type: 'button', class: 'btn small', text: 'Cancel', 'data-k': 'c' + x.qid, 'aria-label': 'Cancel ' + x.fileName, onclick: function () { cancelRow(x); } }) : null,
           (x.state === 'error' || x.state === 'canceled') && !x.final ? h('button', { type: 'button', class: 'btn small', text: 'Retry', 'data-k': 'r' + x.qid, 'aria-label': 'Retry ' + x.fileName, onclick: function () { uploadQ.retry(x); } }) : null,
           stuck ? h('button', { type: 'button', class: 'btn small', text: 'Remove from the list', 'data-k': 'x' + x.qid, 'aria-label': 'Remove ' + x.fileName + ' from the list', onclick: function () { dropPending(x); } }) : null));
       }
       ul.appendChild(li);
     });
+    ul.scrollTop = keepTop;
+    // The open trace comes into view in the list's own scroll box (not the page) when it changes.
+    if (state.traceId !== listShown) {
+      var curRow = ul.querySelector('[aria-current="true"]');
+      if (curRow) {
+        listShown = state.traceId;
+        var li0 = curRow.parentNode;
+        if (li0.offsetTop < ul.scrollTop) ul.scrollTop = li0.offsetTop;
+        else if (li0.offsetTop + li0.offsetHeight > ul.scrollTop + ul.clientHeight) ul.scrollTop = li0.offsetTop + li0.offsetHeight - ul.clientHeight;
+      }
+    }
     var tally = clear($('tl-tally'));
     var total = state.session.length;
     if (!total) tally.appendChild(document.createTextNode('No traces'));
@@ -921,6 +1041,7 @@
       if (n.ok) tally.appendChild(h('span', null, h('b', { text: n.ok }), ' not graded'));
       if (n.busy) tally.appendChild(h('span', null, h('b', { text: n.busy }), ' in progress'));
       if (n.error) tally.appendChild(h('span', null, h('b', { class: 't-bad', text: n.error }), ' with errors'));
+      if (n.gone) tally.appendChild(h('span', null, h('b', { class: 't-bad', text: n.gone }), ' gone from the server'));
     }
     $('tl-cancel').hidden = uploadQ.pending() < 2;
     // Summarize cable: only when two or more traces share a cable ID.
@@ -939,7 +1060,59 @@
     renderSession();
     renderDrop();
   }
-  $('tl-cancel').addEventListener('click', function () { uploadQ.cancelAll(); });
+  // Cancel stops what this page sends. A file whose bytes had already reached the server is analyzed and kept anyway, so after
+  // a cancel the list is read from the server again: those traces appear as rows, and the message says how many.
+  var cancelKept = 0, cancelSyncs = 0, cancelBusy = false;
+  function cancelRow(x) {
+    var sent = x.state === 'uploading' || x.state === 'analyzing';
+    uploadQ.cancel(x);
+    if (sent) syncAfterCancel(false);
+  }
+  function syncAfterCancel(all) {
+    if (all) cancelKept = 0;
+    var round = ++cancelSyncs;
+    cancelBusy = true;
+    renderSession();
+    [1200, 3500, 7000].forEach(function (ms, i) {
+      setTimeout(function () {
+        if (round !== cancelSyncs) return;
+        syncTraces().then(function (added) {
+          if (round !== cancelSyncs) return;
+          cancelKept += added;
+          if (i === 2) cancelBusy = false;
+          if (all || cancelKept) showCancelNote(all, i === 2);
+          renderSession();
+          api('/v1/status').then(function (st) { state.status = st; renderDrop(); }, function () { /* keep the numbers from the last look */ });
+        }).catch(function (err) { if (i === 2 && round === cancelSyncs) { cancelBusy = false; renderSession(); } needKey(err); });
+      }, ms);
+    });
+  }
+  function showCancelNote(all, last) {
+    var box = clear($('file-msg')), n = cancelKept;
+    var text = n ? 'Canceled. ' + (n === 1 ? '1 file had' : n + ' files had') + ' already reached the server and ' + (n === 1 ? 'is' : 'are') + ' in the list.' : last ? 'Canceled. Nothing was kept.' : 'Canceled. Checking what the server received.';
+    box.appendChild(h('div', { class: 'callout', role: 'status' }, h('p', { text: text })));
+  }
+  // Read the key's traces from the server: add rows for the ones this tab does not list (a canceled upload's row becomes the trace's
+  // row), and mark the listed ones the server no longer holds. Resolves to how many rows were added.
+  function syncTraces() {
+    return api('/v1/traces').then(function (r) {
+      var rows = (r && r.traces) || [], have = {}, added = 0;
+      rows.forEach(function (t) { have[t.id] = true; });
+      rows.forEach(function (t) {
+        if (sessionEntry(t.id)) return;
+        var ent = traceRowEntry(t);
+        var at = -1;
+        for (var i = 0; i < state.session.length && at < 0; i++) if (!state.session[i].id && state.session[i].state === 'canceled' && state.session[i].fileName === t.file_name) at = i;
+        if (at >= 0) state.session[at] = ent; else state.session.push(ent);
+        added++;
+      });
+      state.session.forEach(function (x) { if (x.id && x.state === 'ok' && !have[x.id]) x.gone = true; });
+      renderSession();
+      renderCompareForm();
+      return added;
+    });
+  }
+  $('tl-cancel').addEventListener('click', function () { uploadQ.cancelAll(); syncAfterCancel(true); });
   $('tl-cable').addEventListener('click', function () {
     var ids = cableGroup(realSession().map(function (x) { return x.id; }));
     if (ids.length < 2) return;
@@ -1086,7 +1259,7 @@
       else {
         var sel = h('select', { class: 'role', name: 'role-' + e.id, 'data-ev': e.id, 'data-k': 'role', tabindex: rowTab, 'aria-label': 'What event ' + e.id + ' at ' + D(e.xM) + ' is' });
         sel.appendChild(h('option', { value: '', text: e.role ? 'Clear the label (detected: ' + detectedWord(engType).toLowerCase() + ')' : detectedWord(engType) }));
-        ROLES.forEach(function (r) { sel.appendChild(h('option', { value: r[0], text: r[1] })); });
+        ROLES.forEach(function (r) { sel.appendChild(h('option', { value: r[0], text: cap(r[1]) })); });
         sel.value = e.role || '';
         sel.addEventListener('change', function () { queueLabel(e.id, sel.value || null); });
         sel.addEventListener('blur', function () { flushLabel(e.id, sel); });
@@ -1248,10 +1421,12 @@
     if (!isFinite(n) || m < 1 || m > 400000) throw new Error('Fiber length must be ' + D(1) + ' to ' + D(400000) + ', or empty.');
     return Math.round(m * 1000) / 1000;
   }
-  function runAsk(quiet) {
+  // detOnly: the deterministic answer only (a unit change re-reads the wording; it never calls the model).
+  function runAsk(quiet, detOnly) {
     if (!state.traceId || state.busy) return Promise.resolve();
     var out = clear($('ai-out'));
     var body = { trace_id: state.traceId, note: $('note').value };
+    if (detOnly) body.deterministic_only = true;
     try { var exp = expectedValue(); if (exp !== undefined) body.expected_length_m = exp; } catch (e) { out.appendChild(errBox(e.message)); return Promise.resolve(); }
     var askedExpected = body.expected_length_m;
     state.busy = true;
@@ -1680,6 +1855,8 @@
       }
       items = groupChecks(cs).concat(items);
     }
+    // After a label or event change the headline stays the last answer's (with the Out of date cue below), not another reason.
+    if (t && f && state.findingStale) h2.textContent = findingLine(f);
     items.forEach(function (it) {
       checks.appendChild(h('li', null, h('span', { text: it.label }), h('span', { class: 'badge ' + GRADE_CHECK_CLASS[it.status], text: it.status === 'pass' ? 'Pass' : it.status === 'fail' ? 'Fail' : 'Check' }), it.val ? h('span', { class: 'val', text: it.val }) : null));
     });
@@ -1772,7 +1949,17 @@
   // ───────────────────────── cursors ─────────────────────────
   var measTimer = null, measSeq = 0, measCache = {};
   var TOOLS = [['two_point', '2-point loss A to B'], ['section', 'Section A to B (LSA)'], ['splice', 'Splice loss at A (5-point)'], ['reflectance', 'Reflectance at A'], ['orl', 'ORL A to B']];
-  function curMax() { var s = state.samples; return s ? Math.max(0, s.n * s.spacing_m - s.spacing_m) : 0; }
+  // <samples>
+  // Where the samples sit on the OTDR scale. GET /v1/traces/:id/samples gives offset_m, the distance of sample 0 (negative when the
+  // record starts before the port, as on some units); a response without it starts at 0. Sample k is at offset_m + k * spacing_m.
+  function sampleOffset(s) { return s && typeof s.offset_m === 'number' && isFinite(s.offset_m) ? s.offset_m : 0; }
+  function sampleX(s, k) { return sampleOffset(s) + k * s.spacing_m; }
+  function sampleIndexAt(s, x) { return Math.round((x - sampleOffset(s)) / s.spacing_m); }
+  function binIndexAt(s, x) { return Math.floor((x - sampleOffset(s)) / s.bin_m); }
+  function samplesMinX(s) { return Math.min(0, sampleOffset(s)); }
+  function samplesMaxX(s) { return sampleOffset(s) + s.n * s.spacing_m; }
+  // </samples>
+  function curMax() { var s = state.samples; return s ? Math.max(0, samplesMaxX(s) - s.spacing_m) : 0; }
   function viewCenter() { var v = state.view; return v ? (v.x0 + v.x1) / 2 : 0; }
   function setCursor(w, x, opts) {
     if (!state.samples) return;
@@ -2596,7 +2783,7 @@
     return api('/v1/traces/' + id + '/samples?max=' + max).then(function (s) {
       if (id !== state.traceId) return;
       state.samples = s;
-      state.view = { x0: 0, x1: firstViewEnd(s) };
+      state.view = { x0: samplesMinX(s), x1: firstViewEnd(s) };
       setPlot('off');
       renderCursors();
       draw();
@@ -2605,17 +2792,18 @@
       setPlot('fail', 'The trace data could not be loaded: ' + err.message, function () { setPlot('busy', 'Reading the trace'); loadSamples(); });
     });
   }
-  function maxX() { var s = state.samples; return s ? s.n * s.spacing_m : 1; }
+  function maxX() { var s = state.samples; return s ? samplesMaxX(s) : 1; }
+  function minX() { var s = state.samples; return s ? samplesMinX(s) : 0; }
   // Open on the fiber (its end plus a margin) when the record runs far past it; Full shows the whole record.
   function firstViewEnd(s) {
-    var full = s.n * s.spacing_m, end = state.trace && state.trace.endM;
+    var full = samplesMaxX(s), end = state.trace && state.trace.endM;
     var x1 = typeof end === 'number' && end > 0 ? Math.max(1000, end * 1.2 + 200) : full;
     return x1 < full * 0.85 ? x1 : full;
   }
   function clampView(x0, x1) {
     var mx = maxX(), minSpan = Math.max(5, (state.samples ? state.samples.bin_m : 1) * 8);
-    var span = Math.max(minSpan, Math.min(mx, x1 - x0));
-    x0 = Math.max(0, Math.min(mx - span, x0));
+    var lo = minX(), span = Math.max(minSpan, Math.min(mx - lo, x1 - x0));
+    x0 = Math.max(lo, Math.min(mx - span, x0));
     state.view = { x0: x0, x1: x0 + span };
   }
   function zoom(f, cx) {
@@ -2625,10 +2813,10 @@
     draw();
   }
   function pan(frac) { if (!state.view) return; var v = state.view, d = (v.x1 - v.x0) * frac; clampView(v.x0 + d, v.x1 + d); draw(); }
-  function fit() { if (!state.samples) return; state.view = { x0: 0, x1: maxX() }; draw(); }
+  function fit() { if (!state.samples) return; state.view = { x0: minX(), x1: maxX() }; draw(); }
   function focusOn(x) {
     if (!state.samples) return;
-    var span = Math.min(maxX(), Math.max(600, maxX() / 12));
+    var all = maxX() - minX(), span = Math.min(all, Math.max(600, all / 12));
     clampView(x - span / 2, x + span / 2);
     draw();
   }
@@ -2644,9 +2832,9 @@
   function ovNow() { var o = state.overlay; return o && !o.hidden && o.samples ? o : null; }
   // Bins of the overlay under one screen column [xa, xb] (open-trace metres).
   function ovBins(o, xa, xb) {
-    var s = o.samples, bm = s.bin_m, a = o.toOther(xa), b = o.toOther(xb);
+    var s = o.samples, a = o.toOther(xa), b = o.toOther(xb);
     if (a > b) { var t = a; a = b; b = t; }
-    var ia = Math.floor(a / bm), ib = Math.max(ia, Math.floor(b / bm));
+    var ia = binIndexAt(s, a), ib = Math.max(ia, binIndexAt(s, b));
     if (ib < 0 || ia > s.min.length - 1) return null;
     ia = Math.max(0, ia); ib = Math.min(s.min.length - 1, ib);
     var mn = Infinity, mx = -Infinity;
@@ -2672,7 +2860,7 @@
       for (var gj = 0; gj <= 8; gj++) { var gy = M.t + ph * gj / 8; g.beginPath(); g.moveTo(M.l, gy + .5); g.lineTo(M.l + pw, gy + .5); g.stroke(); }
       return;
     }
-    var bm = s.bin_m, i0 = Math.max(0, Math.floor(v.x0 / bm)), i1 = Math.min(s.min.length - 1, Math.ceil(v.x1 / bm));
+    var i0 = Math.max(0, binIndexAt(s, v.x0)), i1 = Math.min(s.min.length - 1, binIndexAt(s, v.x1) + 1);
     var lo = Infinity, hi = -Infinity;
     for (var i = i0; i <= i1; i++) { if (s.min[i] < lo) lo = s.min[i]; if (s.max[i] > hi) hi = s.max[i]; }
     var ov = ovNow();
@@ -2740,7 +2928,7 @@
     var cols = Math.max(1, Math.floor(pw)), top = new Array(cols), bot = new Array(cols);
     for (var c = 0; c < cols; c++) {
       var xa = v.x0 + (v.x1 - v.x0) * c / cols, xb = v.x0 + (v.x1 - v.x0) * (c + 1) / cols;
-      var ba = Math.floor(xa / bm), bb = Math.max(ba, Math.floor(xb / bm));
+      var ba = binIndexAt(s, xa), bb = Math.max(ba, binIndexAt(s, xb));
       ba = Math.max(0, Math.min(s.min.length - 1, ba)); bb = Math.max(0, Math.min(s.min.length - 1, bb));
       var mn = Infinity, mx = -Infinity;
       for (var b = ba; b <= bb; b++) { if (s.min[b] < mn) mn = s.min[b]; if (s.max[b] > mx) mx = s.max[b]; }
@@ -2965,9 +3153,9 @@
       }
     }
     var x = xAt(e.clientX);
-    var s = state.samples, bi = Math.max(0, Math.min(s.min.length - 1, Math.floor(x / s.bin_m)));
+    var s = state.samples, bi = Math.max(0, Math.min(s.min.length - 1, binIndexAt(s, x)));
     var ro = $('readout'); ro.hidden = false;
-    ro.textContent = D(Math.max(0, x)) + '  ' + fmt((s.min[bi] + s.max[bi]) / 2, 2) + ' dB';
+    ro.textContent = D(x) + '  ' + fmt((s.min[bi] + s.max[bi]) / 2, 2) + ' dB';
     screen.classList.toggle('on-cursor', !!cursorAt(e.clientX, e.pointerType === 'touch' ? 24 : 10) || !!(drag && drag.cursor));
   });
   screen.addEventListener('pointerup', function (e) {
@@ -3115,7 +3303,7 @@ $('t-ai').addEventListener('change', function () { state.showAi = $('t-ai').chec
       if (state.cur.a !== null) scheduleMeasure(0);
       if (gradeNow()) runGrade();
       if (state.compare) runCompare();
-      if (state.ask && state.ask.deterministic && !state.busy) runAsk(true);
+      if (state.ask && state.ask.deterministic && !state.busy) runAsk(true, true);
       else if (state.ask && !state.busy) refreshAskWording();
     }
     if (state.cable && state.cable.body && !state.cable.busy) runCable(state.cable.body.trace_ids, state.cable.bad);
