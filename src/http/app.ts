@@ -73,17 +73,29 @@ declare module 'fastify' {
 /**
  * The scope a route needs: read (status, own traces, measuring, grading, exports), locate (upload, labels,
  * hand-added events, delete, MCP; the name is kept so existing keys keep working), ask (AI).
+ * `path` is the route pattern the router matched (`/v1/traces/:id/review`), never the raw request URL: the
+ * router decodes `%74races` to `traces`, so only the matched route says what the request will reach.
  */
 export function scopeFor(method: string, path: string): Scope {
   if (path === '/v1/ask') return 'ask';
   // The AI second opinion holds a model call like /v1/ask.
-  if (method === 'POST' && /^\/v1\/traces\/[a-f0-9]{16}\/review$/.test(path)) return 'ask';
+  if (method === 'POST' && path === '/v1/traces/:id/review') return 'ask';
   if (path === '/mcp') return 'locate';
   if (method === 'DELETE') return 'locate';
   // Labels and hand-added events change what the fault answer rests on.
-  if (method === 'POST' && /^\/v1\/traces\/[a-f0-9]{16}\/(labels|events)$/.test(path)) return 'locate';
+  if (method === 'POST' && (path === '/v1/traces/:id/labels' || path === '/v1/traces/:id/events')) return 'locate';
   if (method === 'POST' && path === '/v1/traces') return 'locate';
   return 'read';
+}
+
+/** The rate-limit cost of a route, from the matched route pattern (see scopeFor). */
+function costFor(method: string, path: string): number {
+  const route = `${method} ${path}`;
+  return route === 'POST /v1/traces/:id/review' ? RATE_COST.review
+    : route.startsWith('POST /v1/ask') ? RATE_COST.ask
+    : route.startsWith('POST /v1/cable') ? RATE_COST.cable
+    : route === 'POST /v1/traces' || route.startsWith('POST /v1/compare') || /\/report\.pdf$/.test(route) || /\/plot\.png$/.test(route) ? RATE_COST.heavy
+    : RATE_COST.default;
 }
 
 const PUBLIC = new Set(['GET /healthz', 'HEAD /healthz', 'GET /', 'HEAD /', 'GET /favicon.svg', 'HEAD /favicon.svg', `GET ${SECURITY_TXT_PATH}`, `HEAD ${SECURITY_TXT_PATH}`, ...PUBLIC_ASSET_ROUTES]);
@@ -243,15 +255,14 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     }
     req.keyId = auth.keyId;
     req.scopes = auth.scopes;
-    const need = scopeFor(req.method, (req.url ?? '').split('?')[0]);
+    // Scope and cost follow the route the router matched, not the raw URL: the router decodes the path
+    // (/v1/%74races is /v1/traces). A request that matches no route has no handler; it keeps its raw path.
+    const matched = req.routeOptions?.url ?? (req.url ?? '').split('?')[0];
+    const need = scopeFor(req.method, matched);
     if (!auth.scopes.includes(need)) {
       return reply.code(403).send(errBody('forbidden', req.via === 'gate' ? `Your account is not allowed to do this here (it needs the "${need}" permission). Ask the administrator.` : `This API key does not have the "${need}" scope.`, req.id));
     }
-    const cost = /^POST \/v1\/traces\/[^/]+\/review$/.test(route) ? RATE_COST.review
-      : route.startsWith('POST /v1/ask') ? RATE_COST.ask
-      : route.startsWith('POST /v1/cable') ? RATE_COST.cable
-      : route === 'POST /v1/traces' || route.startsWith('POST /v1/compare') || /\/report\.pdf$/.test(route) || /\/plot\.png$/.test(route) ? RATE_COST.heavy
-      : RATE_COST.default;
+    const cost = costFor(req.method, matched);
     const rl = limiter.take(req.via === 'none' ? 'ip:' + ip : auth.keyId, cost);
     if (!rl.ok) {
       reply.header('retry-after', String(rl.retryAfterS));
