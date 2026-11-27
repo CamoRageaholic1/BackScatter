@@ -40,7 +40,7 @@ cp oidc.env.example oidc.env          # clientID and clientSecret from step 1
 chmod 600 secrets.env oidc.env
 ```
 
-No comments after values in these files (Kubernetes reads them literally). `config.env` cannot set sign-in: the Deployment pins `AUTH_MODE=proxy`, `AUTH_PROXY=alb`, `TRUST_PROXY=true` and `ENVIRONMENT=production`, and `deploy.sh` supplies the ALB ARN and issuer.
+No comments after values in these files (Kubernetes reads them literally). `config.env` cannot set sign-in: the Deployment pins `AUTH_MODE=proxy`, `AUTH_PROXY=alb`, `TRUST_PROXY=1` (one proxy, the ALB: the client address is the `X-Forwarded-For` entry the ALB added) and `ENVIRONMENT=production`, and `deploy.sh` supplies the ALB ARN and issuer.
 
 ## 3. Build and push the image
 

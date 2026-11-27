@@ -98,6 +98,13 @@ function costFor(method: string, path: string): number {
     : RATE_COST.default;
 }
 
+/**
+ * TRUST_PROXY=<n>: trust the n proxies in front of this server, so the client address is the X-Forwarded-For
+ * entry n hops from here (the one the nearest proxy added), never an entry the client wrote further left.
+ * Fastify's own number option trusts nothing, so the count is spelled out as a function.
+ */
+const trustHops = (n: number) => (_address: string, hop: number) => hop < n;
+
 const PUBLIC = new Set(['GET /healthz', 'HEAD /healthz', 'GET /', 'HEAD /', 'GET /favicon.svg', 'HEAD /favicon.svg', `GET ${SECURITY_TXT_PATH}`, `HEAD ${SECURITY_TXT_PATH}`, ...PUBLIC_ASSET_ROUTES]);
 
 /** The request path as it may be logged or echoed: never the query string. */
@@ -160,7 +167,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
 
   const app = Fastify({
     logger,
-    trustProxy: config.trustProxy,
+    trustProxy: typeof config.trustProxy === 'number' ? trustHops(config.trustProxy) : config.trustProxy,
     // Fastify's own default for both is 0 (off), which also turns off Node's 300 s limit on receiving a request.
     requestTimeout: config.http.requestTimeoutMs,
     connectionTimeout: config.http.connectionTimeoutMs,
@@ -170,6 +177,11 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       return typeof h === 'string' && REQ_ID_RE.test(h) ? h : randomUUID();
     },
   });
+
+  // true trusts every hop, so the client address is whatever the client puts left-most in X-Forwarded-For.
+  if (config.trustProxy === true && config.environment === 'production') {
+    app.log.warn('TRUST_PROXY=true reads the client address from the left-most X-Forwarded-For entry, which the client chooses, so rate limits and the failed sign-in throttle can be dodged; set TRUST_PROXY to the number of proxies in front (1 behind one load balancer) or to their address range');
+  }
 
   const audit = openAudit(config.auditLog, (obj) => app.log.info(obj, 'audit'));
   const auditFor = (req: FastifyRequest) => (e: AuditEvent) => audit.write({ key_id: req.keyId, ...(req.user?.email ? { user: req.user.email } : {}), request_id: req.id, ...e });

@@ -5,6 +5,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { albKeysBase, cloudflareIssuer, cloudflareJwks, ENTRA_JWKS, ENTRA_JWKS_V1, GATE_HEADERS, GOOGLE_ISSUERS, GOOGLE_JWKS, IAP_JWKS, type GatePreset, type GateSettings } from './http/gate.js';
 import { existsSync, readFileSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
@@ -16,13 +17,20 @@ export type Environment = 'development' | 'production';
 export const SCOPES = ['read', 'locate', 'ask'] as const;
 export type Scope = (typeof SCOPES)[number];
 
+/**
+ * TRUST_PROXY: false (read nothing from X-Forwarded-*), true (trust every hop: the client address is the
+ * left-most X-Forwarded-For entry, which the client chooses), a number (how many proxies sit in front: the
+ * address is the entry that many hops from this server), or a list of trusted proxy addresses or ranges.
+ */
+export type TrustProxy = boolean | number | string[];
+
 export interface Config {
   version: string;
   port: number;
   host: string;
   environment: Environment;
   allowInsecure: boolean;
-  trustProxy: boolean;
+  trustProxy: TrustProxy;
   logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
   auth: {
     /**
@@ -110,6 +118,42 @@ const boolStr = (dflt: boolean) =>
       return z.NEVER;
     });
 
+const PROXY_NAMES = ['loopback', 'linklocal', 'uniquelocal'];
+/** One TRUST_PROXY list entry: an IP address, an address with a prefix length (10.0.0.0/8), or loopback / linklocal / uniquelocal. */
+function validProxyEntry(x: string): boolean {
+  if (PROXY_NAMES.includes(x)) return true;
+  const m = /^([^/]+)(?:\/(\d{1,3}))?$/.exec(x);
+  if (!m) return false;
+  const v = isIP(m[1]);
+  if (!v) return false;
+  return m[2] === undefined || Number(m[2]) <= (v === 4 ? 32 : 128);
+}
+
+/** TRUST_PROXY: true / false, a hop count (1 to 32), or a comma separated list of trusted proxy addresses or ranges. */
+const trustProxyStr = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .optional()
+  .transform((v, ctx): TrustProxy => {
+    if (v === undefined || v === '') return false;
+    if (['true', 'yes', 'on'].includes(v)) return true;
+    if (['false', 'no', 'off', '0'].includes(v)) return false;
+    if (/^\d+$/.test(v)) {
+      const n = Number(v);
+      if (n >= 1 && n <= 32) return n;
+      ctx.addIssue({ code: 'custom', message: 'a hop count must be 1 to 32' });
+      return z.NEVER;
+    }
+    const list = v.split(',').map((x) => x.trim()).filter(Boolean);
+    const bad = list.find((x) => !validProxyEntry(x));
+    if (list.length === 0 || bad !== undefined) {
+      ctx.addIssue({ code: 'custom', message: `expected true, false, a hop count (1 to 32) or a list of proxy addresses or ranges like 10.0.0.0/8${bad !== undefined ? `, not "${bad}"` : ''}` });
+      return z.NEVER;
+    }
+    return list;
+  });
+
 const intStr = (dflt: number, min: number, max: number) =>
   z
     .string()
@@ -161,7 +205,7 @@ const EnvSchema = z.object({
   AUTH_ALLOW_TEST_ENDPOINTS: boolStr(false),
   AUTH_KEYS_URL: optStr,
   ALLOW_INSECURE: boolStr(false),
-  TRUST_PROXY: boolStr(false),
+  TRUST_PROXY: trustProxyStr,
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).optional().default('info'),
   API_KEYS: optStr,
   API_KEYS_FILE: optStr,

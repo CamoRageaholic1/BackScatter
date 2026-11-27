@@ -58,8 +58,9 @@ spec:
               value: proxy
             - name: AUTH_PROXY
               value: alb
+            # One proxy in front (the ALB): the client is the X-Forwarded-For entry the ALB added, never one the client wrote.
             - name: TRUST_PROXY
-              value: "true"
+              value: "1"
             # The origin people open: the Canonical line of /.well-known/security.txt.
             - name: PUBLIC_URL
               value: "https://@HOSTNAME@"
