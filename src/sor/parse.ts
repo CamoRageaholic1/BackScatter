@@ -129,6 +129,15 @@ function originOf(c: string): SorEventOrigin {
   }
 }
 
+/**
+ * A block name read from the map is file text and trace warnings reach a model: it is quoted only when it
+ * is a plain identifier, otherwise a fixed phrase stands in (non-negotiable 4).
+ */
+const PLAIN_BLOCK_NAME = /^[A-Za-z0-9_]{1,32}$/;
+function blockLabel(name: string): string {
+  return PLAIN_BLOCK_NAME.test(name) ? name : '(unreadable name)';
+}
+
 interface RawBlock extends SorBlockInfo { end: number; truncated: boolean }
 
 /** Parse a Telcordia SR-4731 .sor file. Throws SorParseError on unreadable input. */
@@ -178,11 +187,11 @@ export function parseSor(input: Uint8Array): SorFile {
 
   const byName = new Map<string, RawBlock>();
   for (const b of raw) {
-    if (byName.has(b.name)) { warn(`block ${b.name} is listed twice; the first is used`); continue; }
+    if (byName.has(b.name)) { warn(`block ${blockLabel(b.name)} is listed twice; the first is used`); continue; }
     byName.set(b.name, b);
   }
   const vendorBlocks = raw.filter((b) => STANDARD_BLOCKS.indexOf(b.name) < 0).map((b) => b.name);
-  for (const b of raw) if (b.truncated && STANDARD_BLOCKS.indexOf(b.name) < 0) warn(`vendor block ${b.name} runs past the end of the file`);
+  for (const b of raw) if (b.truncated && STANDARD_BLOCKS.indexOf(b.name) < 0) warn(`vendor block ${blockLabel(b.name)} runs past the end of the file`);
   if (byName.has('LnkParams')) warn('LnkParams (landmarks) block present; listed but not decoded');
 
   /** Cursor over a standard block's content (after its v2 name header). */
