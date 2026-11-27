@@ -399,7 +399,7 @@
 
   // After a reload the server still holds this key's traces: list them again (and open the one used last).
   function traceRowEntry(t) {
-    return { id: t.id, state: 'ok', fileName: t.file_name, nm: t.wavelength_nm, n: t.points, endM: t.end_m, lengthM: t.length_m, cableId: t.cable_id, fiberId: t.fiber_id, locationA: t.location_a, locationB: t.location_b, source: null, pf: t.graded ? !!t.graded.pass : null, file: null, gone: false };
+    return { id: t.id, state: 'ok', fileName: t.file_name, nm: t.wavelength_nm, n: t.points, endM: t.end_m, lengthM: t.length_m, cableId: t.cable_id, fiberId: t.fiber_id, locationA: t.location_a, locationB: t.location_b, source: null, pf: t.graded ? !!t.graded.pass : null, gp: t.graded ? !!t.graded.pass : null, brk: false, file: null, gone: false };
   }
   var restoreTried = false;
   function restoreTraces() {
@@ -839,7 +839,7 @@
     if (state.cable) renderCable();
     // A trace graded before is graded again with the current settings, so the bar and the list agree.
     var was = sessionEntry(r.id);
-    if (was && was.pf !== null && was.pf !== undefined) runGrade();
+    if (was && was.gp !== null && was.gp !== undefined) runGrade();
     return Promise.all([loadSamples(), autoFind(), loadQuality()]);
   }
   // Open a trace already loaded in this tab (session list, cable table).
@@ -939,7 +939,7 @@
   function realSession() { return state.session.filter(function (x) { return !!x.id && x.state === 'ok' && !x.gone; }); }
   function addSession(r, source, pending) {
     var t = r.trace, m = t.meta, old = sessionEntry(r.id);
-    var ent = { id: r.id, state: 'ok', fileName: t.fileName, nm: m.wavelengthNm, n: m.n, endM: t.endM, lengthM: typeof t.endM === 'number' ? Math.max(0, t.endM - launchOffsetM(t)) : null, cableId: m.cableId, fiberId: m.fiberId, locationA: m.locationA, locationB: m.locationB, source: source || (old && old.source) || null, pf: old ? old.pf : null, file: (pending && pending.file) || (old && old.file) || null, gone: false };
+    var ent = { id: r.id, state: 'ok', fileName: t.fileName, nm: m.wavelengthNm, n: m.n, endM: t.endM, lengthM: typeof t.endM === 'number' ? Math.max(0, t.endM - launchOffsetM(t)) : null, cableId: m.cableId, fiberId: m.fiberId, locationA: m.locationA, locationB: m.locationB, source: source || (old && old.source) || null, pf: old ? old.pf : null, gp: old ? old.gp : null, brk: old ? !!old.brk : false, file: (pending && pending.file) || (old && old.file) || null, gone: false };
     var at = pending ? state.session.indexOf(pending) : -1;
     if (at >= 0) { if (old) state.session.splice(state.session.indexOf(old), 1); state.session[state.session.indexOf(pending)] = ent; }
     else if (old) state.session[state.session.indexOf(old)] = ent;
@@ -952,12 +952,38 @@
     renderSession();
     renderCompareForm();
   }
-  function setTracePf(id, pass) {
-    var ent = sessionEntry(id);
+  // <verdict>
+  var BREAK_WHY = 'No continuity: the fiber ends before its expected length.';
+  // The one decision of pass or fail for a trace, from its grade (true, false or null: not graded) and whether its fault
+  // finding is a break (the light ends short of the expected length). A break fails the trace whatever the events grade as,
+  // and with no grade at all. Everything on the page that shows pass or fail goes through here: the result bar, the trace
+  // list and its tally, the Grade settings hint and the cable rows.
+  function effectivePass(gradePass, broke) {
+    if (broke) return false;
+    return gradePass === true ? true : gradePass === false ? false : null;
+  }
+  // The open trace, as the result bar reads it. A finding that is out of date (labels, events or the expected length changed
+  // after it) or belongs to another trace is not a break here; a grade out of date still counts, with the bar's cue.
+  function openVerdict() {
+    var g = gradeNow(), f = findingEvent() ? state.finding : null;
+    var broke = !!f && f.outcome === 'break' && !state.findingStale;
+    return { g: g, f: f, broke: broke, pass: effectivePass(g ? !!g.grade.pass : null, broke) };
+  }
+  // The list entry of the open trace follows the bar, so the badge and the tally never say what the bar does not. While the
+  // trace is still loading (nothing graded, no finding yet) the entry keeps its last result.
+  function syncOpenPf() {
+    var ent = sessionEntry(state.traceId);
     if (!ent) return;
-    ent.pf = pass;
+    var v = openVerdict();
+    if (v.pass === null && !state.gradeErr) return;
+    var gp = v.g ? !!v.g.grade.pass : ent.gp;
+    if (ent.pf === v.pass && ent.gp === gp && ent.brk === v.broke) return;
+    ent.gp = gp;
+    ent.brk = v.broke;
+    ent.pf = v.pass;
     renderSession();
   }
+  // </verdict>
   function sameFiber(x, y) { return !!x && !!y && norm(x.cableId) !== '' && norm(x.cableId) === norm(y.cableId) && norm(x.fiberId) === norm(y.fiberId); }
   function otherWavelengths() {
     var me = sessionEntry(state.traceId), out = [];
@@ -1754,7 +1780,6 @@
       state.gradeErr = null;
       state.gradeStale = false;
       state.quality = mergeQuality();
-      setTracePf(id, !!r.grade.pass);
     }).catch(function (err) {
       if (id !== state.traceId) return;
       if (needKey(err)) return;
@@ -1821,7 +1846,7 @@
   var GRADE_CHECK_CLASS = { pass: 'b-ok', fail: 'b-bad', check: 'b-warn' };
   // The result bar: the overall verdict, why, each check, the length and the fault position. Empty until there is data.
   function renderResult() {
-    var bar = $('result'), t = state.trace, g = gradeNow(), f = findingEvent() ? state.finding : null, ask = state.ask;
+    var bar = $('result'), t = state.trace, v = openVerdict(), g = v.g, f = v.f, ask = state.ask;
     var word = $('res-word'), h2 = $('result-h'), why = $('res-why'), checks = clear($('res-checks'));
     bar.classList.remove('is-pass', 'is-fail', 'is-stale');
     word.className = 'verdict-word';
@@ -1830,7 +1855,7 @@
     $('res-grade').textContent = g && state.gradeStale ? 'Grade again' : 'Grade this trace';
     $('res-grade').disabled = state.grading;
     // A break (the light ends short of the expected length) fails whatever the events grade as.
-    var broke = !!f && f.outcome === 'break' && !state.findingStale;
+    var broke = v.broke;
     var items = [];
     if (ask && (ask.warnings || []).some(isGainerWarning)) items.push({ label: 'Gainer', status: 'check', val: 'shoot the other end' });
     if (!t) {
@@ -1850,7 +1875,7 @@
     } else {
       var gr = g.grade, cs = gr.checks || [];
       var graded = cs.filter(function (c) { return c.pass !== null; }), failed = graded.filter(function (c) { return c.pass === false; });
-      var pass = gr.pass && !broke;
+      var pass = v.pass;
       word.textContent = pass ? 'Pass' : 'Fail';
       word.classList.add(pass ? 'v-pass' : 'v-fail');
       bar.classList.add(pass ? 'is-pass' : 'is-fail');
@@ -1888,14 +1913,22 @@
     if (f) { ff.appendChild(document.createTextNode(DM(f.past_launch_m))); ff.appendChild(h('span', { class: 'rf-basis', text: basisWord(f) + ' (' + f.event_id + ')' })); }
     else ff.textContent = '-';
     $('rf-prof').textContent = g ? g.grade.profile.name : '-';
+    renderGradeHint();
+    syncOpenPf();
   }
   $('res-grade').addEventListener('click', function () { runGrade(); });
+  // The Grade settings hint says what the bar says (a break fails a trace the events grade as passing), so the result bar redraws it too.
+  function renderGradeHint() {
+    if (state.grading) return;
+    var v = openVerdict(), g = v.g;
+    $('gr-hint').textContent = g ? (v.pass ? 'Pass' : 'Fail') + (state.gradeStale ? ', out of date: grade again' : '') : state.gradeErr ? 'Error' : 'Not graded yet';
+    $('gr-hint').className = 'hint' + (g ? (v.pass ? ' t-ok' : ' t-bad') : state.gradeErr ? ' t-bad' : '');
+  }
   function renderGrade() {
     renderResult();
     var out = clear($('grade-out'));
     var g = gradeNow();
-    $('gr-hint').textContent = g ? (g.grade.pass ? 'Pass' : 'Fail') + (state.gradeStale ? ', out of date: grade again' : '') : state.gradeErr ? 'Error' : 'Not graded yet';
-    $('gr-hint').className = 'hint' + (g ? (g.grade.pass ? ' t-ok' : ' t-bad') : state.gradeErr ? ' t-bad' : '');
+    renderGradeHint();
     if (state.gradeErr) { out.appendChild(errBox(state.gradeErr, runGrade)); return; }
     if (!g) {
       out.appendChild(h('p', { class: 'muted', text: state.traceId ? 'Pick the limits and press Grade: every event, section and the span loss against the profile, with the reason for each fail.' : 'Load a trace to grade it.' }));
@@ -2444,11 +2477,18 @@
     var trs = rows.map(function (row) {
       var g = r.grades ? r.grades[row.traceId] : null;
       var k = inCluster[row.traceId];
-      var pf = !g ? h('span', { class: 'badge b-neutral', text: 'Not graded' }) : g.error ? h('span', { class: 'badge b-neutral', text: 'Not graded', title: g.error }) : h('span', { class: 'badge ' + (g.pass ? 'b-ok' : 'b-bad'), text: g.pass ? 'Pass' : 'Fail', title: (g.reasons || []).join(' ') });
-      if (g && !g.error && row.traceId) { var ce = sessionEntry(row.traceId); if (ce) ce.pf = !!g.pass; }
-      if (g && g.pass === false) fails.push(row.fiberId + ': ' + (g.reasons || []).join(' '));
+      // A trace whose fault finding is a break in this tab fails here too (the cable call does not know the expected length).
+      // The open trace shows what the result bar shows.
+      var ce = g && !g.error && row.traceId ? sessionEntry(row.traceId) : null;
+      var ov = row.traceId === state.traceId ? openVerdict().pass : null;
+      var rowPass = !g || g.error ? null : ov !== null ? ov : effectivePass(!!g.pass, ce && ce.brk);
+      var rowWhy = (g && g.reasons || []).join(' ');
+      if (rowPass === false && g.pass) rowWhy = BREAK_WHY + (rowWhy ? ' ' + rowWhy : '');
+      var pf = rowPass === null ? h('span', { class: 'badge b-neutral', text: 'Not graded', title: g && g.error ? g.error : null }) : h('span', { class: 'badge ' + (rowPass ? 'b-ok' : 'b-bad'), text: rowPass ? 'Pass' : 'Fail', title: rowWhy });
+      if (ce && ov === null) { ce.gp = !!g.pass; ce.pf = rowPass; }
+      if (rowPass === false) fails.push(row.fiberId + ': ' + rowWhy);
       var cur = row.traceId === state.traceId;
-      var said = 'Fiber ' + row.fiberId + ', ' + row.wavelengthNm + ' nm, ' + (STATUS_WORD[row.status] || row.status) + (k ? ', in the group that ends at about ' + D(k.fiberM) : '') + (g && !g.error ? ', ' + (g.pass ? 'pass' : 'fail') : '') + '. Press Enter to open it.';
+      var said = 'Fiber ' + row.fiberId + ', ' + row.wavelengthNm + ' nm, ' + (STATUS_WORD[row.status] || row.status) + (k ? ', in the group that ends at about ' + D(k.fiberM) : '') + (rowPass !== null ? ', ' + (rowPass ? 'pass' : 'fail') : '') + '. Press Enter to open it.';
       var tr = h('tr', { tabindex: '0', class: [k ? 'in-cluster' : '', cur ? 'is-sel' : ''].join(' ').trim() || null, 'aria-label': said, 'aria-current': cur ? 'true' : null },
         h('td', { class: 'k-f' }, row.fiberId, cur ? h('span', { class: 'tag open', text: 'open' }) : null),
         h('td', { class: 'num k-nm', 'data-label': 'nm ', text: String(row.wavelengthNm) }),
