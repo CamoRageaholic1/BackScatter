@@ -29,7 +29,7 @@ For all of them:
 
 - Make the service reachable **only** through the gate (security group, private network, Cloudflare Tunnel, IAP-only ingress). The token check stops forged identities, but there is no reason to expose the port.
 - Let these paths through the gate without sign-in: `/healthz` (health checks), the page's brand and font files (`/brand/*`, `/fonts/*`) and the favicon. `/mcp` too if MCP clients connect with an API key.
-- `TRUST_PROXY=true`, so rate limits see client addresses.
+- `TRUST_PROXY=<n>`, the number of proxies in front of the service (`1` behind one load balancer or one oauth2-proxy), so rate limits and the failed sign-in throttle see client addresses. `TRUST_PROXY=true` trusts every hop, which makes the left-most `X-Forwarded-For` entry the client address, and the client chooses that one: do not use it online (the service logs a warning at startup when it is set with `ENVIRONMENT=production`). A comma separated list of proxy addresses or ranges (`10.0.0.0/8`) also works. Either way, make the service reachable only through the proxy: a client that reaches it directly can write the header itself.
 - Optional: `AUTH_ALLOWED_DOMAINS=yourcompany.com` and/or `AUTH_ALLOWED_EMAILS=a@yourcompany.com,...` as a second check after the gate's own policy (required for Google ID tokens, see below). `AUTH_USER_SCOPES=read+locate` to take `ask` (the AI) away from signed-in users.
 - `API_KEYS` stays optional: a request with an API key (`X-API-Key`, or `Authorization: Bearer <key>`) is checked as a key, everything else must carry the gate's token.
 
@@ -44,7 +44,7 @@ AUTH_MODE=proxy
 AUTH_PROXY=alb
 AUTH_ALB_ARN=arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/backscatter/0123456789abcdef
 AUTH_ALB_ISSUER=https://login.microsoftonline.com/<tenant id>/v2.0     # recommended: only this IdP (comma separated for two)
-TRUST_PROXY=true
+TRUST_PROXY=1
 ```
 
 On EKS, `deploy/eks/deploy.sh` sets all of this from the Ingress it creates: see [eks.md](eks.md).
