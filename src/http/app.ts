@@ -161,6 +161,9 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   const app = Fastify({
     logger,
     trustProxy: config.trustProxy,
+    // Fastify's own default for both is 0 (off), which also turns off Node's 300 s limit on receiving a request.
+    requestTimeout: config.http.requestTimeoutMs,
+    connectionTimeout: config.http.connectionTimeoutMs,
     bodyLimit: 1024 * 1024,
     genReqId: (req) => {
       const h = req.headers['x-request-id'];
@@ -591,14 +594,17 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       });
       return result;
     }
+    // Read the upload before taking a slot: a slow or stalled upload must not hold one of the few AI slots
+    // (a JSON body has already arrived by the time this handler runs).
+    const upload = req.isMultipart() ? await readUpload(req, ['note', 'expected_length_m', 'launch_m', 'units']) : null;
     // Concurrency: per key and in total (asks hold model calls open for up to AGENT_DEADLINE_MS).
     return withAskSlot(req, reply, async (signal) => {
       let traceId: string;
       let note = '';
       let expectedLengthM: number | undefined;
       let askUnits: ReturnType<typeof parseUnits> = null;
-      if (req.isMultipart()) {
-        const up = await readUpload(req, ['note', 'expected_length_m', 'launch_m', 'units']);
+      if (upload) {
+        const up = upload;
         if (up.fields.units !== undefined && up.fields.units.trim() !== '' && !parseUnits(up.fields.units)) throw new ServiceError(400, 'invalid_units', badUnitsMessage(up.fields.units));
         askUnits = parseUnits(up.fields.units);
         note = (up.fields.note ?? '').slice(0, 4000);

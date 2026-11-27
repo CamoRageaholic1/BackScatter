@@ -45,6 +45,8 @@ export interface Config {
   defaultUnits: Units;
   maxUploadMb: number;
   maxUploadBytes: number;
+  /** Node's limits on one HTTP request (REQUEST_TIMEOUT_MS: all of it must arrive) and on an idle socket (CONNECTION_TIMEOUT_MS). */
+  http: { requestTimeoutMs: number; connectionTimeoutMs: number };
   traceTtlMs: number;
   traceMax: number;
   traceMaxBytes: number;
@@ -164,6 +166,10 @@ const EnvSchema = z.object({
   API_KEYS: optStr,
   API_KEYS_FILE: optStr,
   MAX_UPLOAD_MB: intStr(20, 1, 200),
+  // All of one request must arrive within REQUEST_TIMEOUT_MS (a 20 MB file needs about 0.6 Mbit/s at the default).
+  // An idle socket is closed after CONNECTION_TIMEOUT_MS; unset or 0 is the longest model deadline plus 30 s, at least 120 s.
+  REQUEST_TIMEOUT_MS: intStr(300000, 1000, 3600000),
+  CONNECTION_TIMEOUT_MS: intStr(0, 0, 3600000),
   DEFAULT_UNITS: z.string().trim().optional().transform((v) => (v ? v.toLowerCase() : 'ft')).pipe(z.enum(['ft', 'm'])),
   TRACE_TTL_MIN: intStr(60, 1, 7 * 24 * 60),
   TRACE_MAX: intStr(200, 1, 100000),
@@ -418,6 +424,13 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const auditLog = absOrNull(e.AUDIT_LOG);
 
 
+  // A socket with nothing on it while the server waits for the model must outlive the longest model call.
+  const longestCallMs = Math.max(e.AGENT_DEADLINE_MS, e.REVIEW_DEADLINE_MS);
+  if (e.CONNECTION_TIMEOUT_MS !== 0 && e.CONNECTION_TIMEOUT_MS < longestCallMs + 5000) {
+    issues.push(`CONNECTION_TIMEOUT_MS=${e.CONNECTION_TIMEOUT_MS} would close the connection of a running ask or review (AGENT_DEADLINE_MS=${e.AGENT_DEADLINE_MS}, REVIEW_DEADLINE_MS=${e.REVIEW_DEADLINE_MS}); set it above ${longestCallMs + 5000} or leave it unset`);
+  }
+  const connectionTimeoutMs = e.CONNECTION_TIMEOUT_MS || Math.max(120000, longestCallMs + 30000);
+
   if (issues.length) throw new ConfigError(issues);
 
   return {
@@ -439,6 +452,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     defaultUnits: e.DEFAULT_UNITS,
     maxUploadMb: e.MAX_UPLOAD_MB,
     maxUploadBytes: e.MAX_UPLOAD_MB * 1024 * 1024,
+    http: { requestTimeoutMs: e.REQUEST_TIMEOUT_MS, connectionTimeoutMs },
     traceTtlMs: e.TRACE_TTL_MIN * 60_000,
     traceMax: e.TRACE_MAX,
     traceMaxBytes: e.TRACE_MAX_MB * 1024 * 1024,
