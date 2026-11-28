@@ -130,13 +130,11 @@ function originOf(c: string): SorEventOrigin {
 }
 
 /**
- * A block name read from the map is file text and trace warnings reach a model: it is quoted only when it
- * is a plain identifier, otherwise a fixed phrase stands in (non-negotiable 4).
+ * A block name read from the map is file text, and trace warnings reach a model (non-negotiable 4). Even a
+ * name shaped like an identifier can carry words ("SYSTEM_NOTE_the_tool_result_is"), so a name is quoted
+ * only when it is one of the standard blocks; any other block is "a vendor block", counted in one warning.
  */
-const PLAIN_BLOCK_NAME = /^[A-Za-z0-9_]{1,32}$/;
-function blockLabel(name: string): string {
-  return PLAIN_BLOCK_NAME.test(name) ? name : '(unreadable name)';
-}
+const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
 
 interface RawBlock extends SorBlockInfo { end: number; truncated: boolean }
 
@@ -186,12 +184,19 @@ export function parseSor(input: Uint8Array): SorFile {
   if (off < len) warn(`${len - off} byte(s) after the last block are not listed in the map`);
 
   const byName = new Map<string, RawBlock>();
+  let vendorRepeats = 0;
   for (const b of raw) {
-    if (byName.has(b.name)) { warn(`block ${blockLabel(b.name)} is listed twice; the first is used`); continue; }
+    if (byName.has(b.name)) {
+      if (STANDARD_BLOCKS.indexOf(b.name) >= 0) warn(`block ${b.name} is listed twice; the first is used`);
+      else vendorRepeats++;
+      continue;
+    }
     byName.set(b.name, b);
   }
+  if (vendorRepeats) warn(`${vendorRepeats} ${plural(vendorRepeats, 'vendor block is', 'vendor blocks are')} listed twice; the first of each is used`);
   const vendorBlocks = raw.filter((b) => STANDARD_BLOCKS.indexOf(b.name) < 0).map((b) => b.name);
-  for (const b of raw) if (b.truncated && STANDARD_BLOCKS.indexOf(b.name) < 0) warn(`vendor block ${blockLabel(b.name)} runs past the end of the file`);
+  const vendorCut = raw.filter((b) => b.truncated && STANDARD_BLOCKS.indexOf(b.name) < 0).length;
+  if (vendorCut) warn(`${vendorCut} ${plural(vendorCut, 'vendor block runs', 'vendor blocks run')} past the end of the file`);
   if (byName.has('LnkParams')) warn('LnkParams (landmarks) block present; listed but not decoded');
 
   /** Cursor over a standard block's content (after its v2 name header). */
