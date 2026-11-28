@@ -53,6 +53,15 @@ export interface AuditEvent {
   count?: number;
   kinds?: string[];
   status?: string;
+  /**
+   * upload: a replace of the same file with another launch length. launch_m is the length given; labels_kept counts the
+   * labels carried over; events_kept and labels_dropped are ids and roles only, never the reason text (non-negotiable 7).
+   * A refused replace (ok false, status labels_would_be_lost) carries the same ids.
+   */
+  launch_m?: number;
+  labels_kept?: number;
+  events_kept?: string[];
+  labels_dropped?: Array<{ event_id: string; role: string }>;
 }
 
 export type Surface = 'mcp' | 'agent';

@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import type { Analysis, AnalyzeFn, PutOptions, StoredTrace } from '../store.js';
 import { isTraceId } from '../store.js';
 import { cleanFileName, cleanList, cleanText } from './sanitize.js';
-import type { Deps, ServiceCtx } from './types.js';
+import type { AuditEvent, Deps, ServiceCtx } from './types.js';
 import { fmtDist, reunitText, withUnits } from '../units.js';
 import { applyLabels, EVENT_ID_RE, EVENT_ROLES, isRole, labelsNote, ROLE_LABEL, validateLabels, type Labels } from '../trace/labels.js';
 
@@ -112,6 +112,16 @@ function droppedText(r: CarriedReport): string {
   return r.labels_dropped.map((d) => `${d.event_id} (${ROLE_LABEL[d.role] ?? d.role}): ${d.reason}`).join(' ');
 }
 
+/** The audit fields for a replace that carried or dropped something: counts and ids, never the reason text. */
+export function carriedAudit(r: CarriedReport, launchM: number | undefined): Pick<AuditEvent, 'launch_m' | 'labels_kept' | 'events_kept' | 'labels_dropped'> {
+  return {
+    ...(launchM !== undefined ? { launch_m: launchM } : {}),
+    labels_kept: r.labels_kept.length,
+    events_kept: r.events_kept,
+    labels_dropped: r.labels_dropped.map((d) => ({ event_id: d.event_id, role: d.role })),
+  };
+}
+
 export interface AnalyzeOptions {
   launchM?: number;
   /**
@@ -145,6 +155,8 @@ export async function analyzeBytes(ctx: ServiceCtx, bytes: Uint8Array, fileName:
   putOpts.inherit = (prev, analysis) => {
     const c = carryOver(prev, analysis, { launchM: opts.launchM });
     if (c.report.labels_dropped.length && !opts.allowLabelLoss) {
+      // The refusal is on the record with the same ids as a carried upload (ids and roles, never the reason text).
+      ctx.audit?.({ action: 'upload', ok: false, status: 'labels_would_be_lost', trace_id: prev.id, trace_sha: sha256, ...carriedAudit(c.report, opts.launchM) });
       throw new ServiceError(
         409,
         'labels_would_be_lost',
