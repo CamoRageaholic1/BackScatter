@@ -251,6 +251,23 @@ None of these comes from a standard; they are this module's choices, with the re
 | `maxLossSeDb` | 0.5 dB | a loss less certain than this is not reported |
 | `slopeDiffDbPerKm` | 0.1 dB/km | slopes before / after allowed to differ by 3 SE + this |
 
+### Work limits in samples (`MEASURE_LIMITS`)
+
+The defaults above are sized in metres and divided by the sample spacing, so a legal file with a very
+fine spacing (1,048,576 samples at 0.05 mm and a 1 ns pulse) gave windows of a million samples refitted
+at thousands of positions: one cursor took about 38 s on the main thread. Two limits, both in samples,
+make the cost of one measurement independent of the spacing. They bound the work; they never refuse a file.
+
+| Limit | Value | Starts to apply | What it costs |
+|---|---|---|---|
+| `maxWindowSamples` | 32,768 | when the LSA window (default max(4 W, 24 samples, 50 m), or a given `lengthM`) is longer than that: spacing finer than 1.5 mm, or more than 8,192 samples per pulse width | the window is shorter than the default by the ratio (0.8 m instead of 50 m at 0.05 mm), so the line is fitted over less fiber and the loss on a curved trace can differ; the result carries a warning |
+| `searchBudget` | 48 M weighted sample visits per search walk (a robust fit counts 16 per sample, a plain fit 1) | when positions x samples read per position would pass it; the walk then steps in more than a quarter pulse width | the chosen window start can land up to one coarser step later than the first settled position; on settled backscatter the line is the same, so the loss moves by well under its standard error; the result carries a warning |
+
+An ordinary trace never reaches either: the most a walk visits there is about 25 M (a 3 ns pulse at 4 cm
+spacing, a walk that never converges), the full test suite makes no cut, and the cut is reported
+(`limitNote`) in the warnings, so a result that was cut says so. At the limit a walk costs well under
+a second (the reviewer's file: 38 s before, about 0.25 s after).
+
 The typical backscatter coefficients used when the file's is implausible are the Backscatter engine's
 G.652.D table (-79.4 dB at 1310 nm, -81.7 dB at 1550 nm). They were not checked against a standard
 here; Yokogawa's AQ7280 presets for a 1 ns pulse (-80 dB at 1310 nm, -82 dB at 1550 nm) agree within

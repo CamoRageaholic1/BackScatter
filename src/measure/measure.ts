@@ -107,6 +107,35 @@ export const MEASURE_DEFAULTS = Object.freeze({
 });
 const D = MEASURE_DEFAULTS;
 
+/**
+ * Work limits in SAMPLES, so that the cost of one measurement does not depend on how fine the
+ * sample spacing is. The defaults above are sized in metres and divided by the spacing, so a legal file
+ * with 1 M samples at 0.05 mm spacing and a 1 ns pulse made a 1 M-sample window refitted at thousands of
+ * positions (about 40 s on the main thread, for one cursor).
+ *
+ *  - maxWindowSamples: an LSA window (default or given) is at most this many samples (never fewer than
+ *    the 8 samples or one pulse width the tests already need). The default window is max(4 W, 24 samples,
+ *    50 m), so the cap bites only when that is more than 32,768 samples: spacing finer than 1.5 mm, or
+ *    more than 8,192 samples per pulse width. A real OTDR (4 cm or coarser, a few hundred samples per
+ *    pulse at most) never gets there. What it costs: a window shorter than the default by the ratio
+ *    (default / cap), so the line fit uses a shorter stretch of fiber (about 0.8 m at 0.05 mm, instead
+ *    of 50 m); its standard error grows with the shorter lever arm, and the result carries a warning.
+ *  - searchBudget: the search walks (settleFrom, convergeRight, convergeLeft) try window starts in
+ *    steps of a quarter pulse width. If positions x the samples each one reads would pass this budget
+ *    (weighted sample visits: a robust fit counts 16 per sample, a plain fit 1), the step is made
+ *    coarser so the walk stays within it. A coarser step can only move the chosen window start later by
+ *    less than one step (a window on settled backscatter has the same line wherever it starts), so the
+ *    loss moves by well under its own standard error; an ordinary trace never reaches the budget (the
+ *    most a walk visits there is about 25 M: 3 ns pulse at 4 cm spacing; 48 M leaves margin).
+ * Both are reported once in the result's warnings when they apply (`limitNote`).
+ */
+export const MEASURE_LIMITS = Object.freeze({ maxWindowSamples: 32768, searchBudget: 48_000_000 });
+/**
+ * The weighted sample visits the search walks have made since the last reset (the unit of
+ * MEASURE_LIMITS.searchBudget): for tests, which assert the bound itself rather than the clock.
+ */
+export const searchWork = { units: 0 };
+
 /** Speed of light, m/us (as src/sor/parse.ts). */
 const C_M_PER_US = 299.792458;
 
@@ -170,6 +199,8 @@ function ctxOf(sor: SorFile): Ctx {
     maxAtt: lambda >= 1200 ? D.maxFiberAttSmDbPerKm : D.maxFiberAttMmDbPerKm,
     events, notes,
   };
+  const lim = limitNote(c);
+  if (lim) notes.push(lim);
   CTX.set(sor, c);
   return c;
 }
@@ -271,12 +302,14 @@ function slopeIsFiber(c: Ctx, f: Fit): boolean {
  */
 function settleFrom(c: Ctx, j0: number, kRoomEnd: number, LwS = 0, searchM?: number): { j: number; settled: boolean; moved: number } {
   const lenT = Math.max(16, Math.ceil(3 * c.wS));
-  const step = Math.max(1, Math.round(c.wS / 4));
-  const searchS = Math.ceil((searchM ?? Math.max(D.settleSearchPulses * c.W, D.settleSearchMinM)) / c.dx);
+  const searchS = searchLenS(c, searchM);
+  // (the step is a quarter pulse width, coarser only when the walk would pass the work budget: MEASURE_LIMITS)
+  const step = budgetedStep(Math.max(1, Math.round(c.wS / 4)), searchS, settleCost(c, LwS)).step;
   const minWin = minWinS(c);
   for (let j = j0; j <= j0 + searchS; j += step) {
     const len = Math.min(lenT, kRoomEnd - j + 1);
     if (len < minWin) break;
+    searchWork.units += settleCost(c, LwS);
     if (!settledAt(c, j, len)) continue;
     if (LwS > 0) {
       const e = Math.min(kRoomEnd, j + LwS - 1);
@@ -312,6 +345,33 @@ function noiseFrom(c: Ctx, j0: number, kLimit: number, LwS: number): number {
 }
 
 function minWinS(c: Ctx): number { return Math.max(D.minWindowSamples, Math.ceil(c.wS)); }
+/** An LSA window length in samples, capped at MEASURE_LIMITS.maxWindowSamples (but never below the least window). */
+function capWindowS(c: Ctx, LwS: number): number { return Math.min(LwS, Math.max(minWinS(c), MEASURE_LIMITS.maxWindowSamples)); }
+/** The default LSA window in samples before the cap: max(4 W, 24 samples, 50 m) / spacing, at least the least window. */
+function defaultWindowS(c: Ctx): number { return Math.max(minWinS(c), Math.round(Math.max(D.windowPulses * c.W, D.windowSamples * c.dx, D.windowMinM) / c.dx)); }
+/**
+ * Step (samples) for a search walk of searchS samples that costs perPos weighted sample visits at each
+ * position: the wanted step, or coarser when the walk would pass MEASURE_LIMITS.searchBudget.
+ */
+function budgetedStep(step: number, searchS: number, perPos: number): { step: number; coarse: boolean } {
+  const maxPos = Math.max(1, Math.floor(MEASURE_LIMITS.searchBudget / Math.max(1, perPos)));
+  const need = Math.ceil(searchS / maxPos);
+  return need > step ? { step: need, coarse: true } : { step, coarse: false };
+}
+/** Search length (samples) of the settle and converge walks: max(20 W, 100 m) / spacing. */
+function searchLenS(c: Ctx, searchM?: number): number { return Math.ceil((searchM ?? Math.max(D.settleSearchPulses * c.W, D.settleSearchMinM)) / c.dx); }
+function settleCost(c: Ctx, LwS: number): number { return LwS + 4 * Math.max(16, Math.ceil(3 * c.wS)); }
+/** Cost weight of the converge walks: two robust fits of the window at each position. */
+const CONVERGE_WEIGHT = 16;
+/** One warning for a file whose default window or default search walk is cut by the limits (samples only: the context is cached across unit settings). */
+function limitNote(c: Ctx): string | null {
+  const capped = capWindowS(c, defaultWindowS(c));
+  const windowCut = capped < defaultWindowS(c);
+  const coarse = budgetedStep(Math.max(1, Math.round(c.wS / 4)), searchLenS(c), settleCost(c, capped)).coarse
+    || budgetedStep(Math.max(1, Math.round(c.wS / 4)), searchLenS(c), CONVERGE_WEIGHT * capped).coarse;
+  if (!windowCut && !coarse) return null;
+  return `The sample spacing is very fine for this trace (${f1(c.wS)} samples per pulse width, ${c.n} samples). To keep the work bounded${windowCut ? `, the LSA window is limited to ${capped} samples instead of ${defaultWindowS(c)}` : ''}${windowCut && coarse ? ' and' : ''}${coarse ? ' the search for settled backscatter moves in coarser steps' : ''}: the fit uses a shorter stretch of fiber, so the loss is a little less certain.`;
+}
 /** block for the spike detector's local noise: 8 pulse widths (a spike, at most about 3 W, stays under half a block), at least 32 samples */
 function spikeBlock(c: Ctx): number { return Math.max(32, Math.ceil(8 * c.wS)); }
 
@@ -323,14 +383,15 @@ function spikeBlock(c: Ctx): number { return Math.max(32, Math.ceil(8 * c.wS)); 
  * cannot see still tilts a line extrapolated back over tens of metres; this catches it.
  */
 function convergeRight(c: Ctx, j0: number, roomEnd: number, LwS: number, kE: number): { j: number; moved: number; converged: boolean } {
-  const step = Math.max(1, Math.round(c.wS / 4));
+  const searchS = searchLenS(c);
+  const step = budgetedStep(Math.max(1, Math.round(c.wS / 4)), searchS, CONVERGE_WEIGHT * LwS).step;
   const half = Math.max(4, Math.floor(LwS / 2));
   const minWin = minWinS(c);
-  const searchS = Math.ceil(Math.max(D.settleSearchPulses * c.W, D.settleSearchMinM) / c.dx);
   for (let j = j0; j <= j0 + searchS; j += step) {
     const e1 = Math.min(roomEnd, j + LwS - 1), j2 = j + half, e2 = Math.min(roomEnd, j2 + LwS - 1);
     if (e1 - j + 1 < minWin) break;
     if (e2 - j2 + 1 < minWin) return { j, moved: j - j0, converged: true }; // no room to compare: accept
+    searchWork.units += CONVERGE_WEIGHT * LwS;
     // (trimmed fits: a reflection near the far end of either window must not drag the start past it)
     const fa = fitLineRobust(c.y, j, e1)!, fb = fitLineRobust(c.y, j2, e2)!;
     const d = fitValue(fa, kE) - fitValue(fb, kE);
@@ -340,10 +401,11 @@ function convergeRight(c: Ctx, j0: number, roomEnd: number, LwS: number, kE: num
 }
 /** The same for a left window limited by the previous event: move its start s right (shorter window) until its value at kE is stable. */
 function convergeLeft(c: Ctx, s0: number, e: number, kE: number): number {
-  const step = Math.max(1, Math.round(c.wS / 4));
+  const step = budgetedStep(Math.max(1, Math.round(c.wS / 4)), e - s0 + 1, CONVERGE_WEIGHT * (e - s0 + 1)).step;
   const minWin = minWinS(c);
   for (let s = s0; e - s + 1 >= 2 * minWin; s += step) {
     const half = Math.floor((e - s + 1) / 2);
+    searchWork.units += CONVERGE_WEIGHT * (e - s + 1);
     const fa = fitLineRobust(c.y, s, e)!, fb = fitLineRobust(c.y, s + half, e)!;
     const d = fitValue(fa, kE) - fitValue(fb, kE);
     if (Math.abs(d) <= 3 * Math.hypot(fitValueSe(fa, kE), fitValueSe(fb, kE)) + 0.001) return s;
@@ -605,7 +667,9 @@ function plan(c: Ctx, x: number, win: SpliceWindows, log: Log): Plan {
   const gapL = win.gapLeftM !== undefined && win.gapLeftM >= 0 ? win.gapLeftM : D.gapLeftPulses * W + D.gapSamples * dx;
   const gapR = win.gapRightM !== undefined && win.gapRightM >= 0 ? win.gapRightM : W + Math.max(D.settlePulses * W, D.settleMinM) + D.gapSamples * dx;
   const minWin = minWinS(c);
-  const LwS = Math.max(minWin, Math.round(Lw / dx));
+  const LwS0 = Math.max(minWin, Math.round(Lw / dx));
+  const LwS = capWindowS(c, LwS0);
+  if (LwS < LwS0 && win.lengthM) log.warn(`The LSA window asked for (${fm(LwS0 * dx)}) is more than ${MEASURE_LIMITS.maxWindowSamples} samples at this spacing; it is limited to ${fm(LwS * dx)}.`);
   log.step('LSA window length', LwS * dx, 'm', win.lengthM ? 'given' : `default max(${D.windowPulses} W, ${D.windowSamples} samples, ${fm(D.windowMinM)})`);
   log.step('gap E to the left window', gapL, 'm', win.gapLeftM !== undefined ? 'given' : 'W + 2 samples: clear of the rising edge even with the cursor on the peak');
   log.step('gap E to the right window (least)', gapR, 'm', win.gapRightM !== undefined ? 'given' : `W + max(${D.settlePulses} W, ${fm(D.settleMinM)}) + 2 samples: the pulse plus receiver settling`);
@@ -1162,7 +1226,7 @@ export function orl(sor: SorFile, fromM: number, toM: number, opts: OrlOptions =
   const kr = kOf(c, ref);
   if (!(kr >= 0 && kr <= c.n - 1)) return fail(`The reference point ${fm(ref)} is off the trace.`);
   // the incident power: clean backscatter at (or just after) the reference point, extrapolated back to it
-  const LwS = Math.max(minWinS(c), Math.round(Math.max(D.windowPulses * c.W, D.windowSamples * c.dx, D.windowMinM) / c.dx));
+  const LwS = capWindowS(c, defaultWindowS(c));
   // (the reference window stays clear of the next event in the file's table, like a splice's right window)
   const selfTol = D.selfPulses * c.W + D.gapSamples * c.dx;
   const nextEv = c.events.map((e) => e.xM).filter((v) => v > ref + selfTol).sort((p, q) => p - q)[0];
