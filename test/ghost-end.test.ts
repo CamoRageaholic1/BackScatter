@@ -253,14 +253,17 @@ describe('light that reaches the OTDR\'s end marker keeps it', () => {
     assert.equal(f.outcome, 'reaches_expected');
   });
 
-  it('what one trace cannot settle: an APC far end (-60 dB) past a 1:64 splitter the OTDR measured: marker kept, low confidence, both readings named', async () => {
+  it('what one trace cannot settle: an APC far end (-60 dB) past a 1:64 splitter the OTDR measured: cannot tell, no PASS, both readings named', async () => {
     // Neither backscatter nor a reflection reaches the noise past 5 km, but the OTDR's table measured a loss
-    // across the splitter (it saw light past it): the marker stays, and the tech is told to shoot from the far end.
+    // across the splitter (it saw light past it): not a break, not reaching, no verdict, and the tech is
+    // told to shoot from the far end.
     const { t, f } = await answer(splitterSor(64, 100, -60), 10000);
-    assert.ok(t.endM !== null && Math.abs(t.endM - 10000) < 20);
+    assert.ok(t.endM !== null && Math.abs(t.endM - 10000) < 20, 'the table end stays the end');
     assert.notEqual(f.outcome, 'break');
+    assert.equal(f.reachesExpected, false);
+    assert.ok(f.grade === null || f.grade.pass === false, 'never PASS');
     assert.equal(f.confidence, 'low');
-    assert.ok(f.warnings.some((w) => /^The OTDR's table lists a .* dB loss at .*shoot from the far end/.test(w)), f.warnings.join(' | '));
+    assert.ok(f.warnings.some((w) => /^No light is seen past .* the OTDR's table ends at .* lists a .* dB loss at .*The far end is not confirmed.*Shoot from the far end/.test(w)), f.warnings.join(' | '));
   });
 
   it('the same light with no loss measured where it ends (a reflection at a break, as a re-saved file lists it): Break', async () => {
@@ -306,7 +309,7 @@ describe('the end of the light the rule still has to find', () => {
   });
 });
 
-describe('deliberate: an OTDR end the light goes past without a reflection is not moved', () => {
+describe('deliberate: an OTDR end before the end of the light', () => {
   it('a marker 500 m before the real end: Break at the marker, with the warning that backscatter continues', async () => {
     const { f } = await answer(handSor({ lightEndM: 10000, markerM: 9500 }), 10000);
     assert.equal(f.outcome, 'break');
@@ -315,7 +318,7 @@ describe('deliberate: an OTDR end the light goes past without a reflection is no
     assert.notEqual(f.confidence, 'high');
   });
 
-  it('a trace that fades into the noise right at the OTDR\'s marker: Break, low confidence', async () => {
+  it('a trace that fades into the noise at the OTDR\'s marker: the end of the light, not proof of a break, no PASS', async () => {
     seed = 1;
     const dx = 0.5, n = 40000, y = new Float32Array(n);
     for (let i = 0; i < n; i++) { const bs = -38 - 0.5 * (i * dx) / 1000; y[i] = 5 * Math.log10(10 ** (bs / 5) + 10 ** ((-45 + gauss()) / 5)); }
@@ -326,7 +329,8 @@ describe('deliberate: an OTDR end the light goes past without a reflection is no
       eventSummary: { totalLossDb: 0, fiberStartM: 0, fiberLengthM: 10530 },
     });
     const { f } = await answer(bytes, 20000);
-    assert.equal(f.outcome, 'break');
-    assert.equal(f.confidence, 'low');
+    assert.equal(f.outcome, 'end_of_fiber');
+    assert.equal(f.reachesExpected, false);
+    assert.ok(f.grade === null || f.grade.pass === false, 'never PASS');
   });
 });
