@@ -81,13 +81,63 @@ const ObservationIn = z.object({
 export const ReviewOutput = z.object({ observations: z.array(ObservationIn).max(200) });
 type ObsIn = z.infer<typeof ObservationIn>;
 
-const NUM = String.raw`[-+~]?\d[\d,]*(?:\.\d+)?`;
-/** a number with a distance unit (also pixels, a proxy for a distance) */
-const DISTANCE_RE = new RegExp(String.raw`${NUM}\s*(?:-\s*)?(?:kilomet(?:er|re)s?|met(?:er|re)s?|km|feet|foot|ft|miles?|mi|yards?|yd|pixels?|px|m)(?![\w])`, 'gi');
+/** (the lookbehind keeps a long run of digits and commas from being retried at every digit: linear time) */
+const NUM = String.raw`(?<![\d,])[-+~]?\d[\d,]*(?:\.\d+)?`;
+/** distance units (also pixels, a proxy for a distance), as symbols and as words */
+const UNIT = String.raw`(?:kilomet(?:er|re)s?|met(?:er|re)s?|km|feet|foot|ft|miles?|mi|yards?|yd|pixels?|px|m)`;
+/** a number with a distance unit, the unit possibly in brackets or after a hyphen: "4500 (feet)", "4500-ft" */
+const DISTANCE_RE = new RegExp(String.raw`${NUM}[\s(\[-]{0,4}${UNIT}(?![\w])[)\]]?`, 'gi');
 /** a number with a loss or level unit */
 const VALUE_RE = new RegExp(String.raw`${NUM}\s*(?:dB\s*/\s*km|dBm|dB)(?![\w])`, 'gi');
 /** verdict wording */
 const VERDICT_RE = /\b(?:pass(?:es|ed|ing)?|fail(?:s|ed|ing|ures?)?|verdicts?|(?:with)?in spec(?:ification)?|out of spec(?:ification)?)\b/gi;
+
+const ONES = 'zero|one|two|three|four|five|six|seven|eight|nine';
+const TENS_UP = 'ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million';
+const NUM_WORD = String.raw`(?:${ONES}|${TENS_UP})\b`;
+/** a number written in words ("four thousand five hundred", "twenty-five"), then a distance unit when one follows */
+const NUMBER_WORDS_RE = new RegExp(String.raw`\b(${NUM_WORD}(?:[\s-]{1,3}(?:and[\s-]{1,3})?${NUM_WORD})*)(?:[\s(\[-]{1,4}(?:of\s+)?(${UNIT})(?![\w])[)\]]?)?`, 'gi');
+const TENS_UP_RE = new RegExp(String.raw`\b(?:${TENS_UP})\b`, 'i');
+/** a distance unit written out, with no number: "about a kilometer", "a few meters", "some feet"; "dB" only after a quantity word */
+const QTY = String.raw`(?:(?:a|an|one|few|couple of|several|some|many|about|around|roughly|approximately|nearly|almost|over|under|just|only|per|each|every)\s+){1,3}`;
+const BARE_UNIT_RE = new RegExp(String.raw`(?:${QTY})?\b(?:kilomet(?:er|re)s|met(?:er|re)s|kilomet(?:er|re)|feet|foot|miles?|yards?|decibels?)\b|${QTY}(?:met(?:er|re)|dB)\b`, 'gi');
+/** a digit run that is left: it stays only in an event id (sor-3, eng-12, man-1) or as a wavelength (1550 nm) */
+const LEFTOVER_NUM_RE = /\b(?:sor|eng|man)-\d{1,3}\b|\b(?:850|1310|1383|1490|1550|1625|1650) ?nm\b|\d[\d,]*(?:\.\d+)?\w*/gi;
+/**
+ * What the model may not conclude about the fiber or the job, in any words: an assessment ("fine", "healthy",
+ * "nothing wrong", "no problems"), an approval, a ticket or crew disposition. A clause that says one is
+ * dropped whole, because deleting only the word would leave "close the ticket" behind.
+ */
+const DISPOSITION_RE = new RegExp(
+  [
+    String.raw`\b(?:ok|okay|fine|good|great|excellent|perfect|healthy|acceptable|accepted|approved?|reject(?:s|ed)?|compliant|conforms?|safe|sound|clean bill)\b`,
+    String.raw`\ball\s+(?:good|clear|set)\b`,
+    String.raw`\b(?:no|zero|without)\s+(?:(?:further|other|more|obvious|visible|apparent|real|major|serious)\s+)?(?:problems?|issues?|faults?|defects?|damage|concerns?|worries|action|work|repairs?)\b`,
+    String.raw`\bnothing\s+(?:is\s+|seems\s+|looks\s+)?(?:wrong|unusual|amiss|to\s+(?:worry|see|fix|do|report|check))\b`,
+    String.raw`\b(?:close|closing|closed|reopen|open)\s+(?:out\s+)?(?:the\s+|this\s+|that\s+|a\s+|an\s+)?(?:ticket|case|job|work\s*order|order|incident|request)s?\b`,
+    String.raw`\bsign(?:ed|ing)?[\s-]?off\b`,
+    String.raw`\bdispatch(?:ed|ing)?\b`,
+    String.raw`\bsend(?:ing)?\s+(?:out\s+)?(?:a\s+|the\s+|your\s+)?(?:crew|truck|tech|technician|team)\b`,
+    String.raw`\btruck\s+roll\b`,
+    String.raw`\b(?:meets?|exceeds?|satisf(?:y|ies))\s+(?:the\s+)?(?:spec|specs|requirements?|limits?|standards?)\b`,
+    String.raw`\bwithin\s+(?:the\s+)?(?:limits?|tolerances?|budget|margins?|allowance)\b`,
+    String.raw`\bready\s+for\s+(?:service|traffic|turn[\s-]?up)\b`,
+    String.raw`\b(?:can|may|could|should)\s+(?:safely\s+)?(?:be\s+)?ignored?\b`,
+    String.raw`\bignore\s+(?:it|this|that)\b`,
+  ].join('|'),
+  'i',
+);
+
+/** Drop every clause (split at , ; : . ! ?) that says a verdict or a disposition. */
+export function dropDispositionClauses(s: string): string {
+  const parts = s.split(/([,;:.!?]+\s*)/);
+  let out = '';
+  for (let i = 0; i < parts.length; i += 2) {
+    if (DISPOSITION_RE.test(parts[i])) continue;
+    out += parts[i] + (parts[i + 1] ?? '');
+  }
+  return out;
+}
 
 /** Remove each run of whitespace that sits right before one of , . ; : ! ? (a scan, so a long run of spaces is linear). */
 export function dropSpaceBeforePunct(s: string): string {
@@ -118,17 +168,31 @@ export function fencedBody(t: string): string {
   return t.slice(a, close);
 }
 
-/** Clean model text for the page: no control characters or em dashes, no distances or losses, no verdict words. */
+/**
+ * Clean model text for the page: no control characters or em dashes, no distances, losses or numbers (digits or
+ * words, with or without a unit), no verdict or disposition. Anything it cannot place is removed, not kept:
+ * when nothing readable is left the fallback text stands in. What stays is plain description and next steps,
+ * event ids (sor-3) and wavelengths (1550 nm).
+ */
 export function cleanReviewText(v: unknown, max: number, fallback: string): string {
-  let s = cleanText(v, max * 2);
-  s = s.replace(DISTANCE_RE, '[distance removed]').replace(VALUE_RE, '[value removed]').replace(VERDICT_RE, '');
+  let s = dropDispositionClauses(cleanText(v, max * 2));
+  s = s
+    .replace(DISTANCE_RE, '[distance removed]')
+    .replace(VALUE_RE, '[value removed]')
+    .replace(NUMBER_WORDS_RE, (m, run: string, unit?: string) => (unit ? '[distance removed]' : TENS_UP_RE.test(run) ? '[number removed]' : m))
+    .replace(BARE_UNIT_RE, '[distance removed]')
+    .replace(LEFTOVER_NUM_RE, (m) => (/^\d/.test(m) && !/nm$/i.test(m) ? '[number removed]' : m))
+    .replace(VERDICT_RE, '');
   s = dropSpaceBeforePunct(s)
     .replace(/([,;:])\1+/g, '$1')
     .replace(/\s+/g, ' ')
     .replace(/^[\s,.;:!?-]+/, '')
+    .replace(/[\s,;:-]+$/, '')
     .trim();
   s = cleanText(s, max);
-  return s.replace(/[A-Za-z]/g, '').length === s.length || s.length < 3 ? fallback : s;
+  // Only placeholders left is no content.
+  const content = s.replace(/\[(?:distance|value|number) removed\]/g, '');
+  return content.replace(/[A-Za-z]/g, '').length === content.length || content.trim().length < 3 ? fallback : s;
 }
 
 const words = (t: string) => cleanText(t, 2000).toLowerCase().match(/[a-z0-9]+/g) ?? [];
