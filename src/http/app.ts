@@ -35,6 +35,7 @@ import {
   setEventLabel,
   traceNotFound,
   viewOf,
+  changedWhileAnswering,
 } from '../tools/service.js';
 import { tracePlot } from '../tools/plot.js';
 import { addManualEvent, cable, cableFile, compareTraces, fiberFile, gradeStored, listProfiles, measure, measureMany, removeManualEvent, traceQuality, type FileOut } from '../tools/workbench.js';
@@ -911,17 +912,20 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       const pinned = viewOf(entry);
       const used = pinned.expectedM;
       const result = await deterministicAsk({ ...ctx, pinned }, { traceId: b.trace_id, expectedLengthM: used });
-      const st = await repo.get(principalOf(req), b.trace_id);
+      // Read again after the answer: if the trace changed or went away meanwhile, the reply says so (the answer stays the
+      // pinned entry's). The audit names the file the answer rests on.
+      const now = await repo.get(principalOf(req), b.trace_id);
       auditFor(req)({
         action: 'ask',
         trace_id: b.trace_id,
-        trace_sha: st?.sha256,
+        trace_sha: pinned.sha256,
         event_id: result.finding?.event_id,
         display_m: result.finding?.display_m ?? null,
         source: 'deterministic',
         deterministic_only: true,
       });
-      return { ...result, expected_length_m: used ?? null };
+      const changed = changedWhileAnswering(pinned, now);
+      return { ...result, ...(changed ? { warnings: [...result.warnings, changed] } : {}), expected_length_m: used ?? null };
     }
     // Read the upload before taking a slot: a slow or stalled upload must not hold one of the few AI slots
     // (a JSON body has already arrived by the time this handler runs).
@@ -972,7 +976,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       // A multipart form can carry units too; it is read after the hook, so it applies here.
       // Ended by shutdown: the model may already have had the trace data, so the record is written, saying how it ended.
       const stopped = async () => {
-        auditFor(req)({ action: 'ask', trace_id: traceId, trace_sha: (await repo.get(principalOf(req), traceId))?.sha256, status: 'shutting_down' });
+        auditFor(req)({ action: 'ask', trace_id: traceId, trace_sha: pinned.sha256, status: 'shutting_down' });
         return shutdownError();
       };
       let result: Awaited<ReturnType<typeof run>>;
@@ -984,17 +988,18 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       }
       if (stoppedByShutdown(signal)) throw await stopped(); // the agent answers an abort with its deterministic fallback: not what was asked
       req.log.info({ trace: traceId, deterministic: result.deterministic, fallback: result.fallback, disagreement: !!result.disagreement, steps: result.steps, ms: result.latencyMs }, 'ask answered');
-      const st = await repo.get(principalOf(req), traceId);
+      const now = await repo.get(principalOf(req), traceId);
       auditFor(req)({
         action: 'ask',
         trace_id: traceId,
-        trace_sha: st?.sha256,
+        trace_sha: pinned.sha256,
         event_id: result.finding?.event_id,
         display_m: result.finding?.display_m ?? null,
         source: result.finding?.source ?? (result.deterministic ? 'deterministic' : 'model'),
         fallback: result.fallback,
       });
-      return { ...result, expected_length_m: expectedLengthM ?? null };
+      const changed = changedWhileAnswering(pinned, now);
+      return { ...result, ...(changed ? { warnings: [...result.warnings, changed] } : {}), expected_length_m: expectedLengthM ?? null };
     });
   });
 
@@ -1006,11 +1011,12 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     if (!review.available) throw new ServiceError(409, 'review_unavailable', `The AI second opinion is not available here (${review.reason}).`);
     // 404 (also for another key's trace) before a slot is taken; the review then rests on this one read (ServiceCtx.pinned).
     const base = ctxFor(req);
-    const ctx: ServiceCtx = { ...base, pinned: await getStored(base, id) };
+    const pinned = await getStored(base, id);
+    const ctx: ServiceCtx = { ...base, pinned };
     return withAskSlot(req, reply, async (signal) => {
       const anthropic = opts.modelClient instanceof Anthropic ? opts.modelClient : undefined;
       const stopped = async () => {
-        auditFor(req)({ action: 'review', trace_id: id, trace_sha: (await repo.get(principalOf(req), id))?.sha256, status: 'shutting_down' });
+        auditFor(req)({ action: 'review', trace_id: id, trace_sha: pinned.sha256, status: 'shutting_down' });
         return shutdownError();
       };
       let r: Awaited<ReturnType<typeof reviewTrace>>;
@@ -1021,10 +1027,11 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
         throw err;
       }
       if (stoppedByShutdown(signal)) throw await stopped();
-      const st = await repo.get(principalOf(req), id);
+      const now = await repo.get(principalOf(req), id);
       req.log.info({ trace: id, status: r.status, count: r.observations.length, dropped: r.dropped.count, ms: r.latency_ms }, 'review answered');
-      auditFor(req)({ action: 'review', trace_id: id, trace_sha: st?.sha256, count: r.observations.length, kinds: [...new Set(r.observations.map((o) => o.kind))], status: r.status });
-      return r;
+      auditFor(req)({ action: 'review', trace_id: id, trace_sha: pinned.sha256, count: r.observations.length, kinds: [...new Set(r.observations.map((o) => o.kind))], status: r.status });
+      const changed = changedWhileAnswering(pinned, now);
+      return changed ? { ...r, warnings: [...(r.warnings ?? []), changed] } : r;
     });
   });
 
