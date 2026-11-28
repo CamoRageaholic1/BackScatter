@@ -90,6 +90,30 @@ describe('persisted trace cap and listing', () => {
     }
   });
 
+  it('traces stored in the same millisecond list in the order their files were written, the same on every call', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bsx-cap-'));
+    try {
+      // createdAt has millisecond resolution; on a fast disk (or a busy machine) several uploads share one. Freeze the clock
+      // to make that certain, then age the files so the write order is what the disk says.
+      const t0 = Date.now();
+      const writer = new TraceStore({ ttlMs: 1e9, maxEntries: 100, maxBytes: 1 << 30, maxPerOwner: 1000, analyze: makeAnalyzer(deps), persistDir: dir, sweepIntervalMs: 0, now: () => t0 });
+      const ids: string[] = [];
+      for (let i = 0; i < 12; i++) {
+        const e = writer.put('k', fakeSor({ comment: `same-ms-${i}` }), `f${i}.sor`);
+        ids.push(e.id);
+        ageOf(dir, 'k', e.id, 1000 - i);
+      }
+      writer.close();
+      const s = mk(dir, 5);
+      const first = s.listRows('k').map((r) => r.id);
+      assert.deepEqual(first, ids.slice(-5), 'the newest five, oldest first');
+      assert.deepEqual(s.listRows('k').map((r) => r.id), first, 'and again');
+      s.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('hostile metadata files do not crash the list', () => {
     const dir = mkdtempSync(join(tmpdir(), 'bsx-cap-'));
     try {

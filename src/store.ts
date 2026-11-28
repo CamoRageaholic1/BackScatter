@@ -455,12 +455,13 @@ export class TraceStore {
    */
   listRows(owner: string, limit: number = this.opts.maxPerOwner): TraceRow[] {
     if (!OWNER_RE.test(owner)) return [];
-    const rows: Array<{ createdAt: number; row: TraceRow }> = [];
+    const rows: Array<{ createdAt: number; tie: number; row: TraceRow }> = [];
     const have = new Set<string>();
     for (const e of this.list(owner)) {
       have.add(e.id);
       rows.push({
         createdAt: e.createdAt,
+        tie: e.createdAt,
         row: {
           id: e.id,
           file_name: cleanFileName(e.trace.fileName),
@@ -498,7 +499,7 @@ export class TraceStore {
         .filter((c): c is { f: string; mtime: number; size: number } => c !== null && c.size <= MAX_META_BYTES)
         .sort((a, b) => b.mtime - a.mtime || (a.f < b.f ? 1 : -1))
         .slice(0, Math.max(0, limit) + LIST_MARGIN);
-      for (const { f } of cands) {
+      for (const { f, mtime } of cands) {
         const id = f.slice(0, -5);
         try {
           const meta = this.readMeta(join(dir, f));
@@ -506,6 +507,7 @@ export class TraceStore {
           const createdAt = typeof meta.createdAt === 'number' ? meta.createdAt : 0;
           rows.push({
             createdAt,
+            tie: mtime,
             row: {
               id,
               file_name: cleanFileName(typeof meta.fileName === 'string' ? meta.fileName : 'upload.sor'),
@@ -520,7 +522,12 @@ export class TraceStore {
         }
       }
     }
-    return rows.sort((a, b) => a.createdAt - b.createdAt).slice(-limit).map((r) => r.row);
+    // Oldest first. createdAt is in milliseconds, so two uploads can share one; those go by when their file was last written
+    // (the order the newest files were chosen in above), then by id, so the list never changes order between two calls.
+    return rows
+      .sort((a, b) => a.createdAt - b.createdAt || a.tie - b.tie || (a.row.id < b.row.id ? -1 : a.row.id > b.row.id ? 1 : 0))
+      .slice(-limit)
+      .map((r) => r.row);
   }
 
   /** One persisted metadata file, parsed (a method so tests can count reads). */
