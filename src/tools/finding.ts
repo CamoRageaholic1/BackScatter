@@ -27,7 +27,7 @@ import { cleanList, cleanText, round } from './sanitize.js';
 import { allEvents, findEvent, getStored, launchOf, refinePick, resolutionM, ServiceError, undetectedLaunchCandidate } from './service.js';
 import type { ServiceCtx } from './types.js';
 import { fmtDist, reunitText } from '../units.js';
-import { continuityOf, endUnconfirmed, lightEndOf, notSeenOnTrace, seenToM, type Continuity } from '../trace/continuity.js';
+import { continuityOf, continuityOfEnd, endAllowance, endUnconfirmed, lightEndOf, notSeenOnTrace, seenToM, traceEndOf, unresolvedShortfall, type Continuity } from '../trace/continuity.js';
 import { gradeTrace, traceQuality } from './workbench.js';
 import { DIG_SAFE_LINE } from '../report/text.js';
 
@@ -39,8 +39,15 @@ export interface FindingPoint {
   launchM: number;
   /** displayM - launchM: how far into the fiber under test */
   pastLaunchM: number;
-  /** +/- of the distance: the pulse width in meters or the sample spacing, whichever is larger */
+  /**
+   * +/- of the distance: the pulse width in meters or the sample spacing, whichever is larger; for an end,
+   * widened to cover where the trace shows the light ending when that is further away (traceEndM)
+   */
   plusMinusM: number;
+  /** for an end: where the independent analysis of the trace shows the light ending, display m */
+  traceEndM?: number;
+  /** the +/- before it was widened to cover traceEndM (absent when not widened) */
+  narrowPlusMinusM?: number;
 }
 
 export type FindingOutcome = 'break' | 'end_of_fiber' | 'reaches_expected' | 'event_of_concern' | 'marked_fault' | 'no_clear_fault';
@@ -95,12 +102,40 @@ export interface FindFaultArgs {
 
 const SEV = { fail: 2, warn: 1, info: 0 } as Record<string, number>;
 
+/**
+ * The answer's position and its +/-. For an end, when the place named (the OTDR's end, or the event at it)
+ * and the place the trace shows the light ending differ by more than the shot's +/-, the +/- widens to
+ * cover both: the distance between them plus the shot's own +/-. A crew digging inside the stated range
+ * then finds the break, whichever of the two is right.
+ */
 function pointOf(stored: StoredTrace, e: TraceEvent): FindingPoint {
   const t = stored.trace;
   const launchM = launchOf(t);
-  const plusMinusM = Math.max(resolutionM(t) ?? 0, t.meta.spacingM || 0, 1);
-  return { event: e, displayM: e.xM, launchM, pastLaunchM: e.xM - launchM, plusMinusM };
+  const narrow = Math.max(resolutionM(t) ?? 0, t.meta.spacingM || 0, 1);
+  const p: FindingPoint = { event: e, displayM: e.xM, launchM, pastLaunchM: e.xM - launchM, plusMinusM: narrow };
+  // (a marker the samples show light reaching is where the trace shows the light, too)
+  if (e.type !== 'end' || e.flags.includes('light-reaches-marker')) return p;
+  const traceEnd = traceEndOf(t);
+  if (traceEnd === null) return p;
+  p.traceEndM = traceEnd;
+  // (from half the shot's +/- on: the trace's own end is itself only good to about half a pulse width)
+  const gap = Math.abs(traceEnd - e.xM);
+  if (gap > 0.5 * narrow) {
+    p.plusMinusM = gap + narrow;
+    p.narrowPlusMinusM = narrow;
+  }
+  return p;
 }
+
+/** The warning when the +/- was widened: the two places, and how far apart they are. */
+function widenedWarning(t: AnalyzedTrace, p: FindingPoint): string | null {
+  if (p.narrowPlusMinusM === undefined || p.traceEndM === undefined) return null;
+  const lm = p.launchM, basis = lm > 0 ? ' past the end of the launch cable' : '';
+  return `The answer's position (${fmtDist(p.displayM - lm, true)}${basis}) and where this trace shows the light ending (${fmtDist(p.traceEndM - lm, true)}) are ${fmtDist(Math.abs(p.traceEndM - p.displayM))} apart, against this shot's +/- ${fmtDist(p.narrowPlusMinusM)}: the end can be anywhere between them, so the range is +/- ${fmtDist(p.plusMinusM)}. Shoot a shorter pulse, or from the far end, to place it.`;
+}
+
+/** Confidence one step lower. */
+const lower = (c: FaultFinding['confidence']): FaultFinding['confidence'] => (c === 'high' ? 'medium' : 'low');
 
 function checkExpected(v: number | undefined): number | null {
   if (v === undefined) return null;
@@ -169,7 +204,7 @@ const notSeen = (e: TraceEvent) => notSeenOnTrace(e) || e.flags.includes('end-un
 
 /** Continuity at the caller's expected far end (src/trace/continuity.ts: the one place "cannot tell" is decided). */
 export function continuityAt(t: AnalyzedTrace, expectedEndM: number | null): Continuity | null {
-  return expectedEndM === null ? null : continuityOf(t, expectedEndM, endTolerance(t, expectedEndM));
+  return continuityOf(t, expectedEndM);
 }
 
 /**
@@ -231,8 +266,7 @@ function ghostThatWouldBePicked(ctx: ServiceCtx, t: AnalyzedTrace, expectedEndM:
 
 /** The tolerance on the expected far end (the same as refinePick and continuityGrade). */
 export function endTolerance(t: AnalyzedTrace, expectedEndM: number): number {
-  const W = resolutionM(t) ?? 10;
-  return Math.max(0.02 * expectedEndM, 50, 4 * W, 2 * (t.meta.spacingM || 0));
+  return endAllowance(t, expectedEndM).toleranceM;
 }
 
 /** An end that is not proof of a break (src/trace/continuity.ts). */
@@ -243,8 +277,8 @@ export function outcomeOf(t: AnalyzedTrace, e: TraceEvent, expectedEndM: number 
   if (e.role === 'fault') return 'marked_fault';
   if (e.type === 'end') {
     if (expectedEndM === null) return 'end_of_fiber';
-    if (seenTo(t, e) < expectedEndM - endTolerance(t, expectedEndM)) return fades(e) ? 'end_of_fiber' : 'break';
-    return 'reaches_expected';
+    const c = continuityOfEnd(t, e, expectedEndM);
+    return c === 'break' ? 'break' : c === 'cannot_tell' ? 'end_of_fiber' : 'reaches_expected';
   }
   if (concern) return 'event_of_concern';
   if (reaches(t, expectedEndM)) return 'reaches_expected';
@@ -254,8 +288,7 @@ export function outcomeOf(t: AnalyzedTrace, e: TraceEvent, expectedEndM: number 
 /** With an expected far end: the light is seen to it (or runs past the range). Null without one. */
 function reaches(t: AnalyzedTrace, expectedEndM: number | null): boolean | null {
   if (expectedEndM === null) return null;
-  const end = lightEnd(t);
-  return end === null || seenTo(t, end) >= expectedEndM - endTolerance(t, expectedEndM);
+  return continuityAt(t, expectedEndM) === 'reaches';
 }
 
 /**
@@ -274,7 +307,7 @@ function noPassWithoutReaching(t: AnalyzedTrace, expectedEndM: number | null, ou
  */
 function continuityGrade(t: AnalyzedTrace, e: TraceEvent, expectedEndM: number | null, grade: FaultFinding['grade']): FaultFinding['grade'] {
   if (expectedEndM === null || e.type !== 'end' || e.role === 'fault' || fades(e)) return grade;
-  if (seenTo(t, e) >= expectedEndM - endTolerance(t, expectedEndM)) return grade;
+  if (continuityOfEnd(t, e, expectedEndM) !== 'break') return grade;
   // Both distances on the same basis as the headline: past the launch cable (the OTDR's own reading is labeled).
   // With no detected launch cable the OTDR's number is the only number: no basis label, no repeat.
   const launchM = launchOf(t);
@@ -346,7 +379,7 @@ function launchWarning(stored: StoredTrace): string | null {
  * 811 line (fixed text, after the cap, so no step pushes it out): every answer gives a place along the fiber, and the duty to
  * call before digging is the excavator's, so it travels with the answer to /v1/ask, the MCP tools, the CLI and the page.
  */
-export function nextStepsFor(f: Pick<FaultFinding, 'point' | 'fault' | 'quality' | 'expectedLengthM' | 'confidence' | 'outcome'>, lowSignal = false, gainer = false): string[] {
+export function nextStepsFor(f: Pick<FaultFinding, 'point' | 'fault' | 'quality' | 'expectedLengthM' | 'confidence' | 'outcome'>, lowSignal = false, gainer = false, unresolved = false): string[] {
   const e = f.point.event;
   const past = fmtDist(f.point.pastLaunchM, true);
   const pm = fmtDist(f.point.plusMinusM);
@@ -360,6 +393,7 @@ export function nextStepsFor(f: Pick<FaultFinding, 'point' | 'fault' | 'quality'
     steps.push('Shoot the fiber from the far end too: the two distances should add up to the fiber length, which confirms the spot before anyone digs.');
   } else if (e.type === 'end' && f.outcome === 'end_of_fiber') {
     if (f.expectedLengthM === null) steps.push(`Enter the expected fiber length from the records: if the light should go further than ${past}${from}, that is a break; if not, the loss events are checked instead.`);
+    else if (unresolved) steps.push('Shoot again with a shorter pulse (or from the far end): this pulse cannot tell an end this close to the expected length from the far end itself.');
     else if (notSeen(e)) steps.push('This trace does not show the far end: shoot from the far end, or with a wider pulse, before calling it a break or calling the fiber good.');
     else steps.push('The trace fades into the noise before the expected far end: shoot again with a longer pulse or more averaging before calling it a break.');
     steps.push('Shoot the fiber from the far end too: the two distances should add up to the fiber length.');
@@ -403,10 +437,13 @@ export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<Faul
   const gainers = possibleGainers(stored, fault.event);
   const lw = launchWarning(stored);
   const ghost = ghostThatWouldBePicked(ctx, t, expectedEndM, fault.event);
-  const warnings = cleanList([...(gainers.length ? [gainerWarning(t, gainers)] : []), ...endWarnings(t, fault.event, expectedEndM), ...(ghost ? [ghostWarning(t, ghost, true)] : []), ...pick.notes, ...(lw ? [lw] : [])], 8, 600);
+  const ww = widenedWarning(t, point);
+  const warnings = cleanList([...(gainers.length ? [gainerWarning(t, gainers)] : []), ...endWarnings(t, fault.event, expectedEndM), ...(ww ? [ww] : []), ...(ghost ? [ghostWarning(t, ghost, true)] : []), ...pick.notes, ...(lw ? [lw] : [])], 8, 600);
   let confidence: FaultFinding['confidence'] = 'high';
-  if (warnings.length || (expectedLengthM === null && fault.event.type === 'end' && fault.event.role !== 'fault')) confidence = 'medium';
-  if (pick.lowSignal || quality?.severity === 'fail' || gainers.length || unconfirmedShort(t, expectedEndM)) confidence = 'low';
+  if (warnings.length - (ww ? 1 : 0) > 0 || (expectedLengthM === null && fault.event.type === 'end' && fault.event.role !== 'fault')) confidence = 'medium';
+  if (pick.lowSignal || quality?.severity === 'fail' || gainers.length || unconfirmedShort(t, expectedEndM) || unresolvedShortfall(t, expectedEndM)) confidence = 'low';
+  // the named place and the trace's end disagree by more than the shot's +/-: one step less sure
+  if (ww) confidence = lower(confidence);
   const alts = (fault.alternatives ?? []).filter((x) => x.event.id !== fault.event.id).slice(0, 3);
   // The gainer itself is a candidate: the splice where the fiber type changes may be the bad one.
   const g0 = gainers.find((g) => g.event.id !== fault.event.id && !alts.some((x) => x.event.id === g.event.id));
@@ -416,7 +453,7 @@ export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<Faul
   const end = lightEnd(t);
   return {
     stored, outcome, concern, fiberEndPastLaunchM: end ? (continuityAt(t, expectedEndM) === 'cannot_tell' ? seenTo(t, end) : end.xM) - launchM : null, reachesExpected: reaches(t, expectedEndM), continuity: continuityAt(t, expectedEndM), how: 'find_fault', fault, point, alternatives, grade, quality,
-    nextSteps: nextStepsFor(base, pick.lowSignal, gainers.length > 0), warnings, confidence, expectedLengthM, labeled: labelsNote(t),
+    nextSteps: nextStepsFor(base, pick.lowSignal, gainers.length > 0, !!unresolvedShortfall(t, expectedEndM)), warnings, confidence, expectedLengthM, labeled: labelsNote(t),
   };
 }
 
@@ -451,8 +488,10 @@ export async function describeEvent(ctx: ServiceCtx, a: { traceId: string; event
   // the caller names, such as the model's alternative after a disagreement, must not look safer than it is.
   const gainers = possibleGainers(stored, event);
   const ghostNamed = event.flags.includes('possible-ghost') && !event.flags.includes('ignored') && event.role !== 'ghost';
-  const warnings = cleanList([...(gainers.length ? [gainerWarning(t, gainers)] : []), ...endWarnings(t, event, expectedEndM), ...(ghostNamed ? [ghostWarning(t, event, false)] : []), ...(lw ? [lw] : [])], 8, 600);
-  const confidence: FaultFinding['confidence'] = gainers.length || unconfirmedShort(t, expectedEndM) ? 'low' : 'medium';
+  const ww = widenedWarning(t, point);
+  const warnings = cleanList([...(gainers.length ? [gainerWarning(t, gainers)] : []), ...endWarnings(t, event, expectedEndM), ...(ww ? [ww] : []), ...(ghostNamed ? [ghostWarning(t, event, false)] : []), ...(lw ? [lw] : [])], 8, 600);
+  let confidence: FaultFinding['confidence'] = gainers.length || unconfirmedShort(t, expectedEndM) || unresolvedShortfall(t, expectedEndM) ? 'low' : 'medium';
+  if (ww) confidence = lower(confidence);
   const g0 = gainers.find((g) => g.event.id !== event.id);
   const alternatives = g0
     ? [{ event: g0.event, why: cleanText(`possible gainer (reads ${g0.lossDb.toFixed(2)} dB from this end): a splice between two fiber types; its true loss needs the two-way average`, 200), pastLaunchM: g0.event.xM - launchM }]
@@ -461,6 +500,6 @@ export async function describeEvent(ctx: ServiceCtx, a: { traceId: string; event
   const end = lightEnd(t);
   return {
     stored, outcome, concern, fiberEndPastLaunchM: end ? (continuityAt(t, expectedEndM) === 'cannot_tell' ? seenTo(t, end) : end.xM) - launchM : null, reachesExpected: reaches(t, expectedEndM), continuity: continuityAt(t, expectedEndM), how: 'describe_event', fault, point, alternatives, grade, quality,
-    nextSteps: nextStepsFor(base, false, gainers.length > 0), warnings, confidence, expectedLengthM, labeled: labelsNote(t),
+    nextSteps: nextStepsFor(base, false, gainers.length > 0, !!unresolvedShortfall(t, expectedEndM)), warnings, confidence, expectedLengthM, labeled: labelsNote(t),
   };
 }

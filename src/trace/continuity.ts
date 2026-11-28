@@ -3,13 +3,18 @@
  * "cannot tell", for every surface that gives a verdict: the fault finding (/v1/ask, MCP, the agent),
  * the grade (/v1/traces/:id/grade with an expected length), the fiber PDF and CSV, and the cable batch.
  *
- *   reaches      the light is seen to the expected far end (or the trace runs past the range)
- *   break        the light ends short of it, cleanly: no continuity (FAIL)
- *   cannot_tell  the light is seen only short of it, at an end that is not proof of a break: the trace
- *                fades into the noise there, or the OTDR's end is not seen on the trace, or the far end
- *                could be past what the shot can see. Never a PASS, never a break.
+ *   reaches      the light is seen to the expected far end, within the allowance for records that are a
+ *                little off (2 % of the expected distance, at least 50 m) or within the shot's own +/- (one
+ *                pulse width, or the sample spacing); or the trace runs past the range
+ *   break        the light ends short of it by more than the end tolerance, cleanly: no continuity (FAIL)
+ *   cannot_tell  not a break and not reaching, never a PASS: the light is seen short of the far end at an
+ *                end that is not proof of a break (a fade, an OTDR end not seen on the trace, an end the
+ *                analysis could not confirm), or the shortfall is past the allowance and the shot's +/-
+ *                but inside what the pulse cannot resolve (4 pulse widths)
  *
- * The analysis (src/trace/analyze.ts) sets the flags read here; see test/end-grid.test.ts.
+ * The end tolerance is the same number the fault pick has always used: max(2 % of the expected distance,
+ * 50 m, 4 pulse widths, 2 sample spacings). The analysis (src/trace/analyze.ts) sets the flags read here;
+ * see test/end-grid.test.ts.
  */
 import type { AnalyzedTrace, TraceEvent } from '../contract.js';
 
@@ -28,15 +33,70 @@ export function lightEndOf(t: AnalyzedTrace): TraceEvent | null {
   return ends.find((e) => e.source === 'sor') ?? ends[0] ?? null;
 }
 
-/** How far this trace shows light, for an end event (display m): the engine's end when the OTDR's end is not seen on the trace. */
-export function seenToM(t: AnalyzedTrace, e: TraceEvent): number {
-  return notSeenOnTrace(e) ? (t.engineEvents ?? []).find((x) => x.type === 'end')?.xM ?? e.xM : e.xM;
+/** The pulse width in display metres. */
+export function pulseWidthOf(t: AnalyzedTrace): number {
+  const { pulseNs, ior } = t.meta;
+  return pulseNs > 0 && ior > 1 ? (pulseNs * 0.299792458) / (2 * ior) : 10;
 }
 
-/** Continuity against an expected far end (display m) with its tolerance; null without one. */
-export function continuityOf(t: AnalyzedTrace, expectedEndM: number | null, tolM: number): Continuity | null {
+/** Where this trace shows the light ending (display m): the independent analysis' end, when it found one. */
+export function traceEndOf(t: AnalyzedTrace): number | null {
+  const e = (t.engineEvents ?? []).find((x) => x.type === 'end' && !x.flags.includes('beyond-end'));
+  return e ? e.xM : null;
+}
+
+/**
+ * How far this trace shows light, for an end event (display m): the engine's end when the OTDR's end is
+ * not seen on the trace, or when the OTDR's end is the same end (within the 4 W end tolerance) but a
+ * little further on than where the light stops.
+ */
+export function seenToM(t: AnalyzedTrace, e: TraceEvent): number {
+  const engine = traceEndOf(t);
+  if (notSeenOnTrace(e)) return engine ?? e.xM;
+  if (engine !== null && e.source !== 'engine' && engine < e.xM && e.xM - engine <= Math.max(4 * pulseWidthOf(t), 50)) return engine;
+  return e.xM;
+}
+
+/** The allowances on the expected far end (display m). */
+export interface EndAllowance {
+  /** records a little off: 2 % of the expected distance, at least 50 m */
+  recordsM: number;
+  /** the shot's own +/- on an end: one pulse width, or the sample spacing (at least 1 m) */
+  plusMinusM: number;
+  /** what the pulse cannot resolve: 4 pulse widths (or 2 sample spacings) */
+  pulseM: number;
+  /** the end tolerance: the larger of the records allowance and the pulse's */
+  toleranceM: number;
+}
+
+export function endAllowance(t: AnalyzedTrace, expectedEndM: number): EndAllowance {
+  const W = pulseWidthOf(t), dx = t.meta.spacingM || 0;
+  const recordsM = Math.max(0.02 * expectedEndM, 50);
+  const pulseM = Math.max(4 * W, 2 * dx);
+  return { recordsM, plusMinusM: Math.max(W, dx, 1), pulseM, toleranceM: Math.max(recordsM, pulseM) };
+}
+
+/** The shortfall of the light against the expected far end when it is inside what the pulse cannot resolve (cannot tell), else null. */
+export function unresolvedShortfall(t: AnalyzedTrace, expectedEndM: number | null): { shortM: number; pulseM: number } | null {
   if (expectedEndM === null) return null;
   const end = lightEndOf(t);
-  if (!end || seenToM(t, end) >= expectedEndM - tolM) return 'reaches';
+  if (!end) return null;
+  const a = endAllowance(t, expectedEndM);
+  const short = expectedEndM - seenToM(t, end);
+  return short > Math.max(a.recordsM, a.plusMinusM) && short <= a.toleranceM ? { shortM: short, pulseM: a.toleranceM } : null;
+}
+
+/** Continuity of one end event against an expected far end (display m). */
+export function continuityOfEnd(t: AnalyzedTrace, end: TraceEvent | null, expectedEndM: number): Continuity {
+  if (!end) return 'reaches';
+  const a = endAllowance(t, expectedEndM);
+  const short = expectedEndM - seenToM(t, end);
+  if (short <= Math.max(a.recordsM, a.plusMinusM)) return 'reaches';
+  if (short <= a.toleranceM) return 'cannot_tell';
   return endUnconfirmed(end) ? 'cannot_tell' : 'break';
+}
+
+/** Continuity against an expected far end (display m); null without one. */
+export function continuityOf(t: AnalyzedTrace, expectedEndM: number | null): Continuity | null {
+  return expectedEndM === null ? null : continuityOfEnd(t, lightEndOf(t), expectedEndM);
 }

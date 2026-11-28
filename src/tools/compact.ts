@@ -7,7 +7,7 @@ import type { StoredTrace } from '../store.js';
 import type { FaultFinding } from './finding.js';
 import { fmtDist, reunitText } from '../units.js';
 import { cleanList, cleanText, round, untrustedBlock } from './sanitize.js';
-import { lightEndOf, notSeenOnTrace } from '../trace/continuity.js';
+import { lightEndOf, notSeenOnTrace, unresolvedShortfall } from '../trace/continuity.js';
 
 export const MAX_EVENTS = 24;
 
@@ -129,6 +129,13 @@ export function compactFinding(f: FaultFinding): { summary: string; data: Record
   // reaches, break, or cannot_tell: the trace does not show the far end, and it is not a break either (never PASS)
   if (f.continuity !== null) data.continuity = f.continuity;
   const le = lightEndOf(t);
+  // cannot tell because the shortfall is inside what the pulse cannot resolve: the numbers for the words
+  const band = f.continuity === 'cannot_tell' && f.expectedLengthM !== null ? unresolvedShortfall(t, f.point.launchM + f.expectedLengthM) : null;
+  if (band) {
+    data.unresolved_shortfall_m = round(band.shortM, 1);
+    data.unresolved_last_m = round(band.pulseM, 1);
+    data.pulse_ns = t.meta.pulseNs;
+  }
   if (f.continuity === 'cannot_tell' && le && (notSeenOnTrace(le) || le.flags.includes('end-unconfirmed'))) data.far_end_not_confirmed = true;
   if (f.alternatives.length) {
     data.alternatives = f.alternatives.map((a) => ({ event_id: a.event.id, type: a.event.type, display_m: round(a.event.xM, 1), past_launch_m: round(a.pastLaunchM, 1), why: cleanText(a.why, 160) }));
