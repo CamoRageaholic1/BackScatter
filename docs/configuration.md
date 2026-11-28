@@ -81,6 +81,13 @@ How many signing-key lookups an unsigned request can cause behind an ALB is fixe
 | `TRACE_MAX_MB` | `512` | 16 to 65536 | Memory budget for stored traces: each file's bytes plus its sample array plus 4 KiB. It does not count the analysis objects, so real use is higher. | No |
 | `TRACE_MAX_PER_KEY` | `200` | 1 to 100000 | Most traces one key or one signed-in account keeps. Beyond it that owner's own oldest trace is dropped, from memory and disk. | No |
 | `PERSIST_DIR` | none (memory only) | a directory path | Keep each trace's `.sor` bytes and a small metadata file on disk, under `<dir>/<owner id>/`, files `0600` in directories `0700`, deleted when the trace expires. Created at startup if missing. | No |
+| `DATABASE_URL` | none | a `postgres://` or `postgresql://` URL, with no `ssl...` settings in it | **Not used by the service yet**: read and checked for the PostgreSQL trace store that a later release switches on, and named in a startup warning while it does nothing. A secret: never logged, and `/v1/status` says only `"database": "configured"`. Refused together with `PERSIST_DIR`. | No |
+| `DATABASE_URL_FILE` | none | a file path | A mounted file holding `DATABASE_URL` (read when the variable is not set). An unreadable or empty file is refused at startup; the message names the setting, never the path. | No |
+| `DB_POOL_MAX` | `5` | 1 to 100 | Database connections per instance. | No |
+| `DB_CONNECT_TIMEOUT_MS` | `5000` | 100 to 120000 | How long to wait for a database connection. | No |
+| `DB_STATEMENT_TIMEOUT_MS` | `5000` | 100 to 600000 | The server stops a statement that runs longer; a transaction left idle twice as long (at least 10 s) is ended. | No |
+| `DB_SSL` | `verify-full` in production, `off` in development | `verify-full`, `require`, `off` | TLS to the database. `verify-full` checks the server's certificate and name; `require` encrypts without checking; `off` does not encrypt. Anything but `verify-full` in production is logged as `PROTECTION OFF` at startup. | `verify-full` |
+| `DB_SSL_CA_FILE` | none (Node's own list) | a file path, PEM | The certificate authority the database's certificate is checked against (for RDS, the RDS certificate bundle). | With RDS |
 | `ANALYZE_WORKERS` | `2` | 1 to 32 | Worker threads that parse and analyze files. Each worker's heap is capped at 512 MB (old generation) plus 64 MB (young); the caps are fixed in code. | No |
 | `ANALYZE_TIMEOUT_MS` | `10000` | 500 to 120000 | Hard limit per file. The worker is stopped and replaced, and the upload gets `422 analysis_timeout`. | No |
 | `ANALYZE_QUEUE` | `16` | 1 to 1000 | Files that may wait beyond the running ones. More gets `503 analyzer_busy`. | No |

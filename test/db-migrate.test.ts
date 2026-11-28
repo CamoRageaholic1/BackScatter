@@ -1,0 +1,173 @@
+/**
+ * The migration runner (src/db/migrate.ts) and the first schema (migrations/0001_init.sql), on the test database
+ * (test/pg-kit.ts: PGlite in process, or TEST_DATABASE_URL). Each test gets an empty schema of its own.
+ * The backbone plan's two named checks: a rerun applies nothing, and a migration whose file changed is refused.
+ */
+import assert from 'node:assert/strict';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import { DbError, SQLSTATE, type Db } from '../src/db/db.js';
+import { checksumOf, loadMigrations, migrate, MigrationError, migrationsDir, pendingMigrations } from '../src/db/migrate.js';
+import { sharedTestDb, type TestDb } from './pg-kit.js';
+
+let tdb: TestDb;
+before(async () => {
+  tdb = await sharedTestDb();
+});
+after(async () => tdb.close());
+
+const dirs: string[] = [];
+after(() => {
+  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+});
+/** A migrations folder of our own: 0001 copied from the real one, plus any extra files. */
+function folder(extra: Record<string, string> = {}): string {
+  const d = mkdtempSync(join(tmpdir(), 'bsx-mig-'));
+  dirs.push(d);
+  copyFileSync(join(migrationsDir(), '0001_init.sql'), join(d, '0001_init.sql'));
+  for (const [name, sql] of Object.entries(extra)) writeFileSync(join(d, name), sql);
+  return d;
+}
+const tables = async (db: Db) =>
+  (await db.query<{ t: string }>(`SELECT table_name AS t FROM information_schema.tables WHERE table_schema = current_schema() ORDER BY 1`)).rows.map((r) => r.t);
+const recorded = async (db: Db) => (await db.query<{ version: number; name: string; checksum: string }>(`SELECT version, name, checksum FROM schema_migrations ORDER BY version`)).rows.map((r) => ({ ...r, version: Number(r.version) }));
+
+describe('the migration runner', () => {
+  it('applies 0001 on an empty database, and a rerun applies nothing and changes nothing', async () => {
+    const db = await tdb.scratch();
+    const first = await migrate(db);
+    assert.deepEqual(first, { applied: [1], current: 1 });
+    assert.deepEqual(await tables(db), ['blobs', 'orgs', 'principals', 'schema_migrations', 'traces', 'usage_daily', 'usage_events']);
+    const rec = await recorded(db);
+    assert.deepEqual(rec, [{ version: 1, name: '0001_init.sql', checksum: checksumOf(readFileSync(join(migrationsDir(), '0001_init.sql'), 'utf8')) }]);
+    for (let i = 0; i < 3; i++) assert.deepEqual(await migrate(db), { applied: [], current: 1 });
+    assert.deepEqual(await recorded(db), rec);
+    assert.deepEqual(await pendingMigrations(db), []);
+  });
+
+  it('two runs at once apply each file once', async () => {
+    const db = await tdb.scratch();
+    const d = folder({ '0002_more.sql': 'CREATE TABLE more_things (a integer);' });
+    const runs = await Promise.all([migrate(db, loadMigrations(d)), migrate(db, loadMigrations(d)), migrate(db, loadMigrations(d))]);
+    assert.deepEqual(runs.flatMap((r) => r.applied).sort(), [1, 2]);
+    assert.deepEqual((await recorded(db)).map((r) => r.version), [1, 2]);
+  });
+
+  it('refuses a migration whose file changed after it was applied, and applies nothing after it', async () => {
+    const db = await tdb.scratch();
+    const d = folder();
+    await migrate(db, loadMigrations(d));
+    writeFileSync(join(d, '0001_init.sql'), readFileSync(join(d, '0001_init.sql'), 'utf8') + '\n-- a quiet edit\n');
+    writeFileSync(join(d, '0002_after.sql'), 'CREATE TABLE after_the_edit (a integer);');
+    const refused = (e: unknown) => e instanceof MigrationError && /Migration 1 \(0001_init\.sql\) was changed after it was applied/.test(e.message) && !/CREATE|quiet/.test(e.message);
+    await assert.rejects(migrate(db, loadMigrations(d)), refused);
+    await assert.rejects(pendingMigrations(db, loadMigrations(d)), refused);
+    assert.ok(!(await tables(db)).includes('after_the_edit'), 'nothing after the refusal was applied');
+    assert.deepEqual((await recorded(db)).map((r) => r.version), [1]);
+  });
+
+  it('a CRLF checkout of the same file is not a changed file', async () => {
+    const db = await tdb.scratch();
+    const d = folder();
+    await migrate(db, loadMigrations(d));
+    writeFileSync(join(d, '0001_init.sql'), readFileSync(join(d, '0001_init.sql'), 'utf8').replace(/\n/g, '\r\n'));
+    assert.deepEqual(await migrate(db, loadMigrations(d)), { applied: [], current: 1 });
+  });
+
+  it('refuses a database that has a migration this build does not know (newer than the code)', async () => {
+    const db = await tdb.scratch();
+    await migrate(db, loadMigrations(folder({ '0002_future.sql': 'CREATE TABLE future (a integer);' })));
+    await assert.rejects(migrate(db, loadMigrations(folder())), (e: unknown) => e instanceof MigrationError && /has migration 2 \(0002_future\.sql\), which this build does not have/.test(e.message));
+  });
+
+  it('a migration that fails rolls back whole; once fixed it applies', async () => {
+    const db = await tdb.scratch();
+    const d = folder({ '0002_half.sql': 'CREATE TABLE half_done (a integer);\nSELECT * FROM no_such_table;' });
+    await assert.rejects(migrate(db, loadMigrations(d)), (e: unknown) => e instanceof DbError && e.code === SQLSTATE.undefinedTable);
+    assert.ok(!(await tables(db)).includes('half_done'), 'the first statement of the failed file was rolled back');
+    assert.deepEqual((await recorded(db)).map((r) => r.version), [1], 'the file before it stays applied');
+    writeFileSync(join(d, '0002_half.sql'), 'CREATE TABLE half_done (a integer);');
+    assert.deepEqual((await migrate(db, loadMigrations(d))).applied, [2]);
+  });
+
+  it('refuses badly named and out-of-sequence files before touching the database', () => {
+    assert.throws(() => loadMigrations(folder({ '0002_Bad-Name.sql': 'SELECT 1;' })), (e: unknown) => e instanceof MigrationError && /not named NNNN_name\.sql/.test(e.message));
+    assert.throws(() => loadMigrations(folder({ '0003_gap.sql': 'SELECT 1;' })), (e: unknown) => e instanceof MigrationError && /out of sequence: expected number 2/.test(e.message));
+    assert.deepEqual(loadMigrations().map((m) => m.name), ['0001_init.sql']);
+  });
+});
+
+describe('the first schema', () => {
+  let db: Db;
+  const ORG = '00000000-0000-4000-8000-000000000001';
+  const ORG2 = '00000000-0000-4000-8000-000000000002';
+  const P1 = '00000000-0000-4000-8000-0000000000a1';
+  const P2 = '00000000-0000-4000-8000-0000000000a2';
+  const SHA = 'ab'.repeat(32);
+  before(async () => {
+    db = await tdb.scratch();
+    await migrate(db);
+    await db.query(`INSERT INTO orgs (id, slug) VALUES ($1, 'acme'), ($2, 'other')`, [ORG, ORG2]);
+    await db.query(`INSERT INTO principals (id, org_id, kind, owner_key) VALUES ($1, $2, 'key', 'k0000000001'), ($3, $4, 'key', 'k0000000002')`, [P1, ORG, P2, ORG2]);
+    await db.query(`INSERT INTO blobs (org_id, sha256, size, refs) VALUES ($1, $2, 10, 1), ($3, $2, 10, 1)`, [ORG, SHA, ORG2]);
+  });
+  const trace = (over: Record<string, unknown> = {}) => {
+    const r: Record<string, unknown> = { org_id: ORG, owner_id: P1, id: SHA.slice(0, 16), sha256: SHA, file_name: 'a.sor', size: 10, header: '{}', version: 1, gen: 1, created_at: '2026-11-28T00:00:00Z', last_access_at: '2026-11-28T00:00:00Z', expires_at: '2026-11-29T00:00:00Z', ...over };
+    const cols = Object.keys(r);
+    return db.query(`INSERT INTO traces (${cols.join(', ')}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(', ')})`, Object.values(r));
+  };
+  const refusedWith = (code: string) => (e: unknown) => e instanceof DbError && e.code === code;
+
+  it('a trace is keyed by its owner, and its id is the first 16 characters of its sha256', async () => {
+    await trace();
+    await assert.rejects(trace({ id: 'cd'.repeat(8) }), refusedWith(SQLSTATE.checkViolation));
+    await assert.rejects(trace({ sha256: 'AB'.repeat(32), id: 'AB'.repeat(8) }), refusedWith(SQLSTATE.checkViolation));
+    await assert.rejects(trace(), refusedWith(SQLSTATE.uniqueViolation));
+    await db.query(`DELETE FROM traces`);
+  });
+
+  it("a trace cannot name an owner of another organization, nor another organization's blob", async () => {
+    await assert.rejects(trace({ owner_id: P2 }), refusedWith(SQLSTATE.foreignKeyViolation));
+    await assert.rejects(trace({ org_id: ORG2 }), refusedWith(SQLSTATE.foreignKeyViolation));
+    await assert.rejects(trace({ sha256: 'cd'.repeat(32), id: 'cd'.repeat(8) }), refusedWith(SQLSTATE.foreignKeyViolation), 'no blob row for those bytes');
+  });
+
+  it('expected length, launch, labels and hand-added events are checked as the store checks them', async () => {
+    await assert.rejects(trace({ expected_length_m: 0.5 }), refusedWith(SQLSTATE.checkViolation));
+    await assert.rejects(trace({ expected_length_m: 400001 }), refusedWith(SQLSTATE.checkViolation));
+    await assert.rejects(trace({ launch_m: -1 }), refusedWith(SQLSTATE.checkViolation));
+    await assert.rejects(trace({ labels: '[]' }), refusedWith(SQLSTATE.checkViolation));
+    await assert.rejects(trace({ added: '{}' }), refusedWith(SQLSTATE.checkViolation));
+    await trace({ expected_length_m: 1200, launch_m: 1000, labels: '{"sor-2":"splice"}', added: '[]' });
+    await db.query(`DELETE FROM traces`);
+  });
+
+  it('a person is one issuer and subject, a person row needs both, and terms acceptance comes with its time', async () => {
+    const person = (owner: string, over: Record<string, unknown> = {}) => {
+      const r: Record<string, unknown> = { org_id: ORG, kind: 'person', owner_key: owner, issuer: 'https://login.example/t', subject: 'sub-1', ...over };
+      const cols = Object.keys(r);
+      return db.query(`INSERT INTO principals (${cols.join(', ')}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(', ')})`, Object.values(r));
+    };
+    await person('u0000000001', { terms_version: '2026-11-27', terms_accepted_at: '2026-11-28T00:00:00Z' });
+    await assert.rejects(person('u0000000002'), refusedWith(SQLSTATE.uniqueViolation), 'the same issuer and subject is the same person');
+    await assert.rejects(person('u0000000003', { subject: null }), refusedWith(SQLSTATE.checkViolation));
+    await assert.rejects(person('u0000000004', { subject: 'sub-4', terms_version: '2026-11-27' }), refusedWith(SQLSTATE.checkViolation));
+    await assert.rejects(person('u0000000005', { subject: 'sub-5', role: 'owner' }), refusedWith(SQLSTATE.checkViolation));
+  });
+
+  it('daily statistics have one row per set of dimensions, nulls included (NULLS NOT DISTINCT, Postgres 15)', async () => {
+    const row = () => db.query(`INSERT INTO usage_daily (org_id, day, action, ok, n, ok_n, ms_sum) VALUES ($1, '2026-11-28', 'upload', true, 1, 1, 5)`, [ORG]);
+    await row();
+    await assert.rejects(row(), refusedWith(SQLSTATE.uniqueViolation));
+    await assert.rejects(db.query(`INSERT INTO usage_events (org_id, action, ok) VALUES ($1, 'read_file_text', true)`, [ORG]), refusedWith(SQLSTATE.checkViolation), 'actions are an enumerated set');
+  });
+
+  it('a database error carries its SQLSTATE and nothing of the statement or the row', async () => {
+    const err = await trace({ file_name: 'secret-cable-name.sor', id: 'zz' }).catch((e: unknown) => e);
+    assert.ok(err instanceof DbError);
+    assert.equal(err.message, `database error (SQLSTATE ${SQLSTATE.checkViolation})`);
+    assert.deepEqual(Object.keys(err).sort(), ['code', 'name'], 'no detail, constraint, table or value field');
+  });
+});

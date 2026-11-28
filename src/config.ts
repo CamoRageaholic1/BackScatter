@@ -1,6 +1,6 @@
 /**
  * Environment configuration, validated with zod. Every setting the service reads comes through here.
- * Secrets (API_KEYS, BEDROCK_API_KEY, ANTHROPIC_API_KEY; each also from a mounted file via its _FILE twin) are never logged: use redactedConfig() for anything printed.
+ * Secrets (API_KEYS, BEDROCK_API_KEY, ANTHROPIC_API_KEY, DATABASE_URL; each also from a mounted file via its _FILE twin) are never logged: use redactedConfig() for anything printed.
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { albKeysBase, cloudflareIssuer, cloudflareJwks, ENTRA_ISSUER, ENTRA_JWKS, ENTRA_JWKS_V1, entraTenantOf, GATE_HEADERS, GOOGLE_JWKS, IAP_ISSUER, isGoogleIssuer, IAP_JWKS, type GatePreset, type GateSettings } from './http/gate.js';
@@ -79,6 +79,12 @@ export interface Config {
   traceMaxBytes: number;
   traceMaxPerKey: number;
   persistDir: string | null;
+  /**
+   * DATABASE_URL (or DATABASE_URL_FILE) and the DB_* settings, or null when no database is configured: then the service
+   * keeps its traces as it always has (memory, or PERSIST_DIR). Read here for the database driver (src/db/); the running
+   * service does not use a database yet (the backbone plan, step I7).
+   */
+  database: DatabaseSettings | null;
   /** PUBLIC_URL: the https origin people open (no path), or null. Used for the Canonical line of /.well-known/security.txt. */
   publicUrl: string | null;
   analyze: { workers: number; timeoutMs: number; queue: number; perKey: number };
@@ -116,6 +122,28 @@ export interface Config {
   mcpFileRoot: string | null;
   corsOrigins: string[];
   rateLimit: { perMin: number; burst: number };
+}
+
+/**
+ * How to reach PostgreSQL. The connection string is a secret (it usually holds a password): it is kept behind a function,
+ * so printing, logging or serializing the configuration cannot include it, and redactedConfig says only that a database
+ * is configured.
+ */
+export interface DatabaseSettings {
+  connectionString: () => string;
+  /** DB_POOL_MAX: connections per instance (default 5). */
+  poolMax: number;
+  /** DB_CONNECT_TIMEOUT_MS (default 5000). */
+  connectTimeoutMs: number;
+  /** DB_STATEMENT_TIMEOUT_MS: the server stops a statement after this long (default 5000). */
+  statementTimeoutMs: number;
+  /**
+   * DB_SSL: verify-full (TLS, the server's certificate and name checked; the default in production), require (TLS, the
+   * certificate not checked) or off (no TLS; the default in development).
+   */
+  ssl: 'verify-full' | 'require' | 'off';
+  /** DB_SSL_CA_FILE: the certificate authority to check the server against (the RDS bundle), as PEM text; null for Node's own list. */
+  sslCa: string | null;
 }
 
 export class ConfigError extends Error {
@@ -255,6 +283,13 @@ const EnvSchema = z.object({
   TRACE_MAX_MB: intStr(512, 16, 65536),
   TRACE_MAX_PER_KEY: intStr(200, 1, 100000),
   PERSIST_DIR: optStr,
+  DATABASE_URL: optStr,
+  DATABASE_URL_FILE: optStr,
+  DB_POOL_MAX: intStr(5, 1, 100),
+  DB_CONNECT_TIMEOUT_MS: intStr(5000, 100, 120000),
+  DB_STATEMENT_TIMEOUT_MS: intStr(5000, 100, 600000),
+  DB_SSL: z.enum(['verify-full', 'require', 'off']).optional(),
+  DB_SSL_CA_FILE: optStr,
   ANALYZE_WORKERS: intStr(2, 1, 32),
   ANALYZE_TIMEOUT_MS: intStr(10000, 500, 120000),
   ANALYZE_QUEUE: intStr(16, 1, 1000),
@@ -530,6 +565,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   // Paths
   const absOrNull = (p: string | null) => (p ? (isAbsolute(p) ? p : resolve(process.cwd(), p)) : null);
   const persistDir = absOrNull(e.PERSIST_DIR);
+  const database = databaseSettings(e, issues, prod, !!persistDir);
   const mcpFileRoot = absOrNull(e.MCP_FILE_ROOT);
   if (mcpFileRoot && (mcpFileRoot === '/' || mcpFileRoot === resolve('/'))) issues.push('MCP_FILE_ROOT must not be the filesystem root');
 
@@ -583,6 +619,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     traceMaxBytes: e.TRACE_MAX_MB * 1024 * 1024,
     traceMaxPerKey: e.TRACE_MAX_PER_KEY,
     persistDir,
+    database,
     publicUrl,
     analyze: { workers: e.ANALYZE_WORKERS, timeoutMs: e.ANALYZE_TIMEOUT_MS, queue: e.ANALYZE_QUEUE, perKey: e.ANALYZE_PER_KEY },
     ask: { deadlineMs: e.AGENT_DEADLINE_MS, maxConcurrent: e.ASK_MAX_CONCURRENT, maxPerKey: e.ASK_MAX_PER_KEY },
@@ -641,6 +678,63 @@ function secretFromFile(setting: string, file: string, issues: string[]): string
     issues.push(`${setting} cannot be read`);
   }
   return null;
+}
+
+/**
+ * DATABASE_URL, or the file DATABASE_URL_FILE names (a mounted secret; the variable wins when both are set), and the DB_*
+ * settings. Null when neither is set: nothing else about a database is read then, and nothing changes. Every issue names
+ * the setting and never repeats the value, the path or the file's contents.
+ */
+function databaseSettings(e: z.infer<typeof EnvSchema>, issues: string[], prod: boolean, persist: boolean): DatabaseSettings | null {
+  let url = e.DATABASE_URL;
+  if (!url && e.DATABASE_URL_FILE) url = secretFromFile('DATABASE_URL_FILE', e.DATABASE_URL_FILE, issues);
+  if (!url) return null;
+  const name = e.DATABASE_URL ? 'DATABASE_URL' : 'DATABASE_URL_FILE';
+  let ok = true;
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'postgres:' && u.protocol !== 'postgresql:') {
+      issues.push(`${name} must be a postgres:// or postgresql:// URL`);
+      ok = false;
+    } else if (!u.hostname) {
+      issues.push(`${name} must name a host`);
+      ok = false;
+    } else if ([...u.searchParams.keys()].some((k) => /^ssl/i.test(k))) {
+      // One place decides TLS: a sslmode in the URL would quietly override DB_SSL in the driver.
+      issues.push(`${name} must not carry ssl settings (sslmode, sslrootcert ...): set DB_SSL and DB_SSL_CA_FILE instead`);
+      ok = false;
+    }
+  } catch {
+    issues.push(`${name} is not a URL`);
+    ok = false;
+  }
+  if (persist) {
+    issues.push(`${name} and PERSIST_DIR cannot be used together: with a database the traces are kept there. Unset PERSIST_DIR`);
+    ok = false;
+  }
+  let sslCa: string | null = null;
+  if (e.DB_SSL_CA_FILE) {
+    try {
+      sslCa = readFileSync(e.DB_SSL_CA_FILE, 'utf8');
+      if (!/-----BEGIN CERTIFICATE-----/.test(sslCa)) {
+        issues.push('DB_SSL_CA_FILE must hold PEM certificates');
+        ok = false;
+      }
+    } catch {
+      issues.push('DB_SSL_CA_FILE cannot be read');
+      ok = false;
+    }
+  }
+  if (!ok) return null;
+  const secret = url;
+  return {
+    connectionString: () => secret,
+    poolMax: e.DB_POOL_MAX,
+    connectTimeoutMs: e.DB_CONNECT_TIMEOUT_MS,
+    statementTimeoutMs: e.DB_STATEMENT_TIMEOUT_MS,
+    ssl: e.DB_SSL ?? (prod ? 'verify-full' : 'off'),
+    sslCa,
+  };
 }
 
 /** s without the slashes at its end. */
@@ -1007,6 +1101,8 @@ export function redactedConfig(c: Config): Record<string, unknown> {
     maxUploadMb: c.maxUploadMb,
     traceTtlMin: Math.round(c.traceTtlMs / 60000),
     persist: c.persistDir ? 'disk' : 'memory',
+    // Only whether one is configured, and only when it is (so a service without one prints exactly what it printed before).
+    ...(c.database ? { database: 'configured' } : {}),
     publicUrl: c.publicUrl,
     ai: { provider: c.ai.provider, model: c.ai.model, api: agentApi(c), maxSteps: c.ai.maxSteps, keySet: !!c.ai.apiKey },
     mcpFileRoot: c.mcpFileRoot ? 'set' : 'unset',

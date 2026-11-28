@@ -67,6 +67,16 @@ export function startupNotices(config: Config): StartupNotice[] {
     out.push({ level: 'warn', msg: `${name} is ignored with AUTH_MODE=${mode}: roles apply only to people signed in through a gate (AUTH_MODE=proxy). An API key gets the admin scope with :admin in API_KEYS` });
   }
 
+  if (config.database) {
+    // Read and checked, not used: the service is wired to a database in a later step of the backbone plan (I7). Said on
+    // every start, so nobody takes the memory store for the database. Never the connection string. (A database with
+    // PERSIST_DIR is refused by the configuration, so here the traces are in memory.)
+    out.push({ level: 'warn', msg: 'A database is configured, but this build does not use one yet: traces are kept in memory, as without it' });
+    if (config.environment === 'production' && config.database.ssl !== 'verify-full') {
+      out.push(off(`DB_SSL=${config.database.ssl}: the database connection ${config.database.ssl === 'off' ? 'is not encrypted' : 'does not check the server\'s certificate'}`));
+    }
+  }
+
   if (config.ai.allowNonAws) out.push(off('AGENT_ALLOW_NON_AWS=true: the model client may talk to any host, including over plain http (test doubles only)'));
   if (config.environment !== 'production') {
     if (bound) out.push(off(`ENVIRONMENT=development with HOST=${config.host}: the production refusals and the Strict-Transport-Security header are off on a reachable address; set ENVIRONMENT=production on a server`));
