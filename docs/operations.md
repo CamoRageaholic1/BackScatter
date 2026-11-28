@@ -1,0 +1,246 @@
+# Operations
+
+How to run BackScatteR day to day: check it is alive, read its logs and audit records, size it, rotate keys, upgrade and roll back, renew the security contact, and find out what an error means. It is written for the person on call.
+
+The short version of what is **not** here yet, so you do not look for it: there is no metrics endpoint, no readiness endpoint, no CI pipeline in the repository, no SBOM, and no support for more than one instance. Health is one liveness URL. Everything else below is what exists today.
+
+Configuration names are explained in [configuration.md](configuration.md). The design is in [architecture.md](architecture.md).
+
+## Health checking
+
+| Check | What it tells you | What it does not |
+|---|---|---|
+| `GET /healthz` (no credential) | The process is running and answers HTTP. Always `200` with `{"ok":true}`. | Nothing else: not the worker threads, not the disk, not the AI provider, not whether the sign-in gate's keys can be fetched. |
+| `GET /v1/status` (needs a credential) | The version, the auth mode, whether an AI provider and the second opinion are set up, how many traces are stored and how many the caller holds, the limits, and the settings with secrets left out. | It does not call the AI provider. `ai.keySet` says only that a key is present. |
+| A real upload and ask | The whole path: worker pool, analysis, answer. | Costs a trace slot. Delete the trace afterwards. |
+
+Where the probes are wired:
+
+- **Docker image and Compose:** `wget` against `/healthz` every 30 s, 3 s timeout, 3 retries (the image's own check also allows a 10 s start period; the Compose one has none). `docker compose ps` shows `healthy`.
+- **EKS template:** readiness (every 10 s) and liveness (every 30 s, start after 10 s, three failures) both use `/healthz`. Because the same URL serves both, a pod that is alive but cannot analyze files still counts as ready.
+- **Behind a gate:** let `/healthz` through without sign-in, or the probes fail. `/mcp` too if MCP clients use API keys ([auth.md](auth.md)).
+
+A useful smoke test after any change, from the machine running it (auth mode `local`; add a key header otherwise):
+
+```sh
+curl -s http://127.0.0.1:8080/healthz
+curl -s http://127.0.0.1:8080/v1/status | jq '{version, ai, store}'
+```
+
+For a full end-to-end check, upload a sample and ask, as in the [quickstart](quickstart.md).
+
+### Stopping
+
+The service handles `SIGTERM` and `SIGINT` by closing the HTTP server, then the worker pool, then exiting. There is no drain deadline. A running ask can last up to `AGENT_DEADLINE_MS` (90 s by default), and the signal does not cancel it: a platform that kills the process earlier (Docker stops after 10 s by default; the EKS template allows 30 s) cuts that ask off. The caller gets a failed connection; ask again.
+
+## Logs
+
+The service writes one JSON object per line to standard output (Pino format, through Fastify). Collect it with your platform: `docker compose logs`, `kubectl logs`.
+
+Every line has `level` (30 info, 40 warn, 50 error), `time` (milliseconds since 1970), `pid` and `hostname`. Lines about a request carry `reqId`, which is the `X-Request-Id` the caller sent (8 to 64 characters of `A-Za-z0-9._:-`) or a generated one. The same id is in the response header, in the error body as `request_id`, and in the audit record. It is the thread to pull when someone reports a problem.
+
+| Message | Level | Fields |
+|---|---|---|
+| `backscatter-api listening` | info | `version`, `environment`, `auth`, `ai`, `persist` |
+| `incoming request` | info | `req.method`, `req.url` (path only, no query string), `req.id` |
+| `request completed` | info | `res.statusCode`, `responseTime` (ms) |
+| `trace analyzed` | info | `trace` (id), `size` (bytes), `reused` |
+| `ask answered` | info | `trace`, `deterministic`, `fallback`, `disagreement`, `steps`, `ms` |
+| `review answered` | info | `trace`, `status`, `count`, `dropped`, `ms` |
+| `audit` | info | `audit`: the audit record, only when `AUDIT_LOG` is not set |
+| `gate sign-in rejected` | warn | `reason` (plain words, never the token), `present` |
+| `security.txt Expires is under 30 days away or past...` | warn | `expires` |
+| `unhandled error` | error | `err.name`, `err.message` (cleaned), `err.stack` |
+| `mcp request failed` | error | `err.message` (cleaned) |
+| `shutting down` | info | `sig` |
+
+What the log never holds: file names, text read from `.sor` files, notes, API keys, tokens, cookies, or client IP addresses. `Authorization`, `X-API-Key`, cookies and the gate's token headers are redacted. The service does not rotate or ship its own log; your platform does.
+
+`LOG_LEVEL=warn` or higher hides the request lines and the `audit` lines (when `AUDIT_LOG` is not set). If you depend on the service log for audit, leave it at `info`.
+
+## The audit log
+
+The audit log is the record of who did what to which trace. Set `AUDIT_LOG` to a file path to get it as a file of its own; without it the same records go to the service log as `audit` lines.
+
+One JSON object per line, written when the action happens:
+
+| Field | Meaning |
+|---|---|
+| `ts` | UTC time, ISO 8601 |
+| `action` | `upload`, `ask`, `review`, `delete`, `label`, `event_add`, `event_remove`, `export`, `mcp_tool` |
+| `key_id` | Who: `k` plus 10 hex characters for an API key, an account id behind a sign-in gate, `anon` in the no-key modes. Never the key. |
+| `user` | Behind a gate only: the account's email as the signed token states it |
+| `request_id` | The request id (see Logs) |
+| `trace_id`, `trace_sha` | The trace (16 hex characters) and its full SHA-256, where the action concerns one |
+| `event_id`, `display_m` | `ask`, `label`, `event_add`, `event_remove`, `mcp_tool`: the event and its display distance in meters |
+| `source`, `fallback`, `deterministic_only` | `ask`: whether the answer came from code (`deterministic`) or from the model, whether it fell back, and whether the caller asked for the code-only path |
+| `role` | `label`: the role set, `cleared`, or `cleared-all` |
+| `format` | `export`: `pdf`, `csv`, `sor`, `cable-pdf`, `cable-csv`, `plot-overview` or `plot-ends` |
+| `count`, `kinds`, `status` | `review`: how many observations, of which kinds, and the result status |
+| `tool`, `ok` | `mcp_tool`: which tool and whether it succeeded |
+
+An example, the first two lines of a real run:
+
+```json
+{"ts":"2026-11-27T23:59:27.265Z","action":"upload","key_id":"anon","request_id":"7f060d0b-8ee8-404f-a528-140a67790957","trace_id":"d22b697f4a80db24","trace_sha":"d22b697f4a80db24bb916419d9b4327ae6f538777dc9bfbafa0ab52dcac98a21"}
+{"ts":"2026-11-27T23:59:35.480Z","action":"ask","key_id":"anon","request_id":"6226aa61-fffb-43a0-aff3-f5525b8da651","trace_id":"d22b697f4a80db24","trace_sha":"d22b697f4a80db24bb916419d9b4327ae6f538777dc9bfbafa0ab52dcac98a21","display_m":50727.9,"source":"deterministic","fallback":false,"event_id":"sor-5"}
+```
+
+No file text, file names, notes or model text is ever written to it.
+
+**What is not in it.** Reads (`GET` of a trace, its samples or its status), cursor measurements, grading, shot quality, REST comparisons and cable batches, and failed sign-ins are not audit records. Failed sign-ins show as `401` and `403` in the request lines. Over MCP only `find_fault`, `describe_event`, `analyze_trace`, `compare_traces` and `cable_summary` are audited; `grade_trace`, `trace_quality`, `measure_trace` and `trace_plot` are not. The stdio MCP server and the CLI write none.
+
+**How the file behaves.**
+
+- It is opened once at startup, append-only, with mode `0600`; its folder is created `0700`. Keep it on a volume that outlives the container.
+- The service never prunes or rotates it. The file is not reopened on a signal, so a rotation that renames it leaves the service writing to the renamed file until the next restart. A copy-and-truncate rotation should be safe because the file is open for append (not tested here).
+- If a write fails (disk full, volume gone), the request that triggered it fails with `500 internal_error`, after the action itself has already happened.
+- To find which API key a `key_id` is, compute it from a candidate key (the id is a one-way hash, so this tests a guess, it does not reveal a key):
+
+  ```sh
+  printf 'k'; printf 'backscatter-key-id:%s' "$KEY" | shasum -a 256 | cut -c1-10    # sha256sum on Linux
+  ```
+
+## Sizing
+
+Nothing here has been load-tested. These are the limits the code enforces and what they imply.
+
+**Memory.** Everything is in one process. Add these up for your settings:
+
+| Part | Size |
+|---|---|
+| Trace store | Up to `TRACE_MAX_MB` (default 512). It counts each file's bytes, its sample array and 4 KiB. The analysis objects are not counted, so real use is higher. |
+| Worker threads | `ANALYZE_WORKERS` (default 2), each capped at 512 MB of old-generation heap plus 64 MB young. |
+| The main process | Node itself, the page, 32 cached trace pictures, rate-limit state. |
+
+With the defaults those caps add up to more than 1 GiB, which is the memory limit in `docker-compose.yml` and the EKS template. Whether a real workload reaches it depends on file sizes; the EKS example lowers `TRACE_MAX_MB` to 384 for this reason. If you keep a 1 GiB limit, lower `TRACE_MAX_MB`; if you raise `MAX_UPLOAD_MB` or `ANALYZE_WORKERS`, raise the limit. A process killed for memory loses every in-memory trace.
+
+**CPU.** Parsing and analysis run in the worker threads, one file per thread. Routes, the deterministic answer, measurements, reports and the web page run on the main thread. Give the process at least `ANALYZE_WORKERS` plus one core to avoid the two competing.
+
+**Concurrency.** At most `ANALYZE_WORKERS` files are analyzed at once, `ANALYZE_QUEUE` (16) wait, and one key may have `ANALYZE_PER_KEY` (4) in flight. Beyond these the caller gets `429 too_many_analyses` or `503 analyzer_busy` with `Retry-After`. Each key is also limited by `RATE_LIMIT_PER_MIN` and `RATE_LIMIT_BURST`. Asks are limited by `ASK_MAX_CONCURRENT` (4) and `ASK_MAX_PER_KEY` (2); each can hold a connection for up to `AGENT_DEADLINE_MS`.
+
+**Disk, only with `PERSIST_DIR`.** Each trace is its `.sor` file plus a small metadata file (about 0.4 KB for a trace without labels). `TRACE_MAX` limits memory, not disk. Disk per owner is bounded by `TRACE_MAX_PER_KEY` files, so the worst case is owners times `TRACE_MAX_PER_KEY` times `MAX_UPLOAD_MB` (200 times 20 MB is 4 GB for one owner), and a sweep every minute removes expired traces. The sample files in `test/fixtures/sor/` are 25 KB to 240 KB, so that worst case is a ceiling far above them.
+
+**After a restart with `PERSIST_DIR`.** A persisted trace is analyzed again, on the main thread, the first time it is read. A burst of reads of many persisted traces right after a restart is slower than normal reads and is not protected by the worker time limit.
+
+## Key rotation
+
+| Secret | How to rotate | Effect |
+|---|---|---|
+| `API_KEYS` | Generate a new key (`openssl rand -hex 24`). Add it to the list beside the old one, restart, move clients over, remove the old key, restart. Keys are read once at startup. | A trace belongs to the key that uploaded it, so the new key does not see the old key's traces. In-memory traces are lost at each restart. With `PERSIST_DIR` the old key's folder stays on disk until its traces expire, then the sweep removes it. |
+| `ANTHROPIC_API_KEY`, `BEDROCK_API_KEY` (or their `_FILE` files) | Replace the value or the mounted file, restart. Short-term Bedrock keys expire on their own; replace them before then. | The key is never logged or returned. A wrong key shows as answers with `fallback: true` and a `fallbackReason`, because a failed model call falls back to the code's answer. |
+| Entra client secret (the ALB's OIDC client, [eks.md](eks.md)) | Create a new secret in Entra, update `oidc.env`, run `./deploy.sh apply`. | The ALB stops signing people in when the old secret expires, so put its expiry in a calendar. |
+| The gate's signing keys (ALB, Cloudflare, IAP, Entra, Google) | Nothing to do. The service fetches the vendor's public keys itself, caches them, and refetches at most every 30 s for an unknown key id. | If the keys cannot be fetched and none are cached, sign-in answers `503 auth_unavailable`. Check that the service can reach the vendor's key address. |
+
+To remove a person from a gate-based deployment, remove them in the identity provider (for example the Entra group); the service has no list of people of its own except the optional `AUTH_ALLOWED_DOMAINS` and `AUTH_ALLOWED_EMAILS`.
+
+## Upgrade and rollback
+
+There is no written compatibility or deprecation policy yet. Versions are numbered like semantic versions, but features have shipped in patch releases (2.3.1 and 2.3.2), so read the [changelog](../CHANGELOG.md) before every upgrade and pin the version you run.
+
+**Before:**
+
+1. Read the changelog entries between your version and the new one, especially "Changed".
+2. Keep the image you run now: `docker tag backscatter-api:local backscatter-api:previous` (Compose) or note the previous `IMAGE_TAG` (EKS; ECR tags are immutable, so the old image is still there).
+3. Know that a restart empties the in-memory store. Pick a quiet time and tell people to re-upload, unless `PERSIST_DIR` is set.
+
+**Docker Compose:**
+
+```sh
+git fetch --tags && git checkout v2.3.2        # the version you want
+docker compose up -d --build
+curl -s http://127.0.0.1:8080/v1/status | jq .version
+```
+
+**EKS:** change the code or `IMAGE_TAG`, run `./deploy.sh image` and then `./deploy.sh apply` ([eks.md](eks.md#updating)). The Deployment does a rolling update with one extra pod and no unavailable pod: the new pod must pass `/healthz` before the old one is removed. It runs one replica with no volume for traces, so every rollout empties the store.
+
+**The service refuses to start on a bad setting.** A new version can add or tighten a setting (for example, `RATE_LIMIT_BURST` must be at least 6 since 2.3.1). It prints `Invalid configuration:` with every problem and exits with status 2. Under `restart: unless-stopped` that shows as a restart loop; read `docker compose logs` for the message.
+
+**Rollback:**
+
+- Compose: `docker tag backscatter-api:previous backscatter-api:local`, then `docker compose up -d --no-build`.
+- EKS: set `IMAGE_TAG` in `site.env` to the previous tag and run `./deploy.sh apply`. The Deployment also keeps its last three revisions (`kubectl -n backscatter rollout undo deploy/backscatter-api`).
+- The commands above were not run for this page; rehearse once before you rely on them.
+- Persisted traces: a new version analyzes a persisted file again when it reads it, so an upgrade brings the new analysis to old traces. Whether an older version can read metadata written by a newer one has not been tested.
+
+**Things that bit past upgrades.** Since 2.3.1 the image runs as user `bsapi` (uid 10001); 2.3.0 ran as uid 1000. A `PERSIST_DIR` volume written by the older image must be made owned by 10001 (`chown -R 10001:10001`) or the service cannot read or write it. `TRACE_MAX_PER_KEY` went from 50 to 200 in 2.3.1.
+
+## Renewing `security.txt` every year
+
+`/.well-known/security.txt` (RFC 9116) tells security researchers whom to contact. It is public by design and carries an `Expires` date, which is a constant in the source: `SECURITY_TXT_EXPIRES` in `src/web/security-txt.ts`. It is currently `2027-10-30`.
+
+The service does not renew it. The reminders are:
+
+- the service logs a warning at startup when `Expires` is under 30 days away or past;
+- `npm test` fails (`test/security-txt.test.ts`) from 30 days before, and also fails if the date is more than a year away (RFC 9116 asks for less than a year).
+
+Because there is no CI, nothing runs that test for you. Put a yearly reminder in a calendar about a month before the date.
+
+To renew: edit `SECURITY_TXT_EXPIRES` to a date less than a year ahead, run `npm test`, then build and deploy the new version. If the contact address changes, change `SECURITY_CONTACT` in the same file and the matching text in the page's Legal dialog (`test/security-txt.test.ts` checks they agree).
+
+## Troubleshooting
+
+Every error is JSON: `{"error": {"code", "message", "request_id"}}`, and validation errors add `issues`. The `code` is stable, the `message` is plain language. Quote the `request_id` and search the logs for it. Every `429` and `503` carries a `Retry-After` header (seconds).
+
+| Code | HTTP | Meaning | What to do |
+|---|---|---|---|
+| `invalid_request` | 400 | A field is missing, the wrong type or out of range, or the id in the URL is not 16 hex characters. The message names the fields. | Fix the request. Check [api.md](api.md). |
+| `invalid_json` | 400 | The body is not valid JSON. | Send valid JSON with `content-type: application/json`. |
+| `bad_request` | 400 | Another malformed request. | Read the message. |
+| `missing_file` | 400 | A multipart upload has no `file` field. | Attach the file as `file`. |
+| `empty_file` | 400 | The file has no bytes. | Check the file. |
+| `too_many_files` | 400 | More than one file in one request. | One file per request. |
+| `too_many_parts`, `bad_multipart` | 400 | Too many form fields, or a malformed multipart body. | Send only the documented fields. |
+| `invalid_units` | 400 | `units` is not `ft` or `m`. | Use `ft` or `m`. |
+| `invalid_label` | 400 | A label breaks a rule: the event is not on the trace, is the OTDR front panel, or the role is not allowed. | Read the message; see [labels.md](labels.md). |
+| `invalid_profile` | 400 | The limit profile is unknown or invalid. | `GET /v1/profiles` lists them. |
+| `too_many_events` | 400 | More than 100 hand-added events on a trace. | Remove some. |
+| `invalid_trace_id`, `invalid_base64`, `unknown_event` | 400 | MCP and agent tool errors only: a bad trace id, bad base64, or an event id not on the trace. | Use the ids the tools returned. |
+| `unauthorized` | 401 | No key, or a wrong key. About 10 quick failures from one address get `429`. | Send `Authorization: Bearer <key>` or `X-API-Key`. |
+| `signin_required` | 401 | Behind a gate: no valid signed token. The message gives the reason. | Sign in again, or check the gate settings; the log line `gate sign-in rejected` has the reason. |
+| `forbidden` | 403 | The key or account lacks the scope the route needs (`read`, `locate` or `ask`). | Use a key with the scope, or change `AUTH_USER_SCOPES`. |
+| `account_not_allowed` | 403 | Signed in, but not in `AUTH_ALLOWED_DOMAINS` or `AUTH_ALLOWED_EMAILS`. | Ask the administrator to add the account. |
+| `cross_site` | 403 | A state-changing request from another website's page. | Call the API from a script, or from the page itself. |
+| `not_local` | 403 | `AUTH_MODE=local` was reached from outside this computer. | Publish the port on `127.0.0.1` only, or use `proxy` or `apikey`. |
+| `not_lan` | 403 | `AUTH_MODE=lan` was reached from a public address. | It serves private addresses only. Do not expose it to the internet. |
+| `file_path_disabled` | 403 | MCP `file_path` used without `MCP_FILE_ROOT`, or over HTTP. | Send `sor_base64` or a trace id. |
+| `trace_not_found` | 404 | No such trace for this caller. It expired (`TRACE_TTL_MIN`), was deleted, the service restarted without `PERSIST_DIR`, a second instance was reached, or it belongs to another key. The answer is the same for another key's trace, on purpose. | Upload again. |
+| `event_not_found` | 404 | No such event on the trace (or no hand-added event with that id). | Use an id from the trace's event table. |
+| `file_unavailable` | 404 | stdio MCP: no readable `.sor` file at that path inside `MCP_FILE_ROOT`. | Check the folder and the path. |
+| `not_found` | 404 | No such route. | Check the path against [api.md](api.md). |
+| (JSON-RPC error) | 405 | `GET` or `DELETE` on `/mcp`; it is stateless. | Use `POST`. |
+| `review_unavailable` | 409 | The second opinion is off: needs `AI_PROVIDER=anthropic`, a key and `REVIEW_ENABLED=true`. The message says which is missing. | Turn it on, or ignore it. |
+| `payload_too_large` | 413 | The file or body is over `MAX_UPLOAD_MB` (or 1 MB for JSON). | Send a smaller file, or raise `MAX_UPLOAD_MB` (at most 200). |
+| `unsupported_media_type` | 415 | Wrong `Content-Type`. | `multipart/form-data` with a `file` field, or `application/octet-stream`. |
+| `not_sor` | 415 | The bytes do not look like an OTDR `.sor` file. | Use a file saved by the instrument. |
+| `host_not_allowed` | 421 | A no-key mode (`local`, `lan`, `disabled`) and the `Host` is not a known name. | Open it by `localhost`, `127.0.0.1`, or a `LAN_HOSTS` name. |
+| `unreadable_sor` | 422 | It looks like a `.sor` file but cannot be read. | Re-save from the instrument; report the file if it is valid. |
+| `analysis_failed` | 422 | The file was read but analysis failed, or the worker stopped on it. | Try once more. If one file always fails, report the request id. |
+| `analysis_timeout` | 422 | Analysis took longer than `ANALYZE_TIMEOUT_MS`. | Try a smaller file, or raise the limit (at most 120000). |
+| `not_same_fiber` | 422 | A comparison between traces whose lengths differ too much to be one fiber. | Pick the shot from the other end of the same fiber ([multi-trace.md](multi-trace.md)). |
+| `no_fault`, `no_end` | 422 | The trace has no events and no fiber end, or no end event, so no answer can be built. | Check the shot; re-shoot with a longer range. |
+| `span_invalid` | 422 | The span settings (launch end, receive start) do not make sense for this trace. | Read the message; see [pass-fail.md](pass-fail.md). |
+| `export_failed` | 422 | The trace cannot be written back as a `.sor` file. | Use the PDF or CSV instead. |
+| `rate_limited` | 429 | The request bucket is empty, or too many failed sign-ins from one address. | Wait `Retry-After` seconds. See [configuration.md](configuration.md#rate-and-ask-limits). |
+| `too_many_asks` | 429 | This key already has `ASK_MAX_PER_KEY` asks running. | Wait for one to finish. |
+| `too_many_analyses` | 429 | This key already has `ANALYZE_PER_KEY` files being analyzed. | Wait; the page retries by itself. |
+| `internal_error` | 500 | An unexpected failure, or the audit file could not be written. | Search the log for the `request_id` (`unhandled error`). Check disk space on the audit volume. |
+| `review_failed` | 502 | The AI provider failed on a second opinion. | Try later; check the provider and the key. |
+| `auth_unavailable` | 503 | The gate's signing keys cannot be fetched and none are cached. | Check the service's network access to the vendor's key address. |
+| `analyzer_busy` | 503 | The analysis queue (`ANALYZE_QUEUE`) is full. | Wait `Retry-After`; raise `ANALYZE_WORKERS` or `ANALYZE_QUEUE` if it is routine. |
+| `busy` | 503 | `ASK_MAX_CONCURRENT` asks are running. | Wait `Retry-After`. |
+| `shutting_down` | 503 | The service is stopping. | Retry; the new instance takes over. |
+| `review_timeout` | 504 | The second opinion took longer than `REVIEW_DEADLINE_MS`. | Try again, or raise the limit (at most 600000). |
+| `client_closed` | 499 | The caller went away during a second opinion. It is a log record, not a response anyone receives. | None. |
+
+### Problems with no error code
+
+| What you see | Likely cause | What to do |
+|---|---|---|
+| Container restarts in a loop; the log says `Invalid configuration:` | A setting is wrong. The service exits with status 2. | Fix the variable the message names ([configuration.md](configuration.md)). |
+| `failed to start:` then exit status 1 | A runtime problem such as a busy port or an unwritable `PERSIST_DIR` or `AUDIT_LOG` path. | Read the message; fix the path or port. |
+| `/healthz` is fine but uploads fail | `/healthz` checks nothing else. | Check the logs and `GET /v1/status`; do an upload. |
+| Traces vanish | TTL passed, the service restarted without `PERSIST_DIR`, or a rollout happened. | Expected. Set `PERSIST_DIR` on a volume if you need them to survive a restart. |
+| Answers carry `fallback: true` | The AI step did not finish or disagreed; the code's answer is returned. | Read `fallbackReason`. Fix the key, the network or the model setting. The answer itself is still valid. |
+| Audit records are missing | `AUDIT_LOG` is not set and `LOG_LEVEL` is above `info`, or the action is not audited (see above). | Set `AUDIT_LOG`, or lower `LOG_LEVEL`. |
+| A setting seems ignored | The name is misspelled (unknown names are ignored silently). | Compare it with [configuration.md](configuration.md) and `GET /v1/status`. |

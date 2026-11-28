@@ -1,0 +1,153 @@
+# Configuration reference
+
+BackScatteR is configured only by environment variables. They are read once at startup and checked against one schema (`src/config.ts`). If anything is wrong the service does not start: it prints every problem, with the variable name, to standard error and exits with status 2. Nothing is changed while it runs; to change a setting, restart.
+
+Every setting is optional except what the mode you choose needs: a key, a gate's identifiers, or `LAN_HOSTS`. [.env.example](../.env.example) lists them with placeholders. Unsafe combinations are refused in production, and the last column below says which.
+
+## How values are read
+
+- **Empty is unset.** `FOO=` is the same as not setting `FOO`.
+- **Booleans** are `1`, `true`, `yes`, `on` or `0`, `false`, `no`, `off` (any case). Anything else is an error.
+- **Integers** are whole numbers inside the range shown. `20MB` or `1e3` is an error.
+- **Lists** are comma separated; spaces around entries are trimmed.
+- **Names that are not in the schema are ignored without a warning.** A misspelled variable (`TRACE_TTL_MINS`) silently leaves the default in place. Check the name against this page, and check what the service actually runs with at `GET /v1/status` (`config`, with secrets left out).
+- **`.env` file.** The service entry points load `.env` from the working directory first; a variable already in the environment wins. Docker Compose reads `.env` through `env_file`.
+- **Secrets from files.** `API_KEYS`, `BEDROCK_API_KEY` and `ANTHROPIC_API_KEY` each have a `_FILE` twin that names a mounted file. The plain variable wins when both are set (the file is then not opened). An unreadable or empty file stops startup with a message that names the setting, never the path or the contents.
+- **`ENVIRONMENT=production`** is what "production" means below. The Docker image and the Compose file set it. It also adds the `Strict-Transport-Security` header to responses.
+
+## Service
+
+| Setting | Default | Allowed | What it does | Production |
+|---|---|---|---|---|
+| `PORT` | `8080` | 1 to 65535 | TCP port to listen on. | No |
+| `HOST` | `127.0.0.1` | an address or host name | Address to bind. The image sets `0.0.0.0`. With `AUTH_MODE=disabled`, a `HOST` that is not loopback is refused unless `ALLOW_INSECURE=true`. | No |
+| `ENVIRONMENT` | `development` | `development`, `production` | Switches on the production refusals in this table and the HSTS header. | The switch itself |
+| `LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace`, `silent` (lower case) | Level of the JSON service log on standard output. Audit records go through this log at `info` when `AUDIT_LOG` is not set, so `warn` or `silent` then drops them. | No |
+| `TRUST_PROXY` | `false` | boolean | Trust `X-Forwarded-For` and `X-Forwarded-Host` from a reverse proxy, so rate limits see the client's address. Set it only behind a proxy you run. Refused with `AUTH_MODE=local` and `lan`, in any environment. | Refused with `local` and `lan` |
+| `PUBLIC_URL` | none | an origin: `https://host[:port]`, no path, query or user; `http://` only for a loopback host | The address people open. Adds the `Canonical` line to `/.well-known/security.txt`. | No |
+| `CORS_ORIGINS` | none | exact origins, no wildcard, no path. With `local`: localhost only. With `lan`: localhost or `LAN_HOSTS` only | Browser origins allowed to call the API from another site. Off unless listed. | `http://` origins are refused unless the host is loopback |
+| `ALLOW_INSECURE` | `false` | boolean | The override for three refusals: `AUTH_MODE=disabled` in production, `AUTH_MODE=disabled` on a non-loopback `HOST`, and `AGENT_ALLOW_NON_AWS=true` in production. It also skips the Host-name check in `disabled` mode. For an isolated test deployment only. | Accepted: it is the override. Never set it in real service |
+
+## Signing in and keys
+
+Read [auth.md](auth.md) first: it explains the five modes and what each gate checks.
+
+| Setting | Default | Allowed | What it does | Production |
+|---|---|---|---|---|
+| `AUTH_MODE` | `apikey` | `apikey`, `proxy`, `local`, `lan`, `disabled` | How callers are identified. `apikey`: a key in `API_KEYS`. `proxy`: a signed token from your sign-in gate, plus optional keys. `local`: no key, this computer only (the Compose default). `lan`: no key, private-network peers only, at the `LAN_HOSTS` names. `disabled`: no key, loopback only, for `npm run dev`. | `disabled` is refused unless `ALLOW_INSECURE=true` |
+| `API_KEYS` | none | comma or line separated; each entry `key` or `key:scope+scope` | Accepted API keys. A key is 16 or more characters, has no whitespace, does not start with `#` and does not start with `eyJ` (that looks like a token). No duplicates. Scopes are `read`, `locate`, `ask`; no suffix means all three. Lines starting with `#` are comments. Required with `apikey`; optional with `proxy`; ignored with the other modes. | No |
+| `API_KEYS_FILE` | none | a file path | The same list, read from a mounted file. Used only when `API_KEYS` is empty. | No |
+| `LAN_HOSTS` | none | comma separated host names or IPv4 addresses, no scheme, port, path or wildcard | `AUTH_MODE=lan` only, and required there: the addresses people open (for example `192.0.2.10,backscatter.lan`). Any other `Host` gets `421 host_not_allowed`. | No |
+
+### Sign-in gate (`AUTH_MODE=proxy` only)
+
+These are read only with `AUTH_MODE=proxy`. Elsewhere they are ignored.
+
+| Setting | Default | Allowed | What it does | Production |
+|---|---|---|---|---|
+| `AUTH_PROXY` | none (required) | `alb`, `cloudflare`, `iap`, `oidc` | Which gate sits in front: an AWS load balancer, Cloudflare Access, Google IAP, or an Entra ID or Google ID token passed by oauth2-proxy or a platform. | No |
+| `AUTH_PROXY_HEADER` | per gate: `x-amzn-oidc-data`, `cf-access-jwt-assertion`, `x-goog-iap-jwt-assertion`, `authorization` | comma separated header names | Where to read the signed token. Unsigned identity headers (`X-Forwarded-Email`, `X-Forwarded-User`, `x-goog-authenticated-user-*`, `x-amzn-oidc-identity`, `x-ms-client-principal*` and similar), `cookie` and `x-api-key` are refused as a source. | No |
+| `AUTH_ALLOWED_DOMAINS` | none | domain names such as `example.com` | A second check after the gate: allow an account whose email domain (or Google `hd` claim) is listed. Required with Google. | No |
+| `AUTH_ALLOWED_EMAILS` | none | email addresses | The same check by address. An account is allowed if its address or its domain is listed. | No |
+| `AUTH_USER_SCOPES` | `read+locate+ask` | scopes joined by `+` | Scopes given to signed-in people. API keys keep their own. `read+locate` takes the AI away from signed-in users. | No |
+| `AUTH_ALB_ARN` | none | an ALB ARN `arn:aws:...:loadbalancer/app/<name>/<id>` | `alb` only, required: the token must be signed by this load balancer. The China partition is refused. | No |
+| `AUTH_ALB_ISSUER` | none | comma separated https issuer URLs | `alb` only: accept only these identity providers. Entra `common`, `organizations` and `consumers` are refused. Including Google requires `AUTH_ALLOWED_DOMAINS`. | No |
+| `AUTH_CF_TEAM` | none | a Zero Trust team name or `<team>.cloudflareaccess.com` | `cloudflare` only, required. | No |
+| `AUTH_CF_AUD` | none | the Access application's AUD tag, 16 to 128 letters and digits | `cloudflare` only, required. | No |
+| `AUTH_IAP_AUDIENCE` | none | `/projects/<number>/global/backendServices/<id>`, `/projects/<number>/apps/<id>` or `/projects/<number>/locations/<region>/services/<name>` | `iap` only, required. | No |
+| `AUTH_ENTRA_TENANT_ID` | none | a GUID | `oidc`: your Entra tenant. Needs `AUTH_ENTRA_CLIENT_ID`. | No |
+| `AUTH_ENTRA_CLIENT_ID` | none | a GUID | `oidc`: the app registration's Application (client) ID. | No |
+| `AUTH_GOOGLE_CLIENT_ID` | none | `<number>-<id>.apps.googleusercontent.com` | `oidc`: Google sign-in. Needs `AUTH_ALLOWED_DOMAINS`. With `oidc`, set the Entra pair, this, or both. | No |
+| `AUTH_ALLOW_TEST_ENDPOINTS` | `false` | boolean | **Test only.** Permits `AUTH_KEYS_URL`. By itself it changes nothing. | Accepted, but does nothing alone; `AUTH_KEYS_URL` is what production refuses |
+| `AUTH_KEYS_URL` | none | `https://` URL, or `http://` on a loopback address | **Test only.** Replaces every vendor key address the gate would fetch signing keys from with this one URL, for a test double. Needs `AUTH_ALLOW_TEST_ENDPOINTS=true`. Never point it at a server you do not fully control: whoever serves the keys can sign in as anyone. | Refused, even with `ALLOW_INSECURE=true` |
+
+`AUTH_ALLOW_TEST_ENDPOINTS` and `AUTH_KEYS_URL` exist for the test suite. They are not in `.env.example` and have no use in a real deployment.
+
+## Uploads, traces and storage
+
+| Setting | Default | Allowed | What it does | Production |
+|---|---|---|---|---|
+| `MAX_UPLOAD_MB` | `20` | 1 to 200 | Largest `.sor` file accepted, over REST and MCP. Larger gets `413 payload_too_large`. | No |
+| `DEFAULT_UNITS` | `ft` | `ft`, `m` (any case) | Feet or meters in the words, CSV headers, reports and CLI output. A request can ask for the other with `units=ft\|m`. JSON numbers stay in meters. | No |
+| `TRACE_TTL_MIN` | `60` | 1 to 10080 (7 days) | Minutes a trace is kept after upload. Uploading the same file again renews it. | No |
+| `TRACE_MAX` | `200` | 1 to 100000 | Most traces in memory, all keys together. The least recently used leaves memory first; a persisted copy stays on disk until it expires. | No |
+| `TRACE_MAX_MB` | `512` | 16 to 65536 | Memory budget for stored traces: each file's bytes plus its sample array plus 4 KiB. It does not count the analysis objects, so real use is higher. | No |
+| `TRACE_MAX_PER_KEY` | `200` | 1 to 100000 | Most traces one key or one signed-in account keeps. Beyond it that owner's own oldest trace is dropped, from memory and disk. | No |
+| `PERSIST_DIR` | none (memory only) | a directory path | Keep each trace's `.sor` bytes and a small metadata file on disk, under `<dir>/<owner id>/`, files `0600` in directories `0700`, deleted when the trace expires. Created at startup if missing. | No |
+| `ANALYZE_WORKERS` | `2` | 1 to 32 | Worker threads that parse and analyze files. Each worker's heap is capped at 512 MB (old generation) plus 64 MB (young); the caps are fixed in code. | No |
+| `ANALYZE_TIMEOUT_MS` | `10000` | 500 to 120000 | Hard limit per file. The worker is stopped and replaced, and the upload gets `422 analysis_timeout`. | No |
+| `ANALYZE_QUEUE` | `16` | 1 to 1000 | Files that may wait beyond the running ones. More gets `503 analyzer_busy`. | No |
+| `ANALYZE_PER_KEY` | `4` | 1 to 1000 | Files one key may have running or waiting. More gets `429 too_many_analyses` for that key only. Waiting files are served round-robin by key. | No |
+| `AUDIT_LOG` | none (records go to the service log) | a file path | Append-only JSON-lines audit file, created `0600` with its folder `0700`. See [operations.md](operations.md#the-audit-log). | No |
+| `MCP_FILE_ROOT` | none | a directory path, not `/` | The only folder the stdio MCP server's `analyze_trace` may read `.sor` files from. Never used over HTTP. Empty turns `file_path` off. | `/` is refused everywhere |
+
+## Rate and ask limits
+
+A token bucket per key (per signed-in account behind a gate, per client address with no key). Each request costs tokens: 1 by default; 2 for an upload, a comparison, the fiber PDF and the trace picture; 4 for the cable batch and cable reports; 5 for `/v1/ask`; 6 for the AI second opinion. The bucket refills at `RATE_LIMIT_PER_MIN` tokens a minute up to `RATE_LIMIT_BURST`. An empty bucket gets `429 rate_limited` with `Retry-After`.
+
+| Setting | Default | Allowed | What it does | Production |
+|---|---|---|---|---|
+| `RATE_LIMIT_PER_MIN` | `120` | 1 to 100000 | Refill rate, in tokens per minute. | No |
+| `RATE_LIMIT_BURST` | `60` | 6 to 100000 | Bucket size. At least 6, the cost of the dearest request, or that request could never pass; the service refuses to start below it. | No |
+| `ASK_MAX_CONCURRENT` | `4` | 1 to 1000 | Asks and second opinions running at once, all keys. Beyond it: `503 busy`. | No |
+| `ASK_MAX_PER_KEY` | `2` | 1 to 1000 | The same, per key. Beyond it: `429 too_many_asks`. | No |
+
+Failed sign-ins are throttled separately and the numbers are fixed in code: about 10 quick failures from one address, then `429 rate_limited`.
+
+## AI agent
+
+Off by default. With `AI_PROVIDER=off`, `/v1/ask` answers from code alone. The model never computes a distance and never changes the verdict ([architecture.md](architecture.md)).
+
+| Setting | Default | Allowed | What it does | Production |
+|---|---|---|---|---|
+| `AI_PROVIDER` | `off` | `off`, `bedrock_mantle`, `anthropic` | Which provider runs the agent. | No |
+| `BEDROCK_MANTLE_BASE_URL` | `https://bedrock-mantle.us-east-1.api.aws/v1` | `https://bedrock-mantle.<region>.api.aws/v1` (the `/openai/v1` form is also accepted) | Amazon Bedrock Mantle endpoint. Checked at startup **even when `AI_PROVIDER` is not `bedrock_mantle`**. Any other URL is refused unless `AGENT_ALLOW_NON_AWS=true`. | Non-AWS URLs need `AGENT_ALLOW_NON_AWS`, which production refuses |
+| `BEDROCK_API_KEY` | none | the key | Required with `bedrock_mantle` (or `BEDROCK_API_KEY_FILE`). Never logged or returned. | No |
+| `BEDROCK_API_KEY_FILE` | none | a file path | The key from a mounted file. | No |
+| `BEDROCK_MODEL` | `openai.gpt-oss-20b` | 1 to 128 of letters, digits and `. _ : - /` | Model for `bedrock_mantle`. | No |
+| `AGENT_API` | `chat` | `chat`, `responses` | Bedrock Mantle only: Chat Completions, or Responses (stateless, `store: false`). | No |
+| `ANTHROPIC_API_KEY` | none | the key, no whitespace | Required with `anthropic` (or `ANTHROPIC_API_KEY_FILE`). Never logged or returned; `/v1/status` says only whether it is set. | No |
+| `ANTHROPIC_API_KEY_FILE` | none | a file path | The key from a mounted file. | No |
+| `ANTHROPIC_BASE_URL` | `https://api.anthropic.com` | `https://` URL without credentials; `http://` only on a loopback address together with `AGENT_ALLOW_NON_AWS=true` | Anthropic API address. | The `http://` test form is refused |
+| `ANTHROPIC_MODEL` | `claude-sonnet-5-5` | 1 to 128 of letters, digits and `. _ : - /` | Model for fault finding (`/v1/ask`). | No |
+| `AGENT_MAX_STEPS` | `8` | 2 to 30 | Most model turns in one ask. | No |
+| `AGENT_TIMEOUT_MS` | `30000` | 1000 to 600000 | Time allowed for one model call. | No |
+| `AGENT_RETRIES` | `3` | 0 to 8 | Retries, with jitter, on a 429, a 5xx or a network error. | No |
+| `AGENT_DEADLINE_MS` | `90000` | 5000 to 900000 | Total time for one ask, retries included. When it passes, the deterministic answer is returned with `fallback: true`. | No |
+| `AGENT_REASONING_EFFORT` | `low` | `low`, `medium`, `high` | How hard the model thinks (Anthropic: `output_config.effort`). | No |
+| `AGENT_MAX_OUTPUT_TOKENS` | `4096` | 256 to 65536 | Output budget per model call, thinking included. A truncated turn is retried once at twice the budget. | No |
+| `AGENT_ALLOW_NON_AWS` | `false` | boolean | **Test doubles only.** Lets the model clients talk to a local stand-in server instead of the real provider. | Refused unless `ALLOW_INSECURE=true` |
+
+## AI second opinion
+
+Off by default, Anthropic only, advisory. It needs `AI_PROVIDER=anthropic`, an Anthropic key and `REVIEW_ENABLED=true`; otherwise `POST /v1/traces/:id/review` answers `409 review_unavailable`. Each use is one model call with two pictures, billed to your Anthropic account.
+
+| Setting | Default | Allowed | What it does | Production |
+|---|---|---|---|---|
+| `REVIEW_ENABLED` | `false` | boolean | Turns on the page's button and the review route. | No |
+| `ANTHROPIC_REVIEW_MODEL` | `claude-opus-5-5` | 1 to 128 of letters, digits and `. _ : - /` | Model for the second opinion only. Fault finding keeps `ANTHROPIC_MODEL`. | No |
+| `REVIEW_EFFORT` | `medium` | `low`, `medium`, `high` | How hard the second-opinion model thinks. | No |
+| `REVIEW_DEADLINE_MS` | `60000` | 5000 to 600000 | Total time for one second opinion, retries included. Past it: `504 review_timeout`. | No |
+
+## Read outside the schema
+
+These are read by the code that needs them, not by `src/config.ts`. The service does not need either.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `BACKSCATTER_VENDOR_DIR` | found by walking up from `src/engine.ts` | Where the bundled engine files (`vendor/*.cjs`) are, if you moved them. |
+| `EVAL_MODELS` | `openai.gpt-oss-20b` (`claude-sonnet-5-5` with the Anthropic provider) | Default model list for the `bsx eval run` command. |
+
+The image also sets `NODE_ENV=production`. BackScatteR's own code does not read it.
+
+## Common recipes
+
+| Goal | Settings |
+|---|---|
+| Docker on your own computer, no key | `AUTH_MODE=local` (the Compose default), port published on `127.0.0.1` only |
+| A server with keys, no gate | `AUTH_MODE=apikey`, `API_KEYS=<from openssl rand -hex 24>`, TLS in front, `TRUST_PROXY=true` only if that proxy is yours |
+| Online behind a sign-in | `AUTH_MODE=proxy`, `AUTH_PROXY=...` and its settings, `TRUST_PROXY=true`, `AUTH_ALLOWED_DOMAINS` as a second check |
+| Keep traces over a restart | `PERSIST_DIR=/data/traces` on an encrypted volume; `TRACE_TTL_MIN` still applies |
+| AI agent on the Anthropic API | `AI_PROVIDER=anthropic`, `ANTHROPIC_API_KEY_FILE=/run/secrets/anthropic-key` |
+| Add the second opinion | the line above plus `REVIEW_ENABLED=true` |
+| Audit to a file | `AUDIT_LOG=/var/log/backscatter/audit.jsonl` on a volume that outlives the container |
