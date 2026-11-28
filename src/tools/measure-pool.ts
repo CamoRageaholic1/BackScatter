@@ -3,22 +3,30 @@
  * in worker-pool.ts. A pool of its own, apart from the analysis pool, so a burst of uploads cannot hold back measurements
  * and a burst of measurements cannot hold back uploads.
  *
+ * The unit of work is one tool: a request of 8 measurements is 8 jobs, queued together (all or none) and served
+ * round-robin with every other owner's jobs, so another key waits for a tool or two, never for a whole batch, and a tool
+ * stopped at the timeout loses its own result only (an error entry, as when a measurement fails; the others answer as
+ * before). The results come back in the request's order.
+ *
  * Limits (the service derives them from the analysis settings and the auth mode, src/config.ts `measure`):
- *  - `size` workers, `queue` requests waiting, `perOwner` requests in flight per owner (429 beyond), and `runningPerOwner`
- *    jobs running per owner (with keys or sign-in: size - 1, at least 1, so with two or more workers one owner cannot hold
- *    every worker; in the no-key modes everyone is one owner, and the caps are the pool's own);
+ *  - `size` workers, `queue` jobs waiting (503 measure_busy beyond), `perOwner` jobs in flight per owner (429
+ *    too_many_measurements beyond), and `runningPerOwner` jobs running per owner (with keys or sign-in: size - 1, at least
+ *    1, so with two or more workers one owner cannot hold every worker);
+ *  - `fairBy`: whose turn the round-robin keeps. 'owner' (keys, sign-in): each key or account. 'request' (the no-key
+ *    modes, where everyone is the one owner anon): each request, so a light request on a home network is served between
+ *    the tools of a heavy one, not after them, and nobody is refused for another person's request;
  *  - a work budget per owner (`work`, in the measurements' own work units, about a nanosecond each on a 2024 laptop): a
- *    request reserves the most its calls may count before it is queued and gives back what they did not count, so what a
- *    key spends follows the work done, not the number of requests (429 rate_limited with Retry-After when spent);
- *  - a hard timeout per job (`timeoutMs`): the worker is terminated and replaced, the request gets 422 measure_timeout;
+ *    request reserves the most its tools may count before it is queued, and each tool gives back what it did not count,
+ *    so what a key spends follows the work done (429 rate_limited with Retry-After when spent);
+ *  - a hard timeout per job (`timeoutMs`): the worker is terminated and replaced, the tool gets 422 measure_timeout;
  *  - each worker's heap is capped (MEASURE_WORKER_HEAP) and its sample cache holds at most MEASURE_CACHE.
  * The work budget inside each measurement (src/measure/measure.ts, MEASURE_LIMITS) still applies in the worker: it is what
- * keeps an honest request well under the timeout; the timeout is the backstop for what that budget does not count.
+ * keeps an honest tool well under the timeout; the timeout is the backstop for what that budget does not count.
  */
 import type { Worker } from 'node:worker_threads';
 import type { MeasureSor } from '../measure/measure.js';
 import type { Units } from '../units.js';
-import { jobMaxUnits, jobUnits, MEASURE_CACHE, samplesOf, sorFingerprint, type SampleJob, type SampleJobOut } from './measure-job.js';
+import { jobMaxUnits, jobUnits, MEASURE_CACHE, samplesOf, sorFingerprint, thrownOf, type CallOutcome, type SampleJob, type SampleJobOut } from './measure-job.js';
 import { cleanText } from './sanitize.js';
 import { ServiceError } from './service.js';
 import { WorkerPool } from './worker-pool.js';
@@ -95,11 +103,14 @@ export class WorkBudget {
 export interface MeasurePoolOptions {
   size: number;
   timeoutMs: number;
+  /** most jobs (tools) waiting */
   queue: number;
-  /** most requests one owner may have running or waiting */
+  /** most jobs (tools) one owner may have running or waiting (none when left out) */
   perOwner?: number;
   /** most jobs one owner may have running at once (default: size - 1, at least 1) */
   runningPerOwner?: number;
+  /** whose turn the round-robin keeps: each owner (default), or each request (the no-key modes, one owner for everyone) */
+  fairBy?: 'owner' | 'request';
   /** the work budget per owner, in measure units (none when null or left out) */
   work?: { perMinUnits: number; burstUnits: number } | null;
   /** the sample cache per worker */
@@ -120,12 +131,21 @@ interface Reply {
 /** A job that ran in its worker and was stopped there: its work is unknown, so it costs its whole reservation. */
 const RAN = new Set(['measure_timeout', 'measure_failed']);
 
+/** One tool's job of a measure request (`calls` of one), or the whole job for any other kind. */
+function partsOf(job: SampleJob): SampleJob[] {
+  return job.op === 'measure' ? job.calls.map((c) => ({ op: 'measure', neighbors: job.neighbors, calls: [c] })) : [job];
+}
+
 export class MeasurePool {
   private pool: WorkerPool<SampleJobOut>;
   private work: WorkBudget | null;
 
+  private fairBy: 'owner' | 'request';
+  private requests = 0;
+
   constructor(o: MeasurePoolOptions) {
     this.work = o.work ? new WorkBudget(o.work, o.now) : null;
+    this.fairBy = o.fairBy ?? 'owner';
     this.pool = new WorkerPool<SampleJobOut>({
       size: o.size,
       timeoutMs: o.timeoutMs,
@@ -140,47 +160,69 @@ export class MeasurePool {
       errors: {
         timeout: (ms) => new ServiceError(422, 'measure_timeout', `The measurement took longer than ${Math.round(ms / 1000)} s on this trace and was stopped. Place the windows by hand, or measure a coarser trace.`),
         stopped: (err) => new ServiceError(422, 'measure_failed', err ? 'The measurement stopped on this trace (' + cleanText(err.message, 120) + ').' : 'The measurement stopped on this trace.'),
-        tooMany: (mine, limit) => new ServiceError(429, 'too_many_measurements', `This key already has ${mine} measurement request(s) running or waiting (limit ${limit}). Wait for them to finish.`),
+        tooMany: (mine, limit) => new ServiceError(429, 'too_many_measurements', `This key already has ${mine} measurement(s) running or waiting (limit ${limit}, one per tool). Wait for them to finish.`),
         busy: () => new ServiceError(503, 'measure_busy', 'Too many measurements are running right now. Retry in a few seconds.'),
       },
     });
   }
 
   /**
-   * Run `job` on `sor` (the parsed file of the entry the caller read, after its owner check) in a worker. Only samplesOf(sor)
-   * crosses the thread, and only when the worker's cache does not already hold this sha256's samples.
+   * Run `job` on `sor` (the parsed file of the entry the caller read, after its owner check) in the workers: a measure job
+   * as one job per tool, all queued or none. Only samplesOf(sor) crosses the thread, and only to a worker whose cache does
+   * not already hold this sha256's samples. A tool stopped at the timeout, or whose worker died, is that tool's error in
+   * the outcomes (as a measurement's own error is; `measure()` throws it, `measureMany` makes it an entry); a refusal
+   * (busy, the caps, the work budget) or the shutdown fails the whole call.
    */
-  run(sor: MeasureSor, sha256: string, job: SampleJob, info: { owner?: string; units: Units }): Promise<SampleJobOut> {
+  async run(sor: MeasureSor, sha256: string, job: SampleJob, info: { owner?: string; units: Units }): Promise<SampleJobOut> {
     const owner = info.owner ?? 'local';
-    const reserved = this.work ? jobMaxUnits(job) : 0;
+    const parts = partsOf(job);
+    const reserves = parts.map((p) => (this.work ? jobMaxUnits(p) : 0));
+    const reserved = reserves.reduce((a, b) => a + b, 0);
     if (this.work) {
       const wait = this.work.reserve(owner, reserved);
-      if (wait !== null) return Promise.reject(new RetryLaterError(429, 'rate_limited', `This key has used its share of the measuring for now (heavy measurements on fine traces count the most). Retry after ${wait} s.`, wait));
+      if (wait !== null) throw new RetryLaterError(429, 'rate_limited', `This key has used its share of the measuring for now (heavy measurements on fine traces count the most). Retry after ${wait} s.`, wait);
     }
-    const settle = (spent: number) => this.work?.settle(owner, reserved, spent);
-    return this.pool
-      .run(owner, () => {
-        const samples = samplesOf(sor);
-        return {
-          message: { op: 'job', sha256, fp: sorFingerprint(samples), units: info.units, job },
-          reply: (raw) => {
-            const m = raw as Reply;
-            if (m.need === 'sor') return { post: { sor: samples } };
-            if (m.ok && m.out && m.out.op === job.op) return { done: m.out };
-            return { fail: new Error('The measurement could not be run: ' + cleanText(m.message ?? 'no result', 200)) };
-          },
-        };
-      })
-      .then(
-        (out) => {
-          settle(jobUnits(out));
-          return out;
+    const settle = (i: number, spent: number) => this.work?.settle(owner, reserves[i], spent);
+    // built once, when the first job of the request is accepted: the request's samples and their fingerprint
+    let shared: { samples: MeasureSor; fp: string } | null = null;
+    const samples = () => (shared ??= ((s) => ({ samples: s, fp: sorFingerprint(s) }))(samplesOf(sor)));
+    const exchange = (part: SampleJob) => () => {
+      const { samples: sm, fp } = samples();
+      return {
+        message: { op: 'job', sha256, fp, units: info.units, job: part },
+        reply: (raw: Record<string, unknown>) => {
+          const m = raw as Reply;
+          if (m.need === 'sor') return { post: { sor: sm } };
+          if (m.ok && m.out && m.out.op === part.op) return { done: m.out };
+          return { fail: new Error('The measurement could not be run: ' + cleanText(m.message ?? 'no result', 200)) };
         },
-        (e: Error & { code?: string }) => {
-          settle(e instanceof ServiceError && RAN.has(e.code) ? reserved : 0);
-          throw e;
-        },
-      );
+      };
+    };
+    const queueKey = this.fairBy === 'request' ? `${owner}\u0000${++this.requests}` : owner;
+    let settled: Array<PromiseSettledResult<SampleJobOut>>;
+    try {
+      settled = await this.pool.runEach(queueKey, parts.map(exchange));
+    } catch (e) {
+      this.work?.settle(owner, reserved, 0);
+      throw e;
+    }
+    const outs = settled.map((r, i): SampleJobOut | Error => {
+      if (r.status === 'fulfilled') {
+        settle(i, jobUnits(r.value));
+        return r.value;
+      }
+      const e = r.reason as Error & { code?: string };
+      settle(i, e instanceof ServiceError && RAN.has(e.code) ? reserves[i] : 0);
+      return e;
+    });
+    // a failure that is not the tool's own (the shutdown, a reply that is not a result) fails the call, as before
+    const fatal = outs.find((o): o is Error => o instanceof Error && !(o instanceof ServiceError && RAN.has(o.code)));
+    if (fatal) throw fatal;
+    if (job.op !== 'measure') {
+      if (outs[0] instanceof Error) throw outs[0];
+      return outs[0];
+    }
+    return { op: 'measure', outcomes: outs.map((o): CallOutcome => (o instanceof Error ? { ok: false, error: thrownOf(o), units: 0 } : o.outcomes[0])) };
   }
 
   /** Work units `owner` has left (for tests); null without a work budget. */

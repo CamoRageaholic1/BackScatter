@@ -36,7 +36,7 @@ const FILES = readdirSync(DIR).filter((f) => f.endsWith('.sor')).sort();
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const real: Deps = { parseSor, analyzeTrace, pickFaultEvent };
-const pool = new MeasurePool({ size: 2, timeoutMs: MEASURE_TIMEOUT_MS, queue: 16, perOwner: 4 });
+const pool = new MeasurePool({ size: 2, timeoutMs: MEASURE_TIMEOUT_MS, queue: 48, perOwner: 20 });
 after(() => pool.close());
 
 /** The same store read in process and through the pool. */
@@ -123,18 +123,21 @@ describe('measure pool: the same bytes as in process', () => {
 
 // ───────────────────────────── pool mechanics (scripted workers) ─────────────────────────────
 
-/** A scripted measure worker: `hang` loops for ever, `die` exits, anything else answers after `m.job.calls[0].x_m` ms, counting `spend` units. */
+/** A scripted measure worker: `hang` (the sha256, or a call's `hang`) loops for ever, `die` exits, anything else answers after the call's `x_m` ms, counting its `spend` units and echoing its `tag`. */
 const SCRIPT = `const { parentPort } = require('node:worker_threads');
 parentPort.on('message', (m) => {
-  if (m.sha256 === 'hang') { for (;;) {} }
+  const c = (m.job && m.job.calls[0]) || {};
+  if (m.sha256 === 'hang' || c.hang) { for (;;) {} }
   if (m.sha256 === 'die') process.exit(3);
-  const ms = (m.job && m.job.calls[0] && m.job.calls[0].x_m) || 0;
-  setTimeout(() => parentPort.postMessage({ id: m.id, ok: true, out: { op: 'measure', outcomes: [{ ok: true, value: { who: m.sha256 }, units: (m.job && m.job.calls[0] && m.job.calls[0].spend) || 0 }] } }), ms);
+  const value = c.tag === undefined ? { who: m.sha256 } : { who: m.sha256, tag: c.tag };
+  setTimeout(() => parentPort.postMessage({ id: m.id, ok: true, out: { op: 'measure', outcomes: [{ ok: true, value, units: c.spend || 0 }] } }), c.x_m || 0);
 });`;
 const scripted = () => new Worker(SCRIPT, { eval: true });
 const TINY = { data: { n: 2, spacingM: 1, samplesDb: new Float32Array(2) }, fixed: { pulseWidthsNs: [10], groupIndex: 1.468, backscatterCoefDb: -80, actualWavelengthNm: 1310 }, general: { wavelengthNm: 1310 }, events: [] } as unknown as SorFile;
 const jobOf = (ms = 0): SampleJob => ({ op: 'measure', neighbors: [], calls: [{ tool: 'level', x_m: ms }] });
 const who = (out: { outcomes: Array<{ ok: boolean; value?: Record<string, unknown> }> }) => out.outcomes[0].value?.who;
+/** A tool stopped in its worker is that tool's error outcome: its status, code and message. */
+const errOf = (out: { outcomes: Array<{ ok: boolean; error?: { status?: number; code?: string; message?: string } }> }) => (out.outcomes[0].ok ? 'ok' : `${out.outcomes[0].error?.status} ${out.outcomes[0].error?.code}: ${out.outcomes[0].error?.message}`);
 const code = (c: string, status: number) => (e: Error & { code?: string; status?: number }) => e instanceof ServiceError && e.code === c && e.status === status;
 
 describe('measure pool: limits', () => {
@@ -144,7 +147,7 @@ describe('measure pool: limits', () => {
       let ticks = 0;
       const iv = setInterval(() => ticks++, 20);
       const t0 = Date.now();
-      await assert.rejects(p.run(TINY, 'hang', jobOf(), { units: 'm' }), code('measure_timeout', 422));
+      assert.match(errOf(await p.run(TINY, 'hang', jobOf(), { units: 'm' })), /^422 measure_timeout: The measurement took longer than 1 s/);
       clearInterval(iv);
       assert.ok(Date.now() - t0 < 2500, 'stopped at the timeout');
       assert.ok(ticks >= 15, `the main thread kept running (${ticks} ticks of 20 ms in ${Date.now() - t0} ms)`);
@@ -158,7 +161,7 @@ describe('measure pool: limits', () => {
   it('a worker that dies answers its job 422 measure_failed and is replaced', async () => {
     const p = new MeasurePool({ size: 1, timeoutMs: 5000, queue: 4, workerFactory: scripted });
     try {
-      await assert.rejects(p.run(TINY, 'die', jobOf(), { units: 'm' }), (e: Error & { code?: string; status?: number }) => code('measure_failed', 422)(e) && /stopped on this trace/.test(e.message));
+      assert.match(errOf(await p.run(TINY, 'die', jobOf(), { units: 'm' })), /^422 measure_failed: The measurement stopped on this trace/);
       assert.equal(who(await p.run(TINY, 'after', jobOf(), { units: 'm' })), 'after');
     } finally {
       await p.close();
@@ -183,7 +186,7 @@ describe('measure pool: limits', () => {
       const hang = p.run(TINY, 'hang', jobOf(), { units: 'm', owner: 'a' });
       const queued = p.run(TINY, 'queued', jobOf(), { units: 'm', owner: 'b' });
       await assert.rejects(p.run(TINY, 'third', jobOf(), { units: 'm', owner: 'c' }), code('measure_busy', 503));
-      await assert.rejects(hang, code('measure_timeout', 422));
+      assert.match(errOf(await hang), /^422 measure_timeout/);
       assert.equal(who(await queued), 'queued');
     } finally {
       await p.close();
@@ -216,6 +219,63 @@ describe('measure pool: limits', () => {
       await Promise.all([...a, b]);
       assert.equal(done[0].split('@')[0], 'b1', `bob did not wait behind alice: ${done.join(', ')}`);
       assert.deepEqual(done.map((d) => d.split('@')[0]), ['b1', 'a1', 'a2']);
+    } finally {
+      await p.close();
+    }
+  });
+
+  it('a request of several tools is one job per tool, queued all or none; the results come back in order, and a tool over the timeout is its own error while the others answer', async () => {
+    const p = new MeasurePool({ size: 2, timeoutMs: 600, queue: 16, perOwner: 6, runningPerOwner: 2, workerFactory: scripted });
+    try {
+      const call = (tag: number, ms: number, hang = false) => ({ tool: 'level', x_m: ms, tag, ...(hang ? { hang: true } : {}) }) as never;
+      const job: SampleJob = { op: 'measure', neighbors: [], calls: [call(0, 120), call(1, 10), call(2, 0, true), call(3, 60), call(4, 0)] };
+      const t0 = Date.now();
+      const out = await p.run(TINY, 'batch', job, { units: 'm', owner: 'alice' });
+      assert.deepEqual(out.outcomes.map((o) => (o.ok ? o.value.tag : (o.error as { code?: string }).code)), [0, 1, 'measure_timeout', 3, 4]);
+      assert.ok(Date.now() - t0 < 2500, 'the timed-out tool held one worker for its own timeout only');
+      // all or none: a request that does not fit the key's cap queues nothing
+      await assert.rejects(p.run(TINY, 'big', { op: 'measure', neighbors: [], calls: Array.from({ length: 7 }, (_, i) => call(i, 0)) }, { units: 'm', owner: 'alice' }), code('too_many_measurements', 429));
+      assert.equal(p.stats().waiting, 0);
+      assert.equal(who(await p.run(TINY, 'after', jobOf(), { units: 'm', owner: 'alice' })), 'after');
+    } finally {
+      await p.close();
+    }
+  });
+
+  it('two keys flooding with full 8-tool requests hold one worker each; a third key waits for at most two tools, not a batch', async () => {
+    const cfg = testConfig();
+    const p = new MeasurePool({ size: 2, timeoutMs: 5000, queue: cfg.measure.queue, perOwner: cfg.measure.perKey!, runningPerOwner: cfg.measure.runningPerKey, workerFactory: scripted });
+    try {
+      const TOOL_MS = 150;
+      const full = (): SampleJob => ({ op: 'measure', neighbors: [], calls: Array.from({ length: 8 }, () => ({ tool: 'splice', x_m: TOOL_MS })) });
+      // each flooder keeps two full requests in flight (16 tools, under its cap of 20)
+      const floods = ['A', 'C'].flatMap((k) => [p.run(TINY, k + '1', full(), { units: 'm', owner: k }), p.run(TINY, k + '2', full(), { units: 'm', owner: k })]);
+      await sleep(TOOL_MS / 3);
+      assert.deepEqual(p.stats(), { workers: 2, busy: 2, waiting: 30 });
+      const t0 = Date.now();
+      assert.equal(who(await p.run(TINY, 'light', jobOf(5), { units: 'm', owner: 'B' })), 'light');
+      const waited = Date.now() - t0;
+      assert.ok(waited < 2 * TOOL_MS + 250, `the third key waited ${waited} ms (two tools are ${2 * TOOL_MS} ms; a batch is ${8 * TOOL_MS} ms)`);
+      for (const out of await Promise.all(floods)) assert.equal(out.outcomes.filter((o) => o.ok).length, 8);
+    } finally {
+      await p.close();
+    }
+  });
+
+  it('in a no-key mode a heavy request runs on every worker, and light requests of the same owner (anon) are neither refused nor kept behind it', async () => {
+    const cfg = testConfig({ AUTH_MODE: 'local' });
+    const p = new MeasurePool({ size: 2, timeoutMs: 5000, queue: cfg.measure.queue, perOwner: cfg.measure.perKey ?? undefined, runningPerOwner: cfg.measure.runningPerKey, fairBy: cfg.measure.fairBy, workerFactory: scripted });
+    try {
+      const TOOL_MS = 200;
+      const heavy = p.run(TINY, 'heavy', { op: 'measure', neighbors: [], calls: Array.from({ length: 8 }, () => ({ tool: 'splice', x_m: TOOL_MS })) }, { units: 'm', owner: 'anon' });
+      await sleep(30);
+      assert.deepEqual(p.stats(), { workers: 2, busy: 2, waiting: 6 }, 'the heavy request runs on both workers');
+      const t0 = Date.now();
+      const lights = await Promise.all(Array.from({ length: 5 }, (_, i) => p.run(TINY, 'light' + i, jobOf(5), { units: 'm', owner: 'anon' }).then((o) => ({ who: who(o), ms: Date.now() - t0 }))));
+      assert.deepEqual(lights.map((l) => l.who), ['light0', 'light1', 'light2', 'light3', 'light4'], 'none refused');
+      const slowest = Math.max(...lights.map((l) => l.ms));
+      assert.ok(slowest < 3 * TOOL_MS + 250, `the light requests were served between the heavy one's tools (slowest ${slowest} ms; behind it would be about ${4 * TOOL_MS} ms)`);
+      assert.equal((await heavy).outcomes.filter((o) => o.ok).length, 8);
     } finally {
       await p.close();
     }
@@ -338,26 +398,30 @@ describe('measure pool: what stays on the main thread', () => {
 // ───────────────────────────── settings ─────────────────────────────
 
 describe('measure pool: settings', () => {
-  it('derived from ANALYZE_* (no settings of its own), with the timeout above the work budget of a full request', () => {
+  it('derived from ANALYZE_* (no settings of its own), in jobs of one tool, with the timeout well above the work budget of one tool', () => {
     const c = testConfig({ ANALYZE_WORKERS: '3', ANALYZE_QUEUE: '7', ANALYZE_PER_KEY: '5', ANALYZE_TIMEOUT_MS: '4000' });
-    assert.deepEqual(c.measure, { workers: 3, timeoutMs: MEASURE_TIMEOUT_MS, queue: 7, perKey: 5, runningPerKey: 2, work: { ...MEASURE_WORK } });
-    // a request's worst honest case: 8 measurements x the largest tool budget, 1 unit = about 1 ns on the reference laptop
-    const worstMs = (MEASURE_LIMITS.requestMeasurements * Math.max(...Object.values(MEASURE_LIMITS.toolBudget))) / 1e6;
-    assert.equal(worstMs, 11200);
-    assert.ok(MEASURE_TIMEOUT_MS >= 1.75 * worstMs, `MEASURE_TIMEOUT_MS ${MEASURE_TIMEOUT_MS} leaves room over ${worstMs} ms`);
-    // with the defaults the longest measurement request (20 s x (16 / 2 + 1) = 180 s) is the longest ask: nothing moves
+    assert.deepEqual(c.measure, { workers: 3, timeoutMs: MEASURE_TIMEOUT_MS, queue: 21, perKey: 25, runningPerKey: 2, fairBy: 'owner', work: { ...MEASURE_WORK } });
+    // a job's worst honest case: the largest tool budget, 1 unit = about 1 ns on the reference laptop
+    const worstMs = Math.max(...Object.values(MEASURE_LIMITS.toolBudget)) / 1e6;
+    assert.equal(worstMs, 1400);
+    // measured on a loaded machine: 2.15 s for the heaviest tool with both workers busy; twice as slow is 4.3 s
+    assert.ok(MEASURE_TIMEOUT_MS >= 1.6 * 2 * 2150 && MEASURE_TIMEOUT_MS >= 4.5 * worstMs, `MEASURE_TIMEOUT_MS ${MEASURE_TIMEOUT_MS} leaves room over ${worstMs} ms`);
+    // with the defaults the longest measurement request (7 s x (48 / 2 + 1) = 175 s) is under the longest ask (180 s): nothing moves
     const d = testConfig();
+    assert.deepEqual([d.measure.queue, d.measure.perKey], [48, 20]);
     assert.equal(d.longestRequestMs, 180_000);
-    assert.equal(MEASURE_TIMEOUT_MS * (Math.ceil(d.measure.queue / d.measure.workers) + 1), 180_000);
+    assert.equal(MEASURE_TIMEOUT_MS * (Math.ceil(d.measure.queue / d.measure.workers) + 1), 175_000);
+    // two keys at their cap (one job running each) leave room in the queue for a third key's full request
+    assert.ok(2 * (d.measure.perKey! - 1) + 8 <= d.measure.queue);
   });
 
   it('the longest request is a measurement when its queue is the longer wait', () => {
-    // 4 workers, 40 waiting: an ask is 90 s + 10 s x 11 = 200 s, a measurement 20 s x 11 = 220 s
+    // 4 workers, 40 waiting: an ask is 90 s + 10 s x 11 = 200 s, a measurement 7 s x (120 / 4 + 1) = 217 s
     const c = testConfig({ ANALYZE_QUEUE: '40', ANALYZE_WORKERS: '4' });
-    assert.equal(c.longestRequestMs, 220_000);
-    assert.equal(c.shutdownDeadlineMs, 240_000);
-    assert.equal(c.http.connectionTimeoutMs, 250_000);
-    assert.throws(() => testConfig({ ANALYZE_QUEUE: '40', ANALYZE_WORKERS: '4', CONNECTION_TIMEOUT_MS: '210000' }), /a measurement can wait and run longer, 220000 ms/);
+    assert.equal(c.longestRequestMs, 217_000);
+    assert.equal(c.shutdownDeadlineMs, 237_000);
+    assert.equal(c.http.connectionTimeoutMs, 247_000);
+    assert.throws(() => testConfig({ ANALYZE_QUEUE: '40', ANALYZE_WORKERS: '4', CONNECTION_TIMEOUT_MS: '210000' }), /a measurement can wait and run longer, 217000 ms/);
   });
 });
 
@@ -365,16 +429,16 @@ describe('measure pool: no-key modes and the work budget, by auth mode', () => {
   it("with keys or sign-in the per-key caps stand; in the no-key modes (one owner, anon) the caps are the pool's and there is no work budget", () => {
     for (const env of [{}, { AUTH_MODE: 'apikey' }] as Array<Record<string, string>>) {
       const c = testConfig({ ...env, ANALYZE_WORKERS: '2', ANALYZE_QUEUE: '16', ANALYZE_PER_KEY: '4' });
-      assert.deepEqual({ perKey: c.measure.perKey, running: c.measure.runningPerKey, work: c.measure.work }, { perKey: 4, running: 1, work: { ...MEASURE_WORK } });
+      assert.deepEqual({ perKey: c.measure.perKey, running: c.measure.runningPerKey, fairBy: c.measure.fairBy, work: c.measure.work }, { perKey: 20, running: 1, fairBy: 'owner', work: { ...MEASURE_WORK } });
     }
     for (const env of [{ AUTH_MODE: 'local' }, { AUTH_MODE: 'lan', LAN_HOSTS: 'pve6.lan' }] as Array<Record<string, string>>) {
       const c = testConfig({ ...env, ANALYZE_WORKERS: '2', ANALYZE_QUEUE: '16', ANALYZE_PER_KEY: '4' });
-      assert.deepEqual({ perKey: c.measure.perKey, running: c.measure.runningPerKey, work: c.measure.work }, { perKey: 18, running: 2, work: null }, env.AUTH_MODE);
+      assert.deepEqual({ perKey: c.measure.perKey, running: c.measure.runningPerKey, fairBy: c.measure.fairBy, work: c.measure.work }, { perKey: null, running: 2, fairBy: 'request', work: null }, env.AUTH_MODE);
     }
   });
 
   it('with the no-key caps one owner runs on every worker and queues up to the queue, then gets 503 measure_busy, not 429', async () => {
-    const p = new MeasurePool({ size: 2, timeoutMs: 5000, queue: 3, perOwner: 2 + 3, runningPerOwner: 2, workerFactory: scripted });
+    const p = new MeasurePool({ size: 2, timeoutMs: 5000, queue: 3, runningPerOwner: 2, fairBy: 'request', workerFactory: scripted });
     try {
       const jobs = Array.from({ length: 5 }, (_, i) => p.run(TINY, 'anon' + i, jobOf(200), { units: 'm', owner: 'anon' }));
       await sleep(100);
@@ -390,23 +454,23 @@ describe('measure pool: no-key modes and the work budget, by auth mode', () => {
     let t = 1_000_000;
     const HEAVY = Math.ceil(MEASURE_LIMITS.toolBudget.splice * 1.15);
     const heavy = (spend: number): SampleJob => ({ op: 'measure', neighbors: [], calls: Array.from({ length: 8 }, () => ({ tool: 'splice', x_m: 0, spend }) as never) });
-    const p = new MeasurePool({ size: 2, timeoutMs: 600, queue: 8, perOwner: 4, work: { perMinUnits: 6e9, burstUnits: 20e9 }, workerFactory: scripted, now: () => t });
+    const p = new MeasurePool({ size: 2, timeoutMs: 600, queue: 16, perOwner: 16, work: { perMinUnits: 6e9, burstUnits: 20e9 }, workerFactory: scripted, now: () => t });
     try {
-      // a full 8-tool request reserves 8 x 1.61 G and counts what its worker says (the scripted worker: `spend` on the first call)
-      await p.run(TINY, 'a', heavy(11.2e9), { units: 'm', owner: 'atk' });
+      // a full 8-tool request reserves 8 x 1.61 G and counts what its 8 jobs say (the scripted worker: each job's `spend`)
+      await p.run(TINY, 'a', heavy(1.4e9), { units: 'm', owner: 'atk' });
       assert.equal(p.workLeft('atk'), 20e9 - 11.2e9);
       // the next one needs 12.88 G and has 8.8 G: refused, with the wait for the 4.08 G missing at 6 G a minute (41 s)
-      await assert.rejects(p.run(TINY, 'b', heavy(11.2e9), { units: 'm', owner: 'atk' }), (e: Error & { code?: string; status?: number; retryAfterS?: number }) => e.status === 429 && e.code === 'rate_limited' && e.retryAfterS === Math.ceil(((8 * HEAVY - 8.8e9) * 60) / 6e9) && /Retry after 41 s/.test(e.message));
+      await assert.rejects(p.run(TINY, 'b', heavy(1.4e9), { units: 'm', owner: 'atk' }), (e: Error & { code?: string; status?: number; retryAfterS?: number }) => e.status === 429 && e.code === 'rate_limited' && e.retryAfterS === Math.ceil(((8 * HEAVY - 8.8e9) * 60) / 6e9) && /Retry after 41 s/.test(e.message));
       assert.equal(p.workLeft('atk'), 8.8e9, 'a refused request costs nothing');
       // another key is not touched, and a cheap request of this key still fits
-      assert.equal(who(await p.run(TINY, 'other', heavy(1e6), { units: 'm', owner: 'someone' })), 'other');
+      assert.equal(who(await p.run(TINY, 'other', heavy(1e5), { units: 'm', owner: 'someone' })), 'other');
       assert.equal(who(await p.run(TINY, 'cheap', { op: 'measure', neighbors: [], calls: [{ tool: 'level', x_m: 0, spend: 5e6 } as never] }, { units: 'm', owner: 'atk' })), 'cheap');
       assert.equal(p.workLeft('atk'), 8.8e9 - 5e6);
       t += 41_000;
       assert.equal(who(await p.run(TINY, 'later', heavy(0), { units: 'm', owner: 'atk' })), 'later', 'after the wait it fits again');
       // a request stopped at the timeout costs its whole reservation (its work is unknown)
       const before = p.workLeft('atk')!;
-      await assert.rejects(p.run(TINY, 'hang', { op: 'measure', neighbors: [], calls: [{ tool: 'level', x_m: 0 }] }, { units: 'm', owner: 'atk' }), code('measure_timeout', 422));
+      assert.match(errOf(await p.run(TINY, 'hang', { op: 'measure', neighbors: [], calls: [{ tool: 'level', x_m: 0 }] }, { units: 'm', owner: 'atk' })), /^422 measure_timeout/);
       assert.equal(p.workLeft('atk'), before - Math.ceil(MEASURE_LIMITS.toolBudget.level * 1.15));
     } finally {
       await p.close();
