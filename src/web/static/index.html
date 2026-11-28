@@ -72,6 +72,7 @@
         <p class="stale-note" id="res-stale" role="status" hidden></p>
         <ul class="vchecks" id="res-checks" aria-label="Checks"></ul>
         <div class="btn-row" id="res-act" hidden><button type="button" class="btn btn-primary" id="res-grade">Grade this trace</button></div>
+        <p class="dig-note">BackScatteR does not locate buried utilities and does not replace calling 811 before you dig.</p>
       </div>
       <dl class="vfigs" id="res-figs">
         <dt>Measured length</dt><dd id="rf-len">-</dd>
@@ -83,6 +84,7 @@
     <section class="panel cable-card" id="cable-card" aria-labelledby="cable-h" hidden>
       <div class="panel-head"><h2 id="cable-h">Whole cable</h2><span class="aside" id="cable-hint"></span><button class="btn btn-quiet" type="button" id="cable-close">Close</button></div>
       <div class="panel-body" id="cable-out" aria-live="polite"></div>
+      <div class="panel-body dig-wrap"><p class="dig-note">BackScatteR does not locate buried utilities and does not replace calling 811 before you dig.</p></div>
     </section>
 
     <section class="panel scope" aria-labelledby="trace-h">
@@ -241,6 +243,7 @@
         <p class="hint" id="ask-note">The AI only calls the same tools; every distance comes from the trace analysis.</p>
         <div class="btn-row"><button type="button" class="btn btn-primary" id="ask" disabled>Find the fault</button><span class="hint" id="ai-hint"></span></div>
         <div class="result" id="ai-out" aria-live="polite"><p class="muted">Load a trace to see where the fault is along the fiber: the event, how far past the launch cable it is, the verdict and what to do next.</p></div>
+        <p class="dig-note">BackScatteR does not locate buried utilities and does not replace calling 811 before you dig.</p>
         <section class="review" id="review" aria-labelledby="review-h" hidden>
           <div class="review-head"><h3 id="review-h" tabindex="-1">AI second opinion</h3><span class="badge b-ai">AI</span></div>
           <p class="review-adv" id="review-adv">Advisory. Does not change the fault, verdict or next steps above.</p>
@@ -294,42 +297,66 @@
     </section>
   </aside>
 </main>
+<!-- Storage notice: an honest notice, not a consent form. It never blocks the page, and once dismissed it is gone. -->
+<div class="store-note" id="store-note" role="region" aria-label="Browser storage notice" hidden>
+  <p class="store-note-text"><!--legal:notice--></p>
+  <div class="store-note-act"><button type="button" class="btn" id="store-note-details">Details</button><button type="button" class="btn btn-primary" id="store-note-ok">Got it</button></div>
+</div>
 <footer class="foot"><p class="foot-line">BackScatteR <span id="ver"></span>. The fault finding is deterministic; the AI is advisory. Verify before sending a crew. <a href="#legal" id="legal-open">Legal</a> &middot; <a href="#security" id="security-open">Security</a></p>
 <div class="sig-block"><span class="sig-by">Engineered by</span><svg class="sig" viewBox="0 0 340 85" aria-hidden="true" focusable="false"><g class="sig-marks" fill="none" stroke="#C9A46E" stroke-width="5.5" stroke-linejoin="miter"><path d="M31 25 L15 42 L31 59 M55 18 L38 66 M62 25 L78 42 L62 59 M278 25 L262 42 L278 59 M302 18 L285 66 M309 25 L325 42 L309 59"/></g><g class="sig-letters" fill-rule="evenodd"><path d="M110 17 H143 V27 H115 L109 33 V51 L115 57 H143 V67 H110 L99 56 V28 Z"/><path d="M151 17 H195 V27 L165 57 H195 V67 H151 V57 L181 27 H151 Z"/><path d="M205 17 H236 L249 30 V54 L236 67 H205 Z M215 27 V57 H232 L239 50 V34 L232 27 Z"/></g></svg><span class="sig-name">CamoZeroDay</span><span class="sig-tag">Engineered with intent.</span></div></footer>
 <dialog class="legal" id="legal" aria-labelledby="legal-h">
   <div class="legal-head"><h2 id="legal-h">Legal</h2><button type="button" class="btn" id="legal-close">Close</button></div>
   <div class="legal-body">
-    <p class="muted">Last updated October 31, 2026. Questions about these terms or your data: <a href="mailto:security@osisekfamily.com">security@osisekfamily.com</a>.</p>
+    <p class="muted">Last updated November 27, 2026 (terms version <span class="terms-ver"><!--legal:version--></span>). Questions about these terms or your data: <a href="mailto:security@osisekfamily.com">security@osisekfamily.com</a>.</p>
 
     <section aria-labelledby="legal-terms">
       <h3 id="legal-terms">1. Terms of use</h3>
-      <p>By using BackScatteR you agree to these terms.</p>
+      <p>The page asks you to agree to these terms before you use BackScatteR: you agree by pressing <b>I agree</b>. It asks again whenever the terms change. If you do not agree, do not use BackScatteR.</p>
       <p><b>A tool, not a technician.</b> BackScatteR reads OTDR trace files (.sor) and helps you find events, measure them and grade a fiber. Its results support the judgment of a trained fiber technician; they do not replace it.</p>
-      <p><b>Verify before you dig, cut or dispatch.</b> Confirm every fault location, loss and pass or fail result with your own test equipment, records and site checks before any excavation, repair, splice, cut or truck roll (sending a crew). Distances depend on settings in the file, such as the index of refraction (the fiber setting that turns the light's travel time into distance), on the launch cable, and on cable slack (extra cable stored in loops), so the spot on the ground can differ from the distance on the screen.</p>
+      <p><b>Verify before you dig, cut or dispatch.</b> Confirm every fault location, loss and pass or fail result with your own test equipment, records and site checks before any excavation, repair, splice, cut or truck roll (sending a crew). Distances depend on settings in the file, such as the index of refraction (the fiber setting that turns the light's travel time into distance), on the launch cable, and on cable slack (extra cable stored in loops), so the spot on the ground can differ from the distance on the screen. BackScatteR does not locate buried utilities and does not replace calling 811 before you dig.</p>
       <p><b>The AI is advisory.</b> Text marked AI is written by an AI model and can be wrong. It never changes the fault, the verdict or the next steps, which the code works out.</p>
       <p><b>Your files.</b> Upload only files you have the right to use, and only information you may share with the services listed under Privacy. You are responsible for the files you upload and for how you use the results.</p>
       <p><b>Access.</b> Use only the access you were given. Do not try to get around the sign-in, the rate limits or other security controls, and do not overload the service.</p>
-      <p><strong>No warranty. BackScatteR is provided "as is" and "as available", without warranties of any kind, express or implied, including warranties of accuracy, merchantability, fitness for a particular purpose and non-infringement.</strong></p>
-      <p><strong>Limit of liability. To the fullest extent the law allows, David Osisek is not liable for any indirect, incidental, special, consequential or punitive damages, or for lost profits, lost data, repair or excavation costs, truck rolls or service outages, arising from your use of BackScatteR or your reliance on its results. Where liability cannot be excluded, it is limited to the amount you paid to use BackScatteR, if any.</strong></p>
-      <p><b>Changes and governing law.</b> These terms may change; the date above shows the current version. They are governed by the laws of the State of Maine, USA. If any part of them cannot be enforced, the rest still applies.</p>
+      <p class="legal-conspicuous"><strong>NO WARRANTY. BackScatteR is provided "as is" and "as available", without warranties of any kind, express or implied. All warranties are disclaimed, including the implied warranty of merchantability, the implied warranty of fitness for a particular purpose, and any warranty of accuracy or of non-infringement. You use BackScatteR and rely on its results at your own risk.</strong></p>
+      <p class="legal-conspicuous"><strong>LIMIT OF LIABILITY. To the fullest extent the law allows, David Osisek is not liable for any indirect, incidental, special, consequential or punitive damages, or for lost profits, lost data, repair or excavation costs, truck rolls or service outages, arising from your use of BackScatteR or your reliance on its results. Where liability cannot be excluded, including for direct damages, it is limited in total to the amount you paid to use BackScatteR, if any. These limits apply to every claim, whatever it is based on: contract, warranty, strict liability or negligence, including a claim that the loss was caused by the negligence (carelessness) of David Osisek himself. They apply even if David Osisek was told that the loss could happen. Nothing in these terms limits or excludes any liability that the law does not allow to be limited or excluded, such as liability for gross negligence, for harm caused on purpose or recklessly, or for fraud.</strong></p>
+      <p><b>Changes and governing law.</b> These terms may change. When they do, the version above changes and the page asks you to agree again. They are governed by the laws of the State of Maine, USA. If any part of them cannot be enforced, the rest still applies.</p>
     </section>
 
     <section aria-labelledby="legal-privacy">
       <h3 id="legal-privacy">2. Privacy</h3>
-      <p><b>No cookies, no tracking, no ads, no analytics.</b> BackScatteR does not sell your data, does not use it for advertising, and shares it with no one except the AI service described below, and only when you use the AI.</p>
+      <p><b>No tracking, no ads, no analytics.</b> BackScatteR does not sell your data, does not use it for advertising, and shares it with no one except the AI service described below, and only when you use the AI.</p>
       <h4>On your device</h4>
-      <p>The page remembers two choices in your browser's local storage (a small storage area on your device): the distance unit (feet or meters) and the theme (light, dark or system). It saves a choice only after you pick it. The unit is also sent with each request so answers come back in that unit; the server does not keep it. To remove both, clear this site's data in your browser. Your browser may also keep copies of the page's fonts and logo so the page loads faster.</p>
+      <p>The page keeps a few small items in your browser and sets no cookie. Section 3, Cookies and browser storage, lists each one, says why it is kept, and has a button that clears your saved choices.</p>
       <h4>On the server</h4>
       <!--legal:retention-->
-      <p>The server's request log records each request's method, path, result code and a request ID (and the ID your software sent, if any), and no IP address. The server also keeps an activity record (an audit log) of uploads, AI questions and second opinions, comparisons, labels, added events, expected lengths, exports and deletions: who did it (an access key's ID, or the email of the signed-in account), what (a fingerprint of the trace, and the event picked with its distance) and when. The audit log also records your IP address when you upload a trace file with the page or the API's upload call, delete one, change a label or event or set a trace's expected length, and when the server refuses a request (for example a wrong or missing key or sign-in, a missing permission, a request from another site, from a device outside the allowed network or to an unexpected host name, too many requests, or a service that cannot check sign-ins or write its audit log), so that misuse can be traced. A flood of refusals is not written one by one: it is cut to one record per address and reason a minute, plus a summary that names the addresses left out, so the log cannot be used to fill the disk. Uploads sent through the AI tools (MCP) or together with an AI question are recorded without an address. The audit log is a file on the server or, when the server has no audit file, lines in the same output stream as the request log, so it is then kept as long as that stream is, addresses included. While the audit file cannot be written, its records are copied to that stream too. Neither log holds file names, file text, notes or keys. Apart from that, your IP address is used only in memory, to limit how fast requests can be sent. How long logs are kept depends on how this server is run.</p>
+      <p>The server's request log records each request's method, path, result code and a request ID (and the ID your software sent, if any), and no IP address. The server also keeps an activity record (an audit log) of uploads, AI questions and second opinions, comparisons, labels, added events, expected lengths, exports, deletions and agreements to the terms of use: who did it (an access key's ID, or the email of the signed-in account), what (a fingerprint of the trace, and the event picked with its distance) and when. The audit log also records your IP address when you upload a trace file with the page or the API's upload call, delete one, change a label or event or set a trace's expected length, and when the server refuses a request (for example a wrong or missing key or sign-in, a missing permission, a request from another site, from a device outside the allowed network or to an unexpected host name, too many requests, or a service that cannot check sign-ins or write its audit log), so that misuse can be traced. A flood of refusals is not written one by one: it is cut to one record per address and reason a minute, plus a summary that names the addresses left out, so the log cannot be used to fill the disk. Uploads sent through the AI tools (MCP) or together with an AI question are recorded without an address. The audit log is a file on the server or, when the server has no audit file, lines in the same output stream as the request log, so it is then kept as long as that stream is, addresses included. While the audit file cannot be written, its records are copied to that stream too. Neither log holds file names, file text, notes or keys. Apart from that, your IP address is used only in memory, to limit how fast requests can be sent. How long logs are kept depends on how this server is run.</p>
       <h4>AI service</h4>
       <!--legal:ai-->
       <h4>Questions and requests</h4>
       <p>To ask what is held about you, or to have it removed sooner, email <a href="mailto:security@osisekfamily.com">security@osisekfamily.com</a>. BackScatteR is a work tool and is not meant for children under 13.</p>
     </section>
 
+    <section aria-labelledby="legal-storage">
+      <h3 id="legal-storage">3. Cookies and browser storage</h3>
+      <!--legal:cookies-->
+      <p>The page keeps four items in your browser's local storage (a small storage area on your device that only this site can read). They stay on your device:</p>
+      <ul class="legal-keys">
+        <li><code>bs-terms</code>: the version of the terms you agreed to, so the page does not ask again until they change.</li>
+        <li><code>bs-notice</code>: that you closed the notice about this storage, so it does not come back.</li>
+        <li><code>bs-units</code>: the distance unit you picked (feet or meters), saved only after you pick one. It is also sent with each request so answers come back in that unit; the server does not keep it.</li>
+        <li><code>bs-theme</code>: the theme you picked (light, dark or system), saved only after you pick one.</li>
+      </ul>
+      <p>Nothing else is kept in your browser. If this server asks for an access key, the page holds it only in the open tab and never saves it. Your browser may also keep copies of the page's fonts and logo so the page loads faster.</p>
+      <p><b>No analytics, ads or third-party trackers.</b> The page loads nothing from other sites and reports nothing about how you use it.</p>
+      <div class="legal-reset">
+        <button type="button" class="btn" id="reset-choices">Reset saved choices</button>
+        <span class="legal-reset-msg" id="reset-msg" role="status"></span>
+      </div>
+      <p>Reset clears the saved unit, theme and notice, and the page goes back to its defaults at once: the server's distance unit, the system theme, and the notice shown again. It keeps your agreement to the terms. To remove that too, clear this site's data in your browser; the page then asks you to agree again.</p>
+    </section>
+
     <section aria-labelledby="legal-security">
-      <h3 id="legal-security">3. Security</h3>
+      <h3 id="legal-security">4. Security</h3>
       <h4>Report a problem privately</h4>
       <p>If you find a security problem, email <a href="mailto:security@osisekfamily.com">security@osisekfamily.com</a> with what you found, the steps to reproduce it, and what an attacker could do with it. Please do not post it publicly before it is fixed, and do not attach real trace files from a fiber plant: a made-up file is enough. Stay within the access you were given while you look. The same contact is published at <a href="/.well-known/security.txt">/.well-known/security.txt</a>, the standard place security researchers check.</p>
       <h4>How BackScatteR is protected</h4>
@@ -347,7 +374,7 @@
     </section>
 
     <section aria-labelledby="legal-oss">
-      <h3 id="legal-oss">4. Open-source software</h3>
+      <h3 id="legal-oss">5. Open-source software</h3>
       <p>BackScatteR is built with open-source software. Thank you to its authors.</p>
       <ul class="legal-oss">
         <li><b>IBM Plex Sans and IBM Plex Mono</b> fonts, &copy; 2017 IBM Corp., under the <a href="/fonts/IBM-Plex-OFL.txt">SIL Open Font License 1.1</a>.</li>
@@ -364,10 +391,41 @@
     </section>
 
     <section aria-labelledby="legal-copy">
-      <h3 id="legal-copy">5. Copyright</h3>
-      <p>&copy; 2026 David Osisek. All rights reserved. BackScatteR, its name, its logo and its source code are private and are not licensed for copying, changing or sharing without written permission. The open-source parts in section 4 keep their own licenses.</p>
+      <h3 id="legal-copy">6. Copyright</h3>
+      <p>&copy; 2026 David Osisek. All rights reserved. BackScatteR, its name, its logo and its source code are private and are not licensed for copying, changing or sharing without written permission. The open-source parts in section 5 keep their own licenses.</p>
     </section>
   </div>
+</dialog>
+<!-- The click to accept the terms. Shown on load until this browser has agreed to the current version; the rest of the page
+     is inert behind it. The summary (#tg-sum) and the terms section are pinned per version in test/legal.test.ts. -->
+<dialog class="terms-gate" id="terms-gate" aria-labelledby="tg-h" aria-describedby="tg-sum">
+  <form class="tg-form" id="tg-form" autocomplete="off" novalidate>
+    <div class="legal-head"><h2 id="tg-h" tabindex="-1">Before you start: the terms of use</h2></div>
+    <div class="legal-body">
+      <div id="tg-sum">
+        <p>Please read and agree to the terms of use before you use BackScatteR. In short:</p>
+        <ul>
+          <li>It is a tool, not a technician. Check every fault location, loss and pass or fail result with your own equipment, records and site checks before you dig, cut or send a crew.</li>
+          <li>It does not locate buried utilities and does not replace calling 811 before you dig.</li>
+          <li>Text marked AI can be wrong. It never changes the fault, the verdict or the next steps.</li>
+          <li>Upload only files you have the right to use.</li>
+          <li>BackScatteR comes with no warranty, and the liability of David Osisek is limited, as the full terms say.</li>
+        </ul>
+        <p>Pressing <b>I agree</b> means you agree to the full terms of use.</p>
+      </div>
+      <p class="muted">Terms version <span class="terms-ver" id="tg-ver"><!--legal:version--></span>. This browser remembers your agreement, and the server records it in its audit log.</p>
+      <div class="tg-key" id="tg-key" hidden>
+        <label for="tg-apikey">API key</label>
+        <input id="tg-apikey" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your key" aria-describedby="tg-key-help">
+        <p class="hint" id="tg-key-help">This server needs your access key to record your agreement. The key stays in this tab's memory and is never saved.</p>
+      </div>
+      <p class="tg-msg" id="tg-msg" role="alert"></p>
+      <div class="btn-row tg-act">
+        <button type="button" class="btn" id="tg-read">Read the full terms</button>
+        <button type="submit" class="btn btn-primary" id="tg-agree">I agree</button>
+      </div>
+    </div>
+  </form>
 </dialog>
 <script>/*__JS__*/</script>
 </body>

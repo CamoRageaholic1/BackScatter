@@ -345,7 +345,7 @@ describe('HTTP API', () => {
     assert.ok(!/\sstyle=/.test(r.body), 'no inline style attributes');
     assert.ok(!/\son[a-z]+=/i.test(r.body.replace(/<script>[\s\S]*<\/script>/, '')), 'no inline event handlers');
     assert.ok(!/(?:local|session)Storage[^;\n]*state\.key/.test(r.body) && !/store\([^)]*state\.key/.test(r.body), 'the API key is never stored');
-    assert.deepEqual([...r.body.matchAll(/\bstore\('(bs-[a-z]+)'/g)].map((x) => x[1]).sort(), ['bs-theme', 'bs-units'], 'only the unit and theme choices are kept');
+    assert.deepEqual([...r.body.matchAll(/\bstore\('(bs-[a-z]+)'/g)].map((x) => x[1]).sort(), ['bs-notice', 'bs-terms', 'bs-theme', 'bs-units'], 'only the terms version, the notice and the unit and theme choices are kept');
     assert.ok(!/<script[^>]+src=/.test(r.body), 'no external scripts');
     assert.ok(!r.body.includes('\u2014'), 'no em dashes');
   });

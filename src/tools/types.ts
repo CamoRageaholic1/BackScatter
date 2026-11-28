@@ -29,7 +29,7 @@ export interface ServiceCtx {
 }
 
 export interface AuditEvent {
-  action: 'upload' | 'ask' | 'review' | 'delete' | 'mcp_tool' | 'label' | 'event_add' | 'event_remove' | 'expected_length' | 'export' | 'compare' | 'cable' | 'refused' | 'audit_recovered';
+  action: 'upload' | 'ask' | 'review' | 'delete' | 'mcp_tool' | 'label' | 'event_add' | 'event_remove' | 'expected_length' | 'export' | 'compare' | 'cable' | 'terms_accept' | 'refused' | 'audit_recovered';
   key_id?: string;
   /** AUTH_MODE=proxy: the signed-in account (email or sign-in name from the gate's signed token) */
   user?: string;
@@ -75,6 +75,8 @@ export interface AuditEvent {
   labels_kept?: number;
   events_kept?: string[];
   labels_dropped?: Array<{ event_id: string; role: string }>;
+  /** terms_accept: the version of the terms of use the person agreed to on the page (src/web/terms.ts) */
+  terms_version?: string;
 }
 
 export type Surface = 'mcp' | 'agent';

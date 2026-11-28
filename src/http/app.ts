@@ -40,10 +40,11 @@ import { openAudit, RefusalBound, type AuditIo, type AuditSink } from './audit.j
 import { auditNotice } from './startup.js';
 import { loadPage } from '../web/page.js';
 import { fillLegal, legalFacts } from '../web/legal.js';
+import { TERMS_VERSION } from '../web/terms.js';
 import { SECURITY_TXT_EXPIRES, SECURITY_TXT_PATH, securityTxt, securityTxtNeedsRenewal } from '../web/security-txt.js';
 import { PUBLIC_ASSET_ROUTES, registerAssets } from '../web/assets.js';
 import { buildOpenApi } from './openapi.js';
-import { AskJsonBody, PlotQuery, ReviewBody, CableBody, CableReportBody, CompareBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, QualityQuery, ReportQuery, SamplesQuery, TraceIdParam, UploadQuery } from './schemas.js';
+import { AskJsonBody, PlotQuery, ReviewBody, CableBody, CableReportBody, CompareBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, QualityQuery, ReportQuery, SamplesQuery, TermsAcceptBody, TraceIdParam, UploadQuery } from './schemas.js';
 import { corsHeaders, crossSiteWrite, hostAllowed, JSON_CSP, peerIsLocal, presentedKey, RateLimiter, securityHeaders } from './security.js';
 import { Gate, looksLikeJwt, type FetchText } from './gate.js';
 
@@ -108,7 +109,7 @@ const shutdownError = () => new ServiceError(503, 'shutting_down', 'The service 
 const stoppedByShutdown = (signal: AbortSignal) => signal.aborted && signal.reason === SHUTDOWN_REASON;
 
 /** The requests that write an audit record: refused with 503 audit_unavailable while the audit file cannot be written. */
-const AUDITED_ROUTE = /^(POST \/v1\/(traces|ask|compare|cable|cable\/report\.(pdf|csv)|traces\/:id\/(labels|events|review|grade))|DELETE \/v1\/traces\/:id(\/labels|\/events\/:eventId)?|GET \/v1\/traces\/:id\/(report\.pdf|events\.csv|labeled\.sor|plot\.png)|POST \/mcp)$/;
+const AUDITED_ROUTE = /^(POST \/v1\/(traces|ask|compare|cable|cable\/report\.(pdf|csv)|traces\/:id\/(labels|events|review|grade)|terms\/accept)|DELETE \/v1\/traces\/:id(\/labels|\/events\/:eventId)?|GET \/v1\/traces\/:id\/(report\.pdf|events\.csv|labeled\.sor|plot\.png)|POST \/mcp)$/;
 /** An upload, a deletion or a change to a trace: these records also carry the client's address. */
 const WRITE_ACTIONS = new Set<string>(['upload', 'delete', 'label', 'event_add', 'event_remove', 'expected_length']);
 
@@ -536,6 +537,18 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       mcp: { http: '/mcp', file_root: !!config.mcpFileRoot },
       config: redactedConfig(config),
     };
+  });
+
+  // The page's click to accept the terms of use (src/web/terms.ts). Any credential with the read scope; only the current
+  // version is accepted, and the agreement is audited (terms_accept, with the version and the usual who-fields). API and MCP
+  // clients are not asked: their organization's agreement covers them (docs/data-handling.md).
+  app.post('/v1/terms/accept', async (req) => {
+    const b = parse(TermsAcceptBody, req.body);
+    if (b.version !== TERMS_VERSION) {
+      throw new ServiceError(409, 'terms_outdated', `These are not the current terms (version ${TERMS_VERSION}). Reload the page, read the current terms and agree again.`);
+    }
+    auditFor(req)({ action: 'terms_accept', terms_version: TERMS_VERSION });
+    return { accepted: true, version: TERMS_VERSION, accepted_at: new Date().toISOString() };
   });
 
   let openapi: Record<string, unknown> | null = null;

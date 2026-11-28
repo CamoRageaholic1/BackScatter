@@ -8,6 +8,13 @@
 import { cleanText } from '../tools/sanitize.js';
 import { currentUnits, formatDistance, toUnit, type Units } from '../units.js';
 
+/**
+ * The 811 line: the duty to call before digging is the excavator's, and the terms bind only the people who agreed to them, so
+ * every report that carries a fault or a verdict says it where the answer is read. Fixed text, the same sentence as the page's
+ * `.dig-note` (test/legal.test.ts holds them together).
+ */
+export const DIG_SAFE_LINE = 'BackScatteR does not locate buried utilities and does not replace calling 811 before you dig.';
+
 /** Clean untrusted text for a CSV cell or a file comment (Unicode kept). */
 export function plain(v: unknown, max = 200): string {
   if (typeof v === 'number') return Number.isFinite(v) ? String(v) : '';

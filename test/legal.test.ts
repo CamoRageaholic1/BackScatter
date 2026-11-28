@@ -7,6 +7,7 @@ import { buildApp } from '../src/http/app.js';
 import { fillLegal, legalFacts, ttlText, type LegalFacts } from '../src/web/legal.js';
 import { runtimePackages } from '../scripts/third-party-notices.js';
 import { fakeDeps, fakeSor, KEY, testConfig } from './service-doubles.js';
+import { loadPage } from './page-dom.js';
 
 const ANTHROPIC = { AI_PROVIDER: 'anthropic', ANTHROPIC_API_KEY: 'test-anthropic-key' };
 const BEDROCK = { AI_PROVIDER: 'bedrock_mantle', BEDROCK_API_KEY: 'test-bedrock-key' };
@@ -33,15 +34,15 @@ describe('Legal dialog', () => {
     const d = dialogOf(html);
     assert.match(d, /^<dialog class="legal" id="legal" aria-labelledby="legal-h">/, 'closed: no open attribute');
     const heads = [...d.matchAll(/<h3 id="([^"]+)">([^<]+)<\/h3>/g)].map((m) => `${m[1]} ${m[2]}`);
-    assert.deepEqual(heads, ['legal-terms 1. Terms of use', 'legal-privacy 2. Privacy', 'legal-security 3. Security', 'legal-oss 4. Open-source software', 'legal-copy 5. Copyright']);
-    assert.match(d, /The open-source parts in section 4 keep their own licenses\./);
+    assert.deepEqual(heads, ['legal-terms 1. Terms of use', 'legal-privacy 2. Privacy', 'legal-storage 3. Cookies and browser storage', 'legal-security 4. Security', 'legal-oss 5. Open-source software', 'legal-copy 6. Copyright']);
+    assert.match(d, /The open-source parts in section 5 keep their own licenses\./);
     assert.ok(!html.includes('<!--legal:'), 'every slot is filled');
   });
 
   it('carries the disclaimer, the verify-first rule and the copyright', async () => {
     const d = dialogOf(await pageWith());
-    assert.match(d, /<strong>No warranty\. BackScatteR is provided "as is"/);
-    assert.match(d, /<strong>Limit of liability\./);
+    assert.match(d, /<p class="legal-conspicuous"><strong>NO WARRANTY\. BackScatteR is provided "as is" and "as available", without warranties of any kind, express or implied\./);
+    assert.match(d, /<p class="legal-conspicuous"><strong>LIMIT OF LIABILITY\. To the fullest extent the law allows, David Osisek is not liable/);
     assert.match(d, /Verify before you dig, cut or dispatch\./);
     assert.match(d, /&copy; 2026 David Osisek\. All rights reserved\./);
     assert.match(d, /governed by the laws of the State of Maine/);
@@ -67,15 +68,53 @@ describe('Legal dialog', () => {
     assert.match(dialogOf(html), /David Osisek is not liable/);
   });
 
-  it('says what the browser stores, and that there are no cookies', async () => {
+  it('says what the browser stores, key by key, and the page stores exactly those', async () => {
     const d = dialogOf(await pageWith());
-    assert.match(d, /No cookies, no tracking, no ads, no analytics\./);
-    assert.match(d, /the distance unit \(feet or meters\) and the theme/);
+    assert.match(d, /<b>No tracking, no ads, no analytics\.<\/b>/);
+    assert.match(d, /<b>No analytics, ads or third-party trackers\.<\/b>/);
     // the page's own storage keys, so this text goes stale loudly if the page starts storing more
     const js = readFileSync(join(process.cwd(), 'src/web/static/app.js'), 'utf8');
-    const keys = [...js.matchAll(/store\('([^']+)'/g)].map((m) => m[1]).sort();
-    assert.deepEqual([...new Set(keys)], ['bs-theme', 'bs-units']);
+    const keys = [...new Set([...js.matchAll(/store\('([^']+)'/g)].map((m) => m[1]))].sort();
+    assert.deepEqual(keys, ['bs-notice', 'bs-terms', 'bs-theme', 'bs-units']);
+    const listed = [...d.matchAll(/<li><code>(bs-[a-z]+)<\/code>: /g)].map((m) => m[1]).sort();
+    assert.deepEqual(listed, keys, 'the Legal dialog lists every key the page stores, and nothing else');
+    assert.match(d, /The page keeps four items in your browser's local storage/);
     assert.ok(!/document\.cookie|sessionStorage|indexedDB/.test(js), 'no other browser storage');
+    // Reset clears the unit, theme and notice keys (never the agreement), and says so.
+    const forgot = [...js.matchAll(/forget\('([^']+)'\)/g)].map((m) => m[1]).sort();
+    assert.deepEqual(forgot, ['bs-notice', 'bs-theme', 'bs-units']);
+    assert.match(d, /<button type="button" class="btn" id="reset-choices">Reset saved choices<\/button>/);
+    assert.match(d, /Reset clears the saved unit, theme and notice, and the page goes back to its defaults at once/);
+    assert.match(d, /It keeps your agreement to the terms\./);
+  });
+
+  it('Reset saved choices clears the unit, theme and notice keys on the page and applies the defaults at once', async () => {
+    const app = await buildApp({ config: testConfig(), deps: fakeDeps(), logger: false });
+    try {
+      // A browser that agreed to the terms, chose meters and the dark theme, and closed the notice.
+      const page = loadPage(app, KEY, {
+        storage: { 'bs-terms': 'agreed-version', 'bs-units': 'm', 'bs-theme': 'dark', 'bs-notice': 'seen' },
+        before: (byId) => {
+          // what the page shell carries: the terms version, and the unit and theme buttons
+          byId('tg-ver').textContent = 'agreed-version';
+          for (const u of ['ft', 'm']) byId('u-' + u).setAttribute('data-unit', u);
+          for (const t of ['system', 'light', 'dark']) byId('t-' + t).setAttribute('data-theme-choice', t);
+        },
+      });
+      await page.settle();
+      assert.equal(page.byId('terms-gate').open, false, 'agreed: not asked again');
+      assert.equal(page.byId('store-note').hidden, true, 'the notice was closed before');
+      assert.equal(page.byId('u-m').getAttribute('aria-pressed'), 'true');
+      assert.equal(page.byId('t-dark').getAttribute('aria-pressed'), 'true');
+      page.byId('reset-choices').click();
+      assert.deepEqual(page.storage, { 'bs-terms': 'agreed-version' }, 'unit, theme and notice cleared; the agreement kept');
+      assert.equal(page.byId('u-ft').getAttribute('aria-pressed'), 'true', "the server's unit (feet by default)");
+      assert.equal(page.byId('t-system').getAttribute('aria-pressed'), 'true', 'the system theme');
+      assert.equal(page.byId('store-note').hidden, false, 'the notice is back at once');
+      assert.match(page.byId('reset-msg').textContent, /^Saved choices cleared\./);
+    } finally {
+      await app.close();
+    }
   });
 
   it('states this server\'s retention: memory only by default, disk with PERSIST_DIR', async () => {
@@ -177,7 +216,8 @@ describe('Legal dialog', () => {
   });
 
   it('reads the facts from the configuration', () => {
-    assert.deepEqual(legalFacts(testConfig()), { ttlMin: 60, onDisk: false, ai: 'off', review: false, auth: 'apikey' });
+    assert.deepEqual(legalFacts(testConfig()), { ttlMin: 60, onDisk: false, ai: 'off', review: false, auth: 'apikey', gate: null, idp: [] });
+    assert.equal(legalFacts(testConfig(GATE)).gate, 'cloudflare');
     assert.equal(legalFacts(testConfig({ AUTH_MODE: 'local' })).auth, 'local');
     assert.equal(legalFacts(testConfig(ANTHROPIC)).ai, 'anthropic');
     assert.equal(legalFacts(testConfig({ ...ANTHROPIC, REVIEW_ENABLED: 'true' })).review, true);
@@ -196,16 +236,19 @@ describe('Legal dialog', () => {
   });
 
   it('refuses a template that lost a slot', () => {
-    const f: LegalFacts = { ttlMin: 60, onDisk: false, ai: 'off', review: false, auth: 'apikey' };
+    const f: LegalFacts = { ttlMin: 60, onDisk: false, ai: 'off', review: false, auth: 'apikey', gate: null, idp: [] };
     assert.throws(() => fillLegal('<!--legal:retention-->', f), /missing <!--legal:ai-->/);
     assert.throws(() => fillLegal('<!--legal:ai-->', f), /missing <!--legal:retention-->/);
     assert.throws(() => fillLegal('<!--legal:retention--><!--legal:ai-->', f), /missing <!--legal:access-->/);
+    assert.throws(() => fillLegal('<!--legal:retention--><!--legal:ai--><!--legal:access-->', f), /missing <!--legal:cookies-->/);
+    assert.throws(() => fillLegal('<!--legal:retention--><!--legal:ai--><!--legal:access--><!--legal:cookies--><!--legal:notice-->', f), /missing <!--legal:version-->/);
   });
 
   it('has no em dashes in any version of the text', async () => {
     const envs: Array<Record<string, string>> = [{}, ANTHROPIC, { ...ANTHROPIC, REVIEW_ENABLED: 'true' }, BEDROCK, GATE, { AUTH_MODE: 'local' }, { AUTH_MODE: 'lan', LAN_HOSTS: 'localhost' }, { AUTH_MODE: 'disabled' }];
     for (const env of envs) {
-      assert.ok(!dialogOf(await pageWith(env)).includes('—'), JSON.stringify(env));
+      // the whole page: the Legal dialog, the terms dialog, the storage notice and the 811 lines
+      assert.ok(!(await pageWith(env)).includes(String.fromCharCode(0x2014)), JSON.stringify(env));
     }
   });
 });
