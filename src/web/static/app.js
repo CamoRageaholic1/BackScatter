@@ -216,6 +216,8 @@
   }
   function send(path, opts) {
     opts = opts || {};
+    var method = opts.method || (opts.form || opts.json !== undefined ? 'POST' : 'GET');
+    if (termsHold(method, path)) return Promise.reject(termsError());
     var headers = { 'accept': opts.accept || 'application/json' };
     if (state.key) headers['authorization'] = 'Bearer ' + state.key;
     var body;
@@ -407,7 +409,7 @@
   }
   var restoreTried = false;
   function restoreTraces() {
-    if (restoreTried) return;
+    if (restoreTried || !termsOk) return; // listed once the terms are agreed (the agreement calls loadStatus again)
     restoreTried = true;
     api('/v1/traces').then(function (r) {
       var rows = (r && r.traces) || [], last = null;
@@ -662,6 +664,7 @@
     return new Promise(function (resolve, reject) {
       function bad(msg, status, code) { var e = new Error(msg); if (status) e.status = status; if (code) e.code = code; return e; }
       if (ctx.signal.aborted) { var a = new Error('Canceled'); a.name = 'AbortError'; reject(a); return; }
+      if (termsHold('POST', '/v1/traces')) { reject(termsError()); return; }
       var xhr = new XMLHttpRequest();
       var fd = new FormData();
       fd.append('file', file, file.name);
@@ -731,6 +734,7 @@
   function handleFiles(list) {
     var files = Array.prototype.slice.call(list || []);
     if (!files.length) return;
+    if (!termsOk) { termsSay('Agree to the terms first, then add your files.'); return; }
     clear($('file-msg'));
     api('/v1/status').then(function (s) { state.status = s; }, function () { /* keep the numbers from the last look */ }).then(function () {
       var c = capInfo();
@@ -900,7 +904,11 @@
 
   $('file').addEventListener('change', function (e) { handleFiles(e.target.files); e.target.value = ''; });
   ['dragenter', 'dragover'].forEach(function (t) {
-    document.addEventListener(t, function (e) { e.preventDefault(); drop.classList.add('over'); });
+    document.addEventListener(t, function (e) {
+      e.preventDefault(); // also keeps the browser from opening a dropped file in place of the page
+      if (!termsOk) { if (e.dataTransfer) e.dataTransfer.dropEffect = 'none'; return; } // no drop cursor behind the terms dialog
+      drop.classList.add('over');
+    });
   });
   ['dragleave', 'dragend'].forEach(function (t) {
     document.addEventListener(t, function (e) { if (!e.relatedTarget) drop.classList.remove('over'); });
@@ -3575,6 +3583,18 @@ $('t-ai').addEventListener('change', function () { state.showAi = $('t-ai').chec
      (any credential with the read scope; audited as terms_accept) before bs-terms is saved. Then the storage notice bar shows,
      until "Got it" saves bs-notice. Reset clears bs-units, bs-theme and bs-notice and applies the defaults at once. */
   function forget(key) { try { localStorage.removeItem(key); } catch (e) { /* blocked storage: nothing was kept */ } }
+  // Until the terms are agreed, the page sends nothing but these: the status and the limit profiles (reads that draw the page
+  // behind the dialog) and the agreement itself. Every request goes through send() or postFile(), and both ask here first, so a
+  // file dropped on the dialog, a deep link or a key press cannot upload, ask, grade or export before I agree.
+  function termsHold(method, path) {
+    var free = { 'GET /v1/status': 1, 'GET /v1/profiles': 1, 'POST /v1/terms/accept': 1 };
+    return !termsOk && !free[String(method).toUpperCase() + ' ' + String(path).split('?')[0]];
+  }
+  function termsError() {
+    var e = new Error('Agree to the terms of use first.');
+    e.code = 'terms_required';
+    return e;
+  }
   var termsGate = $('terms-gate');
   var termsOk = false, termsFrom = null, termsBusy = false;
   function termsVersion() { return String($('tg-ver').textContent || '').trim(); }
@@ -3619,8 +3639,8 @@ $('t-ai').addEventListener('change', function () { state.showAi = $('t-ai').chec
       termsOk = true;
       termsGate.close();
       showStoreNote();
-      // The status read behind the dialog may have needed the key typed here, or not have finished.
-      if (typed || !state.status) loadStatus().then(function () { if (state.traceId) refreshTrace(); });
+      // Read the status again (it may have needed the key typed here) and list this key's traces, held back until now.
+      loadStatus().then(function () { if (state.traceId) refreshTrace(); });
     }, function (err) {
       if (err.code === 'signin_required') termsSay('Your sign-in has ended. Reload the page to sign in again, then agree.');
       else if (err.status === 401) termsAskKey(typed ? 'That key was not accepted. Check it and press I agree again.' : 'This server needs your access key to record your agreement. Paste it and press I agree.', true);

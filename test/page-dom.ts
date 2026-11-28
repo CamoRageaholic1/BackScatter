@@ -101,6 +101,10 @@ export class FakeEl {
 export interface Page {
   /** The page's localStorage, as the page left it. */
   storage: Record<string, string>;
+  /** Every request the page sent, as "METHOD /path" (fetch and the upload's XMLHttpRequest alike). */
+  requests: string[];
+  /** Fire an event at the document, as a drop or a key press that bubbled up would (the page listens there). */
+  dispatchDoc: (type: string, extra?: Record<string, unknown>) => void;
   byId: (id: string) => FakeEl;
   settle: () => Promise<void>;
   /** The text of the trace list row of a file: its badge. */
@@ -114,9 +118,14 @@ export interface Page {
   cableBadgeClass: (fiberId?: string) => string;
 }
 
+/** The terms version the stand-in page shell carries, and that its default storage has agreed to. */
+export const TEST_TERMS = 'test-terms';
+
 /**
- * Load the page against an app (buildApp), with every request sent as the given key and meters as the unit. `opts.storage`
- * replaces the starting localStorage; `opts.before` runs before the page script (to fill text the server put in the shell).
+ * Load the page against an app (buildApp), with every request sent as the given key and meters as the unit. By default the
+ * browser has agreed to the terms (the shell's version is TEST_TERMS and bs-terms holds it), so the page is past the terms dialog.
+ * `opts.storage` replaces the starting localStorage; `opts.before` runs before the page script (to fill text the server put in
+ * the shell, after the defaults).
  */
 export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string, opts: { storage?: Record<string, string>; before?: (byId: (id: string) => FakeEl) => void } = {}): Page {
   const js = readFileSync(process.env.PAGE_JS || join(process.cwd(), 'src/web/static/app.js'), 'utf8');
@@ -147,7 +156,9 @@ export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string,
     addEventListener: (t: string, fn: Listener) => { (docListeners[t] ||= []).push(fn); },
   };
   let pending = 0;
+  const requests: string[] = [];
   const fetch = async (url: string, opts: any = {}) => {
+    requests.push(`${opts.method || 'GET'} ${String(url).split('?')[0]}`);
     pending++;
     try {
       const headers = { ...(opts.headers || {}), authorization: `Bearer ${key}` };
@@ -161,14 +172,24 @@ export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string,
       pending--;
     }
   };
-  const store: Record<string, string> = opts.storage ?? { 'bs-units': 'm' };
+  const store: Record<string, string> = opts.storage ?? { 'bs-units': 'm', 'bs-terms': TEST_TERMS };
   const localStorage = { getItem: (k: string) => store[k] ?? null, setItem: (k: string, v: string) => { store[k] = v; }, removeItem: (k: string) => { delete store[k]; } };
+  byId('tg-ver').textContent = TEST_TERMS;
+  byId('tg-key').hidden = true;
   opts.before?.(byId);
+  // The upload goes through XMLHttpRequest: recorded, never answered (enough to count what was sent).
+  class XMLHttpRequest {
+    upload = {};
+    open(method: string, url: string) { requests.push(`${method} ${String(url).split('?')[0]}`); }
+    setRequestHeader() {}
+    send() {}
+    abort() {}
+  }
   const window = { matchMedia: () => ({ matches: false, addEventListener() {}, addListener() {} }), devicePixelRatio: 1, addEventListener() {} };
   const getComputedStyle = () => ({ getPropertyValue: () => '' });
   const location = { hash: '', pathname: '/', search: '', href: 'http://localhost/', reload() {} };
   const history = { replaceState() {} };
-  new Function('window', 'document', 'fetch', 'localStorage', 'getComputedStyle', 'location', 'history', js)(window, document, fetch, localStorage, getComputedStyle, location, history);
+  new Function('window', 'document', 'fetch', 'localStorage', 'getComputedStyle', 'location', 'history', 'XMLHttpRequest', js)(window, document, fetch, localStorage, getComputedStyle, location, history, XMLHttpRequest);
   const settle = async () => {
     let quiet = 0;
     for (let i = 0; i < 200 && quiet < 4; i++) { await new Promise((r) => setTimeout(r, 50)); quiet = pending === 0 ? quiet + 1 : 0; }
@@ -183,7 +204,11 @@ export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string,
     return td ? find(td, (e) => cls(e, 'badge')) : null;
   };
   return {
-    byId, settle, storage: store,
+    byId, settle, storage: store, requests,
+    dispatchDoc: (type, extra = {}) => {
+      const ev = { type, target: document.body, currentTarget: document, key: '', preventDefault() {}, stopPropagation() {}, ...extra };
+      for (const fn of docListeners[type] ?? []) fn(ev);
+    },
     listBadge: (file) => { const b = badgeOf(file); return b ? b.textContent : '(no row)'; },
     listBadgeClass: (file) => { const b = badgeOf(file); return b ? b.className : '(no row)'; },
     openRow: (file) => {
