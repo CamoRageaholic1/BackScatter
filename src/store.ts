@@ -6,8 +6,8 @@
  *   and a small metadata file are written under PERSIST_DIR/<owner>/ with 0600 permissions and are
  *   deleted when the entry expires or is deleted. Nothing else ever touches the disk.
  */
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, chmodSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { closeSync, existsSync, fchmodSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AnalyzedTrace, SorFile } from './contract.js';
 import { cleanLabels, type Labels } from './trace/labels.js';
@@ -16,6 +16,18 @@ import { cleanFileName, cleanText } from './tools/sanitize.js';
 export interface Analysis {
   trace: AnalyzedTrace;
   sor: SorFile;
+}
+
+/**
+ * What a replace keeps from the entry it replaces (same owner, same bytes): called inside putAnalyzed with the
+ * old entry and the new analysis, before anything is written. It may throw to refuse the replace; nothing has
+ * been changed by then. The service layer decides what is still valid (src/tools/service.ts, carryOver).
+ */
+export type InheritFn = (prev: StoredTrace, analysis: Analysis) => { labels?: Labels; added?: ManualEventRecord[] };
+
+export interface PutOptions {
+  launchM?: number;
+  inherit?: InheritFn;
 }
 
 export type AnalyzeFn = (bytes: Uint8Array, info: { fileName: string; sha256: string; id: string; launchM?: number }) => Analysis;
@@ -146,6 +158,47 @@ const MAX_META_BYTES = 1024 * 1024;
 const OWNER_RE = /^[a-z0-9_-]{1,40}$/;
 const ID_RE = /^[a-f0-9]{16}$/;
 
+/** A temporary file of an unfinished write: <id>.<sor|json>.<hex>.tmp (never ends in .sor or .json, so no listing sees it). */
+const TMP_RE = /^[a-f0-9]{16}\.(sor|json)\.[a-f0-9]{16}\.tmp$/;
+const TMP_MAX_AGE_MS = 10 * 60_000;
+
+/** Write to a temporary name beside the target, flush it, set the mode, then rename it into place. */
+function writeAtomic(path: string, data: string | Uint8Array): void {
+  const tmp = `${path}.${randomBytes(8).toString('hex')}.tmp`;
+  const fd = openSync(tmp, 'wx', 0o600);
+  try {
+    const buf = typeof data === 'string' ? Buffer.from(data, 'utf8') : data;
+    let off = 0;
+    while (off < buf.byteLength) off += writeSync(fd, buf, off, buf.byteLength - off);
+    try {
+      fchmodSync(fd, 0o600);
+    } catch {
+      /* best effort on filesystems without modes */
+    }
+    fsyncSync(fd);
+    closeSync(fd);
+    renameSync(tmp, path);
+  } catch (err) {
+    try {
+      closeSync(fd);
+    } catch {
+      /* already closed */
+    }
+    rmSync(tmp, { force: true });
+    throw err;
+  }
+  try {
+    const dfd = openSync(join(path, '..'), 'r');
+    try {
+      fsyncSync(dfd);
+    } finally {
+      closeSync(dfd);
+    }
+  } catch {
+    /* a directory cannot be flushed on every platform; the rename above is already atomic */
+  }
+}
+
 export function traceIdOf(sha256hex: string): string {
   return sha256hex.slice(0, 16);
 }
@@ -159,6 +212,7 @@ export class TraceStore {
   private readonly opts: Required<Omit<StoreOptions, 'persistDir' | 'maxPerOwner'>> & { persistDir: string | null; maxPerOwner: number };
   private timer: NodeJS.Timeout | null = null;
   private bytesInUse = 0;
+  private readonly warnedMeta = new Set<string>();
 
   constructor(opts: StoreOptions) {
     this.opts = {
@@ -191,7 +245,7 @@ export class TraceStore {
   }
 
   /** Analyze (synchronously, in process) and store bytes. The service uses putAnalyzed with the worker pool. */
-  put(owner: string, bytes: Uint8Array, fileName: string, opts: { launchM?: number } = {}): StoredTrace {
+  put(owner: string, bytes: Uint8Array, fileName: string, opts: PutOptions = {}): StoredTrace {
     this.checkOwner(owner);
     const sha256 = createHash('sha256').update(bytes).digest('hex');
     const analysis = this.opts.analyze(bytes, { fileName, sha256, id: traceIdOf(sha256), launchM: opts.launchM });
@@ -207,8 +261,11 @@ export class TraceStore {
     return e;
   }
 
-  /** Store an analysis computed elsewhere (the worker pool). Same file for the same owner replaces the old entry. */
-  putAnalyzed(owner: string, bytes: Uint8Array, fileName: string, sha256: string, analysis: Analysis, opts: { launchM?: number } = {}): StoredTrace {
+  /**
+   * Store an analysis computed elsewhere (the worker pool). Same file for the same owner replaces the old entry;
+   * `opts.inherit` says which of its labels and hand-added events the new entry keeps (none, when it is not given).
+   */
+  putAnalyzed(owner: string, bytes: Uint8Array, fileName: string, sha256: string, analysis: Analysis, opts: PutOptions = {}): StoredTrace {
     this.checkOwner(owner);
     this.sweep();
     const id = traceIdOf(sha256);
@@ -230,6 +287,12 @@ export class TraceStore {
       lastAccess: now,
       expiresAt: now + this.opts.ttlMs,
     };
+    const prev = opts.inherit ? this.get(owner, id) : null;
+    if (prev && prev.sha256 === sha256 && ((prev.labels && Object.keys(prev.labels).length) || prev.added?.length)) {
+      const keep = opts.inherit!(prev, analysis);
+      if (keep.labels && Object.keys(keep.labels).length) entry.labels = { ...keep.labels };
+      if (keep.added?.length) entry.added = keep.added.map((r) => ({ ...r, flags: [...r.flags] }));
+    }
     this.insert(entry);
     if (this.opts.persistDir) {
       this.persist(entry);
@@ -262,13 +325,35 @@ export class TraceStore {
         this.removeFiles(e.owner, e.id);
       }
     }
+    // Global caps: take from the owner holding the most traces first (that owner's oldest), so a busy owner pushes
+    // out their own traces before anyone else's. Ties go to the owner whose oldest trace is the oldest overall.
+    // The map's order is the LRU order, so the first entry of an owner is that owner's least recently used.
+    let held: Map<string, number> | null = null;
     while (this.map.size > this.opts.maxEntries || (this.bytesInUse > this.opts.maxBytes && this.map.size > 1)) {
-      const oldestKey = this.map.keys().next().value as string | undefined;
-      if (!oldestKey) break;
-      const e = this.map.get(oldestKey)!;
-      this.map.delete(oldestKey);
+      if (!held) {
+        held = new Map();
+        for (const e of this.map.values()) held.set(e.owner, (held.get(e.owner) ?? 0) + 1);
+      }
+      let victimKey: string | undefined;
+      let victimOwner = '';
+      let most = 0;
+      const seen = new Set<string>();
+      for (const [k, e] of this.map) {
+        if (seen.has(e.owner)) continue;
+        seen.add(e.owner);
+        const n = held.get(e.owner) ?? 0;
+        if (n > most) {
+          most = n;
+          victimKey = k;
+          victimOwner = e.owner;
+        }
+      }
+      if (!victimKey) break;
+      const e = this.map.get(victimKey)!;
+      this.map.delete(victimKey);
       this.bytesInUse -= this.sizeOf(e);
-      // LRU eviction drops the memory copy only; a persisted copy stays until its TTL.
+      held.set(victimOwner, most - 1);
+      // Eviction under the global caps drops the memory copy only; a persisted copy stays until its TTL.
     }
   }
 
@@ -506,11 +591,24 @@ export class TraceStore {
       for (const f of files) {
         const id = f.slice(0, -5);
         if (!isTraceId(id)) continue;
+        const metaPath = join(dir, f);
+        let expiresAt: unknown;
         try {
-          const meta = JSON.parse(readFileSync(join(dir, f), 'utf8'));
-          if (!(typeof meta.expiresAt === 'number') || meta.expiresAt <= now) this.remove(owner, id);
+          expiresAt = JSON.parse(readFileSync(metaPath, 'utf8'))?.expiresAt;
         } catch {
-          this.remove(owner, id);
+          this.unreadableMeta(owner, id, metaPath);
+          continue;
+        }
+        if (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt)) this.unreadableMeta(owner, id, metaPath);
+        else if (expiresAt <= now) this.remove(owner, id);
+      }
+      // A write that never finished leaves its temporary file behind; remove those once they are clearly dead.
+      for (const f of readdirSync(dir)) {
+        if (!TMP_RE.test(f)) continue;
+        try {
+          if (statSync(join(dir, f)).mtimeMs + TMP_MAX_AGE_MS <= now) rmSync(join(dir, f), { force: true });
+        } catch {
+          /* gone */
         }
       }
     }
@@ -527,23 +625,43 @@ export class TraceStore {
     return join(this.opts.persistDir!, owner, `${id}.${ext}`);
   }
 
+  /**
+   * Write the .sor bytes and the metadata file. Each goes to a temporary name in the same directory, is flushed to disk,
+   * then renamed over the final path (a rename in one directory is atomic), so a crash leaves the old file or the new
+   * one, never half of either. Files are 0600, as before.
+   */
   private persist(e: StoredTrace): void {
     const dir = join(this.opts.persistDir!, e.owner);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const sorPath = this.filePath(e.owner, e.id, 'sor');
-    const metaPath = this.filePath(e.owner, e.id, 'json');
-    writeFileSync(sorPath, e.bytes, { mode: 0o600 });
-    writeFileSync(
-      metaPath,
+    writeAtomic(this.filePath(e.owner, e.id, 'sor'), e.bytes);
+    writeAtomic(
+      this.filePath(e.owner, e.id, 'json'),
       JSON.stringify({ id: e.id, sha256: e.sha256, fileName: e.fileName, size: e.size, launchM: e.launchM ?? null, createdAt: e.createdAt, expiresAt: e.expiresAt, header: headerOf(e), ...(e.labels ? { labels: e.labels } : {}), ...(e.added ? { added: e.added } : {}) }),
-      { mode: 0o600 },
     );
+  }
+
+  /**
+   * A metadata file that cannot be read (truncated, not JSON, no expiry): the trace is left alone and a warning is
+   * logged once per file. It is not "expired": deleting it would delete the trace's labels and hand-added events on
+   * a guess. It still goes at its natural deadline, one TTL after it was last written (a trace's expiry is set when
+   * it is written, so that is when it would have expired), so a damaged file cannot sit on the disk for ever.
+   */
+  private unreadableMeta(owner: string, id: string, metaPath: string): void {
+    let stale = false;
     try {
-      chmodSync(sorPath, 0o600);
-      chmodSync(metaPath, 0o600);
+      stale = statSync(metaPath).mtimeMs + this.opts.ttlMs <= this.opts.now();
     } catch {
-      /* best effort on filesystems without modes */
+      return;
     }
+    if (stale) {
+      this.remove(owner, id);
+      return;
+    }
+    const k = this.key(owner, id);
+    if (this.warnedMeta.has(k)) return;
+    if (this.warnedMeta.size < 1000) this.warnedMeta.add(k);
+    // Owner and id only: never the parser's message (it can quote the file) or the file's text.
+    console.warn(`trace store: metadata for ${owner}/${id} is unreadable; leaving the trace in place (it is removed one TTL after it was last written)`);
   }
 
   private loadPersisted(owner: string, id: string): StoredTrace | null {
@@ -551,9 +669,19 @@ export class TraceStore {
     const metaPath = this.filePath(owner, id, 'json');
     try {
       if (!existsSync(sorPath) || !existsSync(metaPath)) return null;
-      const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+      let meta: any;
+      try {
+        meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+      } catch {
+        this.unreadableMeta(owner, id, metaPath);
+        return null;
+      }
       const now = this.opts.now();
-      if (typeof meta.expiresAt !== 'number' || meta.expiresAt <= now) {
+      if (!meta || typeof meta !== 'object' || typeof meta.expiresAt !== 'number' || !Number.isFinite(meta.expiresAt)) {
+        this.unreadableMeta(owner, id, metaPath);
+        return null;
+      }
+      if (meta.expiresAt <= now) {
         this.remove(owner, id);
         return null;
       }
