@@ -2,8 +2,12 @@
 # It runs once the owner switches Actions on for the repository (Settings, Units, Actions).
 #
 # Runner: pve4-runner-1 (labels ubuntu-latest and ubuntu-24.04). The job image needs `node` on its PATH, because the actions
-# below are Node actions; outbound HTTPS to the Forgejo actions mirror, nodejs.org, registry.npmjs.org and (for `scan`) the
-# Trivy release host and a container registry mirror for Trivy's database.
+# below are Node actions. Outbound HTTPS to:
+#   all jobs        the Forgejo actions mirror (for the two actions), nodejs.org (setup-node), registry.npmjs.org (npm)
+#   scan, image     the Trivy release download host (github.com release assets) and mirror.gcr.io (Trivy's vulnerability
+#                   database and checks)
+#   image only      Docker Hub (registry-1.docker.io, auth.docker.io, production.cloudflare.docker.com) for the base image,
+#                   and dl-cdn.alpinelinux.org for the build's `apk upgrade`
 #
 # Repository variables (both optional):
 #   CI_IMAGE_JOB    "true" to run the optional `image` job (see the comment on that job)
@@ -140,6 +144,13 @@ jobs:
       # Builds locally and looks inside. Nothing is pushed.
       - name: Build the image
         run: docker build -t "$IMG" .
+
+      # What this image carries, in the log, so a release says which OpenSSL and zlib it shipped: the Alpine packages (three of
+      # them float to the newest on Alpine 3.24 at build time, see the Dockerfile) and the OpenSSL and zlib inside Node.
+      - name: What the image ships (OS packages, Node's own OpenSSL and zlib)
+        run: |
+          docker run --rm --entrypoint apk "$IMG" info -v | sort | tee os-packages.txt
+          docker run --rm --entrypoint node "$IMG" -p "'node ' + process.versions.node + ', openssl ' + process.versions.openssl + ', zlib ' + process.versions.zlib" | tee node-bundled.txt
 
       - name: The base image is pinned by digest in both stages
         run: |
