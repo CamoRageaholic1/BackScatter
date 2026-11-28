@@ -97,7 +97,7 @@ export interface Config {
    * there is no person to be fair between: no per-owner cap beyond the
    * queue, every worker, turns by request (a light request runs between a heavy one's tools) and no work budget.
    */
-  measure: { workers: number; timeoutMs: number; queue: number; perKey: number | null; runningPerKey: number; fairBy: 'owner' | 'request'; work: { perMinUnits: number; burstUnits: number } | null };
+  measure: { workers: number; timeoutMs: number; deadlineMs: number; queue: number; perKey: number | null; runningPerKey: number; fairBy: 'owner' | 'request'; work: { perMinUnits: number; burstUnits: number } | null };
   ask: { deadlineMs: number; maxConcurrent: number; maxPerKey: number };
   auditLog: string | null;
   /** SHUTDOWN_DEADLINE_MS, or the longest request plus 20 s when unset */
@@ -361,8 +361,9 @@ export const MIN_RATE_BURST = Math.max(...Object.values(RATE_COST));
  * (load 16 to 21), the heaviest tool took 1.5 s alone and 2.15 s with both workers busy; a machine twice as slow and as
  * busy would need about 4.3 s, and 7 s is 1.6 times that (4.8 times the reference). A real file's tool needs far less (the
  * worst vendor sample file, 338 M units, about 0.35 s). The work budget is what bounds an honest job; this timeout is the
- * backstop for work the budget does not count, and a tool stopped by it loses its own result only. With the default
- * queue it keeps the longest measurement request (7 s x (48 / 2 + 1) = 175 s) under the longest ask (180 s), so the
+ * backstop for work the budget does not count, and a tool stopped by it loses its own result only. A request's tools
+ * wait at most 7 s x (48 / 2) = 168 s for a worker (the measure deadline; those not started by then answer measure_busy),
+ * so with the default queue the longest measurement request (168 + 7 = 175 s) is under the longest ask (180 s), so the
  * shutdown deadline and the connection timeout do not move. test/measure-pool.test.ts checks it against the budgets.
  */
 export const MEASURE_TIMEOUT_MS = 7_000;
@@ -375,6 +376,8 @@ export const MEASURE_TIMEOUT_MS = 7_000;
  */
 export const MEASURE_QUEUE_PER = 3;
 export const MEASURE_PER_KEY_PER = 5;
+/** The most tools one request holds (MEASURE_LIMITS.requestMeasurements): the floor of both caps, so it always fits. */
+export const MEASURE_FULL_REQUEST = 8;
 
 /**
  * The measurement work one key (or signed-in account) may spend, in the measurements' work units (src/measure/lsa.ts;
@@ -636,8 +639,15 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const aiCallMs = Math.max(e.AGENT_DEADLINE_MS, e.REVIEW_DEADLINE_MS) + analysisMs;
   // A measurement's tools wait in the measure queue (MEASURE_QUEUE_PER x the analysis queue, in tools, on as many workers)
   // and each runs to its timeout at most.
-  const measureQueue = MEASURE_QUEUE_PER * e.ANALYZE_QUEUE;
-  const measureCallMs = MEASURE_TIMEOUT_MS * (Math.ceil(measureQueue / e.ANALYZE_WORKERS) + 1);
+  // Floors: a full request (MEASURE_LIMITS.requestMeasurements, 8 tools) always fits an idle pool, in every mode: all 8
+  // may wait (the queue holds at least 8) and one key may hold all 8 (at least 8 in flight).
+  const measureQueue = Math.max(MEASURE_QUEUE_PER * e.ANALYZE_QUEUE, MEASURE_FULL_REQUEST);
+  const measurePerKey = Math.max(MEASURE_PER_KEY_PER * e.ANALYZE_PER_KEY, MEASURE_FULL_REQUEST);
+  // A request's tools wait at most measureDeadlineMs for a worker (the ones that have not started by then answer
+  // measure_busy), and a tool that started runs MEASURE_TIMEOUT_MS at most, so no measurement request lasts longer than
+  // measureCallMs, however many owners take turns between its tools.
+  const measureDeadlineMs = MEASURE_TIMEOUT_MS * Math.ceil(measureQueue / e.ANALYZE_WORKERS);
+  const measureCallMs = measureDeadlineMs + MEASURE_TIMEOUT_MS;
   const longestCallMs = Math.max(aiCallMs, measureCallMs);
   // The no-key modes have no per-person identity: every request is the owner `anon` (src/principal.ts). A local process
   // (the CLI, the stdio MCP server: one person, the owner `local`) has nobody to be fair between either.
@@ -683,8 +693,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     publicUrl,
     analyze: { workers: e.ANALYZE_WORKERS, timeoutMs: e.ANALYZE_TIMEOUT_MS, queue: e.ANALYZE_QUEUE, perKey: e.ANALYZE_PER_KEY },
     measure: sharedOwner
-      ? { workers: e.ANALYZE_WORKERS, timeoutMs: MEASURE_TIMEOUT_MS, queue: measureQueue, perKey: null, runningPerKey: e.ANALYZE_WORKERS, fairBy: 'request', work: null }
-      : { workers: e.ANALYZE_WORKERS, timeoutMs: MEASURE_TIMEOUT_MS, queue: measureQueue, perKey: MEASURE_PER_KEY_PER * e.ANALYZE_PER_KEY, runningPerKey: Math.max(1, e.ANALYZE_WORKERS - 1), fairBy: 'owner', work: { ...MEASURE_WORK } },
+      ? { workers: e.ANALYZE_WORKERS, timeoutMs: MEASURE_TIMEOUT_MS, deadlineMs: measureDeadlineMs, queue: measureQueue, perKey: null, runningPerKey: e.ANALYZE_WORKERS, fairBy: 'request', work: null }
+      : { workers: e.ANALYZE_WORKERS, timeoutMs: MEASURE_TIMEOUT_MS, deadlineMs: measureDeadlineMs, queue: measureQueue, perKey: measurePerKey, runningPerKey: Math.max(1, e.ANALYZE_WORKERS - 1), fairBy: 'owner', work: { ...MEASURE_WORK } },
     ask: { deadlineMs: e.AGENT_DEADLINE_MS, maxConcurrent: e.ASK_MAX_CONCURRENT, maxPerKey: e.ASK_MAX_PER_KEY },
     auditLog,
     shutdownDeadlineMs: e.SHUTDOWN_DEADLINE_MS || Math.min(600000, longestCallMs + 20000),

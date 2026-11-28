@@ -745,10 +745,21 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     auditFor(req)({ action: 'event_remove', trace_id: s.id, trace_sha: s.sha256, event_id: eventId });
     return traceOut(s);
   });
-  app.post('/v1/traces/:id/measure', async (req) => {
+  app.post('/v1/traces/:id/measure', async (req, reply) => {
     const { id } = parse(TraceIdParam, req.params);
     const b = parse(MeasureBody, req.body);
-    return 'tools' in b ? await measureMany(ctxFor(req), id, b.tools) : await measure(ctxFor(req), id, b);
+    // a client that closes the connection before the answer: its measurements that have not started are dropped
+    const gone = new AbortController();
+    const onClose = () => {
+      if (!reply.raw.writableFinished) gone.abort();
+    };
+    reply.raw.once('close', onClose);
+    try {
+      const ctx = { ...ctxFor(req), signal: gone.signal };
+      return 'tools' in b ? await measureMany(ctx, id, b.tools) : await measure(ctx, id, b);
+    } finally {
+      reply.raw.off('close', onClose);
+    }
   });
   app.post('/v1/traces/:id/grade', async (req) => {
     const { id } = parse(TraceIdParam, req.params);

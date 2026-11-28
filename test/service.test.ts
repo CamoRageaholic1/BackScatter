@@ -650,6 +650,24 @@ describe('review fixes', () => {
     store.close();
   });
 
+  it('analysis pool: an owner at its cap gets 429 too_many_analyses even when the queue is full too (the cap is checked first)', async () => {
+    const { Worker } = await import('node:worker_threads');
+    const { AnalyzerPool } = await import('../src/tools/analyze-pool.js');
+    const code = `const { parentPort } = require('node:worker_threads');
+      parentPort.on('message', (m) => { setTimeout(() => parentPort.postMessage({ id: m.id, ok: true, trace: { ok: 1 }, sor: {} }), 300); });`;
+    const pool = new AnalyzerPool({ size: 1, timeoutMs: 5000, queue: 1, perOwner: 2, workerFactory: () => new Worker(code, { eval: true }) });
+    try {
+      const b = new Uint8Array(8);
+      const mine = [pool.run(b, { fileName: 'a.sor', sha256: 'a1', owner: 'alice' }), pool.run(b, { fileName: 'a.sor', sha256: 'a2', owner: 'alice' })];
+      // one running, one waiting: the queue (1) is full and alice is at her cap (2)
+      await assert.rejects(pool.run(b, { fileName: 'a.sor', sha256: 'a3', owner: 'alice' }), (e: Error & { code?: string; status?: number }) => e.code === 'too_many_analyses' && e.status === 429);
+      await assert.rejects(pool.run(b, { fileName: 'b.sor', sha256: 'b1', owner: 'bob' }), (e: Error & { code?: string; status?: number }) => e.code === 'analyzer_busy' && e.status === 503);
+      await Promise.all(mine);
+    } finally {
+      await pool.close();
+    }
+  });
+
   it('analysis pool: hard timeout, recovery, busy when the queue is full', async () => {
     const { Worker } = await import('node:worker_threads');
     const { AnalyzerPool } = await import('../src/tools/analyze-pool.js');

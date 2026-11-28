@@ -21,7 +21,7 @@ export interface Deps {
    * real wiring uses the measure worker pool). `sor` and `sha256` are the entry the caller read after its owner check.
    * Without it the job runs in process.
    */
-  sampleJob?(sor: SorFile, sha256: string, job: SampleJob, info: { owner: string; units: Units }): Promise<SampleJobOut>;
+  sampleJob?(sor: SorFile, sha256: string, job: SampleJob, info: { owner: string; units: Units; signal?: AbortSignal }): Promise<SampleJobOut>;
   /** Release workers and other resources. */
   close?(): Promise<void>;
 }
@@ -37,6 +37,8 @@ export interface ServiceCtx {
   fileAccess?: boolean;
   /** append-only audit sink (no file text) */
   audit?: (e: AuditEvent) => void;
+  /** aborts when the HTTP client has gone: measurements not yet started are dropped (src/tools/measure-pool.ts) */
+  signal?: AbortSignal;
   /**
    * The one entry an ask or a review rests on (a labeled view), from the read its route made after its own expected length
    * change. Every read of this trace inside that request returns it (getStored), so the model's tool calls, the

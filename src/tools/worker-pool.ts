@@ -54,6 +54,16 @@ export interface WorkerPoolOptions extends PoolLimits {
   workerFactory?: () => Worker;
 }
 
+/** How long the jobs of one runEach() call may wait, and when to stop waiting for them. */
+export interface EachOptions {
+  /** after this many ms, the call's jobs that have not started are withdrawn */
+  deadlineMs?: number;
+  /** when it aborts (the caller has gone), the call's jobs that have not started are withdrawn */
+  signal?: AbortSignal;
+  /** the error a withdrawn job answers (default: the kind's busy error) */
+  withdrawn?: (why: 'deadline' | 'gone') => Error;
+}
+
 /** What a job's reply handler decides about one message from its worker. */
 export type ReplyAction<R> = { done: R } | { fail: Error } | { post: Record<string, unknown> };
 
@@ -258,28 +268,58 @@ export class WorkerPool<R> {
    * settled, with each job's outcome in order; a job's own failure (its timeout, its worker dying) is its outcome, not
    * the call's.
    */
-  runEach(owner: string, exchanges: Array<() => Exchange<R>>): Promise<Array<PromiseSettledResult<R>>> {
+  runEach(owner: string, exchanges: Array<() => Exchange<R>>, opts: EachOptions = {}): Promise<Array<PromiseSettledResult<R>>> {
     const refused = this.admit(owner, exchanges.length);
     if (refused) return Promise.reject(refused);
-    return Promise.allSettled(exchanges.map((ex) => this.enqueue(owner, ex)));
+    const jobs: Array<Job<R>> = [];
+    const all = Promise.allSettled(exchanges.map((ex) => this.enqueue(owner, ex, jobs)));
+    // Past the deadline, or once the caller has gone, the jobs that have not started leave the queue and answer `why`'s
+    // error; a job already running ends as it would have (its own timeout at most).
+    const withdraw = (why: 'deadline' | 'gone') => {
+      const err = opts.withdrawn ? opts.withdrawn(why) : this.o.errors.busy();
+      for (const j of jobs) this.withdraw(j, err);
+    };
+    const timer = opts.deadlineMs !== undefined ? setTimeout(() => withdraw('deadline'), opts.deadlineMs) : null;
+    timer?.unref();
+    const onAbort = () => withdraw('gone');
+    if (opts.signal?.aborted) onAbort();
+    else opts.signal?.addEventListener('abort', onAbort, { once: true });
+    return all.finally(() => {
+      if (timer) clearTimeout(timer);
+      opts.signal?.removeEventListener('abort', onAbort);
+    });
+  }
+
+  /** Take `job` out of the queue and answer it `err`, if it has not started (a running or settled job is left alone). */
+  private withdraw(job: Job<R>, err: Error): void {
+    const q = this.queues.get(job.owner);
+    const i = q ? q.indexOf(job) : -1;
+    if (!q || i < 0) return;
+    q.splice(i, 1);
+    if (!q.length) {
+      this.queues.delete(job.owner);
+      this.order = this.order.filter((o) => o !== job.owner);
+    }
+    job.reject(err);
   }
 
   /** Why `n` more jobs of `owner` cannot be queued now, or null when they can. */
   private admit(owner: string, n: number): ServiceError | null {
     if (this.closed) return shuttingDown();
-    // pump() drains the queue onto every free worker it may use, so the jobs waiting are those no free worker could take
-    // (all are busy, or their owners are at their running cap). Of the new jobs, as many as this owner can start on free
-    // workers now do not wait; the rest must fit in the queue. A full queue is the service's state, so it is said first.
-    const busy = this.slots.filter((s) => s.job).length;
-    const startNow = Math.max(0, Math.min(this.o.size - busy, this.runCap - (this.running.get(owner) ?? 0), n));
-    if (this.waitingCount + n - startNow > this.o.queue) return this.o.errors.busy();
+    // the owner's own cap first (429 for that owner), as it always was, then the queue (503 for everyone)
     const perOwner = this.o.perOwner ?? Number.MAX_SAFE_INTEGER;
     const mine = this.inflight.get(owner) ?? 0;
     if (mine + n > perOwner) return this.o.errors.tooMany(mine, perOwner);
+    // pump() drains the queue onto every free worker it may use, so the jobs waiting are those no free worker could take
+    // (all are busy, or their owners are at their running cap). Of the new jobs, as many as this owner can start on free
+    // workers now do not wait; the rest must fit in the queue.
+    const busy = this.slots.filter((s) => s.job).length;
+    const startNow = Math.max(0, Math.min(this.o.size - busy, this.runCap - (this.running.get(owner) ?? 0), n));
+    if (this.waitingCount + n - startNow > this.o.queue) return this.o.errors.busy();
     return null;
   }
 
-  private enqueue(owner: string, exchange: () => Exchange<R>): Promise<R> {
+  private enqueue(owner: string, exchange: () => Exchange<R>, track?: Array<Job<R>>): Promise<R> {
     this.count(this.inflight, owner, 1);
     return new Promise<R>((resolve, reject) => {
       const done = <T>(f: (v: T) => void) => (v: T) => {
@@ -294,6 +334,7 @@ export class WorkerPool<R> {
         return;
       }
       const job: Job<R> = { id: ++this.seq, owner, exchange: ex, resolve: done(resolve), reject: done(reject) };
+      track?.push(job);
       const q = this.queues.get(owner);
       if (q) q.push(job);
       else {

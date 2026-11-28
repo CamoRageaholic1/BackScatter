@@ -49,9 +49,12 @@ export class RetryLaterError extends ServiceError {
 }
 
 /**
- * Work units per owner, as a token bucket: `perMinUnits` come back each minute, at most `burstUnits` are kept. A job
- * reserves its most (jobMaxUnits) before it is queued; `settle` gives back what it did not spend, so the bucket ends down by
- * what the job really counted (by its whole reservation when it timed out or its worker died, the work being unknown).
+ * Work units per owner, as a token bucket: `perMinUnits` come back each minute, at most `burstUnits` are kept. A request
+ * is let in while the owner's bucket is above zero, whatever it may cost, and each tool takes what it really counted when
+ * it ends (its whole tool budget when it timed out or its worker died, the work being unknown), so the bucket can go
+ * below zero by what is in flight (at most perOwner tools) and the owner then waits until it is back above zero. What a
+ * key spends is the work done: an honest readout that counts 10 M is never refused because the bucket could not cover
+ * the most it might have counted.
  */
 export class WorkBudget {
   private buckets = new Map<string, { units: number; at: number }>();
@@ -72,22 +75,19 @@ export class WorkBudget {
     return b;
   }
 
-  /** Take `units` for `owner`: null when taken, else the seconds until there are enough. */
-  reserve(owner: string, units: number): number | null {
+  /** May `owner` start a request now: null when it may, else the seconds until its bucket is above zero again. */
+  admit(owner: string): number | null {
     const t = this.now();
     if (t - this.lastSweep > 60000) this.sweep(t);
     const b = this.bucket(owner, t);
-    if (b.units >= units) {
-      b.units -= units;
-      return null;
-    }
-    return Math.max(1, Math.ceil(((units - b.units) * 60) / this.o.perMinUnits));
+    if (b.units > 0) return null;
+    return Math.max(1, Math.ceil(((1 - b.units) * 60) / this.o.perMinUnits));
   }
 
-  /** The job that reserved `reserved` counted `spent`: give back the difference (or take the overrun). */
-  settle(owner: string, reserved: number, spent: number): void {
+  /** A tool of `owner` counted `spent` units. */
+  charge(owner: string, spent: number): void {
     const b = this.bucket(owner, this.now());
-    b.units = Math.min(this.o.burstUnits, b.units + reserved - spent);
+    b.units -= spent;
   }
 
   /** Units `owner` has now (for tests). */
@@ -113,6 +113,11 @@ export interface MeasurePoolOptions {
   runningPerOwner?: number;
   /** whose turn the round-robin keeps: each owner (default), or each request (the no-key modes, one owner for everyone) */
   fairBy?: 'owner' | 'request';
+  /**
+   * how long a request's tools may wait for a worker: past it, the tools that have not started answer measure_busy as
+   * entries (a running tool ends as it would, within `timeoutMs`), so no request lasts longer than deadlineMs + timeoutMs
+   */
+  deadlineMs?: number;
   /** the work budget per owner, in measure units (none when null or left out) */
   work?: { perMinUnits: number; burstUnits: number } | null;
   /** the sample cache per worker */
@@ -143,11 +148,13 @@ export class MeasurePool {
   private work: WorkBudget | null;
 
   private fairBy: 'owner' | 'request';
+  private deadlineMs: number | undefined;
   private requests = 0;
 
   constructor(o: MeasurePoolOptions) {
     this.work = o.work ? new WorkBudget(o.work, o.now) : null;
     this.fairBy = o.fairBy ?? 'owner';
+    this.deadlineMs = o.deadlineMs;
     this.pool = new WorkerPool<SampleJobOut>({
       size: o.size,
       timeoutMs: o.timeoutMs,
@@ -175,16 +182,13 @@ export class MeasurePool {
    * the outcomes (as a measurement's own error is; `measure()` throws it, `measureMany` makes it an entry); a refusal
    * (busy, the caps, the work budget) or the shutdown fails the whole call.
    */
-  async run(sor: MeasureSor, sha256: string, job: SampleJob, info: { owner?: string; units: Units }): Promise<SampleJobOut> {
+  async run(sor: MeasureSor, sha256: string, job: SampleJob, info: { owner?: string; units: Units; signal?: AbortSignal }): Promise<SampleJobOut> {
     const owner = info.owner ?? 'local';
     const parts = partsOf(job);
-    const reserves = parts.map((p) => (this.work ? jobMaxUnits(p) : 0));
-    const reserved = reserves.reduce((a, b) => a + b, 0);
     if (this.work) {
-      const wait = this.work.reserve(owner, reserved);
+      const wait = this.work.admit(owner);
       if (wait !== null) throw new RetryLaterError(429, 'rate_limited', `This key has used its share of the measuring for now (heavy measurements on fine traces count the most). Retry after ${wait} s.`, wait);
     }
-    const settle = (i: number, spent: number) => this.work?.settle(owner, reserves[i], spent);
     // built once, when the first job of the request is accepted: the request's samples and their fingerprint
     let shared: { samples: MeasureSor; fp: string } | null = null;
     const samples = () => (shared ??= ((s) => ({ samples: s, fp: sorFingerprint(s) }))(samplesOf(sor)));
@@ -201,24 +205,29 @@ export class MeasurePool {
       };
     };
     const queueKey = this.fairBy === 'request' ? `${owner}\u0000${++this.requests}` : owner;
-    let settled: Array<PromiseSettledResult<SampleJobOut>>;
-    try {
-      settled = await this.pool.runEach(queueKey, parts.map(exchange));
-    } catch (e) {
-      this.work?.settle(owner, reserved, 0);
-      throw e;
-    }
+    const withdrawn = new WeakSet<Error>();
+    const settled = await this.pool.runEach(queueKey, parts.map(exchange), {
+      deadlineMs: this.deadlineMs,
+      signal: info.signal,
+      withdrawn: (why) => {
+        const e = new ServiceError(503, 'measure_busy', why === 'deadline' ? `Not measured: this measurement waited ${Math.round((this.deadlineMs ?? 0) / 1000)} s for a free measure worker. Retry in a few seconds.` : 'Not measured: the request was closed before this measurement started.');
+        withdrawn.add(e);
+        return e;
+      },
+    });
     const outs = settled.map((r, i): SampleJobOut | Error => {
       if (r.status === 'fulfilled') {
-        settle(i, jobUnits(r.value));
+        this.work?.charge(owner, jobUnits(r.value));
         return r.value;
       }
       const e = r.reason as Error & { code?: string };
-      settle(i, e instanceof ServiceError && RAN.has(e.code) ? reserves[i] : 0);
+      // a tool stopped in its worker counts its whole budget (its work is unknown); one that never ran counts nothing
+      if (e instanceof ServiceError && RAN.has(e.code)) this.work?.charge(owner, jobMaxUnits(parts[i]));
       return e;
     });
     // a failure that is not the tool's own (the shutdown, a reply that is not a result) fails the call, as before
-    const fatal = outs.find((o): o is Error => o instanceof Error && !(o instanceof ServiceError && RAN.has(o.code)));
+    const ownError = (o: Error) => withdrawn.has(o) || (o instanceof ServiceError && RAN.has(o.code));
+    const fatal = outs.find((o): o is Error => o instanceof Error && !ownError(o));
     if (fatal) throw fatal;
     if (job.op !== 'measure') {
       if (outs[0] instanceof Error) throw outs[0];
