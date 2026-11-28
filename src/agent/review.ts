@@ -97,39 +97,41 @@ const TENS_UP = 'ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|e
 const NUM_WORD = String.raw`(?:${ONES}|${TENS_UP})\b`;
 /** a number written in words ("four thousand five hundred", "twenty-five"), then a distance unit when one follows */
 const NUMBER_WORDS_RE = new RegExp(String.raw`\b(${NUM_WORD}(?:[\s-]{1,3}(?:and[\s-]{1,3})?${NUM_WORD})*)(?:[\s(\[-]{1,4}(?:of\s+)?(${UNIT})(?![\w])[)\]]?)?`, 'gi');
+const ONES_RE = new RegExp(String.raw`^(?:${ONES})$`, 'i');
+/** how many single-digit words a run of number words has ("four five zero zero" is 4) */
+const digitWords = (run: string) => run.split(/[\s-]+/).filter((w) => ONES_RE.test(w)).length;
 const TENS_UP_RE = new RegExp(String.raw`\b(?:${TENS_UP})\b`, 'i');
-/** a distance unit written out, with no number: "about a kilometer", "a few meters", "some feet"; "dB" only after a quantity word */
+/** a distance unit written out after a quantity word, with no number: "about a kilometer", "a few meters", "a few dB" ("foot traffic" has none, so it stays) */
 const QTY = String.raw`(?:(?:a|an|one|few|couple of|several|some|many|about|around|roughly|approximately|nearly|almost|over|under|just|only|per|each|every)\s+){1,3}`;
-const BARE_UNIT_RE = new RegExp(String.raw`(?:${QTY})?\b(?:kilomet(?:er|re)s|met(?:er|re)s|kilomet(?:er|re)|feet|foot|miles?|yards?|decibels?)\b|${QTY}(?:met(?:er|re)|dB)\b`, 'gi');
-/** a digit run that is left: it stays only in an event id (sor-3, eng-12, man-1) or as a wavelength (1550 nm) */
-const LEFTOVER_NUM_RE = /\b(?:sor|eng|man)-\d{1,3}\b|\b(?:850|1310|1383|1490|1550|1625|1650) ?nm\b|\d[\d,]*(?:\.\d+)?\w*/gi;
+const BARE_UNIT_RE = new RegExp(String.raw`${QTY}\b(?:kilomet(?:er|re)s?|met(?:er|re)s?|feet|foot|miles?|yards?|decibels?|dB)\b`, 'gi');
 /**
- * What the model may not conclude about the fiber or the job, in any words: an assessment ("fine", "healthy",
- * "nothing wrong", "no problems"), an approval, a ticket or crew disposition. A clause that says one is
- * dropped whole, because deleting only the word would leave "close the ticket" behind.
+ * Digits that may stay, as the first capture group: an event id (sor-3, eng-12, man-1), a wavelength
+ * (1550 nm), "event 3" / "image 2" / "panel 1", and a small count of things ("2 reflections"). Every other
+ * digit run is replaced, whatever letters follow it ("4500nm").
+ */
+const LEFTOVER_NUM_RE = /(\b(?:sor|eng|man)-\d{1,3}\b|\b(?:850|1300|1310|1383|1490|1550|1625|1650) ?nm\b|\b(?:event|image|panel) \d{1,2}\b|\b\d{1,2} (?:reflections?|events?|markers?|steps?)\b)|\d[\d,]*(?:\.\d+)?\w*/gi;
+/**
+ * What the model may not conclude about the fiber or the job: the job (ticket, crew, truck, dispatch, sign-off),
+ * an assessment said as a predicate ("is fine", "looks healthy", "fiber OK"), a spec said met, and "no problems"
+ * or "nothing wrong". A clause that says one is dropped whole, because deleting only the word would leave
+ * "close the ticket" behind. Narrow on purpose: "a fine ripple", "no fault marker" and "open the case" stay.
+ * Text in other languages passes (no word list closes that): the code's own measurements are what to trust.
  */
 const DISPOSITION_RE = new RegExp(
   [
-    String.raw`\b(?:ok|okay|fine|good|great|excellent|perfect|healthy|acceptable|accepted|approved?|reject(?:s|ed)?|compliant|conforms?|safe|sound|clean bill)\b`,
-    String.raw`\ball\s+(?:good|clear|set)\b`,
-    String.raw`\b(?:no|zero|without)\s+(?:(?:further|other|more|obvious|visible|apparent|real|major|serious)\s+)?(?:problems?|issues?|faults?|defects?|damage|concerns?|worries|action|work|repairs?)\b`,
+    String.raw`\b(?:tickets?|work\s*orders?|incidents?|crews?|trucks?|dispatch\w*|sign[\s-]?off|jobs?)\b`,
+    String.raw`\b(?:is|are|looks?|seems?|appears?|tests?)\s+(?:(?:all|quite|very|perfectly|basically|still)\s+){0,2}(?:ok|okay|fine|good|great|perfect|healthy|acceptable|alright|normal|intact|serviceable|sound|safe)\b(?!\s+(?:deal|place|way|sign))`,
+    String.raw`\b(?:fib(?:er|re)|link|span|cable)\s+ok(?:ay)?\b`,
+    String.raw`\b(?:criteria|requirements?|specs?|limits?)\s+(?:are\s+|is\s+)?(?:met|satisfied)\b`,
+    String.raw`\b(?:no|zero|without)\s+(?:(?:further|other|more|obvious|visible|apparent|real|major|serious)\s+)?(?:problems?|issues?|faults?|defects?|damage|concerns?|worries)\b(?!\s+(?:marker|line|flag|label))`,
     String.raw`\bnothing\s+(?:is\s+|seems\s+|looks\s+)?(?:wrong|unusual|amiss|to\s+(?:worry|see|fix|do|report|check))\b`,
-    String.raw`\b(?:close|closing|closed|reopen|open)\s+(?:out\s+)?(?:the\s+|this\s+|that\s+|a\s+|an\s+)?(?:ticket|case|job|work\s*order|order|incident|request)s?\b`,
-    String.raw`\bsign(?:ed|ing)?[\s-]?off\b`,
-    String.raw`\bdispatch(?:ed|ing)?\b`,
-    String.raw`\bsend(?:ing)?\s+(?:out\s+)?(?:a\s+|the\s+|your\s+)?(?:crew|truck|tech|technician|team)\b`,
-    String.raw`\btruck\s+roll\b`,
-    String.raw`\b(?:meets?|exceeds?|satisf(?:y|ies))\s+(?:the\s+)?(?:spec|specs|requirements?|limits?|standards?)\b`,
-    String.raw`\bwithin\s+(?:the\s+)?(?:limits?|tolerances?|budget|margins?|allowance)\b`,
-    String.raw`\bready\s+for\s+(?:service|traffic|turn[\s-]?up)\b`,
-    String.raw`\b(?:can|may|could|should)\s+(?:safely\s+)?(?:be\s+)?ignored?\b`,
-    String.raw`\bignore\s+(?:it|this|that)\b`,
   ].join('|'),
   'i',
 );
 
 /** Drop every clause (split at , ; : . ! ?) that says a verdict or a disposition. */
-export function dropDispositionClauses(s: string): string {
+export function dropDispositionClauses(input: string): string {
+  const s = input.replace(/\bo\.k\.?/gi, 'ok'); // "O.K." would be split into clauses at its dots
   const parts = s.split(/([,;:.!?]+\s*)/);
   let out = '';
   for (let i = 0; i < parts.length; i += 2) {
@@ -173,15 +175,18 @@ export function fencedBody(t: string): string {
  * words, with or without a unit), no verdict or disposition. Anything it cannot place is removed, not kept:
  * when nothing readable is left the fallback text stands in. What stays is plain description and next steps,
  * event ids (sor-3) and wavelengths (1550 nm).
+ * Limit, in plain words: this is a list of English words and digit patterns. A distance or a verdict in another
+ * language ("cuatro mil quinientos pies") passes, and no word list closes that. The text is advisory and the
+ * code's own measurements are what a person should act on (non-negotiable 8).
  */
 export function cleanReviewText(v: unknown, max: number, fallback: string): string {
   let s = dropDispositionClauses(cleanText(v, max * 2));
   s = s
     .replace(DISTANCE_RE, '[distance removed]')
     .replace(VALUE_RE, '[value removed]')
-    .replace(NUMBER_WORDS_RE, (m, run: string, unit?: string) => (unit ? '[distance removed]' : TENS_UP_RE.test(run) ? '[number removed]' : m))
+    .replace(NUMBER_WORDS_RE, (m, run: string, unit?: string) => (unit ? '[distance removed]' : TENS_UP_RE.test(run) || digitWords(run) >= 3 ? '[number removed]' : m))
     .replace(BARE_UNIT_RE, '[distance removed]')
-    .replace(LEFTOVER_NUM_RE, (m) => (/^\d/.test(m) && !/nm$/i.test(m) ? '[number removed]' : m))
+    .replace(LEFTOVER_NUM_RE, (m, keep?: string) => (keep ? m : '[number removed]'))
     .replace(VERDICT_RE, '');
   s = dropSpaceBeforePunct(s)
     .replace(/([,;:])\1+/g, '$1')

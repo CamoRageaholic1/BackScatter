@@ -32,6 +32,24 @@ describe('cleanReviewText: what the model may not say', () => {
     }
   });
 
+  it('verdicts and dispositions the first cleaner let through', () => {
+    for (const bad of [
+      'The fiber is O.K. and the ticket can be closed',
+      'This fiber is intact and serviceable; cancel the job',
+      'No truck needed',
+      'acceptance criteria met',
+    ]) assert.equal(cleanReviewText(bad, 200, FB), FB, bad);
+  });
+
+  it('digits and number words that are not a distance with a unit', () => {
+    for (const bad of ['The fault is at 4500nm.', 'The fault is at four five zero zero.']) {
+      const t = cleanReviewText(bad, 200, FB);
+      assert.ok(!/4500|four five/i.test(t), t);
+      assert.match(t, /\[number removed\]/);
+    }
+    assert.match(cleanReviewText('Look at 1300 nm and 4500nm.', 200, FB), /1300 nm and \[number removed\]\./);
+  });
+
   it('a bare number with no unit', () => {
     const t = cleanReviewText('The reflection near 4500 looks like a ghost.', 200, FB);
     assert.ok(!/4500/.test(t), t);
@@ -52,6 +70,17 @@ describe('cleanReviewText: what still passes', () => {
     ]) assert.equal(cleanReviewText(ok, 200, FB), ok);
   });
 
+  it('narrow phrases that look like a verdict but are not one', () => {
+    for (const ok of [
+      'A fine ripple after the reflection suggests a ghost.',
+      'There is no fault marker at this step.',
+      'Open the case and inspect the splice tray.',
+      'Look at event 3 and image 2, where 2 reflections sit close together.',
+      'Foot traffic near the hut can disturb the patch cord.',
+      'Look at 1300 nm and 1550 nm.',
+    ]) assert.equal(cleanReviewText(ok, 200, FB), ok);
+  });
+
   it('the old placeholders for distances and losses are kept', () => {
     const t = cleanReviewText('The step at 1,234.5 m is 0.45 dB.', 200, FB);
     assert.match(t, /\[distance removed\]/);
@@ -62,7 +91,7 @@ describe('cleanReviewText: what still passes', () => {
 describe('cleanReviewText: hostile input runs in linear time', () => {
   it('long runs of quantity words, number words, digits and brackets', () => {
     const N = 50_000;
-    for (const unit of ['a ', 'one ', 'twenty-', '1 ', '1,', '( ', 'about ', 'no ', 'and ', '- ']) {
+    for (const unit of ['a ', 'one ', 'twenty-', '1 ', '1,', '( ', 'about ', 'no ', 'and ', '- ', 'is ', 'looks very ', 'o.k. ', 'event ', 'one two ', 'fiber ', 'criteria is ']) {
       const t0 = performance.now();
       cleanReviewText(unit.repeat(N), 4000, FB);
       cleanReviewText(unit.repeat(N) + 'x', 4000, FB);
