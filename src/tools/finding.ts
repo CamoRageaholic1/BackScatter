@@ -338,7 +338,39 @@ function noPassWithoutReaching(t: AnalyzedTrace, expectedEndM: number | null, ou
  * FAIL when the fiber ends short of its expected far end: no continuity, whatever its events grade as. An
  * end that only fades into the noise is the end of the dynamic range, not proof of a break: no FAIL from it.
  */
-function continuityGrade(t: AnalyzedTrace, e: TraceEvent, expectedEndM: number | null, grade: FaultFinding['grade']): FaultFinding['grade'] {
+/**
+ * The stretch an answer's end can be in, display m, the shot's +/- at each side: the one source of range_from_m
+ * and range_to_m (compact, the fiber CSV, the cable batch). Null when the range is the plain +/-.
+ */
+export function pointRange(p: FindingPoint): { fromM: number; toM: number } | null {
+  if (p.rangeNearM === undefined && p.rangeFarM === undefined) return null;
+  return { fromM: (p.rangeNearM ?? p.displayM) - p.plusMinusM, toM: (p.rangeFarM ?? p.displayM) + p.plusMinusM };
+}
+
+/**
+ * pointRange for the end of the light of a stored trace against an expected far end (display m), with the same
+ * stretch in the round-eleven words (rangeWords); null when the range is the plain +/-.
+ */
+export function endRange(stored: StoredTrace, expectedEndM: number | null): { fromM: number; toM: number; words: string } | null {
+  const end = lightEnd(stored.trace);
+  if (!end) return null;
+  const p = pointOf(stored, end, expectedEndM), r = pointRange(p);
+  return r ? { ...r, words: rangeWords(p, p.launchM > 0 ? ' past the end of the launch cable' : '').trim() } : null;
+}
+
+/**
+ * The one-sided stretch of a break answer (FindingPoint rangeNearM / rangeFarM) in the round-eleven words, for the
+ * grade's summary: the PDF's verdict, the CSV and every text surface read the range from there. Empty when the
+ * range is the plain +/-.
+ */
+function rangeWords(p: FindingPoint, basis: string): string {
+  const pos = p.displayM;
+  const near = p.rangeNearM !== undefined && p.rangeNearM < pos - 1e-6 ? ` The break may be as near as ${fmtDist(p.rangeNearM - p.launchM)}${basis}.` : '';
+  const far = p.rangeFarM !== undefined && p.rangeFarM > pos + 1e-6 ? ` The fiber may run on as far as ${fmtDist(p.rangeFarM - p.launchM)}${basis}.` : '';
+  return near + far;
+}
+
+function continuityGrade(t: AnalyzedTrace, e: TraceEvent, expectedEndM: number | null, grade: FaultFinding['grade'], point?: FindingPoint): FaultFinding['grade'] {
   if (expectedEndM === null || e.type !== 'end' || e.role === 'fault' || fades(e)) return grade;
   if (continuityOfEnd(t, e, expectedEndM) !== 'break') return grade;
   // Both distances on the same basis as the headline: past the launch cable (the OTDR's own reading is labeled).
@@ -346,7 +378,7 @@ function continuityGrade(t: AnalyzedTrace, e: TraceEvent, expectedEndM: number |
   const launchM = launchOf(t);
   const basis = launchM > 0 ? ' past the end of the launch cable' : '';
   const reads = launchM > 0 ? ` (the OTDR reads ${fmtDist(e.xM)})` : '';
-  return { pass: false, profile: grade?.profile ?? 'continuity', summary: `FAIL: the fiber ends at ${fmtDist(e.xM - launchM)}${basis}${reads}, short of the expected length (${fmtDist(expectedEndM - launchM)}${basis}): no continuity (break).` };
+  return { pass: false, profile: grade?.profile ?? 'continuity', summary: `FAIL: the fiber ends at ${fmtDist(e.xM - launchM)}${basis}${reads}, short of the expected length (${fmtDist(expectedEndM - launchM)}${basis}): no continuity (break).${point ? rangeWords(point, basis) : ''}` };
 }
 
 /** The exact next step for a possible gainer (the page's Compare panel, "The other end"). */
@@ -471,7 +503,7 @@ export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<Faul
   const quality = around0.quality;
   const concern = concernOf(fault.event, around0.checks);
   const outcome = outcomeOf(t, fault.event, expectedEndM, concern);
-  const grade = noPassWithoutReaching(t, expectedEndM, outcome, continuityGrade(t, fault.event, expectedEndM, around0.grade));
+  const grade = noPassWithoutReaching(t, expectedEndM, outcome, continuityGrade(t, fault.event, expectedEndM, around0.grade, point));
   const gainers = possibleGainers(stored, fault.event);
   const lw = launchWarning(stored);
   const ghost = ghostThatWouldBePicked(ctx, t, expectedEndM, fault.event);
@@ -524,7 +556,7 @@ export async function describeEvent(ctx: ServiceCtx, a: { traceId: string; event
   const quality = around0.quality;
   const concern = concernOf(event, around0.checks);
   const outcome = outcomeOf(t, event, expectedEndM, concern);
-  const grade = noPassWithoutReaching(t, expectedEndM, outcome, continuityGrade(t, event, expectedEndM, around0.grade));
+  const grade = noPassWithoutReaching(t, expectedEndM, outcome, continuityGrade(t, event, expectedEndM, around0.grade, point));
   const lw = launchWarning(stored);
   // The same gainer rule as find_fault (possibleGainers: loss picks only, the 5-point loss window): an event
   // the caller names, such as the model's alternative after a disagreement, must not look safer than it is.
