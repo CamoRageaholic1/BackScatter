@@ -371,7 +371,9 @@ export function* connectorThenLoss(): Generator<FamilyCase> {
  * - a connector merged with the break, 0.5 to 4 pulse widths before it, the port -35 or -45 dB, the expected end on
  *   2B, A + B or 2A (within one allowance), the table's end on the echo (Inputs B and B2);
  * - B and B2 behind a launch cable, as shot and with a user offset that compensates it (display 0 at the launch end),
- *   the expected end on the port's echo of the break.
+ *   the expected end on the port's echo of the break;
+ * - an unlisted connector's echo of a strong break at 3 to 20 us, the table's end on it, the expected end there or far
+ *   (the review's case 2c: a lone reflection past a strong reflective end, with only noise between them).
  */
 export function* echoesTheProofReads(): Generator<FamilyCase> {
   const family = 'echoes the proof must read';
@@ -415,6 +417,17 @@ export function* echoesTheProofReads(): Generator<FamilyCase> {
       // (the expected end from the display's zero, the launch cable's far end with the offset; family cases give it
       // from the front panel, and the judge takes the detected launch cable off)
       yield { family, name: `${pulseNs} ns, a ${L} m launch cable${offset ? ' compensated by a user offset' : ''}, a ${conn} dB connector ${dW} W before a -14.7 dB break at ${B} m past it, port -35 dB, seed ${seed}, expected and table end on the port's echo`, bytes: () => sorOf(res, evs, offset ? mToTime(sh, res.settings.ior) : 0), expectedEndM: echo - sh, breakM: bd - sh, W, strict: true };
+    }
+  }
+  // a lone reflection past a strong reflective end, with only noise between them (the review's case 2c): an unlisted
+  // connector whose reflection a long pulse does not show, its echo of the break at 2B - A where the table's end sits
+  for (const pulseNs of [3000, 10000, 20000]) for (const conn of [-40, -45]) for (const dW of [6, 8, 12]) for (const refl of [-14.7, -20]) {
+    const W = wOf(pulseNs), { B, range } = geoR12(pulseNs), A = B - dW * W;
+    const { res, d } = shot([{ t: 'fiber', len: A }, { t: 'connector', loss: 1, refl: conn }, { t: 'fiber', len: B - A }, { t: 'break', refl }], pulseNs, range);
+    const bd = d(B), z = 2 * bd - d(A);
+    for (const [ename, exp] of [['far', 3 * bd], ['on the echo', z]] as Array<[string, number]>) {
+      const evs: TableEv[] = [FRONT, { xM: z, type: 'end', reflDb: refl }];
+      yield { family, name: `${pulseNs} ns, a 1 dB ${conn} dB connector ${dW} W before a ${refl} dB break at ${B} m, not listed, table end on its echo, expected ${ename}`, bytes: () => sorOf(res, evs), expectedEndM: exp, breakM: bd, W, strict: true };
     }
   }
 }
@@ -466,6 +479,9 @@ export const FAMILY_GATES: Array<{ term: string; family: string; name: string }>
   { term: 'echo skip reads the tail tops', family: 'echoes the proof must read', name: '1000 ns, -20 dB connector 1.5 W before a -14.7 dB break at 3000 m, port -35 dB, expected 2B +0 allowance, end on the echo' },
   { term: 'echo sources a pulse width apart', family: 'echoes the proof must read', name: '100 ns, -35 dB connector 1.5 W before a -14.7 dB break at 3000 m, port -35 dB, expected 2B +0 allowance, end on the echo' },
   { term: 'echo sources a pulse width apart', family: 'echoes the proof must read', name: "100 ns, a 500 m launch cable compensated by a user offset, a -35 dB connector 1.5 W before a -14.7 dB break at 3000 m past it, port -35 dB, seed 11, expected and table end on the port's echo" },
+  // a lone reflection past a strong reflective end, with only noise between them, never proves light past the end:
+  // cannot tell, the range from the end to the reflection (analyze.ts loneAfterStrongEnd): the review's case 2c
+  { term: 'lone reflection past a strong end', family: 'echoes the proof must read', name: '10000 ns, a 1 dB -45 dB connector 8 W before a -14.7 dB break at 33168 m, not listed, table end on its echo, expected far' },
   { term: 'near side of a read-off end', family: 'a lossy connector, then a loss before the break', name: '3000 ns, 6 dB -35 dB connector at 9000 m, 8 W of fiber, a 2 dB bend 3.5 W before a non-reflective dB break, table end and expected 8 W past, all listed' },
 ];
 

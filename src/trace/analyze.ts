@@ -1217,12 +1217,34 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
     const at = levelBetween(res, e.xM - Math.max(0.25 * W, dx), e.xM + Math.max(W, 2 * dx), true);
     return pre === null || at === null || at >= pre + END_STEP_DB;
   };
+  /**
+   * A reflection at display x is a lone one past a strong reflective end (review 11, case 2c): the end is a strong
+   * reflection (saturated, -45 dB or stronger, or an end placed at a reflection's top) with no fiber proven past it,
+   * its tail falls to the noise floor, and from there to x the trace is noise. Such a reflection never proves light
+   * past the end: it can be a double bounce off reflections no event list holds (a connector whose reflection does
+   * not show over the backscatter of a long pulse), and if it is light, the fiber past it is under the noise too.
+   */
+  const strongRefl = (e: TraceEvent) => e.saturated || (e.reflDb !== null && e.reflDb >= -45) || e.flags.includes('end-at-reflection-top');
+  const loneAfterStrongEnd = (end: TraceEvent | null, x: number): boolean => {
+    if (!end) return false;
+    // (the end itself, or a strong reflection merged with it: an end placed at the foot of the fall into the break's
+    // own reflection carries no reflectance)
+    const near = Math.max(4 * W, 50);
+    const strong = [end, ...merged0, ...eEv].filter((e) => strongRefl(e) && e.type !== 'front' && Math.abs(e.xM - end.xM) <= near);
+    return strong.some((s) => {
+      if (x <= s.xM + near || (provenTo !== null && provenTo > s.xM + near)) return false;
+      const f = floorAfter(res, s.xM);
+      if (!f.toFloor || f.atM > x - 2 * W) return false;
+      const q = quantileBetween(res, f.atM, x - W, 0.5);
+      return q !== null && q <= res.floorDb + END_STEP_DB;
+    });
+  };
   /** Light reaches the marker: a reflection at it or at a table event on the way, the end step at it, or light just before it. */
   const lightReaches = (marker: TraceEvent, lightEnd: TraceEvent): boolean => {
     // (a reflection on an echo position of the reflections before it is no light reaching there: echoTable)
     // (over the events as they stand, an end of the light at a reflection's top counted as a strong one, as the proof does)
     const now = echoTable([...new Set([...merged0, lightEnd])].map((e) => (atTop(e) ? { ...e, saturated: true } : e)), eEv.length ? eEv[0].xM : res.x0M, tol);
-    const litOff = (e: TraceEvent) => lit(e) && echoes.strong(e.xM) === null && now.strong(e.xM) === null;
+    const litOff = (e: TraceEvent) => lit(e) && echoes.strong(e.xM) === null && now.strong(e.xM) === null && !loneAfterStrongEnd(lightEnd, e.xM);
     if (litOff(marker)) return true;
     if (merged0.some((e) => e !== marker && e.source !== 'engine' && e.type !== 'front' && e.xM > lightEnd.xM + tol && e.xM < marker.xM - tol && litOff(e))) return true;
     // (light arriving at the marker is looked for past the end of the light's dead zone; a marker under a
@@ -1318,7 +1340,14 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
       sorEnd = null;
       endM = lightEnd.xM;
     } else if (sorEnd && (Math.abs(sorEnd.xM - engEnd.xM) <= tolSame || (engEnd.xM > sorEnd.xM && !clean))) readAsEngine(sorEnd);
-    else if (sorEnd && engEnd.xM < sorEnd.xM - tolSame && lightReaches(sorEnd, engEnd)) {
+    else if (sorEnd && engEnd.xM < sorEnd.xM - tolSame && lit(sorEnd) && loneAfterStrongEnd(engEnd, sorEnd.xM)) {
+      // A lone reflection at the marker past a strong reflective end, with only noise between them: no proof of light
+      // there, and no proof of a break at the end either (the fiber past it can be under the noise). Cannot tell, the
+      // break anywhere from the end to the marker: the marker stays the end, unconfirmed, and the answer's range
+      // reaches back to the end of the light (finding.ts pointOf, the trace's own end).
+      addFlag(sorEnd, 'end-unconfirmed');
+      warn(`A reflection stands out of the noise at the OTDR's end-of-fiber marker at ${fm(sorEnd.xM)}, past the reflection at ${fm(engEnd.xM)}, with only noise between them. A lone reflection like that is no proof of light: it can be a double bounce off reflections the trace does not show, and if it is the far end, the fiber before it is under the noise. This trace cannot tell a break at ${fm(engEnd.xM)} from a far end at ${fm(sorEnd.xM)}: shoot from the far end, or with a wider pulse.`);
+    } else if (sorEnd && engEnd.xM < sorEnd.xM - tolSame && lightReaches(sorEnd, engEnd)) {
       // the samples show light at the marker (its reflection, or light arriving): that is where the trace ends too
       addFlag(sorEnd, 'light-reaches-marker');
     } else if (sorEnd && engEnd.xM < sorEnd.xM - tolSame) {
@@ -1395,7 +1424,7 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
   const topEvents: TraceEvent[] = [...new Set(tailTops.map((x) => Math.round(x * 10) / 10))].map((x, i) => ({ id: `top-${i}`, source: 'engine', index: -1, xM: x, type: 'reflective', lossDb: null, reflDb: null, saturated: true, attBeforeDbPerKm: null, flags: [] }));
   const echoesFinal = echoTable([...new Set([...merged0, ...eEv])].map((e) => (atTop(e) ? { ...e, saturated: true } : e)).concat(topEvents), eEv.length ? eEv[0].xM : res.x0M, tol);
   const rises = reflectionProof(res, proofAt, Math.max(provenTo ?? res.x0M, engEnd0X ?? res.x0M) + 2 * W,
-    (x) => (x > hiddenFrom && x <= hiddenTo) || echoes.all(x) !== null || echoesFinal.all(x) !== null);
+    (x) => (x > hiddenFrom && x <= hiddenTo) || echoes.all(x) !== null || echoesFinal.all(x) !== null || loneAfterStrongEnd(engEnd, x));
   // An end after a stretch where a reflection stands over the last proven fiber and nothing after it is proven: the
   // reflections' tails hide the fiber there, and the break can be anywhere from the last proof on (endFrom, read by
   // earliestEndM in src/trace/continuity.ts). A fiber fading under the gate before a plain end has no such stretch.
