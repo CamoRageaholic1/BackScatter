@@ -31,7 +31,7 @@ import { compactFinding } from '../tools/compact.js';
 import { callTool, getTool, jsonSchemaFor, ReportFindingSchema, toolResultText, toolsFor, type ReportFinding } from '../tools/defs.js';
 import { describeEvent } from '../tools/finding.js';
 import { brief, cleanList, cleanText } from '../tools/sanitize.js';
-import { getStored, ServiceError } from '../tools/service.js';
+import { getStored, sameStoredTrace, ServiceError } from '../tools/service.js';
 import type { ServiceCtx } from '../tools/types.js';
 import { fmtDist, withDefaultUnits } from '../units.js';
 import { AnthropicDriver, createAnthropicClient } from './anthropic.js';
@@ -285,7 +285,8 @@ async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: strin
     }
     // Before every model call: a trace deleted or expired since the last one is not sent again, nor any tool result
     // computed from it (SECURITY.md: a delete removes the trace at once). What earlier turns sent cannot be recalled.
-    if (!(await ctx.repo.get(ctx.principal, input.traceId))) {
+    const held = await ctx.repo.get(ctx.principal, input.traceId);
+    if (!held || (ctx.pinned && ctx.pinned.id === input.traceId && !sameStoredTrace(ctx.pinned, held))) {
       fallbackReason = 'the trace was deleted or expired while the AI was working';
       break;
     }

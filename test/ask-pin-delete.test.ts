@@ -15,7 +15,7 @@ import { reviewTrace } from '../src/agent/review.js';
 import { buildApp } from '../src/http/app.js';
 import { simShot } from '../src/multi/sim.js';
 import type { Principal } from '../src/principal.js';
-import { TraceStore, type StoredTrace } from '../src/store.js';
+import { TraceStore, type ManualEventRecord, type StoredTrace } from '../src/store.js';
 import { MemoryTraceRepo } from '../src/trace-repo.js';
 import { defaultDeps } from '../src/tools/deps.js';
 import { analyzeBytes, getStored, makeAnalyzer, ServiceError } from '../src/tools/service.js';
@@ -142,13 +142,84 @@ describe('the trace changed while the answer was prepared', () => {
   async function appWith(env: Record<string, string>) {
     const config = testConfig(env);
     const deps = defaultDeps(config);
-    const store = new TraceStore({ ttlMs: 3600_000, maxEntries: 100, maxBytes: 1 << 28, analyze: makeAnalyzer(deps), sweepIntervalMs: 0 });
+    // the store's own clock, moved by hand: a file stored again is stored at a later time, as it always is for real
+    const clock = { t: Date.UTC(2026, 10, 20, 12) };
+    const store = new TraceStore({ ttlMs: 3600_000, maxEntries: 100, maxBytes: 1 << 28, analyze: makeAnalyzer(deps), sweepIntervalMs: 0, now: () => clock.t });
     const repo = new AfterGet(store);
     const app = await buildApp({ config, deps, repo, logger: false });
     const up = await app.inject({ method: 'POST', url: '/v1/traces?launch_m=1000&name=c.sor', headers: { authorization: J.authorization, 'content-type': 'application/octet-stream' }, payload: Buffer.from(BYTES) });
     const id = up.json().id as string;
+    const events = up.json().trace.events as Array<{ id: string; type: string }>;
     const owner = (await app.inject({ method: 'GET', url: '/v1/status', headers: J })).json().auth.key_id as string;
-    return { app, deps, store, repo, id, owner, close: async () => { await app.close(); await deps.close?.(); } };
+    return { app, deps, store, repo, clock, id, events, owner, close: async () => { await app.close(); await deps.close?.(); } };
+  }
+  const GONE = /^The trace was deleted or expired while this answer was prepared/;
+  const MAN: ManualEventRecord = { id: 'man-1', xM: 2000, type: 'nonreflective', lossDb: 0.1, reflDb: null, saturated: false, attBeforeDbPerKm: null, flags: [] };
+
+  for (const what of ['a label', 'a hand-added event'] as const) {
+    it(`an ask: ${what} set right after its pin; the reply says the trace changed`, async () => {
+      const a = await appWith(agentEnv());
+      try {
+        const mid = a.events.find((e) => e.type !== 'front' && e.type !== 'end')!.id;
+        a.repo.gets = 0;
+        a.repo.hook = (n, got) => {
+          if (n !== 2 || got !== a.id) return;
+          if (what === 'a label') a.store.setLabels(a.owner, a.id, { [mid]: 'splice' });
+          else a.store.setManual(a.owner, a.id, [MAN]);
+        };
+        const j = (await a.app.inject({ method: 'POST', url: '/v1/ask', headers: J, payload: { trace_id: a.id, deterministic_only: true } })).json();
+        a.repo.hook = null;
+        assert.ok(j.warnings.some((w: string) => CHANGED.test(w)), JSON.stringify(j.warnings));
+        assert.ok(!JSON.stringify(j.finding).includes('man-1'), 'the answer is for the trace as it was when asked');
+      } finally {
+        await a.close();
+      }
+    });
+  }
+
+  for (const how of ['deleted', 'deleted and the same bytes uploaded again'] as const) {
+    it(`a full ask whose trace is ${how} after the model's first reply: nothing more is sent, the fallback says the trace was deleted`, async () => {
+      const a = await appWith(agentEnv());
+      try {
+        // what the person had: a label, a hand-added event and an expected length
+        const mid = a.events.find((e) => e.type !== 'front' && e.type !== 'end')!.id;
+        assert.equal((await a.app.inject({ method: 'POST', url: `/v1/traces/${a.id}/labels`, headers: J, payload: { event_id: mid, role: 'splice' } })).statusCode, 200);
+        assert.equal((await a.app.inject({ method: 'POST', url: `/v1/traces/${a.id}/events`, headers: J, payload: { x_m: 2000 } })).statusCode, 201);
+        assert.equal((await a.app.inject({ method: 'PUT', url: `/v1/traces/${a.id}/expected-length`, headers: J, payload: { expected_length_m: 4000 } })).statusCode, 200);
+        const sent0 = bedrock.requests.length;
+        let sentAtDelete = -1;
+        a.repo.gets = 0;
+        a.repo.hook = (_n, got) => {
+          // the first read after the model's first reply: its first tool call
+          if (sentAtDelete >= 0 || got !== a.id || bedrock.requests.length === sent0) return;
+          sentAtDelete = bedrock.requests.length;
+          a.store.delete(a.owner, a.id);
+          if (how !== 'deleted') {
+            a.clock.t += 1000;
+            a.store.put(a.owner, BYTES, 'c.sor', { launchM: 1000 });
+          }
+        };
+        const res = await a.app.inject({ method: 'POST', url: '/v1/ask', headers: J, payload: { trace_id: a.id, note: 'where is it' } });
+        a.repo.hook = null;
+        assert.ok(sentAtDelete > sent0, 'the trace went away during the ask');
+        assert.equal(res.statusCode, 200, res.body);
+        const j = res.json();
+        assert.equal(bedrock.requests.length, sentAtDelete, 'no model call after the delete');
+        assert.deepEqual([j.fallback, j.finding], [true, null]);
+        assert.match(j.headline, /^No finding: No trace /);
+        assert.ok(j.warnings.some((w: string) => GONE.test(w)), JSON.stringify(j.warnings));
+        if (how !== 'deleted') {
+          const now = (await a.app.inject({ method: 'GET', url: `/v1/traces/${a.id}`, headers: J })).json();
+          assert.deepEqual([now.trace.labels ?? [], now.expected_length_m], [[], null], 'the trace stored again has none of the old annotations');
+          // and the next ask answers from it, with no old label, event or length
+          const next = (await a.app.inject({ method: 'POST', url: '/v1/ask', headers: J, payload: { trace_id: a.id, deterministic_only: true } })).json();
+          assert.equal(next.expected_length_m, null);
+          assert.ok(!JSON.stringify(next).includes('man-1') && !/splice/i.test(JSON.stringify(next.finding)));
+        }
+      } finally {
+        await a.close();
+      }
+    });
   }
 
   it('an ask: a length set right after its pin; the answer is at its own length, and the reply says the trace changed', async () => {
