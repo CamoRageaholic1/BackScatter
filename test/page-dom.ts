@@ -151,10 +151,11 @@ export interface PageOptions {
   units?: 'ft' | 'm';
   before?: (byId: (id: string) => FakeEl) => void;
   /**
-   * A slow or failing link, per request (fetch only): hold the request `delayMs` before it reaches the app, or answer it with
-   * `status` (and an error body) without sending it. Return undefined to send it as usual.
+   * A slow or failing link, per request (fetch only): hold the request `delayMs` before it reaches the app, answer it with
+   * `status` (and an error body) without sending it, or answer it with `json` (status 200 unless given). Return undefined to
+   * send it as usual.
    */
-  link?: (method: string, url: string) => { delayMs?: number; status?: number } | undefined;
+  link?: (method: string, url: string) => { delayMs?: number; status?: number; json?: unknown } | undefined;
 }
 
 /**
@@ -207,6 +208,12 @@ export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string,
     if (slow) held++; else pending++;
     try {
       if (slow) await new Promise((r) => setTimeout(r, link!.delayMs));
+      if (link?.json !== undefined) {
+        const status = link.status ?? 200, body = JSON.stringify(link.json);
+        rec.status = status;
+        rec.raw = Buffer.from(body);
+        return { ok: status >= 200 && status < 300, status, type: 'basic', headers: { get: () => null }, json: async () => JSON.parse(body), blob: async () => Buffer.from(body) };
+      }
       if (link?.status) {
         const body = JSON.stringify({ error: { code: 'test_link', message: `The test link answered ${link.status}.` } });
         rec.status = link.status;

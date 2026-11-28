@@ -2909,6 +2909,9 @@
       return;
     }
     out.appendChild(h('h4', { class: 'rv-title', id: 'review-res-h', tabindex: '-1', text: resultTitle(r, obs) }));
+    // The code's own warnings (for example: the trace changed while the review was prepared), never the model's words.
+    var rvWarn = Array.isArray(r.warnings) ? r.warnings.filter(function (w) { return typeof w === 'string' && w; }).slice(0, 4) : [];
+    if (rvWarn.length) out.appendChild(warnList(rvWarn));
     if (r.status === 'ok' && obs.length) {
       var ol = h('ol', { class: 'rv-list', 'aria-label': 'Second opinion observations' });
       obs.forEach(function (o, i) { ol.appendChild(reviewCard(o, i)); });
