@@ -5,7 +5,7 @@
 import type { AnalyzedTrace, FaultPick, SorFile } from '../contract.js';
 import type { Config } from '../config.js';
 import type { Principal } from '../principal.js';
-import type { Analysis } from '../store.js';
+import type { Analysis, StoredTrace } from '../store.js';
 import type { TraceRepo } from '../trace-repo.js';
 
 export interface Deps {
@@ -29,6 +29,13 @@ export interface ServiceCtx {
   fileAccess?: boolean;
   /** append-only audit sink (no file text) */
   audit?: (e: AuditEvent) => void;
+  /**
+   * The one entry an ask or a review rests on (a labeled view), from the read its route made after its own expected length
+   * change. Every read of this trace inside that request returns it (getStored), so the model's tool calls, the
+   * deterministic reference and the rebuilt alternative all see one version and one length: its expectedM, where
+   * undefined means none. Nothing falls back to a later read, whatever another request changes meanwhile.
+   */
+  pinned?: StoredTrace;
 }
 
 export interface AuditEvent {

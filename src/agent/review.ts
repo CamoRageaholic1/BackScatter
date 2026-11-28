@@ -450,7 +450,7 @@ async function reviewIn(ctx: ServiceCtx, input: ReviewInput, opts: ReviewOptions
     verdict = opts.view.verdict ?? null;
   } else {
     try {
-      const f = await findFault(ctx, { traceId: stored.id, expectedLengthM: input.expectedLengthM });
+      const f = await findFault(ctx, { traceId: stored.id, expectedLengthM: input.expectedLengthM, stored });
       faultId = f.fault.event.id;
       verdict = f.grade ? (f.grade.pass ? 'pass' : 'fail') : null;
     } catch (err) {

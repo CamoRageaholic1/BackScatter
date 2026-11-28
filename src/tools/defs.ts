@@ -88,6 +88,17 @@ const analyzeTrace: ToolDef = {
 
 const ExpectedLength = z.number().min(1).max(400000).describe('Expected length of the fiber past the launch cable, in meters, if the tech or the records give it. Copy it; do not compute it.');
 
+/**
+ * The expected length a find_fault or describe_event call uses. Inside an ask (the agent surface, with the ask's entry
+ * pinned) it is the ask's own length, the one its route resolved (ServiceCtx.pinned), whatever the model passes or leaves
+ * out: the model cannot choose or weaken it, and its tool calls answer at the length the deterministic reference uses.
+ * Elsewhere it is the caller's argument (MCP), and findFault falls back to the kept length.
+ */
+function askLength(ctx: ServiceCtx, surface: Surface, args: Record<string, unknown>): number | undefined {
+  if (surface === 'agent' && ctx.pinned && ctx.pinned.id === args.trace_id) return ctx.pinned.expectedM;
+  return args.expected_length_m as number | undefined;
+}
+
 const findFaultTool: ToolDef = {
   name: 'find_fault',
   title: 'Find the fault (one shot)',
@@ -96,8 +107,8 @@ const findFaultTool: ToolDef = {
     'loss, reflectance, verdict, worst shot-quality finding, next steps, alternatives and report_finding_args. Call this first.',
   surfaces: ['mcp', 'agent'],
   schema: () => z.object({ trace_id: TraceId, expected_length_m: ExpectedLength.optional() }),
-  async handler(args, ctx) {
-    return compactFinding(await findFault(ctx, { traceId: args.trace_id as string, expectedLengthM: args.expected_length_m as number | undefined }));
+  async handler(args, ctx, surface) {
+    return compactFinding(await findFault(ctx, { traceId: args.trace_id as string, expectedLengthM: askLength(ctx, surface, args) }));
   },
 };
 
@@ -111,8 +122,8 @@ const describeEventTool: ToolDef = {
     'Returns its distance along the fiber, loss, reflectance, next steps and report_finding_args.',
   surfaces: ['mcp', 'agent'],
   schema: () => z.object({ trace_id: TraceId, event_id: z.string().min(1).max(40).describe('Event id from analyze_trace, e.g. "sor-3", or "end".'), expected_length_m: ExpectedLength.optional() }),
-  async handler(args, ctx) {
-    return compactFinding(await describeEvent(ctx, { traceId: args.trace_id as string, eventId: args.event_id as string, expectedLengthM: args.expected_length_m as number | undefined }));
+  async handler(args, ctx, surface) {
+    return compactFinding(await describeEvent(ctx, { traceId: args.trace_id as string, eventId: args.event_id as string, expectedLengthM: askLength(ctx, surface, args) }));
   },
 };
 

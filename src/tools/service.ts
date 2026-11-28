@@ -212,6 +212,8 @@ export function traceNotFound(ctx: ServiceCtx, id: string): ServiceError {
 }
 
 export async function getStored(ctx: ServiceCtx, id: string): Promise<StoredTrace> {
+  // Inside an ask or a review, its own trace is the entry the request pinned (ServiceCtx.pinned), never a later read.
+  if (ctx.pinned && isTraceId(id) && ctx.pinned.id === id) return ctx.pinned;
   return viewOf(await getRaw(ctx, id));
 }
 

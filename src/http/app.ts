@@ -905,8 +905,12 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     if (!req.isMultipart() && (req.body as { deterministic_only?: unknown } | null)?.deterministic_only === true) {
       const b = parse(AskJsonBody, req.body);
       await getStored(ctx, b.trace_id);
-      const used = (await takeExpected(req, b.trace_id, b.expected_length_m))?.expectedM;
-      const result = await deterministicAsk(ctx, { traceId: b.trace_id, expectedLengthM: used });
+      // One length for the whole answer: the entry this request's own length change returned, pinned (ServiceCtx.pinned).
+      const entry = await takeExpected(req, b.trace_id, b.expected_length_m);
+      if (!entry) throw traceNotFound(ctx, b.trace_id);
+      const pinned = viewOf(entry);
+      const used = pinned.expectedM;
+      const result = await deterministicAsk({ ...ctx, pinned }, { traceId: b.trace_id, expectedLengthM: used });
       const st = await repo.get(principalOf(req), b.trace_id);
       auditFor(req)({
         action: 'ask',
@@ -938,6 +942,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       let note = '';
       let expectedLengthM: number | undefined;
       let askUnits: ReturnType<typeof parseUnits> = null;
+      let entry: StoredTrace | null;
       if (upload) {
         const up = upload;
         if (up.fields.units !== undefined && up.fields.units.trim() !== '' && !parseUnits(up.fields.units)) throw new ServiceError(400, 'invalid_units', badUnitsMessage(up.fields.units));
@@ -949,15 +954,21 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
           if (!Number.isFinite(expectedLengthM) || expectedLengthM < 1 || expectedLengthM > 400000) throw new ServiceError(400, 'invalid_request', 'expected_length_m must be 1 to 400000 meters.');
         }
         traceId = (await analyzeBytes(ctx, up.bytes, up.fileName, { launchM: launchFrom({}, up.fields.launch_m) })).stored.id;
-        expectedLengthM = (await takeExpected(req, traceId, expectedLengthM))?.expectedM;
+        entry = await takeExpected(req, traceId, expectedLengthM);
       } else {
         const b = parse(AskJsonBody, req.body);
         traceId = b.trace_id;
         note = b.note;
         await getStored(ctx, traceId);
-        expectedLengthM = (await takeExpected(req, traceId, b.expected_length_m))?.expectedM;
+        entry = await takeExpected(req, traceId, b.expected_length_m);
       }
-      const run = () => ask(ctx, { traceId, note, expectedLengthM }, { ...(opts.modelClient ? { client: opts.modelClient } : {}), signal });
+      if (!entry) throw traceNotFound(ctx, traceId);
+      // The ask rests on this one entry and its length (none when it has none) from here to the reply: the model's tool
+      // calls, the deterministic reference and the rebuilt alternative all read it (ServiceCtx.pinned), and the reply names it.
+      const pinned = viewOf(entry);
+      expectedLengthM = pinned.expectedM;
+      const askCtx: ServiceCtx = { ...ctx, pinned };
+      const run = () => ask(askCtx, { traceId, note, expectedLengthM }, { ...(opts.modelClient ? { client: opts.modelClient } : {}), signal });
       // A multipart form can carry units too; it is read after the hook, so it applies here.
       // Ended by shutdown: the model may already have had the trace data, so the record is written, saying how it ended.
       const stopped = async () => {
@@ -993,8 +1004,9 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     const { id } = parse(TraceIdParam, req.params);
     const b = parse(ReviewBody, req.body ?? {});
     if (!review.available) throw new ServiceError(409, 'review_unavailable', `The AI second opinion is not available here (${review.reason}).`);
-    const ctx = ctxFor(req);
-    await getStored(ctx, id); // 404 (also for another key's trace) before a slot is taken
+    // 404 (also for another key's trace) before a slot is taken; the review then rests on this one read (ServiceCtx.pinned).
+    const base = ctxFor(req);
+    const ctx: ServiceCtx = { ...base, pinned: await getStored(base, id) };
     return withAskSlot(req, reply, async (signal) => {
       const anthropic = opts.modelClient instanceof Anthropic ? opts.modelClient : undefined;
       const stopped = async () => {
