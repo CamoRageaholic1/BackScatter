@@ -388,7 +388,7 @@ export async function cable(ctx: ServiceCtx, a: CableArgs, read: ReadonlyMap<str
     const launched = r.startM > 0.5 && r.endM !== null;
     const ends = r.lengthM !== null ? fmtDist(r.lengthM, true) : fmtDist(r.endM, true);
     const why = `Ends at ${ends}${launched ? ` past the end of the launch cable (the OTDR reads ${fmtDist(r.endM, true)})` : ''}, short of the other fibers${summary.expected.lengthM ? ` (about ${fmtDist(summary.expected.lengthM, true)}${launched ? ' past the end of the launch cable' : ''})` : ''}: no continuity to the far end.`;
-    grades[r.traceId] = { pass: false, summary: 'FAIL: the fiber ends short (break).', reasons: [...(range ? [range.words] : []), why, ...(g && 'reasons' in g ? g.reasons : [])].slice(0, 5), ...(g && 'pass' in g ? { expected_length_m: g.expected_length_m } : {}) };
+    grades[r.traceId] = { pass: false, summary: 'FAIL: the fiber ends short (break).', reasons: [why, ...(range ? [range.words] : []), ...(g && 'reasons' in g ? g.reasons : [])].slice(0, 5), ...(g && 'pass' in g ? { expected_length_m: g.expected_length_m } : {}) };
   }
   // Cannot tell (src/trace/continuity.ts, flagged by cableSummary): the light is seen short of the far end at
   // an end that is not proof of a break. Not graded: never a PASS, never counted as failing.
