@@ -39,9 +39,9 @@ export async function runStdio(): Promise<void> {
     await server.close().catch(() => undefined);
     process.exit(0);
   };
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
-  process.stdin.on('end', shutdown);
+  process.on('SIGINT', () => void shutdown());
+  process.on('SIGTERM', () => void shutdown());
+  process.stdin.on('end', () => void shutdown());
   await server.connect(transport);
   process.stderr.write(`backscatter MCP (stdio) ready, v${config.version}${config.mcpFileRoot ? ', file root set' : ''}\n`);
 }

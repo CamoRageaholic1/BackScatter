@@ -19,7 +19,7 @@
 import type { AnalyzedTrace, TraceEvent } from '../contract.js';
 import { DEFAULTS } from './sources.js';
 import {
-  addStep, f1, f2, fiberEvents, fm, idsDiffer, locationsRelation, matchPoints, median, sameLambda, shotInfo, tolerance,
+  addStep, fiberEvents, fm, idsDiffer, locationsRelation, matchPoints, median, sameLambda, shotInfo, tolerance,
   type ShotInfo, type Step,
 } from './common.js';
 
