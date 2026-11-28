@@ -15,7 +15,7 @@
   --ink: #17202A; --ink-2: #465160; --ink-3: #677283;
   --accent: #1F4E85; --accent-ink: #FFFFFF; --accent-weak: #E5EDF7; --accent-line: #A3BBD9;
   --ok: #1B6A44; --ok-bg: #E3F2EA; --warn: #8A5200; --warn-bg: #FBEFD9; --bad: #A3252B; --bad-bg: #FAE8E9;
-  --trace: #1E3957; --grid: #E3E7EC; --axis: #5C6877; --cursor: #1F4E85; --manual: #8F2C6C;
+  --trace: #1E3957; --grid: #E3E7EC; --axis: #5C6877; --cursor: #1F4E85; --manual: #8F2C6C; --ai: #6D3FB0; --span: #677283;
   --shadow: 0 10px 28px rgba(16, 26, 40, .14);
   --font: "IBM Plex Sans", -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
@@ -30,7 +30,7 @@
     --ink: #E3E8EE; --ink-2: #B2BCC8; --ink-3: #8692A0;
     --accent: #80A7DA; --accent-ink: #0E1318; --accent-weak: #1C2A3A; --accent-line: #3D5778;
     --ok: #6DC39A; --ok-bg: #15281E; --warn: #E2AE60; --warn-bg: #2D2313; --bad: #EF8A8F; --bad-bg: #32191B;
-    --trace: #A8C2E5; --grid: #212B36; --axis: #929FAD; --cursor: #80A7DA; --manual: #E78BC1;
+    --trace: #A8C2E5; --grid: #212B36; --axis: #929FAD; --cursor: #80A7DA; --manual: #E78BC1; --ai: #C4A7F5; --span: #8692A0;
     --shadow: 0 10px 28px rgba(0, 0, 0, .5); --logo-ink: #FFFFFF;
     color-scheme: dark;
   }
@@ -40,7 +40,7 @@
   --ink: #E3E8EE; --ink-2: #B2BCC8; --ink-3: #8692A0;
   --accent: #80A7DA; --accent-ink: #0E1318; --accent-weak: #1C2A3A; --accent-line: #3D5778;
   --ok: #6DC39A; --ok-bg: #15281E; --warn: #E2AE60; --warn-bg: #2D2313; --bad: #EF8A8F; --bad-bg: #32191B;
-  --trace: #A8C2E5; --grid: #212B36; --axis: #929FAD; --cursor: #80A7DA; --manual: #E78BC1;
+  --trace: #A8C2E5; --grid: #212B36; --axis: #929FAD; --cursor: #80A7DA; --manual: #E78BC1; --ai: #C4A7F5; --span: #8692A0;
   --shadow: 0 10px 28px rgba(0, 0, 0, .5); --logo-ink: #FFFFFF;
   color-scheme: dark;
 }
@@ -221,8 +221,8 @@ details.status[open] > summary svg { transform: rotate(180deg); }
 .legend .lg-eng::before { clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
 .legend .lg-ovl.dashed::before { background: repeating-linear-gradient(90deg, currentColor 0 3px, transparent 3px 5px); }
 .lg-trace { color: var(--trace); } .lg-otdr { color: var(--ink-2); } .lg-eng { color: var(--accent); } .lg-man { color: var(--manual); }
-.lg-fault { color: var(--bad); } .lg-cur { color: var(--cursor); } .lg-span { color: var(--ok); }
-.lg-ai { color: var(--accent); }
+.lg-fault { color: var(--bad); } .lg-fault.calm { color: var(--ink); } .lg-cur { color: var(--cursor); } .lg-span { color: var(--span); }
+.lg-ai { color: var(--ai); }
 .legend .lg-ai::before { width: 3px; height: 12px; margin-right: var(--sp-2); vertical-align: -2px; background: repeating-linear-gradient(180deg, currentColor 0 4px, transparent 4px 6px); }
 .chart { padding: var(--sp-3) var(--sp-3) 0; }
 .screen { position: relative; background: var(--surface); height: 380px; touch-action: none; cursor: crosshair; overflow: hidden; border-radius: var(--radius-sm); }
@@ -639,7 +639,7 @@ dialog.terms-gate::backdrop { background: rgba(10, 16, 24, .72); }
 .cable-card .dig-wrap { padding-top: 0; }
 
 /* AI second opinion: advisory, set apart by a dashed border, neutral badges (no pass / fail colors, no status dots) */
-.b-ai { color: var(--accent); background: transparent; border-color: var(--accent-line); }
+.b-ai { color: var(--ai); background: transparent; border-color: color-mix(in srgb, var(--ai) 45%, transparent); }
 .review { border: 1px dashed var(--line-strong); border-radius: var(--radius); padding: var(--sp-3); display: grid; gap: var(--sp-3); min-width: 0; }
 .review-head { display: flex; align-items: center; gap: var(--sp-2); }
 .review-head h3 { font-size: var(--fs-3); font-weight: 600; }
@@ -652,7 +652,7 @@ dialog.terms-gate::backdrop { background: rgba(10, 16, 24, .72); }
 .rv-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--sp-2); }
 .rv-card { border: 1px dashed var(--line); border-radius: var(--radius-sm); padding: var(--sp-3); display: grid; gap: var(--sp-2); background: var(--surface); min-width: 0; }
 .rv-h { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin: 0; font-size: var(--fs-3); font-weight: 600; }
-.rv-n { font-family: var(--mono); color: var(--accent); }
+.rv-n { font-family: var(--mono); color: var(--ai); }
 .rv-pos { margin: 0; font: 500 var(--fs-3)/1.3 var(--mono); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .rv-badges { margin: 0; display: flex; flex-wrap: wrap; gap: var(--sp-2); }
 .rv-text { margin: 0; font-size: var(--fs-2); overflow-wrap: anywhere; }

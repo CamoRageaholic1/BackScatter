@@ -1805,6 +1805,7 @@
     }
     renderResult();
     renderEvents();
+    renderLegend();
     draw();
     // Asked by a press of the button: bring the answer into view right under it.
     if (reveal && out.scrollIntoView) {
@@ -3069,12 +3070,12 @@
       labelInk: tok('--ink'),
       sor: tok('--ink-2'), sorLine: rgba(tok('--ink-2'), 0.5),
       eng: tok('--accent'), engLine: rgba(tok('--accent'), 0.5),
-      ai: tok('--accent'), aiLine: rgba(tok('--accent'), 0.85),
+      ai: tok('--ai'), aiLine: rgba(tok('--ai'), 0.85),
       manual: tok('--manual'), manualLine: rgba(tok('--manual'), 0.7),
       fault: tok('--bad'),
       finding: tok('--ink'),
-      selected: tok('--warn'),
-      span: tok('--ok'), spanShade: dark ? 'rgba(0,0,0,.4)' : 'rgba(23,32,42,.08)',
+      selected: tok('--ink-2'), gain: tok('--warn'),
+      span: tok('--span'), spanShade: dark ? 'rgba(0,0,0,.4)' : 'rgba(23,32,42,.08)',
       cursor: tok('--cursor'), cursorBand: rgba(tok('--cursor'), 0.1),
       overlay: tok('--ink-3')
     };
@@ -3151,6 +3152,22 @@
     draw();
   }
 
+  // <yrange>
+  // The level range of the plot, over the bins i0..i1 in view. Past the end of the light the trace falls into the noise floor,
+  // often 20 to 30 dB under the fiber, and scaling to it squeezes the fiber into a sliver. So when the view holds the fiber and
+  // runs past its end (endIdx, the last bin before the end; null when there is no end), the range covers the fiber plus a band
+  // under it for the drop (80% of the fiber's own range, at least 5 dB); the noise below that is cut off at the bottom edge.
+  function levelRange(min, max, i0, i1, endIdx) {
+    var lo = Infinity, hi = -Infinity, flo = Infinity;
+    for (var i = i0; i <= i1; i++) {
+      if (min[i] < lo) lo = min[i];
+      if (max[i] > hi) hi = max[i];
+      if (endIdx !== null && i <= endIdx && min[i] < flo) flo = min[i];
+    }
+    if (isFinite(flo) && endIdx < i1) lo = Math.max(lo, flo - Math.max(5, (hi - flo) * 0.8));
+    return { lo: lo, hi: hi };
+  }
+  // </yrange>
   function niceStep(range, target) {
     var raw = range / target, p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p;
     return (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * p;
@@ -3191,8 +3208,9 @@
       return;
     }
     var i0 = Math.max(0, binIndexAt(s, v.x0)), i1 = Math.min(s.min.length - 1, binIndexAt(s, v.x1) + 1);
-    var lo = Infinity, hi = -Infinity;
-    for (var i = i0; i <= i1; i++) { if (s.min[i] < lo) lo = s.min[i]; if (s.max[i] > hi) hi = s.max[i]; }
+    var endX = state.trace && typeof state.trace.endM === 'number' ? state.trace.endM : null;
+    var yr = levelRange(s.min, s.max, i0, i1, endX === null ? null : binIndexAt(s, endX) - 1);
+    var lo = yr.lo, hi = yr.hi;
     var ov = ovNow();
     if (ov) { var ob = ovBins(ov, v.x0, v.x1); if (ob) { lo = Math.min(lo, ob.mn); hi = Math.max(hi, ob.mx); } }
     if (!isFinite(lo)) { lo = -40; hi = 0; }
@@ -3312,7 +3330,7 @@
       if (m.kind === 'sor') {
         g.fillStyle = PAL.sor; g.beginPath(); g.moveTo(ex - 6, M.t); g.lineTo(ex + 6, M.t); g.lineTo(ex, M.t + 10); g.closePath(); g.fill();
       } else if (m.kind === 'eng') {
-        g.fillStyle = e.type === 'gain' ? PAL.selected : PAL.eng; g.beginPath(); g.moveTo(ex, eyc - 6); g.lineTo(ex + 6, eyc); g.lineTo(ex, eyc + 6); g.lineTo(ex - 6, eyc); g.closePath(); g.fill();
+        g.fillStyle = e.type === 'gain' ? PAL.gain : PAL.eng; g.beginPath(); g.moveTo(ex, eyc - 6); g.lineTo(ex + 6, eyc); g.lineTo(ex, eyc + 6); g.lineTo(ex - 6, eyc); g.closePath(); g.fill();
       } else {
         g.fillStyle = PAL.manual; g.fillRect(ex - 5, M.t, 10, 10);
         g.strokeStyle = PAL.bg; g.strokeRect(ex - 4.5, M.t + .5, 9, 9);
@@ -3323,21 +3341,34 @@
     var topUsed = [], botUsed = [];
     topMarks.forEach(function (m) { var ex = X(m.e.xM); topUsed.push([ex - 6, ex + 6]); });
     botMarks.forEach(function (m) { var ex = X(m.e.xM); botUsed.push([ex - 6, ex + 6]); });
-    function markLabel(m, used, ly, inkc) {
+    // Marks of one kind closer than 14 px read as one label ("O2,O3"), set right of the last or left of the first, so two events
+    // a few feet apart at full view do not print over each other; zooming in separates them.
+    function markGroups(marks) {
+      var out = [];
+      marks.slice().sort(function (a, b) { return a.e.xM - b.e.xM; }).forEach(function (m) {
+        var last = out[out.length - 1];
+        if (last && last.kind === m.kind && X(m.e.xM) - X(last.marks[last.marks.length - 1].e.xM) < 14) last.marks.push(m);
+        else out.push({ kind: m.kind, marks: [m] });
+      });
+      return out;
+    }
+    function markLabel(grp, used, ly, inkc) {
       g.font = FONT.small;
-      var txt = shortId(m.e), w = g.measureText(txt).width, ex = X(m.e.xM), tries = [ex + 10, ex - 10 - w];
+      var first = grp.marks[0].e, last = grp.marks[grp.marks.length - 1].e;
+      var txt = grp.marks.map(function (m) { return shortId(m.e); }).join(','), w = g.measureText(txt).width;
+      var tries = [X(last.xM) + 10, X(first.xM) - 10 - w];
       for (var ti = 0; ti < tries.length; ti++) {
         var lx = tries[ti];
         if (lx < M.l + 2 || lx + w > M.l + pw - 2 || !slotFree(used, lx - 2, lx + w + 2)) continue;
         used.push([lx - 2, lx + w + 2]);
-        g.globalAlpha = m.e.role === 'ghost' ? 0.4 : 1;
+        g.globalAlpha = grp.marks.every(function (m) { return m.e.role === 'ghost'; }) ? 0.4 : 1;
         plate(txt, lx, ly, inkc, FONT.small, 14);
         g.globalAlpha = 1;
         return;
       }
     }
-    topMarks.forEach(function (m) { markLabel(m, topUsed, M.t + 1, m.kind === 'man' ? PAL.manual : PAL.sor); });
-    botMarks.forEach(function (m) { markLabel(m, botUsed, eyc - 7, PAL.eng); });
+    markGroups(topMarks).forEach(function (grp) { markLabel(grp, topUsed, M.t + 1, grp.kind === 'man' ? PAL.manual : PAL.sor); });
+    markGroups(botMarks).forEach(function (grp) { markLabel(grp, botUsed, eyc - 7, PAL.eng); });
     // the AI second opinion: a long dash-dot line and a text label (AI-1, AI-2), in the neutral accent; advisory only
     var aiUsed = [];
     reviewMarks().forEach(function (o, i) {
@@ -3396,7 +3427,11 @@
       // The result area gives the same event past the launch cable and says what the OTDR reads, so the two numbers meet there.
       var lx = X(e.xM) + 6, label = k === 0 ? outcomeShort(state.finding) + ' ' + dispId(e.id) + ' at ' + D(e.xM) + (state.findingStale ? ' (out of date)' : '') : dispId(e.id) + ' at ' + D(e.xM);
       var tw = g.measureText(label).width;
-      if (lx + tw > M.l + pw) lx = X(e.xM) - 6 - tw;
+      // Too wide for a narrow plot: the ID and the distance are enough (the result area says what it is).
+      if (tw > pw - 8) { label = dispId(e.id) + ' ' + D(e.xM); tw = g.measureText(label).width; }
+      if (lx + tw > M.l + pw - 2) lx = X(e.xM) - 6 - tw;
+      // Never cut off at either edge of the plot.
+      lx = Math.max(M.l + 2, Math.min(lx, M.l + pw - 2 - tw));
       plate(label, lx, M.t + 54 + k * 20, k === 0 ? fcol : PAL.selected, FONT.labelBold, 17);
     });
     // cursors: A solid, B dashed
@@ -3542,6 +3577,15 @@ $('t-ai').addEventListener('change', function () { state.showAi = $('t-ai').chec
     $('lg-cur').hidden = state.cur.a === null && state.cur.b === null;
     $('lg-span').hidden = !spanNow();
     $('lg-ai').hidden = !reviewMarks().length;
+    // The finding's line is red only when it is a problem (a break, a marked fault, an event over or near a limit); a far end
+    // or an end of the light is drawn in ink, and the legend says which.
+    var fe = findingEvent(), lf = $('lg-fault');
+    lf.hidden = !fe;
+    if (fe) {
+      var prob = isProblem(state.finding);
+      lf.classList.toggle('calm', !prob);
+      lf.textContent = (prob ? 'The fault: ' : 'The finding: ') + outcomeShort(state.finding).toLowerCase() + (state.findingStale ? ' (out of date)' : '');
+    }
   }
   if (window.ResizeObserver) new ResizeObserver(function () { draw(); }).observe(screen);
   else window.addEventListener('resize', draw);
