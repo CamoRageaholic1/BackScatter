@@ -4,7 +4,7 @@
  */
 import type { FaultPick, TraceEvent } from '../contract.js';
 import type { StoredTrace } from '../store.js';
-import { pointRange, type FaultFinding } from './finding.js';
+import { farRangeWords, pointRange, type FaultFinding } from './finding.js';
 import { fmtDist, reunitText } from '../units.js';
 import { cleanList, cleanText, round, untrustedBlock } from './sanitize.js';
 import { endAllowance, hiddenShortfall, lightEndOf, notSeenOnTrace, seenToM, unresolvedShortfall, reachesByReflectionAlone } from '../trace/continuity.js';
@@ -125,7 +125,8 @@ export function compactFinding(f: FaultFinding): { summary: string; data: Record
     outcome: f.outcome,
     outcome_means: OUTCOME_MEANS[f.outcome],
     finding: findingNumbers(f),
-    why_this_event: cleanText(f.fault.why, 300),
+    // a cannot-tell answer also says the far side of its range, in the words the fiber PDF and the cable use (one source)
+    why_this_event: cleanText(f.continuity === 'cannot_tell' ? `${f.fault.why} ${farRangeWords(f.point)}` : f.fault.why, 420),
     confidence: f.confidence,
     grade: f.grade,
     worst_quality_finding: f.quality,
