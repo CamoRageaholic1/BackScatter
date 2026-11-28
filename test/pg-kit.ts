@@ -167,7 +167,7 @@ export function databaseKit(tdb: TestDb, over: Partial<PgTraceRepoOptions> = {})
       await migrate(db);
       await ensureOrg(db, DEFAULT_ORG_ID);
       const root = mkdtempSync(join(tmpdir(), 'bsx-pgblobs-'));
-      const blobs = new FolderBlobStore({ root });
+      const blobs = await FolderBlobStore.open({ root });
       const another = (more: Partial<PgTraceRepoOptions> = {}) =>
         new PgTraceRepo({ db, blobs, analyze: o.analyze, ...(o.analyzeAsync ? { analyzeAsync: o.analyzeAsync } : {}), ttlMs: o.ttlMs ?? 3600_000, ...(o.now ? { now: o.now } : {}), ...over, ...more });
       const repo = another();
