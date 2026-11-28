@@ -148,6 +148,14 @@ Things to know:
 - **Not a backup.** One volume in one zone, holding data that expires in hours. Take EBS snapshots only if you need them; the files are the uploaded `.sor` data.
 - **The class of an existing claim cannot change.** Delete the claim (you lose the traces) and apply again.
 
+## A database (later releases)
+
+The PostgreSQL trace store is not switched on yet (`DATABASE_URL` is read and checked, then not used: `docs/configuration.md`). When it is, on RDS:
+
+- **TLS.** `DB_SSL` defaults to `verify-full` for any host off the pod, and production refuses anything weaker unless `DB_ALLOW_INSECURE_TLS=true`. RDS certificates are signed by the RDS certificate authorities, which are not in Node's list, so mount the RDS certificate bundle for your region (from the RDS documentation, "Using SSL/TLS to encrypt a connection to a DB instance") and set `DB_SSL_CA_FILE` to it; without it every connection fails the certificate check.
+- **`DATABASE_URL`** comes from a mounted secret (`DATABASE_URL_FILE`), with no `?...` parameters: the `DB_*` settings carry the timeouts and TLS.
+- **Two roles**: the service's, with table rights only, and a migration role that owns the schema (`docs/configuration.md`, Database roles).
+
 ## Shutdown
 
 A stopping pod must keep answering the requests it has while the load balancer stops sending it new ones. The Deployment does this with a `preStop` delay and a grace period built from the longest request:

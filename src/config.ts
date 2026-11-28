@@ -138,10 +138,12 @@ export interface DatabaseSettings {
   /** DB_STATEMENT_TIMEOUT_MS: the server stops a statement after this long (default 5000). */
   statementTimeoutMs: number;
   /**
-   * DB_SSL: verify-full (TLS, the server's certificate and name checked; the default in production), require (TLS, the
-   * certificate not checked) or off (no TLS; the default in development).
+   * DB_SSL: verify-full (TLS, the server's certificate and name checked), require (TLS, the certificate not checked) or
+   * off (no TLS). Unset: verify-full, or off when the host is loopback or a unix socket (`local`).
    */
   ssl: 'verify-full' | 'require' | 'off';
+  /** The database host is a loopback address or a unix socket: the connection does not leave this machine. */
+  local: boolean;
   /** DB_SSL_CA_FILE: the certificate authority to check the server against (the RDS bundle), as PEM text; null for Node's own list. */
   sslCa: string | null;
 }
@@ -290,6 +292,7 @@ const EnvSchema = z.object({
   DB_STATEMENT_TIMEOUT_MS: intStr(5000, 100, 600000),
   DB_SSL: z.enum(['verify-full', 'require', 'off']).optional(),
   DB_SSL_CA_FILE: optStr,
+  DB_ALLOW_INSECURE_TLS: boolStr(false),
   ANALYZE_WORKERS: intStr(2, 1, 32),
   ANALYZE_TIMEOUT_MS: intStr(10000, 500, 120000),
   ANALYZE_QUEUE: intStr(16, 1, 1000),
@@ -691,6 +694,7 @@ function databaseSettings(e: z.infer<typeof EnvSchema>, issues: string[], prod: 
   if (!url) return null;
   const name = e.DATABASE_URL ? 'DATABASE_URL' : 'DATABASE_URL_FILE';
   let ok = true;
+  let local = false;
   try {
     const u = new URL(url);
     if (u.protocol !== 'postgres:' && u.protocol !== 'postgresql:') {
@@ -699,10 +703,21 @@ function databaseSettings(e: z.infer<typeof EnvSchema>, issues: string[], prod: 
     } else if (!u.hostname) {
       issues.push(`${name} must name a host`);
       ok = false;
-    } else if ([...u.searchParams.keys()].some((k) => /^ssl/i.test(k))) {
-      // One place decides TLS: a sslmode in the URL would quietly override DB_SSL in the driver.
-      issues.push(`${name} must not carry ssl settings (sslmode, sslrootcert ...): set DB_SSL and DB_SSL_CA_FILE instead`);
+    } else if (u.search || u.hash || /[?#]/.test(url)) {
+      // None at all, not a list of safe ones: the pg driver lays every parameter it parses from the URL over the settings
+      // the service gives it (statement_timeout=0, options=-c ..., host=/elsewhere, sslmode ...), so a parameter could
+      // quietly undo DB_STATEMENT_TIMEOUT_MS or DB_SSL. Each setting the driver uses has its own DB_* setting.
+      issues.push(`${name} must not carry query parameters or a fragment (?statement_timeout=, ?options=, ?sslmode= ...): use the DB_* settings instead`);
       ok = false;
+    } else {
+      let host = u.hostname;
+      try {
+        host = decodeURIComponent(host);
+      } catch {
+        /* not percent-encoded: as it is */
+      }
+      // A unix socket (a host that is a path) or a loopback address: the connection does not leave this machine.
+      local = host.startsWith('/') || isLoopbackHost(host.replace(/^\[|\]$/g, ''));
     }
   } catch {
     issues.push(`${name} is not a URL`);
@@ -726,14 +741,23 @@ function databaseSettings(e: z.infer<typeof EnvSchema>, issues: string[], prod: 
     }
   }
   if (!ok) return null;
+  // TLS follows where the database is, not ENVIRONMENT: verify-full for any host off this machine, off for loopback or a
+  // socket. Anything weaker to a remote host is refused in production unless DB_ALLOW_INSECURE_TLS=true says it is meant
+  // (a private network a person has decided on); it is a PROTECTION OFF line at startup either way (src/http/startup.ts).
+  const ssl = e.DB_SSL ?? (local ? 'off' : 'verify-full');
+  if (prod && !local && ssl !== 'verify-full' && !e.DB_ALLOW_INSECURE_TLS) {
+    issues.push(`DB_SSL=${ssl} is refused in production for a database off this machine: ${ssl === 'off' ? 'the connection would not be encrypted' : 'the server\'s certificate would not be checked'}. Use DB_SSL=verify-full (with DB_SSL_CA_FILE for RDS), or set DB_ALLOW_INSECURE_TLS=true to mean it`);
+    return null;
+  }
   const secret = url;
   return {
     connectionString: () => secret,
     poolMax: e.DB_POOL_MAX,
     connectTimeoutMs: e.DB_CONNECT_TIMEOUT_MS,
     statementTimeoutMs: e.DB_STATEMENT_TIMEOUT_MS,
-    ssl: e.DB_SSL ?? (prod ? 'verify-full' : 'off'),
+    ssl,
     sslCa,
+    local,
   };
 }
 
