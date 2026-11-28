@@ -28,6 +28,10 @@
       <span>OTDR analysis and reporting</span>
     </div>
     <div class="bar-tools">
+      <button type="button" class="btn prefs-btn" id="prefs-btn" aria-expanded="false" aria-controls="prefs">Settings
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 3.5 5 7l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+      </button>
+      <div class="prefs" id="prefs" role="group" aria-label="Units and theme">
       <div class="bar-group">
         <span class="bar-label" id="units-label">Units</span>
         <div class="seg" role="group" aria-labelledby="units-label">
@@ -43,8 +47,9 @@
           <button type="button" id="t-dark" data-theme-choice="dark" aria-pressed="false">Dark</button>
         </div>
       </div>
+      </div>
       <details class="status" id="status">
-        <summary id="status-sum" aria-label="Status: checking">Status: <span class="state" id="status-text">Checking</span>
+        <summary id="status-sum" aria-label="Status: checking"><span class="st-k">Status: </span><span class="state" id="status-text">Checking</span>
           <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 3.5 5 7l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
         </summary>
         <div class="status-panel" id="status-panel" role="group" aria-label="Service status"><p class="note-line">Checking the server...</p></div>
@@ -62,7 +67,6 @@
 </header>
 
 <main class="workspace" id="main">
-  <div class="col col-main">
     <section class="verdict" id="result" aria-labelledby="result-h">
       <div class="ans-head">
         <span class="file" id="res-file"></span>
@@ -200,30 +204,8 @@
       </details>
     </section>
 
-    <section class="panel events" aria-labelledby="ev-h">
-      <div class="panel-head"><h2 id="ev-h">Events</h2><span class="aside" id="ev-hint">Select a row to zoom to that event</span><button class="btn btn-quiet" type="button" id="ev-reset" disabled>Reset labels</button></div>
-      <div id="ev-msg"></div>
-      <div class="table-wrap">
-        <table class="ev-table" id="ev-table">
-          <caption class="sr-only">Trace events. Press Enter on a row to zoom the trace to that event. The table is one tab stop: use the up and down arrow keys to move between rows. Use the What it is list to say what an event is.</caption>
-          <thead><tr><th scope="col">Event</th><th scope="col" class="c-src">Source</th><th scope="col">What it is</th><th scope="col" class="num-h">Distance from the OTDR port</th><th scope="col" class="num-h">Loss (dB)</th><th scope="col" class="num-h">Reflectance (dB)</th><th scope="col" class="c-grade">Result</th><th scope="col" class="c-flags">Flags</th><th scope="col" class="c-act"><span class="sr-only">Actions</span></th></tr></thead>
-          <tbody id="ev-body"><tr><td class="muted" colspan="9">No trace loaded. Load a .sor file and its events are listed here.</td></tr></tbody>
-        </table>
-      </div>
-    </section>
-
-    <section class="panel exports" id="downloads" aria-labelledby="export-h">
-      <div class="export-row">
-        <h2 id="export-h">Export</h2>
-        <button type="button" class="btn" id="dl-pdf" disabled>PDF report</button>
-        <button type="button" class="btn" id="dl-csv" disabled>Events CSV</button>
-        <button type="button" class="btn" id="dl-sor" hidden>Labeled .sor</button>
-        <div class="dl-msg" id="dl-msg" role="status"></div>
-      </div>
-    </section>
-  </div>
-
-  <aside class="col side" aria-label="Traces and tools">
+    <!-- Beside the trace on a wide screen, under it on a narrow one: the document order is the reading order at every width. -->
+    <aside class="side" aria-label="Traces and tools">
     <section class="panel traces" aria-labelledby="traces-h">
       <div class="panel-head"><h2 id="traces-h" tabindex="-1">Traces</h2><span class="aside" id="file-hint"></span><button type="button" class="btn btn-primary" id="add-files">Add .sor files</button></div>
       <label class="drop" id="drop">
@@ -313,7 +295,29 @@
         <div id="cmp-out" aria-live="polite"></div>
       </div>
     </section>
-  </aside>
+    </aside>
+
+    <section class="panel events" aria-labelledby="ev-h">
+      <div class="panel-head"><h2 id="ev-h">Events</h2><span class="aside" id="ev-hint">Select a row to zoom to that event</span><button class="btn btn-quiet" type="button" id="ev-reset" disabled>Reset labels</button></div>
+      <div id="ev-msg"></div>
+      <div class="table-wrap">
+        <table class="ev-table" id="ev-table">
+          <caption class="sr-only">Trace events. Press Enter on a row to zoom the trace to that event. The table is one tab stop: use the up and down arrow keys to move between rows. Use the What it is list to say what an event is.</caption>
+          <thead><tr><th scope="col">Event</th><th scope="col" class="c-src">Source</th><th scope="col">What it is</th><th scope="col" class="num-h">Distance from the OTDR port</th><th scope="col" class="num-h">Loss (dB)</th><th scope="col" class="num-h">Reflectance (dB)</th><th scope="col" class="c-grade">Result</th><th scope="col" class="c-flags">Flags</th><th scope="col" class="c-act"><span class="sr-only">Actions</span></th></tr></thead>
+          <tbody id="ev-body"><tr><td class="muted" colspan="9">No trace loaded. Load a .sor file and its events are listed here.</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel exports" id="downloads" aria-labelledby="export-h">
+      <div class="export-row">
+        <h2 id="export-h">Export</h2>
+        <button type="button" class="btn" id="dl-pdf" disabled>PDF report</button>
+        <button type="button" class="btn" id="dl-csv" disabled>Events CSV</button>
+        <button type="button" class="btn" id="dl-sor" hidden>Labeled .sor</button>
+        <div class="dl-msg" id="dl-msg" role="status"></div>
+      </div>
+    </section>
 </main>
 <!-- Storage notice: an honest notice, not a consent form. It never blocks the page, and once dismissed it is gone. -->
 <div class="store-note" id="store-note" role="region" aria-label="Browser storage notice" hidden>

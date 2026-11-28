@@ -4,7 +4,8 @@
 @font-face { font-family: "IBM Plex Sans"; font-weight: 600; font-style: normal; font-display: swap; src: url("/fonts/IBMPlexSans-SemiBold.woff2") format("woff2"); }
 @font-face { font-family: "IBM Plex Mono"; font-weight: 400; font-style: normal; font-display: swap; src: url("/fonts/IBMPlexMono-Regular.woff2") format("woff2"); }
 @font-face { font-family: "IBM Plex Mono"; font-weight: 500; font-style: normal; font-display: swap; src: url("/fonts/IBMPlexMono-Medium.woff2") format("woff2"); }
-/* Layout: product bar; result bar first; trace, events and export on the left; trace list then one tabbed inspector on the right. One column under 1100px.
+/* Layout: product bar; the result area first; trace, events and export on the left; trace list then one tabbed inspector on the
+   right. One column under 1100px, in document order (no CSS order), so the focus order is the visual order at every width.
    All state is words and text badges: no status lights, no colored dots. */
 :root {
   color-scheme: light;
@@ -72,6 +73,10 @@ h2[tabindex="-1"]:focus-visible { outline: 2px solid var(--accent); outline-offs
 .logo-ink { fill: var(--logo-ink); }
 @media (max-width: 520px) { .brand span { display: none; } .brand-logo { height: 28px; } }
 .bar-tools { margin-left: auto; display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; }
+.prefs { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; }
+.bar-tools .prefs-btn { display: none; }
+.prefs-btn svg { transition: transform .15s; }
+.prefs-btn[aria-expanded="true"] svg { transform: rotate(180deg); }
 .bar-label { color: var(--ink-3); font-size: var(--fs-2); }
 .bar-group { display: inline-flex; align-items: center; gap: var(--sp-2); flex-wrap: nowrap; }
 .seg { display: inline-flex; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); overflow: hidden; background: var(--surface); }
@@ -109,15 +114,16 @@ details.status[open] > summary svg { transform: rotate(180deg); }
 .key-help { flex: 1 1 280px; margin: 0; font-size: var(--fs-1); color: var(--ink-3); }
 
 /* Workspace */
-.workspace { max-width: 1440px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: var(--sp-5); align-items: start;
+/* One grid. The left column's panels take a row each; the aside (trace list, inspector) spans every row of the right column,
+   and the last row is flexible, so a tall aside lengthens the page instead of opening gaps between the left panels. */
+.workspace { max-width: 1440px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr) 360px; grid-template-rows: repeat(5, auto) 1fr;
+  gap: var(--sp-4) var(--sp-5); align-items: start;
   padding-block: var(--sp-5); padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
-.col { display: grid; gap: var(--sp-4); min-width: 0; align-content: start; }
-.side { align-content: start; }
+.workspace > * { grid-column: 1; min-width: 0; }
+.workspace > .side { grid-column: 2; grid-row: 1 / -1; display: grid; gap: var(--sp-4); align-content: start; }
 @media (max-width: 1100px) {
-  .workspace { grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); }
-  .col { display: contents; }
-  .col > * { min-width: 0; }
-  #result { order: 1; } .cable-card { order: 2; } .traces { order: 3; } .scope { order: 4; } .inspector { order: 5; } .events { order: 6; } .exports { order: 7; }
+  .workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
+  .workspace > .side { grid-column: 1; grid-row: auto; }
 }
 
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); min-width: 0; }
@@ -494,11 +500,11 @@ dialog.legal::backdrop { background: rgba(10, 16, 24, .55); }
 @media (max-width: 819px), (min-width: 1101px) and (max-width: 1279px) {
   /* events: two lines per row (what it is, then the numbers), a third for the flags: no sideways scrolling */
   .events .c-src { display: none; }
-  .events .panel-head .aside { order: 3; flex-basis: 100%; margin-left: 0; }
+  .events .panel-head .aside { margin-left: 0; }
   #ev-reset { margin-left: auto; }
   .ev-table, .ev-table tbody { display: block; }
   .ev-table thead { display: none; }
-  .ev-table tbody tr { display: grid; grid-template-columns: 8.4em repeat(2, minmax(0, 1fr)) auto; align-items: center; gap: var(--sp-3) var(--sp-3); padding: var(--sp-3) var(--sp-4); border-bottom: 1px solid var(--line); }
+  .ev-table tbody tr { display: grid; grid-template-columns: minmax(10.5em, auto) repeat(2, minmax(0, 1fr)) auto; align-items: center; gap: var(--sp-3) var(--sp-3); padding: var(--sp-3) var(--sp-4); border-bottom: 1px solid var(--line); }
   .ev-table tbody td { display: block; padding: 0; border: 0; text-align: left; white-space: nowrap; }
   .ev-table td.c-id { grid-column: 1; grid-row: 1; }
   .ev-table td.c-role { grid-column: 2 / span 2; grid-row: 1; }
@@ -537,7 +543,7 @@ dialog.legal::backdrop { background: rgba(10, 16, 24, .55); }
 }
 /* Phones: the event row is four short lines (name and result, what it is, the numbers, flags), so nothing is cut off. */
 @media (max-width: 519px) {
-  .ev-table tbody tr { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .ev-table tbody tr { grid-template-columns: auto auto minmax(0, 1fr); }
   .ev-table td.c-id { grid-column: 1 / span 2; grid-row: 1; }
   .ev-table td.c-grade { grid-column: 3; grid-row: 1; justify-self: end; }
   .ev-table td.c-role { grid-column: 1 / -1; grid-row: 2; }
@@ -549,12 +555,21 @@ dialog.legal::backdrop { background: rgba(10, 16, 24, .55); }
   .ev-table td.c-act:empty { display: none; }
 }
 @media (max-width: 699px) {
+  /* Phones: one header row (logo, Settings, status); units and theme open from Settings as a panel under the header. */
   .appbar { position: static; }
-  .bar-inner { gap: var(--sp-2) var(--sp-3); padding-block: 8px; }
-  .bar-tools { margin-left: 0; width: 100%; gap: var(--sp-2) var(--sp-3); }
+  .bar-inner { position: relative; gap: var(--sp-2); padding-block: 8px; }
+  .brand-logo { height: 24px; }
+  .bar-tools { margin-left: auto; gap: var(--sp-2); flex-wrap: nowrap; }
+  .bar-tools .prefs-btn { display: inline-flex; }
+  .prefs { display: none; position: absolute; top: calc(100% + 6px); left: 16px; right: 16px; z-index: 8; background: var(--surface);
+    border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: var(--sp-3) var(--sp-4); gap: var(--sp-3); }
+  .prefs.open { display: grid; }
+  .prefs .bar-group { justify-content: space-between; }
+  .st-k { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   details.status { position: static; }
   .status-panel { left: 16px; right: 16px; width: auto; max-width: none; }
-  .screen { height: 260px; }
+  /* the chart tall enough to read: about 290 px of plot on an 860 px screen */
+  .screen { height: clamp(280px, 42vh, 360px); }
   .help { display: none; }
   .legend { margin-left: 0; }
   .cur-in { flex: 1 1 100%; min-width: 0; }
@@ -571,6 +586,7 @@ dialog.legal::backdrop { background: rgba(10, 16, 24, .55); }
   .btn { min-height: 40px; }
   .btn.small { min-height: 36px; }
   .seg button { min-height: 36px; }
+  details.status > summary { min-height: 40px; }
   select, .unit-input input, textarea { min-height: 40px; }
   .radio-list label, .check { padding: var(--sp-2) 0; }
 }

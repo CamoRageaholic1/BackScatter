@@ -385,6 +385,18 @@
     if (e.key === 'Escape' && $('status').open) { e.preventDefault(); closeStatus(true); }
   });
   document.addEventListener('click', function (e) { if (!$('status').contains(e.target)) closeStatus(false); });
+  // Settings (phones only; wider windows show units and theme in the bar): a disclosure button for the units and theme panel.
+  function setPrefs(open, refocus) {
+    $('prefs-btn').setAttribute('aria-expanded', String(open));
+    $('prefs').classList.toggle('open', open);
+    if (!open && refocus) $('prefs-btn').focus();
+  }
+  $('prefs-btn').addEventListener('click', function () { setPrefs($('prefs-btn').getAttribute('aria-expanded') !== 'true'); });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && $('prefs').classList.contains('open')) { e.preventDefault(); setPrefs(false, true); }
+  });
+  document.addEventListener('click', function (e) { if (!$('prefs').contains(e.target) && !$('prefs-btn').contains(e.target)) setPrefs(false, false); });
+  $('prefs').addEventListener('focusout', function (e) { if (e.relatedTarget && !$('prefs').contains(e.relatedTarget) && e.relatedTarget !== $('prefs-btn')) setPrefs(false, false); });
   $('status').addEventListener('focusout', function (e) { if (e.relatedTarget && !$('status').contains(e.relatedTarget)) closeStatus(false); });
 
   function loadStatus() {
