@@ -170,11 +170,13 @@ function lightEnd(t: AnalyzedTrace): TraceEvent | null {
  * break, the other as reaching it). A loss pick on a fiber whose two ends agree on that is not touched.
  * Stored in meters at upload and written in the reader's unit here.
  */
-const END_WARNING = /^The OTDR marked the end at |^The OTDR's end-of-fiber marker at /;
+const END_WARNING = /^The OTDR marked the end at |^The OTDR's end-of-fiber marker at |^The OTDR's table lists a /;
+/** The trace shows no light reaching the OTDR's end marker, but the OTDR measured a loss where the light ends: undecided on one trace. */
+const endUnconfirmed = (t: AnalyzedTrace) => (t.events ?? []).some((e) => e.flags.includes('end-not-seen-on-trace'));
 function endWarnings(t: AnalyzedTrace, pick: TraceEvent, expectedEndM: number | null): string[] {
   const ws = (t.warnings ?? []).filter((w) => END_WARNING.test(w));
   if (!ws.length) return [];
-  const moved = (t.events ?? []).some((e) => e.flags.includes('past-light-end') || e.flags.includes('light-continues'));
+  const moved = endUnconfirmed(t) || (t.events ?? []).some((e) => e.flags.includes('past-light-end') || e.flags.includes('light-continues'));
   let bears = moved || pick.type === 'end';
   if (!bears && expectedEndM !== null) {
     const marker = (t.sorEvents ?? []).find((e) => e.type === 'end' || e.flags.includes('otdr-end-marker'));
@@ -375,7 +377,7 @@ export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<Faul
   const warnings = cleanList([...(gainers.length ? [gainerWarning(t, gainers)] : []), ...endWarnings(t, fault.event, expectedEndM), ...(ghost ? [ghostWarning(t, ghost, true)] : []), ...pick.notes, ...(lw ? [lw] : [])], 8, 600);
   let confidence: FaultFinding['confidence'] = 'high';
   if (warnings.length || (expectedLengthM === null && fault.event.type === 'end' && fault.event.role !== 'fault')) confidence = 'medium';
-  if (pick.lowSignal || quality?.severity === 'fail' || gainers.length) confidence = 'low';
+  if (pick.lowSignal || quality?.severity === 'fail' || gainers.length || endUnconfirmed(t)) confidence = 'low';
   const alts = (fault.alternatives ?? []).filter((x) => x.event.id !== fault.event.id).slice(0, 3);
   // The gainer itself is a candidate: the splice where the fiber type changes may be the bad one.
   const g0 = gainers.find((g) => g.event.id !== fault.event.id && !alts.some((x) => x.event.id === g.event.id));

@@ -9,7 +9,7 @@ import { compactFinding, compactTrace } from './compact.js';
 import { describeEvent, findFault } from './finding.js';
 import { readSorConfined } from './files.js';
 import { cleanList, cleanText, round, untrustedBlock } from './sanitize.js';
-import { cable, compareTraces, gradeTrace, measure, MEASURE_TOOLS, traceQuality, type MeasureTool } from './workbench.js';
+import { cable, cablePass, compareTraces, gradeTrace, measure, MEASURE_TOOLS, traceQuality, type MeasureTool } from './workbench.js';
 import { analyzeBytes, findEvent, getStored, safePick, ServiceError } from './service.js';
 import { PLOT_VIEWS, tracePlot, type PlotView } from './plot.js';
 import type { ServiceCtx, Surface } from './types.js';
@@ -172,7 +172,8 @@ const gradeTool: ToolDef = {
     return {
       summary: cleanText(g.grade.summary, 300),
       data: {
-        pass: g.grade.pass,
+        pass: g.grade.notGraded ? null : g.grade.pass,
+        ...(g.grade.notGraded ? { not_graded: true } : {}),
         profile: g.grade.profile,
         span: { start_m: round(g.span.start.xM, 1), end_m: round(g.span.end.xM, 1), length_m: round(g.span.lengthM, 1), loss_db: round(g.span.loss.levelDb ?? g.span.loss.sumDb, 2) },
         failed_checks: failed,
@@ -255,7 +256,7 @@ const cableTool: ToolDef = {
   schema: () => z.object({ trace_ids: z.array(TraceId).min(2).max(432), expected_length_m: z.number().min(1).max(400000).optional(), profile: z.string().min(1).max(64).optional() }),
   async handler(args, ctx) {
     const c = await cable(ctx, { trace_ids: args.trace_ids as string[], expected_length_m: args.expected_length_m as number | undefined, profile: args.profile as string | undefined });
-    const rows = c.summary.rows.map((r) => ({ trace_id: r.traceId, wavelength_nm: r.wavelengthNm, length_m: round(r.lengthM, 1), loss_db: round(r.totalLossDb, 2), status: r.status, worst: r.worstEvent ? { event_id: r.worstEvent.eventId, x_m: round(r.worstEvent.xM, 1), loss_db: round(r.worstEvent.lossDb, 2) } : null, pass: (c.grades[r.traceId] as { pass?: boolean })?.pass ?? null }));
+    const rows = c.summary.rows.map((r) => ({ trace_id: r.traceId, wavelength_nm: r.wavelengthNm, length_m: round(r.lengthM, 1), loss_db: round(r.totalLossDb, 2), status: r.status, worst: r.worstEvent ? { event_id: r.worstEvent.eventId, x_m: round(r.worstEvent.xM, 1), loss_db: round(r.worstEvent.lossDb, 2) } : null, pass: cablePass(c.grades[r.traceId]) }));
     const fiberIds: Record<string, string> = {};
     for (const r of c.summary.rows) fiberIds[r.traceId] = r.fiberId;
     const clusters = c.summary.clusters.map((k) => ({ kind: k.kind, fiber_m: round(k.fiberM, 1), fibers: k.fiberCount, trace_ids: k.fibers.map((f) => f.traceId) }));
