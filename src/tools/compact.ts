@@ -4,7 +4,7 @@
  */
 import type { FaultPick, TraceEvent } from '../contract.js';
 import type { StoredTrace } from '../store.js';
-import type { FaultFinding } from './finding.js';
+import { pointRange, type FaultFinding } from './finding.js';
 import { fmtDist, reunitText } from '../units.js';
 import { cleanList, cleanText, round, untrustedBlock } from './sanitize.js';
 import { endAllowance, hiddenShortfall, lightEndOf, notSeenOnTrace, seenToM, unresolvedShortfall, reachesByReflectionAlone } from '../trace/continuity.js';
@@ -92,9 +92,9 @@ export function findingNumbers(f: FaultFinding): Record<string, unknown> {
     launch_m: round(f.point.launchM, 1),
     plus_minus_m: round(f.point.plusMinusM, 1),
     // a one-sided stretch the break can be in, with the shot's +/- at each side (absent when it is the plain +/-)
-    ...(f.point.rangeNearM !== undefined || f.point.rangeFarM !== undefined ? {
-      range_from_m: round((f.point.rangeNearM ?? f.point.displayM) - f.point.plusMinusM, 1),
-      range_to_m: round((f.point.rangeFarM ?? f.point.displayM) + f.point.plusMinusM, 1),
+    ...(pointRange(f.point) ? {
+      range_from_m: round(pointRange(f.point)!.fromM, 1),
+      range_to_m: round(pointRange(f.point)!.toM, 1),
       range_near_past_launch_m: round((f.point.rangeNearM ?? f.point.displayM) - f.point.launchM, 1),
       range_far_past_launch_m: round((f.point.rangeFarM ?? f.point.displayM) - f.point.launchM, 1),
     } : {}),

@@ -44,6 +44,9 @@ export interface CableRow {
   worstEvent: { eventId: string; xM: number; fiberM: number; lossDb: number; type: TraceEvent['type'] } | null;
   eventCount: number;
   status: 'reaches-end' | 'short' | 'long' | 'no-end' | 'unknown';
+  /** a short fiber's break the trace cannot place closer than a stretch: display m, the shot's +/- at each side (set by src/tools/workbench.ts cable) */
+  rangeFromM?: number;
+  rangeToM?: number;
   /** filled by the pass/fail module */
   passFail: null;
   flags: string[];

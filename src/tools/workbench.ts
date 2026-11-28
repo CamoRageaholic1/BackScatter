@@ -22,7 +22,7 @@ import { grade, type GradeOptions, type GradeResult } from '../span/grade.js';
 import { DEFAULT_PROFILE_ID, listProfiles, ProfileError, resolveProfile, type ConnectorKind } from '../span/profiles.js';
 import { defineSpan, SpanError, type Span } from '../span/span.js';
 import type { ManualEventRecord, StoredTrace } from '../store.js';
-import { continuityAt, findFault } from './finding.js';
+import { continuityAt, endRange, findFault, pointRange } from './finding.js';
 import { lightEndOf, seenToM } from '../trace/continuity.js';
 import { cleanList, cleanText } from './sanitize.js';
 import { checkTraceId, getStored, launchOf, ServiceError, traceNotFound, viewOf } from './service.js';
@@ -379,12 +379,16 @@ export async function cable(ctx: ServiceCtx, a: CableArgs, read: ReadonlyMap<str
   // A fiber that ends short of the rest has no continuity, whatever its events grade as.
   for (const r of summary.rows) {
     if (r.status !== 'short') continue;
+    // the stretch the break can be in, as the finding states it (absent when it is the plain +/-)
+    const s = stored.find((x) => x.id === r.traceId);
+    const range = s ? endRange(s, summary.expected.lengthM !== null ? r.startM + summary.expected.lengthM : null) : null;
+    if (range) { r.rangeFromM = range.fromM; r.rangeToM = range.toM; }
     const g = grades[r.traceId];
     // Fiber lengths and the expected length are past the launch cable; the OTDR's own reading is labeled.
     const launched = r.startM > 0.5 && r.endM !== null;
     const ends = r.lengthM !== null ? fmtDist(r.lengthM, true) : fmtDist(r.endM, true);
     const why = `Ends at ${ends}${launched ? ` past the end of the launch cable (the OTDR reads ${fmtDist(r.endM, true)})` : ''}, short of the other fibers${summary.expected.lengthM ? ` (about ${fmtDist(summary.expected.lengthM, true)}${launched ? ' past the end of the launch cable' : ''})` : ''}: no continuity to the far end.`;
-    grades[r.traceId] = { pass: false, summary: 'FAIL: the fiber ends short (break).', reasons: [why, ...(g && 'reasons' in g ? g.reasons : [])].slice(0, 5), ...(g && 'pass' in g ? { expected_length_m: g.expected_length_m } : {}) };
+    grades[r.traceId] = { pass: false, summary: 'FAIL: the fiber ends short (break).', reasons: [...(range ? [range.words] : []), why, ...(g && 'reasons' in g ? g.reasons : [])].slice(0, 5), ...(g && 'pass' in g ? { expected_length_m: g.expected_length_m } : {}) };
   }
   // Cannot tell (src/trace/continuity.ts, flagged by cableSummary): the light is seen short of the far end at
   // an end that is not proof of a break. Not graded: never a PASS, never counted as failing.
@@ -469,7 +473,7 @@ export async function fiberFile(ctx: ServiceCtx, traceId: string, format: FiberF
   // With an expected length the file reflects the same deterministic finding and grade as /v1/ask: a fiber
   // that ends short of it is a break, and the verdict is FAIL (no continuity) whatever its events grade as.
   let noFaultNote: string | null = null;
-  let brk: { eventId: string; xM: number; summary: string; pastLaunchM: number } | null = null;
+  let brk: { eventId: string; xM: number; summary: string; pastLaunchM: number; range: { fromM: number; toM: number } | null } | null = null;
   if (expectedM !== undefined) {
     let f: Awaited<ReturnType<typeof findFault>> | null = null;
     try {
@@ -479,7 +483,7 @@ export async function fiberFile(ctx: ServiceCtx, traceId: string, format: FiberF
       if (!(e instanceof ServiceError) || e.code !== 'no_fault') throw e;
       noFaultNote = 'No end of the light was found, so the expected length could not be checked.';
     }
-    if (f && f.outcome === 'break' && f.grade && !f.grade.pass) brk = { eventId: f.fault.event.id, xM: f.fault.event.xM, summary: f.grade.summary, pastLaunchM: f.point.pastLaunchM };
+    if (f && f.outcome === 'break' && f.grade && !f.grade.pass) brk = { eventId: f.fault.event.id, xM: f.fault.event.xM, summary: f.grade.summary, pastLaunchM: f.point.pastLaunchM, range: pointRange(f.point) };
   }
   const events = reportEvents(t, g?.grade ?? null);
   if (brk) {
@@ -489,6 +493,8 @@ export async function fiberFile(ctx: ServiceCtx, traceId: string, format: FiberF
     if (row) {
       row.checks = [...(row.checks ?? []), check];
       row.pass = false;
+      // the stretch the break can be in, appended in the CSV (range_from_*, range_to_*); plus_minus stays the shot's own
+      if (brk.range) { row.rangeFromM = brk.range.fromM; row.rangeToM = brk.range.toM; }
     }
   }
   if (!brk && expectedM !== undefined && g?.grade.continuity === 'cannot_tell') {
@@ -536,6 +542,7 @@ export async function cableFile(ctx: ServiceCtx, a: CableArgs & { format: 'pdf' 
         events: r.eventCount,
         worst: r.worstEvent ? { id: r.worstEvent.eventId, xM: r.worstEvent.xM, lossDb: r.worstEvent.lossDb, what: r.worstEvent.type } : null,
         faultM: r.status === 'short' ? r.endM : null,
+        ...(r.rangeFromM !== undefined ? { rangeFromM: r.rangeFromM, rangeToM: r.rangeToM } : {}),
         pass: cablePass(g),
         reasons: g && 'reasons' in g ? fileReasons(g) : g && 'error' in g ? [g.error] : [],
       };
