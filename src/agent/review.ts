@@ -96,10 +96,10 @@ const ONES = 'zero|one|two|three|four|five|six|seven|eight|nine';
 const TENS_UP = 'ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million';
 const NUM_WORD = String.raw`(?:${ONES}|${TENS_UP})\b`;
 /** a number written in words ("four thousand five hundred", "twenty-five"), then a distance unit when one follows */
-const NUMBER_WORDS_RE = new RegExp(String.raw`\b(${NUM_WORD}(?:[\s-]{1,3}(?:and[\s-]{1,3})?${NUM_WORD})*)(?:[\s(\[-]{1,4}(?:of\s+)?(${UNIT})(?![\w])[)\]]?)?`, 'gi');
+const NUMBER_WORDS_RE = new RegExp(String.raw`\b(${NUM_WORD}(?:[\s,-]{1,3}(?:and[\s,-]{1,3})?${NUM_WORD})*)(?:[\s(\[-]{1,4}(?:of\s+)?(${UNIT})(?![\w])[)\]]?)?`, 'gi');
 const ONES_RE = new RegExp(String.raw`^(?:${ONES})$`, 'i');
 /** how many single-digit words a run of number words has ("four five zero zero" is 4) */
-const digitWords = (run: string) => run.split(/[\s-]+/).filter((w) => ONES_RE.test(w)).length;
+const digitWords = (run: string) => run.split(/[\s,-]+/).filter((w) => ONES_RE.test(w)).length;
 const TENS_UP_RE = new RegExp(String.raw`\b(?:${TENS_UP})\b`, 'i');
 /** a distance unit written out after a quantity word, with no number: "about a kilometer", "a few meters", "a few dB" ("foot traffic" has none, so it stays) */
 const QTY = String.raw`(?:(?:a|an|one|few|couple of|several|some|many|about|around|roughly|approximately|nearly|almost|over|under|just|only|per|each|every)\s+){1,3}`;
@@ -125,13 +125,17 @@ const DISPOSITION_RE = new RegExp(
     String.raw`\b(?:criteria|requirements?|specs?|limits?)\s+(?:are\s+|is\s+)?(?:met|satisfied)\b`,
     String.raw`\b(?:no|zero|without)\s+(?:(?:further|other|more|obvious|visible|apparent|real|major|serious)\s+)?(?:problems?|issues?|faults?|defects?|damage|concerns?|worries)\b(?!\s+(?:marker|line|flag|label))`,
     String.raw`\bnothing\s+(?:is\s+|seems\s+|looks\s+)?(?:wrong|unusual|amiss|to\s+(?:worry|see|fix|do|report|check))\b`,
+    String.raw`\b(?:meets?|exceeds?|satisf(?:y|ies))\s+(?:the\s+|its\s+)?(?:specs?|requirements?|limits?|standards?|criteria)\b`,
+    String.raw`\bwithin\s+(?:the\s+|its\s+)?(?:limits?|tolerances?|budget|margins?)\b`,
+    String.raw`\bready\s+for\s+(?:service|traffic|turn[\s-]?up)\b`,
+    String.raw`\ball\s+(?:good|clear|set)\b`,
   ].join('|'),
   'i',
 );
 
 /** Drop every clause (split at , ; : . ! ?) that says a verdict or a disposition. */
 export function dropDispositionClauses(input: string): string {
-  const s = input.replace(/\bo\.k\.?/gi, 'ok'); // "O.K." would be split into clauses at its dots
+  const s = input.replace(/\bo\.\s?k\b\.?/gi, 'ok'); // "O.K." or "o. k." would be split into clauses at its dots
   const parts = s.split(/([,;:.!?]+\s*)/);
   let out = '';
   for (let i = 0; i < parts.length; i += 2) {
