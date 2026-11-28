@@ -13,7 +13,7 @@
  * are changed only through the REST API (the page), never through the model's tools.
  */
 import type { AnalyzedTrace, SorFile, TraceEvent } from '../contract.js';
-import { levelAt, measureEventAt, orl, reflectance, sectionAttenuation, spliceLoss, twoPointLoss } from '../measure/measure.js';
+import { measureEventAt } from '../measure/measure.js';
 import { bendCheck, bidirectional, cableSummary, compareBaseline } from '../multi/index.js';
 import { shotQuality, worstSeverity, type Finding } from '../quality/quality.js';
 import { cableCsv, cableReportPdf, CONTENT_TYPES, eventsCsv, fiberInputFromTrace, fiberReportPdf, safeDownloadName, sorWithEvents } from '../report/index.js';
@@ -27,7 +27,8 @@ import { lightEndOf, seenToM } from '../trace/continuity.js';
 import { cleanList, cleanText } from './sanitize.js';
 import { checkTraceId, getStored, launchOf, ServiceError, traceNotFound, viewOf } from './service.js';
 import type { ServiceCtx } from './types.js';
-import { fmtDist } from '../units.js';
+import { currentUnits, fmtDist } from '../units.js';
+import { MEASURE_TOOLS, runSampleJob, type CallOutcome, type CheckedMeasure, type MeasureArgs, type MeasureTool, type SampleJob, type ThrownError } from './measure-job.js';
 
 const round = (v: number | null | undefined, d = 2): number | null => (v === null || v === undefined || !Number.isFinite(v) ? null : Math.round(v * 10 ** d) / 10 ** d);
 
@@ -45,73 +46,86 @@ function checkX(sor: SorFile, x: unknown, name: string): number {
 
 // ───────────────────────────── cursors (src/measure) ─────────────────────────────
 
-export type MeasureTool = 'level' | 'two_point' | 'section' | 'splice' | 'reflectance' | 'orl' | 'event';
-export const MEASURE_TOOLS: readonly MeasureTool[] = ['level', 'two_point', 'section', 'splice', 'reflectance', 'orl', 'event'];
+export { MEASURE_TOOLS, type MeasureArgs, type MeasureTool };
 
-export interface MeasureArgs {
-  tool: MeasureTool;
-  x_m?: number;
-  a_m?: number;
-  b_m?: number;
-  /** 5-point splice loss windows [from, to] in display meters (the page's n, N and F, f markers) */
-  left?: [number, number];
-  right?: [number, number];
-  allow_events?: boolean;
+/**
+ * Check one measurement's arguments against the trace, on the main thread: every 400 is written here, in the order the
+ * arguments were always checked, before any work is sent anywhere. Returns the call the samples job runs (measure-job.ts).
+ */
+function checkMeasure(sor: SorFile, a: MeasureArgs): CheckedMeasure {
+  switch (a.tool) {
+    case 'level':
+    case 'splice':
+    case 'reflectance':
+    case 'event':
+      return { tool: a.tool, x_m: checkX(sor, a.x_m, 'x_m'), ...(a.left ? { left: a.left } : {}), ...(a.right ? { right: a.right } : {}) };
+    case 'two_point':
+    case 'orl': {
+      const aM = checkX(sor, a.a_m, 'a_m');
+      return { tool: a.tool, a_m: aM, b_m: checkX(sor, a.b_m, 'b_m') };
+    }
+    case 'section': {
+      const aM = checkX(sor, a.a_m, 'a_m');
+      return { tool: a.tool, a_m: aM, b_m: checkX(sor, a.b_m, 'b_m'), allow_events: !!a.allow_events };
+    }
+    default:
+      throw new ServiceError(400, 'invalid_request', `tool must be one of ${MEASURE_TOOLS.join(', ')}.`);
+  }
 }
+
+/**
+ * Run checked measurements on the entry the caller read: in a measure worker when the service has the pool (deps.sampleJob,
+ * the real wiring: a hard timeout, nothing heavy on the main thread), else in process. The job names only what was read
+ * here: the entry's samples (by its sha256), its events as positions, the calls and the request's unit.
+ */
+async function measureCalls(ctx: ServiceCtx, s: StoredTrace, calls: CheckedMeasure[]): Promise<CallOutcome[]> {
+  const job: SampleJob = { op: 'measure', neighbors: s.trace.events.filter((e) => e.type !== 'front').map((e) => e.xM), calls };
+  const out = ctx.deps.sampleJob ? await ctx.deps.sampleJob(s.sor, s.sha256, job, { owner: ctx.principal.ownerKey, units: currentUnits() }) : runSampleJob(s.sor, job);
+  if (out.op !== 'measure' || out.outcomes.length !== calls.length) throw new Error('measure: the job returned a different number of results');
+  return out.outcomes;
+}
+
+/** A measurement's error as it was thrown (a worker sends it as data): a ServiceError stays one. */
+function rethrown(t: ThrownError): Error {
+  if (t.status !== undefined && t.code !== undefined) return new ServiceError(t.status, t.code, t.message ?? '');
+  const e = new Error(t.message ?? '');
+  if (t.name) e.name = t.name;
+  return e;
+}
+
+const failedEntry = (tool: MeasureTool, e: unknown) => ({ tool, error: { code: e instanceof ServiceError ? e.code : 'measure_failed', message: cleanText((e as Error).message, 200) } });
 
 /** Several cursor measurements in one call (at most 8), in order; a failing one is an error entry, not a failed call. */
 export async function measureMany(ctx: ServiceCtx, traceId: string, list: MeasureArgs[]): Promise<{ trace_id: string; results: Array<Record<string, unknown>> }> {
   if (!list.length || list.length > 8) throw new ServiceError(400, 'invalid_request', 'tools: 1 to 8 measurements per call.');
   // each measurement has its own work budget for its tool (src/measure/measure.ts, MEASURE_LIMITS); with at most 8 per call
-  // the call's worst case is 8 times the largest tool budget. One read for all of them: every measurement in the answer
-  // sees the same events (the 404 comes first, as before).
+  // the call's worst case is 8 times the largest tool budget, spent in one measure worker. One read for all of them: every
+  // measurement in the answer sees the same events (the 404 comes first, as before).
   const s = await getStored(ctx, traceId);
-  const results = list.map((m) => {
+  const checked = list.map((m): { call: CheckedMeasure } | { failed: Record<string, unknown> } => {
     try {
-      return measureOn(s, m);
+      return { call: checkMeasure(s.sor, m) };
     } catch (e) {
-      return { tool: m.tool, error: { code: e instanceof ServiceError ? e.code : 'measure_failed', message: cleanText((e as Error).message, 200) } };
+      return { failed: failedEntry(m.tool, e) };
     }
+  });
+  const calls = checked.flatMap((c) => ('call' in c ? [c.call] : []));
+  const outcomes = calls.length ? await measureCalls(ctx, s, calls) : [];
+  let next = 0;
+  const results = checked.map((c, i): Record<string, unknown> => {
+    if (!('call' in c)) return c.failed;
+    const o = outcomes[next++];
+    return o.ok ? { trace_id: s.id, tool: list[i].tool, ...o.value } : failedEntry(list[i].tool, rethrown(o.error));
   });
   return { trace_id: s.id, results };
 }
 
 /** One cursor measurement on a trace. Read-only: nothing is stored. */
 export async function measure(ctx: ServiceCtx, traceId: string, a: MeasureArgs): Promise<Record<string, unknown>> {
-  return measureOn(await getStored(ctx, traceId), a);
-}
-
-function measureOn(s: StoredTrace, a: MeasureArgs): Record<string, unknown> {
-  const sor = s.sor;
-  const neighbors = s.trace.events.filter((e) => e.type !== 'front').map((e) => e.xM);
-  const win = { ...(a.left ? { left: a.left } : {}), ...(a.right ? { right: a.right } : {}), neighbors };
-  let out: unknown;
-  switch (a.tool) {
-    case 'level':
-      out = levelAt(sor, checkX(sor, a.x_m, 'x_m'));
-      break;
-    case 'two_point':
-      out = twoPointLoss(sor, checkX(sor, a.a_m, 'a_m'), checkX(sor, a.b_m, 'b_m'));
-      break;
-    case 'section':
-      out = sectionAttenuation(sor, checkX(sor, a.a_m, 'a_m'), checkX(sor, a.b_m, 'b_m'), { allowEvents: !!a.allow_events });
-      break;
-    case 'splice':
-      out = spliceLoss(sor, checkX(sor, a.x_m, 'x_m'), win);
-      break;
-    case 'reflectance':
-      out = reflectance(sor, checkX(sor, a.x_m, 'x_m'), win);
-      break;
-    case 'orl':
-      out = orl(sor, checkX(sor, a.a_m, 'a_m'), checkX(sor, a.b_m, 'b_m'));
-      break;
-    case 'event':
-      out = measureEventAt(sor, checkX(sor, a.x_m, 'x_m'), win);
-      break;
-    default:
-      throw new ServiceError(400, 'invalid_request', `tool must be one of ${MEASURE_TOOLS.join(', ')}.`);
-  }
-  return { trace_id: s.id, tool: a.tool, ...(out as Record<string, unknown>) };
+  const s = await getStored(ctx, traceId);
+  const [o] = await measureCalls(ctx, s, [checkMeasure(s.sor, a)]);
+  if (!o.ok) throw rethrown(o.error);
+  return { trace_id: s.id, tool: a.tool, ...o.value };
 }
 
 // ───────────────────────────── hand-added events ─────────────────────────────

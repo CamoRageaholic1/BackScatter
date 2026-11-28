@@ -7,6 +7,8 @@ import type { Config } from '../config.js';
 import type { Principal } from '../principal.js';
 import type { Analysis, StoredTrace } from '../store.js';
 import type { TraceRepo } from '../trace-repo.js';
+import type { Units } from '../units.js';
+import type { SampleJob, SampleJobOut } from './measure-job.js';
 
 export interface Deps {
   parseSor(buf: Uint8Array): SorFile;
@@ -14,6 +16,12 @@ export interface Deps {
   pickFaultEvent(t: AnalyzedTrace, opts?: { prefer?: 'auto' | 'end' | 'largest-loss' | number; expectedEndM?: number; thresholdDb?: number }): FaultPick;
   /** Parse + analyze off the main thread with a hard timeout (the real wiring uses a worker pool). */
   analyzeAsync?(bytes: Uint8Array, info: { fileName: string; sha256: string; launchM?: number; owner?: string }): Promise<Analysis>;
+  /**
+   * A job on a stored trace's samples (the cursor measurements, measure-job.ts) off the main thread with a hard timeout (the
+   * real wiring uses the measure worker pool). `sor` and `sha256` are the entry the caller read after its owner check.
+   * Without it the job runs in process.
+   */
+  sampleJob?(sor: SorFile, sha256: string, job: SampleJob, info: { owner: string; units: Units }): Promise<SampleJobOut>;
   /** Release workers and other resources. */
   close?(): Promise<void>;
 }

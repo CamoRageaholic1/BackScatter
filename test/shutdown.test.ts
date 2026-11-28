@@ -132,6 +132,29 @@ describe('shutdown', () => {
     }
   });
 
+  it('a measurement still running in its worker at the deadline is answered 503 shutting_down when the pools close, as an analysis is', async () => {
+    const { Worker } = await import('node:worker_threads');
+    const { MeasurePool } = await import('../src/tools/measure-pool.js');
+    // a measure worker that never answers: the request is still in the pool at the deadline
+    const pool = new MeasurePool({ size: 1, timeoutMs: 60_000, queue: 4, workerFactory: () => new Worker("require('node:worker_threads').parentPort.on('message', () => {});", { eval: true }) });
+    const deps: Deps = { ...fakeDeps(), sampleJob: (sor, sha, job, info) => pool.run(sor, sha, job, info), close: () => pool.close() };
+    const { app, base } = await listening({}, deps);
+    const up = await fetch(`${base}/v1/traces`, { method: 'POST', headers: auth, body: form(fakeSor()) });
+    const { id } = (await up.json()) as { id: string };
+    const measuring = fetch(`${base}/v1/traces/${id}/measure`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ tool: 'level', x_m: 100 }) });
+    await sleep(300);
+    assert.deepEqual(pool.stats(), { workers: 1, busy: 1, waiting: 0 }, 'the measurement is in its worker');
+    const t0 = Date.now();
+    const result = await shutdownService(app, deps, { deadlineMs: 400 });
+    const r = await measuring;
+    assert.equal(r.status, 503);
+    assert.equal(((await r.json()) as { error: { code: string } }).error.code, 'shutting_down');
+    assert.equal(r.headers.get('retry-after'), '5');
+    assert.deepEqual({ clean: result.clean, deadlineReached: result.deadlineReached }, { clean: true, deadlineReached: true });
+    assert.ok(Date.now() - t0 < 2500, 'ended at the deadline, not at the 60 s timeout');
+    assert.deepEqual(pool.stats(), { workers: 0, busy: 0, waiting: 0 }, 'the measure workers are gone');
+  });
+
   it('a second signal exits at once; SIGTERM exits 0 when the shutdown was clean', async () => {
     const deps = slowDeps(700);
     const { app, base } = await listening({}, deps);

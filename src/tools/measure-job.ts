@@ -1,0 +1,175 @@
+/**
+ * Jobs on a stored trace's samples: the part of a cursor measurement that does the work, with no access to the store, the
+ * owner or the request. The same code runs in a measure worker (measure-worker.ts, through measure-pool.ts) and in
+ * process (workbench.ts, when the service runs without the pool: the test doubles), so both give the same bytes.
+ *
+ * The main thread does everything before the work: it reads the trace (getStored: the owner check, the pinned entry of an
+ * ask), checks every argument against the trace (`checkMeasure`, so every 400 is written there), and sends a job that
+ * names only what it read: the parsed samples (`sor`, identified by the file's sha256), the trace's events as positions
+ * (`neighbors`), the checked calls, and the request's unit. Nothing here decides who may read what.
+ *
+ * Job kinds (`SampleJob.op`):
+ *   measure   up to 8 cursor measurements (levelAt, twoPointLoss, sectionAttenuation, spliceLoss, reflectance, orl,
+ *             measureEventAt), each under its own work budget (src/measure/measure.ts, MEASURE_LIMITS), each one's error
+ *             kept as data so one failing measurement does not fail the others.
+ * A later kind is one more member of the union, its runner in `runSampleJob`, and its output in `SampleJobOut`: for
+ * example the possible-gainer check (`{ op: 'gainers', neighbors, xs }` -> one 5-point reading per position, for
+ * finding.ts), which needs the same samples and the same cache.
+ */
+import type { SorFile } from '../contract.js';
+import { levelAt, measureEventAt, measureWork, orl, reflectance, sectionAttenuation, spliceLoss, twoPointLoss } from '../measure/measure.js';
+
+export type MeasureTool = 'level' | 'two_point' | 'section' | 'splice' | 'reflectance' | 'orl' | 'event';
+export const MEASURE_TOOLS: readonly MeasureTool[] = ['level', 'two_point', 'section', 'splice', 'reflectance', 'orl', 'event'];
+
+export interface MeasureArgs {
+  tool: MeasureTool;
+  x_m?: number;
+  a_m?: number;
+  b_m?: number;
+  /** 5-point splice loss windows [from, to] in display meters (the page's n, N and F, f markers) */
+  left?: [number, number];
+  right?: [number, number];
+  allow_events?: boolean;
+}
+
+/** A measurement whose arguments the main thread has checked against the trace (workbench.ts, checkMeasure). */
+export type CheckedMeasure =
+  | { tool: 'level' | 'splice' | 'reflectance' | 'event'; x_m: number; left?: [number, number]; right?: [number, number] }
+  | { tool: 'two_point' | 'orl'; a_m: number; b_m: number }
+  | { tool: 'section'; a_m: number; b_m: number; allow_events: boolean };
+
+export type SampleJob = { op: 'measure'; neighbors: number[]; calls: CheckedMeasure[] };
+
+/** What a call threw, as plain data (a worker's error cannot cross the thread as itself). */
+export interface ThrownError {
+  name?: string;
+  message?: string;
+  /** set when it was a ServiceError */
+  status?: number;
+  code?: string;
+}
+
+/** One call's result or error, and the work it counted (`measureWork.units` after it: for tests and logs, never in an answer). */
+export type CallOutcome = { ok: true; value: Record<string, unknown>; units: number } | { ok: false; error: ThrownError; units: number };
+
+export type SampleJobOut = { op: 'measure'; outcomes: CallOutcome[] };
+
+export function thrownOf(e: unknown): ThrownError {
+  const o = (e ?? {}) as { name?: unknown; message?: unknown; status?: unknown; code?: unknown };
+  return {
+    ...(typeof o.name === 'string' ? { name: o.name } : {}),
+    ...(typeof o.message === 'string' ? { message: o.message } : {}),
+    ...(o.name === 'ServiceError' && typeof o.status === 'number' && typeof o.code === 'string' ? { status: o.status, code: o.code } : {}),
+  };
+}
+
+/** One checked measurement on the samples. `neighbors`: the trace's events (not the front), as display meters. */
+export function measureCall(sor: SorFile, a: CheckedMeasure, neighbors: number[]): Record<string, unknown> {
+  // a copy per call, as when each measurement read the events itself: no call can see another's changes
+  const win = { ...('left' in a && a.left ? { left: a.left } : {}), ...('right' in a && a.right ? { right: a.right } : {}), neighbors: neighbors.slice() };
+  let out: unknown;
+  switch (a.tool) {
+    case 'level':
+      out = levelAt(sor, a.x_m);
+      break;
+    case 'two_point':
+      out = twoPointLoss(sor, a.a_m, a.b_m);
+      break;
+    case 'section':
+      out = sectionAttenuation(sor, a.a_m, a.b_m, { allowEvents: a.allow_events });
+      break;
+    case 'splice':
+      out = spliceLoss(sor, a.x_m, win);
+      break;
+    case 'reflectance':
+      out = reflectance(sor, a.x_m, win);
+      break;
+    case 'orl':
+      out = orl(sor, a.a_m, a.b_m);
+      break;
+    case 'event':
+      out = measureEventAt(sor, a.x_m, win);
+      break;
+    default:
+      throw new RangeError(`measure: unknown tool ${String((a as { tool?: unknown }).tool).slice(0, 20)}`);
+  }
+  return out as Record<string, unknown>;
+}
+
+export function runSampleJob(sor: SorFile, job: SampleJob): SampleJobOut {
+  if (job.op === 'measure') {
+    const outcomes = job.calls.map((c): CallOutcome => {
+      try {
+        const value = measureCall(sor, c, job.neighbors);
+        return { ok: true, value, units: measureWork.units };
+      } catch (e) {
+        return { ok: false, error: thrownOf(e), units: measureWork.units };
+      }
+    });
+    return { op: 'measure', outcomes };
+  }
+  throw new RangeError(`sample job: unknown op ${String((job as { op?: unknown }).op).slice(0, 20)}`);
+}
+
+// ───────────────────────────── the worker's sample cache ─────────────────────────────
+
+/**
+ * Per measure worker: the parsed samples of the traces it measured last, by the file's sha256, so a trace's samples cross
+ * the thread once and not with every request. Least recently used out first, at most `maxEntries` traces and `maxBytes`
+ * (each counted as its sample array plus 4 KiB and 256 bytes per key event, an overestimate of the rest of the parsed
+ * file). A trace bigger than the whole cache is measured and not kept.
+ *
+ * Content-addressed: the sha256 is the hash of the file's bytes, computed by the server at upload, and the parsed file is
+ * a function of those bytes alone, so two owners who uploaded the same file hold the same samples. A job names only the
+ * sha256 of an entry the main thread already read for that job's owner (the owner check happens there, before any job is
+ * posted), so the cache cannot hand one owner a trace another owner uploaded unless the first holds the same bytes. The
+ * fingerprint (sample count, spacing, offset, event count) is a second check that the samples are the ones the main thread
+ * holds: on a mismatch the worker asks for them again.
+ */
+export const MEASURE_CACHE = Object.freeze({ maxBytes: 32 * 1024 * 1024, maxEntries: 32 });
+
+export function sorFingerprint(sor: SorFile): string {
+  const d = sor.data as SorFile['data'] & { offsetM?: number };
+  return [d.n, d.spacingM, d.offsetM ?? 0, d.samplesDb.length, sor.events.length].join(':');
+}
+
+export function sorCacheBytes(sor: SorFile): number {
+  return sor.data.samplesDb.byteLength + 4096 + 256 * sor.events.length;
+}
+
+export class SampleCache {
+  private entries = new Map<string, { fp: string; sor: SorFile; bytes: number }>();
+  private total = 0;
+
+  constructor(private readonly limits: { maxBytes: number; maxEntries: number } = MEASURE_CACHE) {}
+
+  get(sha256: string, fp: string): SorFile | null {
+    const e = this.entries.get(sha256);
+    if (!e || e.fp !== fp) return null;
+    this.entries.delete(sha256);
+    this.entries.set(sha256, e);
+    return e.sor;
+  }
+
+  put(sha256: string, fp: string, sor: SorFile): void {
+    const old = this.entries.get(sha256);
+    if (old) {
+      this.entries.delete(sha256);
+      this.total -= old.bytes;
+    }
+    const bytes = sorCacheBytes(sor);
+    if (bytes > this.limits.maxBytes) return;
+    while (this.entries.size && (this.entries.size >= this.limits.maxEntries || this.total + bytes > this.limits.maxBytes)) {
+      const [k, v] = this.entries.entries().next().value as [string, { bytes: number }];
+      this.entries.delete(k);
+      this.total -= v.bytes;
+    }
+    this.entries.set(sha256, { fp, sor, bytes });
+    this.total += bytes;
+  }
+
+  stats(): { entries: number; bytes: number } {
+    return { entries: this.entries.size, bytes: this.total };
+  }
+}

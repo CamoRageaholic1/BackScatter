@@ -88,11 +88,19 @@ export interface Config {
   /** PUBLIC_URL: the https origin people open (no path), or null. Used for the Canonical line of /.well-known/security.txt. */
   publicUrl: string | null;
   analyze: { workers: number; timeoutMs: number; queue: number; perKey: number };
+  /**
+   * The measure worker pool (src/tools/measure-pool.ts): as many workers, as long a queue and as many requests per key as the
+   * analysis pool (ANALYZE_WORKERS, ANALYZE_QUEUE, ANALYZE_PER_KEY; no settings of its own), and the fixed MEASURE_TIMEOUT_MS.
+   */
+  measure: { workers: number; timeoutMs: number; queue: number; perKey: number };
   ask: { deadlineMs: number; maxConcurrent: number; maxPerKey: number };
   auditLog: string | null;
   /** SHUTDOWN_DEADLINE_MS, or the longest request plus 20 s when unset */
   shutdownDeadlineMs: number;
-  /** The longest a request can run: the longest AI deadline plus the analysis queue and time (the CONNECTION_TIMEOUT_MS floor). */
+  /**
+   * The longest a request can run (the CONNECTION_TIMEOUT_MS floor): the longest AI deadline plus the analysis queue and time,
+   * or a measurement's queue and time when that is longer.
+   */
   longestRequestMs: number;
   /** AUDIT_REQUIRED: refuse the requests that must be audited while the audit file cannot be written */
   auditRequired: boolean;
@@ -341,6 +349,18 @@ export const RATE_COST = { review: 6, ask: 5, cable: 4, heavy: 2, default: 1 } a
 /** The smallest RATE_LIMIT_BURST that lets the costliest route through at all. */
 export const MIN_RATE_BURST = Math.max(...Object.values(RATE_COST));
 
+/**
+ * The hard timeout of one measure job (src/tools/measure-pool.ts), fixed in code. A job is one request: up to 8 cursor
+ * measurements, each under its tool's work budget (src/measure/measure.ts, MEASURE_LIMITS), so the most an honest request
+ * can do is 8 x 1,400 M work units, about 11.2 s on the 2024 laptop the units were measured on. 20 s is 1.8 times that,
+ * so a slower or busier machine still finishes it; a real file's batch needs far less (the worst vendor sample file,
+ * 338 M units a measurement, about 2.7 s for 8). The work budget is what bounds an honest request; this timeout is the
+ * backstop for work the budget does not count, and with the default queue it keeps the longest measurement request
+ * (20 s x (16 / 2 + 1) = 180 s) at the longest ask, so the shutdown deadline and the connection timeout do not move.
+ * test/measure-pool.test.ts checks it against the budgets.
+ */
+export const MEASURE_TIMEOUT_MS = 20_000;
+
 /** Exactly localhost, ::1 or a dotted 127.x.y.z address (no "127.evil.example"). */
 export function isLoopbackHost(host: string): boolean {
   const h = host.trim().toLowerCase();
@@ -585,9 +605,13 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   // A socket with nothing on it while the server waits must outlive the longest thing the server can do on
   // one request: a multipart ask waits in the analysis queue, is analyzed, then runs the agent to its deadline.
   const analysisMs = e.ANALYZE_TIMEOUT_MS * (Math.ceil(e.ANALYZE_QUEUE / e.ANALYZE_WORKERS) + 1);
-  const longestCallMs = Math.max(e.AGENT_DEADLINE_MS, e.REVIEW_DEADLINE_MS) + analysisMs;
+  const aiCallMs = Math.max(e.AGENT_DEADLINE_MS, e.REVIEW_DEADLINE_MS) + analysisMs;
+  // A measurement waits in the measure queue (as long as the analysis queue, on as many workers) and runs to its timeout.
+  const measureCallMs = MEASURE_TIMEOUT_MS * (Math.ceil(e.ANALYZE_QUEUE / e.ANALYZE_WORKERS) + 1);
+  const longestCallMs = Math.max(aiCallMs, measureCallMs);
   if (e.CONNECTION_TIMEOUT_MS !== 0 && e.CONNECTION_TIMEOUT_MS < longestCallMs + 5000) {
-    issues.push(`CONNECTION_TIMEOUT_MS=${e.CONNECTION_TIMEOUT_MS} would close the connection of a running ask or review (the longest AI deadline plus the analysis queue and time is ${longestCallMs} ms: AGENT_DEADLINE_MS=${e.AGENT_DEADLINE_MS}, REVIEW_DEADLINE_MS=${e.REVIEW_DEADLINE_MS}, ANALYZE_TIMEOUT_MS=${e.ANALYZE_TIMEOUT_MS}, ANALYZE_QUEUE=${e.ANALYZE_QUEUE}, ANALYZE_WORKERS=${e.ANALYZE_WORKERS}); set it above ${longestCallMs + 5000} or leave it unset`);
+    const measureNote = measureCallMs > aiCallMs ? `; a measurement can wait and run longer, ${measureCallMs} ms (MEASURE_TIMEOUT_MS ${MEASURE_TIMEOUT_MS} in code x the queue)` : '';
+    issues.push(`CONNECTION_TIMEOUT_MS=${e.CONNECTION_TIMEOUT_MS} would close the connection of a running ask or review (the longest AI deadline plus the analysis queue and time is ${aiCallMs} ms: AGENT_DEADLINE_MS=${e.AGENT_DEADLINE_MS}, REVIEW_DEADLINE_MS=${e.REVIEW_DEADLINE_MS}, ANALYZE_TIMEOUT_MS=${e.ANALYZE_TIMEOUT_MS}, ANALYZE_QUEUE=${e.ANALYZE_QUEUE}, ANALYZE_WORKERS=${e.ANALYZE_WORKERS}${measureNote}); set it above ${longestCallMs + 5000} or leave it unset`);
   }
   const connectionTimeoutMs = e.CONNECTION_TIMEOUT_MS || Math.max(120000, longestCallMs + 30000);
 
@@ -625,6 +649,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     database,
     publicUrl,
     analyze: { workers: e.ANALYZE_WORKERS, timeoutMs: e.ANALYZE_TIMEOUT_MS, queue: e.ANALYZE_QUEUE, perKey: e.ANALYZE_PER_KEY },
+    measure: { workers: e.ANALYZE_WORKERS, timeoutMs: MEASURE_TIMEOUT_MS, queue: e.ANALYZE_QUEUE, perKey: e.ANALYZE_PER_KEY },
     ask: { deadlineMs: e.AGENT_DEADLINE_MS, maxConcurrent: e.ASK_MAX_CONCURRENT, maxPerKey: e.ASK_MAX_PER_KEY },
     auditLog,
     shutdownDeadlineMs: e.SHUTDOWN_DEADLINE_MS || Math.min(600000, longestCallMs + 20000),

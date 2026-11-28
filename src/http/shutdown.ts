@@ -8,9 +8,9 @@
  *   2. Wait for them, up to SHUTDOWN_DEADLINE_MS. As soon as no request has reached the request pipeline, every
  *      connection is cut: one that has sent half a request's headers is not a request and must not hold the process.
  *   3. At the deadline, end what is left: every open ask and review is aborted through its abort path and answered
- *      503 shutting_down (the client can send it again), the worker pool is closed (a running analysis is answered
- *      503 shutting_down), and after a short grace the remaining connections are cut.
- *   4. Close the worker pool and exit: status 0 when everything finished by itself or was answered, 1 when
+ *      503 shutting_down (the client can send it again), the worker pools are closed (a running analysis or
+ *      measurement is answered 503 shutting_down), and after a short grace the remaining connections are cut.
+ *   4. Close the worker pools and exit: status 0 when everything finished by itself or was answered, 1 when
  *      connections had to be cut.
  *   A second SIGTERM or SIGINT exits at once (status 1), unless it comes within a second of the first (`npm start`
  *   delivers one Ctrl-C twice).
@@ -24,7 +24,8 @@
  *   - preStop sleep (the load balancer stops routing)    30 s
  *   = time between SIGTERM and SIGKILL                  240 s
  *   longest request the server allows: AGENT_DEADLINE_MS 90 s + analysis queue and time 90 s
- *     (ANALYZE_TIMEOUT_MS 10 s x (queue 16 / 2 workers + 1)) = 180 s
+ *     (ANALYZE_TIMEOUT_MS 10 s x (queue 16 / 2 workers + 1)) = 180 s, the same as a measurement's queue and time
+ *     (MEASURE_TIMEOUT_MS 20 s x (16 / 2 + 1)); src/config.ts takes the longer of the two
  *   deadline = 180 s + 20 s                             200 s   (a request that began before the target was deregistered finishes on its own)
  *   after the deadline: abort and answer <= 5 s, cut connections <= 2 s, close the pool: about 8 s -> exit by ~208 s
  *   slack before SIGKILL                                >= 30 s
@@ -85,7 +86,7 @@ export async function shutdownService(app: FastifyInstance, deps: Pick<Deps, 'cl
     deadlineReached = true;
     aborted = app.lifecycle.abortRunning();
     app.log.warn({ aborted, deadline_ms: opts.deadlineMs }, 'shutdown deadline reached: open asks and reviews are being aborted');
-    // The pool closes now, so an analysis still running is answered 503 shutting_down instead of being cut.
+    // The pools close now, so an analysis or a measurement still running is answered 503 shutting_down instead of being cut.
     await deps.close?.().catch(() => undefined);
     if (!(await within(closing, opts.answerMs ?? 5000))) {
       clean = false;
