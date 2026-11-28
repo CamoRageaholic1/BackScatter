@@ -1,7 +1,7 @@
 /** OpenAPI 3.1 document generated from the zod request schemas. */
 import { z } from 'zod';
 import type { Config } from '../config.js';
-import { UnitsQuery, AskJsonBody, PlotQuery, ReviewBody, CableBody, CableReportBody, CompareBody, ErrorBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, QualityQuery, ReportQuery, SamplesQuery, TraceIdParam, UploadQuery } from './schemas.js';
+import { UnitsQuery, AskJsonBody, PlotQuery, ReviewBody, CableBody, CableReportBody, CompareBody, ErrorBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, QualityQuery, ReportQuery, SamplesQuery, TermsAcceptBody, TraceIdParam, UploadQuery } from './schemas.js';
 
 interface Op {
   method: 'get' | 'post' | 'delete';
@@ -21,6 +21,7 @@ const OPS: Op[] = [
   { method: 'get', path: '/healthz', summary: 'Liveness check', auth: false, ok: { status: 200, description: '{ ok: true }' } },
   { method: 'get', path: '/', summary: 'Web page (drop a .sor file)', auth: false, ok: { status: 200, description: 'HTML page', contentType: 'text/html' } },
   { method: 'get', path: '/v1/status', summary: 'Service and AI status', auth: true, ok: { status: 200, description: 'Status' } },
+  { method: 'post', path: '/v1/terms/accept', summary: 'Record that the person at the web page agreed to the terms of use (the current version only; 409 terms_outdated otherwise). Audited as terms_accept. API and MCP clients are not asked', auth: true, json: TermsAcceptBody, ok: { status: 200, description: '{ accepted: true, version, accepted_at }' } },
   { method: 'post', path: '/v1/traces', summary: 'Upload and analyze a .sor file (multipart field "file", or application/octet-stream)', auth: true, units: true, query: UploadQuery, upload: 'trace', ok: { status: 201, description: '{ id, trace, fault, expires_at, reused? }' } },
   { method: 'get', path: '/v1/traces', summary: 'Your own traces that are still held (never another key\'s): id, file name, wavelength, cable and fiber ids, length, last pass / fail answer', auth: true, ok: { status: 200, description: '{ traces: [{ id, file_name, wavelength_nm, cable_id, fiber_id, location_a, location_b, points, end_m, length_m, graded, last_used_at, expires_at }], count }' } },
   { method: 'get', path: '/v1/traces/{id}', summary: 'An analyzed trace and its fault pick', auth: true, units: true, params: TraceIdParam, ok: { status: 200, description: '{ id, trace, fault, expires_at }' } },

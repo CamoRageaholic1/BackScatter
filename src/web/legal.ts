@@ -1,12 +1,15 @@
 /**
- * The Legal dialog's facts about this server. The privacy and security text in index.html has three
- * slots that are filled from the running configuration, so the notice says what this server actually
- * does: how long uploaded traces are kept and where, which AI service (if any) receives data, and who
- * can get in (access key, sign-in, this computer only, or no sign-in on a test server). Every slot text is
- * fixed here; only a whole number of minutes comes from the configuration, and nothing from a request
- * or a file reaches the page this way.
+ * The Legal dialog's facts about this server. The privacy and security text in index.html has slots that
+ * are filled from the running configuration, so the notice says what this server actually does: how long
+ * uploaded traces are kept and where, which AI service (if any) receives data, who can get in (access key,
+ * sign-in, this computer only, or no sign-in on a test server), which cookies are involved (none from this
+ * server; a sign-in service sets its own), the same in one sentence for the storage notice bar, and the
+ * terms version the page asks a person to agree to. Every slot text is fixed here; only a whole number of
+ * minutes comes from the configuration, and nothing from a request or a file reaches the page this way.
  */
 import { reviewAvailable, type Config } from '../config.js';
+import type { GatePreset } from '../http/gate.js';
+import { TERMS_VERSION } from './terms.js';
 
 export interface LegalFacts {
   /** TRACE_TTL_MIN. */
@@ -19,6 +22,10 @@ export interface LegalFacts {
   review: boolean;
   /** AUTH_MODE. */
   auth: Config['auth']['mode'];
+  /** AUTH_PROXY with AUTH_MODE=proxy: the sign-in service in front of this server, else null. */
+  gate: GatePreset | null;
+  /** The account services a person signs in with behind the gate, when the configuration says (AUTH_PROXY=oidc, iap). */
+  idp: Array<'Microsoft' | 'Google'>;
 }
 
 export function legalFacts(config: Config): LegalFacts {
@@ -29,7 +36,17 @@ export function legalFacts(config: Config): LegalFacts {
     ai,
     review: reviewAvailable(config).available,
     auth: config.auth.mode,
+    gate: config.auth.mode === 'proxy' && config.auth.gate ? config.auth.gate.preset : null,
+    idp: idpOf(config),
   };
+}
+
+function idpOf(config: Config): LegalFacts['idp'] {
+  const g = config.auth.mode === 'proxy' ? config.auth.gate : null;
+  if (!g) return [];
+  if (g.preset === 'iap') return ['Google'];
+  if (g.preset !== 'oidc') return [];
+  return [...(g.entra ? (['Microsoft'] as const) : []), ...(g.google ? (['Google'] as const) : [])];
 }
 
 /** 60 -> "1 hour", 90 -> "90 minutes", 2880 -> "2 days". */
@@ -111,7 +128,41 @@ function access(f: LegalFacts): string {
   }
 }
 
-const SLOTS: Record<string, (f: LegalFacts) => string> = { retention, ai, access };
+const GATE_NAME: Record<GatePreset, string> = {
+  alb: 'the AWS load balancer',
+  cloudflare: 'Cloudflare Access',
+  iap: 'Google Identity-Aware Proxy',
+  oidc: 'the sign-in proxy',
+};
+
+/** Who sets a cookie: this server never does, and reads none; a sign-in service in front sets its own. */
+function cookies(f: LegalFacts): string {
+  if (f.auth === 'proxy' && f.gate) {
+    const idp = f.idp.length ? f.idp.join(' or ') : 'the account service you sign in with, such as Microsoft or Google,';
+    return (
+      `<p><b>This server sets no cookie and reads none.</b> You reach it through a sign-in service, ${GATE_NAME[f.gate]}, which sets its own cookie in your browser to keep you signed in. ` +
+      `While you sign in, ${idp} sets its own cookies too. Those cookies belong to those services and follow their own policies; this server sees only the signed proof of who you are that the sign-in service passes along with each request.</p>`
+    );
+  }
+  const how =
+    f.auth === 'apikey' ? 'You get in with an access key, not a cookie.'
+    : f.auth === 'local' ? 'It answers only this computer, with no sign-in, so no sign-in cookie is involved.'
+    : f.auth === 'lan' ? 'It answers only devices on this home network, with no sign-in, so no sign-in cookie is involved.'
+    : 'It runs without sign-in, so no sign-in cookie is involved.';
+  return `<p><b>This server sets no cookie and reads none.</b> ${how}</p>`;
+}
+
+/** The storage notice bar, in one or two sentences (the keys are listed in the Cookies and browser storage section). */
+function notice(f: LegalFacts): string {
+  const keep = 'This page keeps your choices (that you agreed to the terms, the unit, the theme, and that you saw this notice) in your browser\'s storage.';
+  return f.auth === 'proxy' && f.gate
+    ? `${keep} This server sets no cookies; the sign-in service sets its own to keep you signed in. No tracking, no ads.`
+    : `${keep} No cookies, no tracking, no ads.`;
+}
+
+const version = (): string => TERMS_VERSION;
+
+const SLOTS: Record<string, (f: LegalFacts) => string> = { retention, ai, access, cookies, notice, version };
 
 /** Fill the `<!--legal:NAME-->` slots. Throws when the template lost one, so the notice cannot go out half filled. */
 export function fillLegal(html: string, f: LegalFacts): string {

@@ -99,6 +99,8 @@ export class FakeEl {
 }
 
 export interface Page {
+  /** The page's localStorage, as the page left it. */
+  storage: Record<string, string>;
   byId: (id: string) => FakeEl;
   settle: () => Promise<void>;
   /** The text of the trace list row of a file: its badge. */
@@ -112,8 +114,11 @@ export interface Page {
   cableBadgeClass: (fiberId?: string) => string;
 }
 
-/** Load the page against an app (buildApp), with every request sent as the given key and meters as the unit. */
-export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string): Page {
+/**
+ * Load the page against an app (buildApp), with every request sent as the given key and meters as the unit. `opts.storage`
+ * replaces the starting localStorage; `opts.before` runs before the page script (to fill text the server put in the shell).
+ */
+export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string, opts: { storage?: Record<string, string>; before?: (byId: (id: string) => FakeEl) => void } = {}): Page {
   const js = readFileSync(process.env.PAGE_JS || join(process.cwd(), 'src/web/static/app.js'), 'utf8');
   const ids = new Map<string, FakeEl>();
   const docListeners: Record<string, Listener[]> = {};
@@ -156,8 +161,9 @@ export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string)
       pending--;
     }
   };
-  const store: Record<string, string> = { 'bs-units': 'm' };
-  const localStorage = { getItem: (k: string) => store[k] ?? null, setItem: (k: string, v: string) => { store[k] = v; } };
+  const store: Record<string, string> = opts.storage ?? { 'bs-units': 'm' };
+  const localStorage = { getItem: (k: string) => store[k] ?? null, setItem: (k: string, v: string) => { store[k] = v; }, removeItem: (k: string) => { delete store[k]; } };
+  opts.before?.(byId);
   const window = { matchMedia: () => ({ matches: false, addEventListener() {}, addListener() {} }), devicePixelRatio: 1, addEventListener() {} };
   const getComputedStyle = () => ({ getPropertyValue: () => '' });
   const location = { hash: '', pathname: '/', search: '', href: 'http://localhost/', reload() {} };
@@ -177,7 +183,7 @@ export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string)
     return td ? find(td, (e) => cls(e, 'badge')) : null;
   };
   return {
-    byId, settle,
+    byId, settle, storage: store,
     listBadge: (file) => { const b = badgeOf(file); return b ? b.textContent : '(no row)'; },
     listBadgeClass: (file) => { const b = badgeOf(file); return b ? b.className : '(no row)'; },
     openRow: (file) => {

@@ -5,7 +5,7 @@
  */
 import { CONTENT_W, INK, PAGE, Pdf } from './pdf.js';
 import { bullets, cleanJob } from './fiber.js';
-import { fmt, fmtDist, fmtNm, fmtU, num, pdfText, reportDate, unitSym } from './text.js';
+import { DIG_SAFE_LINE, fmt, fmtDist, fmtNm, fmtU, num, pdfText, reportDate, unitSym } from './text.js';
 import type { CableFiberRow, CableReportInput } from './types.js';
 
 export const MAX_CABLE_FIBERS = 1728;
@@ -101,6 +101,8 @@ export function cableReportPdf(input: CableReportInput): Uint8Array {
   cell('Events', events.length ? `${fmt(events.reduce((a, b) => a + b, 0))} in total` : '-', 2, 2);
   cell('Faults located', faults ? `${faults} fiber${faults === 1 ? '' : 's'}` : 'none', 3, 2);
   pdf.y = PAGE.top + 44 + 3 * 23 + 6;
+  pdf.text(DIG_SAFE_LINE, PAGE.left, pdf.y, { size: 8.5, bold: true }, CONTENT_W);
+  pdf.y += 16;
 
   // -- fibers
   pdf.heading('Fibers', 60);

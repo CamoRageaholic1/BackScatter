@@ -1,5 +1,6 @@
 /* BackScatteR web page. Plain JS, no dependencies. The API key lives in a variable and is never stored; the only things kept
-   in localStorage are the display unit and the theme choice (both optional, both wrapped in try / catch). */
+   in localStorage are the terms version agreed to, that the storage notice was closed, and the display unit and theme choice
+   (the last two optional), all wrapped in try / catch and listed in the Legal dialog's section 3. */
 (function () {
   'use strict';
 
@@ -296,6 +297,7 @@
     }
     $('keyform').hidden = false;
     $('apikey').classList.add('need');
+    if (termsGateTakesKey()) return true;
     $('apikey').focus();
     return true;
   }
@@ -3566,6 +3568,94 @@ $('t-ai').addEventListener('change', function () { state.showAi = $('t-ai').chec
     else if (location.hash === '#security') openLegal('legal-security');
   }
   window.addEventListener('hashchange', legalFromHash);
+
+  /* ───────────── Terms and browser storage: the click to accept the terms, the storage notice, Reset saved choices ─────────────
+     Until this browser has agreed to the current terms version (shown in #tg-ver, set from src/web/terms.ts), a modal dialog
+     covers the page: the rest is inert, Escape does not close it, and "I agree" records the agreement with POST /v1/terms/accept
+     (any credential with the read scope; audited as terms_accept) before bs-terms is saved. Then the storage notice bar shows,
+     until "Got it" saves bs-notice. Reset clears bs-units, bs-theme and bs-notice and applies the defaults at once. */
+  function forget(key) { try { localStorage.removeItem(key); } catch (e) { /* blocked storage: nothing was kept */ } }
+  var termsGate = $('terms-gate');
+  var termsOk = false, termsFrom = null, termsBusy = false;
+  function termsVersion() { return String($('tg-ver').textContent || '').trim(); }
+  function openTermsGate() {
+    if (termsGate.open) return;
+    if (!termsFrom) termsFrom = document.activeElement;
+    termsGate.showModal();
+    $('tg-h').focus();
+  }
+  function termsSay(msg) { $('tg-msg').textContent = msg || ''; }
+  function termsAskKey(msg, focus) {
+    $('tg-key').hidden = false;
+    termsSay(msg);
+    if (focus) $('tg-apikey').focus();
+  }
+  // needKey(): while the terms dialog is up, the key is asked for there (the header's key box is behind it).
+  function termsGateTakesKey() {
+    if (termsOk || !termsGate || !termsGate.open) return false;
+    if ($('tg-key').hidden) termsAskKey('', false); // the box's own help line says why; no error before anything went wrong
+    return true;
+  }
+  termsGate.addEventListener('cancel', function (e) { if (!termsOk) e.preventDefault(); });
+  termsGate.addEventListener('close', function () {
+    // A browser may still close a modal on a second Escape: without an agreement it opens again at once.
+    if (!termsOk) { openTermsGate(); return; }
+    var back = termsFrom;
+    termsFrom = null;
+    if (back && back !== document.body && back.focus) back.focus();
+  });
+  $('tg-read').addEventListener('click', function () { openLegal('legal-terms'); });
+  $('tg-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    if (termsBusy) return;
+    var v = termsVersion(), asking = !$('tg-key').hidden, typed = asking ? $('tg-apikey').value.trim() : '';
+    if (asking && !typed) { termsAskKey('Paste your access key, then press I agree.', true); return; }
+    if (typed) state.key = typed;
+    termsBusy = true;
+    $('tg-agree').disabled = true;
+    termsSay('');
+    api('/v1/terms/accept', { json: { version: v } }).then(function () {
+      store('bs-terms', v);
+      termsOk = true;
+      termsGate.close();
+      showStoreNote();
+      // The status read behind the dialog may have needed the key typed here, or not have finished.
+      if (typed || !state.status) loadStatus().then(function () { if (state.traceId) refreshTrace(); });
+    }, function (err) {
+      if (err.code === 'signin_required') termsSay('Your sign-in has ended. Reload the page to sign in again, then agree.');
+      else if (err.status === 401) termsAskKey(typed ? 'That key was not accepted. Check it and press I agree again.' : 'This server needs your access key to record your agreement. Paste it and press I agree.', true);
+      else if (err.code === 'terms_outdated') termsSay('The terms changed after this page loaded. Reload the page to read the current terms.');
+      else termsSay('Your agreement could not be recorded (' + String(err.message || 'no answer').replace(/[.\s]+$/, '') + '). Try again.');
+    }).then(function () {
+      termsBusy = false;
+      $('tg-agree').disabled = false;
+    });
+  });
+
+  var storeNote = $('store-note');
+  function showStoreNote() { storeNote.hidden = !termsOk || recall('bs-notice') === 'seen'; }
+  $('store-note-ok').addEventListener('click', function () {
+    store('bs-notice', 'seen');
+    storeNote.hidden = true;
+    // The button is gone: keep the keyboard where it was, on the next thing in the page order.
+    $('legal-open').focus({ preventScroll: true });
+  });
+  $('store-note-details').addEventListener('click', function () { openLegal('legal-storage'); });
+  $('reset-choices').addEventListener('click', function () {
+    forget('bs-units');
+    forget('bs-theme');
+    forget('bs-notice');
+    var st = state.status, def = st && st.config && st.config.defaultUnits === 'm' ? 'm' : 'ft';
+    setUnit(def, true);
+    setTheme('system', false);
+    showStoreNote();
+    $('reset-msg').textContent = 'Saved choices cleared. The unit, the theme and the notice are back to their defaults.';
+  });
+
+  termsOk = termsVersion() !== '' && recall('bs-terms') === termsVersion();
+  if (!termsOk) openTermsGate();
+  showStoreNote();
+  /* ───────────── end of terms and browser storage ───────────── */
   legalFromHash();
 
   renderCursors();

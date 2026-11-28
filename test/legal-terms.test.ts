@@ -1,0 +1,311 @@
+/**
+ * The click to accept the terms (the terms dialog, POST /v1/terms/accept, the terms_accept audit record), the warranty and
+ * liability wording, the cookie text and the storage notice by auth mode, and the 811 line on the page and in the reports.
+ */
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { inflateSync } from 'node:zlib';
+import { buildApp } from '../src/http/app.js';
+import { loadConfig } from '../src/config.js';
+import { fillLegal, legalFacts } from '../src/web/legal.js';
+import { TERMS_VERSION } from '../src/web/terms.js';
+import { DIG_SAFE_LINE } from '../src/report/text.js';
+import { cableReportPdf, fiberReportPdf } from '../src/report/index.js';
+import { fakeDeps, KEY, testConfig } from './service-doubles.js';
+import { loadPage } from './page-dom.js';
+
+/**
+ * The terms text a person agrees to, per version: the Terms of use section of the Legal dialog and the summary in the terms
+ * dialog, as written in the page template. Change either and this table fails until TERMS_VERSION (src/web/terms.ts) moves
+ * to a new version with its own entry here, so a wording change always asks every browser again. Never edit a past entry.
+ */
+const PINNED_TERMS: Record<string, string> = {
+  '2026-11-27': 'ff52a9546992d27ee7854fe07df38ffca380656f16d0b4ff51e605526b2f6495',
+};
+
+const GATE = { AUTH_MODE: 'proxy', AUTH_PROXY: 'cloudflare', AUTH_CF_TEAM: 'team-test', AUTH_CF_AUD: 'a'.repeat(64) };
+const LAN = { AUTH_MODE: 'lan', LAN_HOSTS: 'localhost' };
+const MODES: Array<Record<string, string>> = [{}, GATE, { AUTH_MODE: 'local' }, LAN, { AUTH_MODE: 'disabled' }];
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+type App = Awaited<ReturnType<typeof buildApp>>;
+
+async function pageWith(env: Record<string, string> = {}): Promise<string> {
+  const app = await buildApp({ config: testConfig(env), deps: fakeDeps(), logger: false });
+  try {
+    const r = await app.inject({ method: 'GET', url: '/', headers: { host: 'localhost' } });
+    assert.equal(r.statusCode, 200);
+    return r.body;
+  } finally {
+    await app.close();
+  }
+}
+const between = (html: string, from: string, to: string) => {
+  const a = html.indexOf(from);
+  assert.ok(a >= 0, from);
+  return html.slice(a, html.indexOf(to, a) + to.length);
+};
+const legalOf = (html: string) => between(html, '<dialog class="legal"', '</dialog>');
+const gateOf = (html: string) => between(html, '<dialog class="terms-gate"', '</dialog>');
+function termsText(html: string): string {
+  return between(html, '<section aria-labelledby="legal-terms">', '</section>') + '\n' + between(html, '<div id="tg-sum">', '</div>');
+}
+const sha256 = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
+
+async function withAudit(fn: (app: App) => Promise<void>, config = testConfig()): Promise<Array<Record<string, unknown>>> {
+  const audit: string[] = [];
+  const app = await buildApp({ config, deps: fakeDeps(), logger: false, auditStream: { write: (l) => void audit.push(l) } });
+  try {
+    await fn(app);
+  } finally {
+    await app.close();
+  }
+  return audit.map((l) => JSON.parse(l) as Record<string, unknown>);
+}
+const accept = (app: App, body: unknown, headers: Record<string, string> = { authorization: `Bearer ${KEY}` }) =>
+  app.inject({ method: 'POST', url: '/v1/terms/accept', headers: { host: 'localhost', ...headers, 'content-type': 'application/json' }, payload: JSON.stringify(body) });
+
+describe('terms of use: a click to accept', () => {
+  it('pins the terms text to its version: a wording change needs a new version', () => {
+    const got = sha256(termsText(readFileSync(join(process.cwd(), 'src/web/static/index.html'), 'utf8')));
+    assert.ok(PINNED_TERMS[TERMS_VERSION], `no pinned hash for terms version ${TERMS_VERSION}: add one (the text hashes to ${got})`);
+    assert.equal(got, PINNED_TERMS[TERMS_VERSION], `the terms text changed without a new TERMS_VERSION in src/web/terms.ts (it now hashes to ${got})`);
+    assert.equal(new Set(Object.values(PINNED_TERMS)).size, Object.keys(PINNED_TERMS).length, 'each version has its own text');
+  });
+
+  it('shows the version in both dialogs, and its date as the last-updated date', async () => {
+    const html = await pageWith();
+    const [y, m, d] = TERMS_VERSION.split(/[-.]/).map(Number);
+    const v = TERMS_VERSION.replace('.', '\\.');
+    assert.match(legalOf(html), new RegExp(`Last updated ${MONTHS[m - 1]} ${d}, ${y} \\(terms version <span class="terms-ver">${v}</span>\\)`));
+    assert.match(gateOf(html), new RegExp(`Terms version <span class="terms-ver" id="tg-ver">${v}</span>\\.`));
+    assert.ok(!html.includes('<!--legal:'), 'every slot is filled');
+  });
+
+  it('asks with a labelled dialog in the page shell, in every auth mode, and the terms match the click', async () => {
+    for (const env of MODES) {
+      const g = gateOf(await pageWith(env));
+      assert.match(g, /^<dialog class="terms-gate" id="terms-gate" aria-labelledby="tg-h" aria-describedby="tg-sum">/, JSON.stringify(env));
+      assert.match(g, /<h2 id="tg-h" tabindex="-1">Before you start: the terms of use<\/h2>/);
+      assert.match(g, /<button type="button" class="btn" id="tg-read">Read the full terms<\/button>/);
+      assert.match(g, /<button type="submit" class="btn btn-primary" id="tg-agree">I agree<\/button>/);
+      assert.match(g, /Pressing <b>I agree<\/b> means you agree to the full terms of use\./);
+      assert.ok(!/\sstyle=|\son[a-z]+=|<script/.test(g), 'no inline style or handler');
+    }
+    const d = legalOf(await pageWith());
+    assert.ok(!d.includes('By using BackScatteR you agree'), 'the use-means-agreement sentence is gone');
+    assert.match(d, /The page asks you to agree to these terms before you use BackScatteR: you agree by pressing <b>I agree<\/b>\. It asks again whenever the terms change\./);
+    assert.match(d, /These terms may change\. When they do, the version above changes and the page asks you to agree again\./);
+  });
+
+  it('words the warranty and liability clauses to the Maine standard, set off as conspicuous', async () => {
+    const d = legalOf(await pageWith());
+    const w = /<p class="legal-conspicuous"><strong>(NO WARRANTY\.[^<]*)<\/strong><\/p>/.exec(d)?.[1] ?? '';
+    const l = /<p class="legal-conspicuous"><strong>(LIMIT OF LIABILITY\.[^<]*)<\/strong><\/p>/.exec(d)?.[1] ?? '';
+    for (const p of ['"as is" and "as available"', 'express or implied', 'All warranties are disclaimed', 'implied warranty of merchantability', 'implied warranty of fitness for a particular purpose', 'warranty of accuracy or of non-infringement']) assert.ok(w.includes(p), p);
+    for (const p of [
+      'To the fullest extent the law allows, David Osisek is not liable', 'indirect, incidental, special, consequential or punitive damages',
+      'lost profits, lost data, repair or excavation costs, truck rolls or service outages', 'arising from your use of BackScatteR or your reliance on its results',
+      'including for direct damages, it is limited in total to the amount you paid to use BackScatteR, if any', 'contract, warranty, strict liability or negligence',
+      'the negligence (carelessness) of David Osisek himself', 'Nothing in these terms limits or excludes any liability that the law does not allow to be limited or excluded', 'gross negligence',
+    ]) assert.ok(l.includes(p), p);
+    const css = readFileSync(join(process.cwd(), 'src/web/static/app.css'), 'utf8');
+    assert.match(css, /\.legal-body \.legal-conspicuous \{ font-size: var\(--fs-4\);[^}]*border: 2px solid/, 'larger type than the text around it, set off in a box');
+    assert.match(d, /Verify before you dig, cut or dispatch\./);
+    assert.match(d, /governed by the laws of the State of Maine/);
+  });
+
+  it('records the agreement: current version only, any read credential, audited as terms_accept with the who-fields', async () => {
+    const recs = await withAudit(async (app) => {
+      const ok = await accept(app, { version: TERMS_VERSION }, { authorization: `Bearer ${KEY}`, 'x-request-id': 'page-req-0001' });
+      assert.equal(ok.statusCode, 200, ok.body);
+      const body = JSON.parse(ok.body) as { accepted: boolean; version: string; accepted_at: string };
+      assert.equal(body.accepted, true);
+      assert.equal(body.version, TERMS_VERSION);
+      assert.ok(!Number.isNaN(Date.parse(body.accepted_at)));
+      const old = await accept(app, { version: '2020-01-01' });
+      assert.equal(old.statusCode, 409);
+      assert.equal((JSON.parse(old.body) as { error: { code: string } }).error.code, 'terms_outdated');
+      for (const bad of [{}, { version: 'latest' }, { version: TERMS_VERSION, extra: 1 }]) assert.equal((await accept(app, bad)).statusCode, 400, JSON.stringify(bad));
+      assert.equal((await accept(app, { version: TERMS_VERSION }, {})).statusCode, 401, 'the same credential as any other route');
+    });
+    const t = recs.filter((r) => r.action === 'terms_accept');
+    assert.equal(t.length, 1, 'only the accepted agreement is recorded');
+    assert.equal(t[0].terms_version, TERMS_VERSION);
+    assert.match(String(t[0].key_id), /^k[0-9a-f]{10}$/);
+    assert.equal(t[0].client_request_id, 'page-req-0001');
+    assert.match(String(t[0].request_id), /^[0-9a-f-]{36}$/);
+    assert.equal(t[0].ip, undefined, 'no address: the privacy text lists where the address is kept, and this is not one');
+    // A read-only key may agree; the no-key home-network mode too (recorded as anon).
+    const READ = 'read-only-key-0123456789abcdef';
+    const scoped = await withAudit(async (app) => {
+      assert.equal((await accept(app, { version: TERMS_VERSION }, { authorization: `Bearer ${READ}` })).statusCode, 200);
+    }, loadConfig({ AUTH_MODE: 'apikey', API_KEYS: `${READ}:read`, LOG_LEVEL: 'silent' }));
+    assert.equal(scoped.filter((r) => r.action === 'terms_accept').length, 1);
+    const lan = await withAudit(async (app) => {
+      assert.equal((await accept(app, { version: TERMS_VERSION }, {})).statusCode, 200);
+    }, testConfig(LAN));
+    assert.deepEqual(lan.filter((r) => r.action === 'terms_accept').map((r) => [r.key_id, r.terms_version]), [['anon', TERMS_VERSION]]);
+  });
+
+  it('is in the API description and the docs', async () => {
+    const app = await buildApp({ config: testConfig(), deps: fakeDeps(), logger: false });
+    try {
+      const r = await app.inject({ method: 'GET', url: '/openapi.json', headers: { authorization: `Bearer ${KEY}` } });
+      const doc = JSON.parse(r.body) as { paths: Record<string, Record<string, { requestBody?: unknown }>> };
+      assert.ok(doc.paths['/v1/terms/accept']?.post?.requestBody, 'POST /v1/terms/accept with its body');
+    } finally {
+      await app.close();
+    }
+    assert.match(readFileSync(join(process.cwd(), 'docs/api.md'), 'utf8'), /### POST \/v1\/terms\/accept/);
+    assert.match(readFileSync(join(process.cwd(), 'docs/operations.md'), 'utf8'), /`terms_accept`/);
+    const dh = readFileSync(join(process.cwd(), 'docs/data-handling.md'), 'utf8');
+    assert.match(dh, /per-browser record plus the audit line/);
+    assert.match(dh, /API and MCP clients are not asked/);
+  });
+
+  it('runs on the page: blocks until I agree, then shows the notice, and an agreed browser is not asked again', async () => {
+    const app = await buildApp({ config: testConfig(), deps: fakeDeps(), logger: false });
+    // what the page shell carries: the version, and the key box hidden until the server asks for a key
+    const shell = (byId: (id: string) => { textContent: string; hidden: boolean }) => { byId('tg-ver').textContent = TERMS_VERSION; byId('tg-key').hidden = true; };
+    try {
+      const page = loadPage(app, KEY, { storage: { 'bs-units': 'm' }, before: shell });
+      await page.settle();
+      assert.equal(page.byId('terms-gate').open, true, 'the terms dialog is up on a first visit');
+      assert.equal(page.byId('store-note').hidden, true, 'the notice waits for the agreement');
+      page.byId('terms-gate').close();
+      page.byId('terms-gate').dispatch('close');
+      assert.equal(page.byId('terms-gate').open, true, 'closing it without agreeing opens it again');
+      page.byId('tg-form').dispatch('submit');
+      await page.settle();
+      assert.equal(page.storage['bs-terms'], TERMS_VERSION);
+      assert.equal(page.byId('terms-gate').open, false);
+      assert.equal(page.byId('store-note').hidden, false, 'the notice shows once the terms are accepted');
+      page.byId('store-note-ok').click();
+      assert.equal(page.storage['bs-notice'], 'seen');
+      assert.equal(page.byId('store-note').hidden, true, 'Got it dismisses it and remembers');
+
+      const again = loadPage(app, KEY, { storage: { 'bs-terms': TERMS_VERSION, 'bs-notice': 'seen' }, before: shell });
+      await again.settle();
+      assert.equal(again.byId('terms-gate').open, false, 'this version was agreed to in this browser');
+      assert.equal(again.byId('store-note').hidden, true);
+
+      const older = loadPage(app, KEY, { storage: { 'bs-terms': '2020-01-01', 'bs-notice': 'seen' }, before: shell });
+      await older.settle();
+      assert.equal(older.byId('terms-gate').open, true, 'an agreement to older terms asks again');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('asks for the access key inside the dialog when the server needs one', async () => {
+    const app = await buildApp({ config: testConfig(), deps: fakeDeps(), logger: false });
+    try {
+      // the stand-in browser sends no key (an unknown one)
+      const page = loadPage(app, 'not-a-key', { storage: {}, before: (byId) => { byId('tg-ver').textContent = TERMS_VERSION; byId('tg-key').hidden = true; } });
+      await page.settle();
+      assert.equal(page.byId('tg-key').hidden, false, 'the status answered 401: the key box is in the dialog');
+      assert.equal(page.byId('tg-msg').textContent, '', 'no error yet: the box carries its own help line');
+      page.byId('tg-form').dispatch('submit');
+      await page.settle();
+      assert.equal(page.byId('tg-msg').textContent, 'Paste your access key, then press I agree.');
+      assert.equal(page.storage['bs-terms'], undefined, 'nothing is remembered without the server record');
+      assert.equal(page.byId('terms-gate').open, true);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe('cookies and the storage notice, by auth mode', () => {
+  const cookiesOf = (html: string) => between(legalOf(html), '<h3 id="legal-storage">', '<ul class="legal-keys">');
+  const noticeOf = (html: string) => /<p class="store-note-text">([^<]*)<\/p>/.exec(html)?.[1] ?? '';
+
+  it('says this server sets no cookie and reads none, and who else sets one', async () => {
+    assert.match(cookiesOf(await pageWith()), /<b>This server sets no cookie and reads none\.<\/b> You get in with an access key, not a cookie\./);
+    const gc = cookiesOf(await pageWith(GATE));
+    assert.match(gc, /You reach it through a sign-in service, Cloudflare Access, which sets its own cookie in your browser to keep you signed in\./);
+    assert.match(gc, /While you sign in, the account service you sign in with, such as Microsoft or Google, sets its own cookies too\./);
+    assert.match(cookiesOf(await pageWith({ AUTH_MODE: 'local' })), /It answers only this computer, with no sign-in, so no sign-in cookie is involved\./);
+    assert.match(cookiesOf(await pageWith(LAN)), /It answers only devices on this home network, with no sign-in, so no sign-in cookie is involved\./);
+    assert.match(cookiesOf(await pageWith({ AUTH_MODE: 'disabled' })), /It runs without sign-in, so no sign-in cookie is involved\./);
+    for (const env of MODES) assert.equal(cookiesOf(await pageWith(env)).match(/This server sets no cookie and reads none\./g)?.length, 1, JSON.stringify(env));
+    // No response sets one: the page, the status and the agreement, with a key and in a no-key mode.
+    for (const config of [testConfig(), testConfig(LAN)]) {
+      await withAudit(async (app) => {
+        const rs = [
+          await app.inject({ method: 'GET', url: '/', headers: { host: 'localhost' } }),
+          await app.inject({ method: 'GET', url: '/v1/status', headers: { host: 'localhost', authorization: `Bearer ${KEY}` } }),
+          await accept(app, { version: TERMS_VERSION }),
+        ];
+        for (const r of rs) assert.equal(r.headers['set-cookie'], undefined);
+      }, config);
+    }
+    const src = ['src/http/app.ts', 'src/http/gate.ts', 'src/http/security.ts'].map((f) => readFileSync(join(process.cwd(), f), 'utf8')).join('\n');
+    // the one mention is the log redaction list, which keeps a cookie a proxy passes along out of the request log
+    assert.ok(!/set-cookie|setCookie|headers\.cookie\b|headers\[['"]cookie['"]\]/i.test(src.replace("'req.headers.cookie'", '')), 'no cookie is set or read anywhere in the server');
+  });
+
+  it('names the account services the configuration pins', () => {
+    assert.deepEqual(legalFacts(testConfig()).idp, []);
+    assert.deepEqual(legalFacts(testConfig(GATE)).idp, []);
+    assert.equal(legalFacts(testConfig(GATE)).gate, 'cloudflare');
+    const f = { ...legalFacts(testConfig()), auth: 'proxy' as const, gate: 'oidc' as const, idp: ['Microsoft' as const] };
+    const all = '<!--legal:retention--><!--legal:ai--><!--legal:access--><!--legal:cookies--><!--legal:notice--><!--legal:version-->';
+    assert.match(fillLegal(all, f), /through a sign-in service, the sign-in proxy, which sets its own cookie[^.]*\. While you sign in, Microsoft sets its own cookies too\./);
+    assert.match(fillLegal(all, { ...f, gate: 'iap', idp: ['Google'] }), /Google Identity-Aware Proxy, which sets its own cookie[^.]*\. While you sign in, Google sets its own cookies too\./);
+  });
+
+  it('puts a slim, honest notice bar in the page: what is stored, Details and Got it, no fake choice', async () => {
+    const key = await pageWith();
+    assert.match(key, /<div class="store-note" id="store-note" role="region" aria-label="Browser storage notice" hidden>/);
+    const keep = "This page keeps your choices (that you agreed to the terms, the unit, the theme, and that you saw this notice) in your browser's storage.";
+    assert.equal(noticeOf(key), `${keep} No cookies, no tracking, no ads.`);
+    for (const env of [{ AUTH_MODE: 'local' }, LAN, { AUTH_MODE: 'disabled' }]) assert.equal(noticeOf(await pageWith(env)), `${keep} No cookies, no tracking, no ads.`);
+    assert.equal(noticeOf(await pageWith(GATE)), `${keep} This server sets no cookies; the sign-in service sets its own to keep you signed in. No tracking, no ads.`);
+    const bar = between(key, '<div class="store-note"', '<footer class="foot">');
+    assert.deepEqual([...bar.matchAll(/<button [^>]*>([^<]+)<\/button>/g)].map((m) => m[1]), ['Details', 'Got it'], 'two buttons, both do what they say');
+    assert.ok(!/accept|reject|decline|consent|allow/i.test(bar.replace(/<!--[\s\S]*?-->/g, '')), 'not a consent banner');
+    // In the flow just before the footer: at the end of the page it sits above the signature block and never covers it.
+    assert.ok(key.indexOf('<div class="store-note"') < key.indexOf('<footer class="foot">'));
+    const css = readFileSync(join(process.cwd(), 'src/web/static/app.css'), 'utf8');
+    assert.match(css, /\.store-note \{ position: sticky; bottom: 0;/);
+    assert.ok(!/\.store-note \{[^}]*position: fixed/.test(css));
+  });
+});
+
+describe('the 811 line', () => {
+  it('stands wherever a fault or verdict is read on the page, and in the terms', async () => {
+    const html = await pageWith();
+    const notes = [...html.matchAll(/<p class="dig-note">([^<]+)<\/p>/g)].map((m) => m[1]);
+    assert.deepEqual(notes, [DIG_SAFE_LINE, DIG_SAFE_LINE, DIG_SAFE_LINE], 'the result bar, the whole-cable card and the fault card');
+    assert.ok(between(html, '<section class="verdict" id="result"', '</section>').includes(DIG_SAFE_LINE), 'in the result bar');
+    assert.ok(between(html, '<section class="panel cable-card"', '</section>').includes(DIG_SAFE_LINE), 'in the whole-cable card');
+    const fault = between(html, 'id="pane-fault"', 'id="pane-grade"');
+    assert.ok(fault.indexOf('id="ai-out"') < fault.indexOf(DIG_SAFE_LINE), 'under the fault card, outside what the page redraws');
+    assert.ok(between(legalOf(html), '<section aria-labelledby="legal-terms">', '</section>').includes(DIG_SAFE_LINE), 'in the terms');
+    assert.equal(DIG_SAFE_LINE, 'BackScatteR does not locate buried utilities and does not replace calling 811 before you dig.');
+  });
+
+  it('is printed on the fiber and the cable PDF reports', () => {
+    const textOf = (b: Uint8Array) => {
+      const s = Buffer.from(b).toString('latin1');
+      const out: string[] = [];
+      const re = /\/Length (\d+)\s*\/Filter \/FlateDecode\s*>>\s*stream\n/g;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(s))) {
+        const start = m.index + m[0].length;
+        const raw = inflateSync(Buffer.from(b.subarray(start, start + Number(m[1])))).toString('latin1');
+        for (const t of raw.matchAll(/\[((?:<[0-9a-fA-F]*>|[-\d.\s])*)\]\s*TJ/g)) out.push([...t[1].matchAll(/<([0-9a-fA-F]*)>/g)].map((x) => Buffer.from(x[1], 'hex').toString('latin1')).join(''));
+      }
+      return out.join('\n');
+    };
+    const at = new Date('2026-11-27T12:00:00Z');
+    const graded = fiberReportPdf({ generatedAt: at, file: { name: 'sim.sor' }, events: [], verdict: { pass: false, reasons: ['A check failed.'] } } as never);
+    const ungraded = fiberReportPdf({ generatedAt: at, file: { name: 'sim.sor' }, events: [] } as never);
+    const cable = cableReportPdf({ generatedAt: at, cable: { id: 'NF-TEST' }, fibers: [] } as never);
+    for (const [name, pdf] of [['fiber, graded', graded], ['fiber, not graded', ungraded], ['cable', cable]] as const) assert.ok(textOf(pdf).includes(DIG_SAFE_LINE), name);
+  });
+});

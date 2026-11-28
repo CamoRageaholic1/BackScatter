@@ -22,9 +22,21 @@ What BackScatteR holds, where, and for how long; what it sends to an AI provider
 | Rate-limit and failed-sign-in counters | Process memory, keyed by key id, account id or client address | Dropped after 10 idle minutes; reset on restart | The service only |
 | Audit records | The `AUDIT_LOG` file, or standard output as JSON lines marked `"log":"audit"` if it is not set (never through the log level) | Until you delete them. The service never prunes them | Whoever can read that file or output |
 | Service log | Standard output | Whatever your platform keeps | Whoever can read your logs |
-| In the browser: the display unit and theme (optional), and an API key typed into the page | `localStorage` for the unit and theme; a JavaScript variable for the key | Until cleared; the key until the tab closes. The page sets no cookies and has no analytics, ads or third-party content | The person at that browser |
+| In the browser: the terms version agreed to (`bs-terms`), that the storage notice was closed (`bs-notice`), the display unit and theme (`bs-units`, `bs-theme`, optional), and an API key typed into the page | `localStorage` for the four keys; a JavaScript variable for the key | Until cleared (the Legal dialog's **Reset saved choices** clears the unit, theme and notice; clearing the site's data clears all four); the key until the tab closes. The page and the server set no cookies and the page has no analytics, ads or third-party content. Behind a sign-in gate, the gate and the account service (for example Microsoft or Google) set their own cookies | The person at that browser |
 
 Not held anywhere: passwords or payment data. No log holds the trace's samples. A model's reply is returned to the caller and not stored (the second opinion included).
+
+## Agreement to the terms
+
+The web page asks each browser to agree to the terms of use before it can be used: a dialog with a short summary, a link to the full terms and one **I agree** button, in every `AUTH_MODE` (the no-key `local` and `lan` modes included). The click sends `POST /v1/terms/accept` with the terms version (`TERMS_VERSION` in `src/web/terms.ts`; scope `read`), the server writes a `terms_accept` audit record with the version and the usual who-fields, and the page then keeps the version in `bs-terms`. A new version (any change to the wording) asks again.
+
+What that is, today, without a database:
+
+- **A per-browser record plus the audit line.** The page's memory of the agreement lives in that browser only: another browser, a private window, or a browser whose site data was cleared asks again, and a browser that blocks storage asks on every visit. The server's record is the audit line. Its who-field is the API key's id, or the signed-in account (`key_id` and `user`) behind a gate; in the no-key modes (`local`, `lan`, `disabled`) it is `anon`, so the line says only that someone at a browser agreed, and when.
+- **Not enforced by the server.** The server checks the version on the agreement call, but it does not refuse other requests from a caller that never agreed. A person who removes the dialog with the browser's developer tools can use the page without a record.
+- **API and MCP clients are not asked.** Scripts, integrations and AI tools that call the API or `/mcp` with a key never see the dialog: their organization's agreement for that access covers them.
+
+The planned database changes this: the agreement becomes a row per person (per signed-in account or key) and version, and the server refuses requests from a person who has not agreed to the current version, instead of relying on the page.
 
 ## What a trace file can contain
 

@@ -308,9 +308,18 @@ src/report           PDFs, CSVs, the .sor export, the PNG trace pictures
 - `/.well-known/security.txt` (RFC 9116) publishes the security contact without sign-in, the standard place
   security researchers look. Its `Expires` date must be moved forward yearly (`SECURITY_TXT_EXPIRES` in
   `src/web/security-txt.ts`); the tests fail and the server warns 30 days before.
-- No cookie banner is needed: the page sets no cookies and keeps only the unit and theme the user picked in
-  local storage. Adding analytics, ads, third-party content or another cookie would change that, and the
-  privacy notice with it.
+- The page asks each browser to agree to the terms of use (a blocking dialog with one **I agree** button, in
+  every auth mode) and records the click with `POST /v1/terms/accept` (audited as `terms_accept`); a change to
+  the terms text needs a new `TERMS_VERSION` (`src/web/terms.ts`, pinned per version in
+  `test/legal-terms.test.ts`) and asks again. What that record is and is not, without a database:
+  [docs/data-handling.md](docs/data-handling.md#agreement-to-the-terms).
+- No consent banner is needed, and the page shows an honest notice instead: a slim bar saying what it keeps,
+  with **Details** and **Got it**. The server and the page set no cookies (behind a sign-in gate, the gate sets
+  its own); the page keeps four keys in local storage (`bs-terms`, `bs-notice`, `bs-units`, `bs-theme`), each
+  listed in the Legal dialog's Cookies and browser storage section with a **Reset saved choices** button.
+  Adding analytics, ads, third-party content, a cookie or another key would change that, and the notice with it.
+- Every fault answer and verdict on the page, and the fiber and cable PDFs, say that BackScatteR does not locate
+  buried utilities and does not replace calling 811 before you dig.
 - The code is proprietary: [LICENSE](LICENSE) (all rights reserved; `package.json` says `UNLICENSED`).
 - [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) lists every runtime package with its license text, plus the
   IBM Plex fonts (SIL Open Font License 1.1). After a dependency change run `npm run notices`;

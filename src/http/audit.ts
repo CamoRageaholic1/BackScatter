@@ -1,7 +1,7 @@
 /**
  * Append-only audit log: one JSON line per upload, ask, delete, MCP find / compare / cable tool call, REST compare and
- * cable batch, label change, hand-added event, and export, plus a bounded record of each refused request (401, 403,
- * cross-site, 429). An upload that carried or dropped labels also says how many labels were kept, which hand-added
+ * cable batch, label change, hand-added event, export, and agreement to the terms of use on the page, plus a bounded
+ * record of each refused request (401, 403, cross-site, 429). An upload that carried or dropped labels also says how many labels were kept, which hand-added
  * events and which labels (id and role) could not be kept; a refused replace says the same.
  * Records who (key id, never the key; the signed-in account's email behind a sign-in gate; the client's address on a
  * refusal and on a write), what (trace sha256, the reported event and its display distance, deterministic or model)
@@ -24,6 +24,7 @@ import { isIP } from 'node:net';
 import { dirname } from 'node:path';
 import { EVENT_ID_RE, isRole } from '../trace/labels.js';
 import type { AuditEvent } from '../tools/types.js';
+import { TERMS_VERSION_RE } from '../web/terms.js';
 
 export interface AuditSink {
   /** Never throws. */
@@ -85,7 +86,7 @@ export interface AuditOptions {
   errorEveryMs?: number;
 }
 
-const ACTIONS = new Set(['upload', 'ask', 'review', 'delete', 'mcp_tool', 'label', 'event_add', 'event_remove', 'expected_length', 'export', 'compare', 'cable', 'refused', 'audit_recovered']);
+const ACTIONS = new Set(['upload', 'ask', 'review', 'delete', 'mcp_tool', 'label', 'event_add', 'event_remove', 'expected_length', 'export', 'compare', 'cable', 'terms_accept', 'refused', 'audit_recovered']);
 const SOURCES = new Set(['deterministic', 'model']);
 const TOKEN = /^[a-z_]{1,32}$/;
 const KEY_ID = /^[A-Za-z0-9_-]{1,32}$/;
@@ -129,6 +130,8 @@ function clean(e: AuditEvent): Record<string, unknown> {
   // The expected length a person set for a trace (m), or null when it was cleared.
   if (e.expected_length_m === null) out.expected_length_m = null;
   else if (typeof e.expected_length_m === 'number' && Number.isFinite(e.expected_length_m)) out.expected_length_m = e.expected_length_m;
+  // The terms of use a person agreed to on the page: a version string of a fixed shape (src/web/terms.ts).
+  put('terms_version', str(e.terms_version, TERMS_VERSION_RE));
   // Review fields: kept only when they have the expected plain shape (no model or file text can ride along).
   if (typeof e.count === 'number' && Number.isFinite(e.count)) out.count = e.count;
   if (Array.isArray(e.kinds) && e.kinds.length <= 10 && e.kinds.every((x) => typeof x === 'string' && TOKEN.test(x))) out.kinds = e.kinds;

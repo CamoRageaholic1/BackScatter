@@ -1,5 +1,6 @@
 /** Request schemas for the REST API (zod). The OpenAPI document is generated from these. */
 import { z } from 'zod';
+import { TERMS_VERSION_RE } from '../web/terms.js';
 
 /** feet or meters for the text and files in the response; numbers stay in meters. Default: DEFAULT_UNITS (ft). Anything else is a 400. */
 export const UnitsField = z.string().describe('ft (feet) or m (meters): the unit of the distances written in the text and files. JSON numbers stay in meters (*_m). Default: the server setting DEFAULT_UNITS (ft).');
@@ -150,3 +151,10 @@ export const ReportQuery = z.object({
   bom: z.enum(['0', '1']).optional().describe('CSV: 1 adds a UTF-8 byte order mark for Excel'),
   units: UnitsField.optional(),
 });
+
+/** POST /v1/terms/accept: the terms version the page showed and the person agreed to (src/web/terms.ts). */
+export const TermsAcceptBody = z
+  .object({
+    version: z.string().max(16).regex(TERMS_VERSION_RE).describe('The terms version shown on the page, e.g. 2026-11-27'),
+  })
+  .strict();
