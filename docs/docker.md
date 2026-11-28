@@ -46,7 +46,7 @@ Put a key in a file under `./secrets` and point at it from `.env`, for example `
 ## Behind a TLS-inspecting proxy
 
 If `npm ci` fails during the build with a certificate error, pass the proxy's CA as a build secret (used
-for that step only, never stored in the image):
+for `npm ci` and for the `apk upgrade` step in the runtime stage, never stored in a layer):
 
 ```sh
 docker build --secret id=build_ca,src=/path/to/corp-ca.pem -t backscatter-api:local .
@@ -54,7 +54,7 @@ docker build --secret id=build_ca,src=/path/to/corp-ca.pem -t backscatter-api:lo
 
 ## Notes
 
-- The container runs with `ENVIRONMENT=production`: API keys are required (except in `local`) and test-only settings are refused. The AI client reaches only `api.anthropic.com` or Bedrock Mantle, or a host you name in `AI_ALLOWED_HOSTS`.
+- The container runs with `ENVIRONMENT=production`: API keys are required in `apikey` mode (`local` and `lan` take none; `proxy` takes them optionally) and test-only settings are refused. The AI client reaches only `api.anthropic.com` or Bedrock Mantle, or a host you name in `AI_ALLOWED_HOSTS`.
 - `secrets/` and `.env` stay on your machine; `.dockerignore` keeps them out of the image and `.gitignore` keeps
   them out of git.
 - The image carries no customer data. Traces live in memory and are dropped after `TRACE_TTL_MIN` unless you set `PERSIST_DIR` to a volume.
@@ -81,9 +81,9 @@ The build upgrades three Alpine packages that the pinned base still ships with p
 
 **What Trivy does not see.** Trivy reads the OS package database and the npm packages. The OpenSSL and zlib compiled into the Node binary (OpenSSL 3.5.9 and zlib 1.3.1 in Node 22.23.5; `node -p "process.versions"` in the image shows them) are not in that database, so a scan neither finds nor clears them. They follow Node's own security releases, which reach this image when the base digest moves.
 
-**Which scan gates what.** `npm run scan` (CI, on each change once Actions is on) fails on HIGH and CRITICAL vulnerabilities in the repository and the image, and on any secret or misconfiguration at any severity. `npm run scan -- --release <image>` (the release checklist) also fails on every vulnerability in the image that has a fix published, at any severity. A medium OS finding in the base image therefore does not turn CI red on an unrelated commit, but it blocks a release.
+**Which scan gates what.** `npm run scan` fails on HIGH and CRITICAL vulnerabilities in the repository, and on any secret or misconfiguration at any severity; given an image (`npm run scan -- <image>`) it also fails on HIGH and CRITICAL vulnerabilities in the image and on any secret in it. The CI workflow's per-change `scan` job (once Actions is on) scans the repository only; the image is scanned by the optional `image` job (off unless `CI_IMAGE_JOB` is `true`). `npm run scan -- --release <image>` (the release checklist) also fails on every vulnerability in the image that has a fix published, at any severity. A medium OS finding in the base image therefore does not turn a per-change run red on an unrelated commit, but it blocks a release.
 
-- **Covered:** the npm packages the service runs on and the IBM Plex fonts. `/app/THIRD-PARTY-NOTICES.txt` carries their license texts, and `/app/sbom.cdx.json` lists the packages. `npm run check:licenses` checks that every runtime package and font has its license text, that none is AGPL, SSPL or a GPL variant, and that every license is on a short allowlist (anything else needs a person to decide). CI runs it on the runtime-only install, and the Dockerfile's build stage runs it on the pruned tree and the notices that build writes, so an image that fails it is not built.
+- **Covered:** the npm packages the service runs on and the IBM Plex fonts. `/app/THIRD-PARTY-NOTICES.txt` carries their license texts, and `/app/sbom.cdx.json` lists the packages. `npm run check:licenses` checks that every runtime package and font has its license text, that none is AGPL, SSPL or a GPL variant, and that every license is on a short allowlist (anything else needs a person to decide). The CI workflow runs it on the runtime-only install once Actions is on (it is off at the time of writing), and the Dockerfile's build stage runs it on the pruned tree and the notices that build writes, so an image that fails it is not built.
 - **Not covered:** the base image's own layers. The bill of materials and the notices do not list or reproduce the Alpine Linux packages (the C library, BusyBox and the rest of the Alpine base) or the Node.js runtime and the libraries built into it. Each has its own licenses, some of them copyleft.
 - **Where those projects publish their sources:** the Alpine Linux project publishes the build files for its packages, and the Node.js project publishes the Node.js source code, each on its own public project site. The official image's own build files are public too. Find them through the project sites, and use the digest in the Dockerfile, with the package listing from `apk info -v` for the three that float, to know what to look up. This repository does not copy them.
 

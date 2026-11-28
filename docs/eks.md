@@ -49,7 +49,7 @@ No comments after values in these files (Kubernetes reads them literally). `conf
 ./deploy.sh image
 ```
 
-Creates the ECR repository `backscatter-api` the first time (immutable tags, scan on push), then builds for `PLATFORM` (default `linux/amd64`; `linux/arm64` for Graviton nodes) and pushes `<account>.dkr.ecr.<region>.amazonaws.com/backscatter-api:<version from package.json>` (set `IMAGE_TAG` in `site.env` to override). Tags are immutable, so bump the version or set a new `IMAGE_TAG` for every build.
+Creates the ECR repository `backscatter-api` the first time (immutable tags, scan on push; a repository that already exists keeps its own settings, so check them), then builds for `PLATFORM` (default `linux/amd64`; `linux/arm64` for Graviton nodes) and pushes `<account>.dkr.ecr.<region>.amazonaws.com/backscatter-api:<version from package.json>` (set `IMAGE_TAG` in `site.env` to override). In a repository `deploy.sh` created, tags are immutable, so bump the version or set a new `IMAGE_TAG` for every build.
 
 ## 4. Create the ALB, then point the service at it
 
@@ -145,7 +145,8 @@ Things to know:
 - **One zone.** An EBS volume lives in one availability zone, so the pod can only run on a node in that zone. `WaitForFirstConsumer` picks the zone of the first node the pod lands on. If that zone has no nodes later, the pod stays `Pending` with a volume node-affinity conflict.
 - **One pod.** The claim is `ReadWriteOnce` and the Deployment uses `Recreate`, so the old pod is gone before the new one mounts it. Detaching and attaching the volume adds some seconds to every rollout.
 - **Permissions.** The image runs as uid/gid 10001 and the store creates `<account>/` directories as 0700 and files as 0600 (`src/store.ts`), so all it needs is a directory that uid 10001 can create things in. A new EBS volume is owned by root, so the pod sets `fsGroup: 10001` (with `fsGroupChangePolicy: OnRootMismatch`, so a restart does not re-own every trace file): the volume's top directory becomes group 10001 and group-writable. The service uses the subdirectory `/data/traces`, so the filesystem's `lost+found` is not in its way. This relies on the CSI driver honoring `fsGroup`, which the EBS driver does; EFS or other drivers may need their own settings (not checked here).
-- **Not a backup.** One volume in one zone, holding data that expires in hours. Take EBS snapshots only if you need them; the files are the uploaded `.sor` data.
+- **What survives.** The traces survive a pod restart, a rollout and the loss of the node, as long as the pod can run again on a node in the volume's zone. They do not survive the loss of that zone (the pod stays `Pending` until the zone has a node again, and the volume is gone if the zone is). They are also deleted with the claim: a claim whose class has the default reclaim policy, `Delete`, takes its EBS volume with it when the claim or the namespace is deleted. The sample class above sets no `reclaimPolicy`, so it is `Delete`, and the templates do not set one either (`kubectl apply` and a rollout never delete the claim).
+- **Not a backup.** One volume in one zone, holding data that expires in hours. If you need the files to outlast the claim, that is your choice to make: a class with `reclaimPolicy: Retain` keeps the volume after the claim is deleted, and EBS volume snapshots copy it elsewhere. The templates set neither.
 - **The class of an existing claim cannot change.** Delete the claim (you lose the traces) and apply again.
 
 ## A database (later releases)
