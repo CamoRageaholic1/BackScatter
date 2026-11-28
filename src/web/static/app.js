@@ -1092,9 +1092,11 @@
         badge = h('span', { class: 'badge ' + TONE_BADGE[vl.tone], text: vl.word });
         sub = [x.nm + ' nm', [x.cableId, x.fiberId].filter(Boolean).join(' / '), traceRowEnds(x.endM, x.lengthM)].filter(Boolean).join(', ');
       }
+      var unsent = x.id && x.id in state.expUnsent ? state.expUnsent[x.id] : undefined;
       var b = h('button', { type: 'button', class: 'trow', 'aria-current': cur ? 'true' : null, disabled: pending },
         h('span', { class: 'tname', text: x.fileName, title: x.fileName }), badge,
         sub ? h('span', { class: 'tsub' + (x.state === 'error' ? ' t-bad' : ''), text: sub }) : null,
+        unsent !== undefined ? h('span', { class: 'tsub t-bad t-unsaved', text: (unsent === null ? 'Length cleared' : 'Length ' + D(unsent)) + ' not saved: sent again before the next action' }) : null,
         bar);
       if (!pending) b.addEventListener('click', function () { if (x.gone) showGone(x.id); else if (x.id !== state.traceId) openTrace(x.id); });
       var li = h('li', null, b);
@@ -1570,7 +1572,7 @@
     out.appendChild(h('div', { class: 'wait-block', role: 'status' }, waitLine(aiOn() ? 'Asking the AI. This can take a few seconds' : 'Finding the fault'), h('div', { class: 'skel-lines', 'aria-hidden': 'true' }, h('span', { class: 'skel w60' }), h('span', { class: 'skel w100' }), h('span', { class: 'skel w80' }))));
     return api('/v1/ask', { json: body }).then(function (r) {
       var used = r.expected_length_m !== undefined ? r.expected_length_m : asked ? body.expected_length_m : undefined;
-      if (asked && editsOf(id) === askEdits) { state.expDirty[id] = false; delete state.expUnsent[id]; }
+      if (asked && editsOf(id) === askEdits) { state.expDirty[id] = false; setUnsent(id, undefined); }
       if (id !== state.traceId) { adoptExpected(id, used, false); return; }
       // The person edited the length while the question was on its way: the answer is for inputs no longer on screen. Drop it.
       if (editsOf(id) !== askEdits) { askSuperseded = true; return; }
@@ -1631,6 +1633,19 @@
     if (g) { var vl = verdictLabel(openVerdict()); return h('span', null, h('span', { class: 'badge ' + TONE_BADGE[vl.tone], text: vl.word }), ' ' + g.grade.profile.name + (state.gradeStale ? ' (out of date)' : '')); }
     return h('span', null, pfBadge(null), ' press Grade to check it against the limits');
   }
+  // A tab seen again (shown, or focused) reads the open trace once more, so a length another tab set is shown before anything is
+  // done here. One read at a time; nothing when no trace is open; held back like every request until the terms are agreed.
+  var rereading = false;
+  function rereadOpen() {
+    var id = state.traceId;
+    if (!id || rereading) return;
+    rereading = true;
+    api('/v1/traces/' + id).then(function (r) {
+      if (id === state.traceId) adoptExpected(id, typeof r.expected_length_m === 'number' ? r.expected_length_m : null, true);
+    }, function (err) { needKey(err); }).then(function () { rereading = false; });
+  }
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState !== 'hidden') rereadOpen(); });
+  window.addEventListener('focus', rereadOpen);
   // The tech note belongs to the trace it was typed for (in this tab); the expected length is the one the server keeps.
   function saveForm(id) {
     if (!id) return;
@@ -1665,6 +1680,38 @@
       if (gradeNow() && state.gradeStale && !state.grading) runGrade();
     }, function (err) { if (!needKey(err)) { $('gr-hint').textContent = err.message; $('gr-hint').className = 'hint bad'; } });
   });
+  // An edit the server has not accepted, remembered per trace across trace switches (m: the length, or null for an emptied box;
+  // undefined forgets it once the server holds it). The trace's list row says so.
+  function setUnsent(id, m) {
+    if (m === undefined) { if (!(id in state.expUnsent)) return; delete state.expUnsent[id]; }
+    else state.expUnsent[id] = m;
+    renderSession();
+  }
+  function fileOf(id) { var ent = sessionEntry(id); return ent && ent.fileName ? ent.fileName : 'trace ' + id; }
+  // Before an action that reads several traces (the cable summary and its files): every unsent edit of those traces is sent
+  // (the open trace's box through syncExpected), so no result leaves out a length the person typed. Resolves to how many
+  // lengths of other traces it sent; rejects, naming the traces whose length is still not saved, when one fails, and the
+  // action then does not run.
+  function flushUnsent(ids) {
+    var sent = 0;
+    var wait = state.expSync && ids.indexOf(state.expSync.id) >= 0 ? state.expSync.p.catch(function () { /* remembered below */ }) : Promise.resolve();
+    return wait.then(function () { return syncExpected().catch(function () { /* named below */ }); }).then(function () {
+      var others = ids.filter(function (id) { return id !== state.traceId && id in state.expUnsent; });
+      return Promise.all(others.map(function (id) {
+        var m = state.expUnsent[id];
+        return api('/v1/traces/' + id + '/expected-length', { method: 'PUT', json: { expected_length_m: m } }).then(function (r) {
+          state.expDirty[id] = false;
+          setUnsent(id, undefined);
+          sent++;
+          adoptExpected(id, r && r.expected_length_m !== undefined ? r.expected_length_m : m, false);
+        }, function (err) { if (needKey(err)) throw err; });
+      }));
+    }).then(function () {
+      var left = ids.filter(function (id) { return id in state.expUnsent || (id === state.traceId && state.expDirty[id]); });
+      if (left.length) throw new Error('The expected length of ' + left.map(fileOf).join(', ') + ' is not saved, so the cable is not summarized. Try again when the server answers.');
+      return sent;
+    });
+  }
   // The server forgets the grade made at an old length: the list entry forgets its verdict (and a break found there) too.
   function forgetVerdict(id) {
     var ent = sessionEntry(id);
@@ -1685,20 +1732,21 @@
     var m;
     try { m = expectedField(id); } catch (e) { return Promise.reject(e); }
     if (state.expSync && state.expSync.id === id && state.expSync.m === m) return pending;
-    if (m === state.expKept[id] && !(state.expSync && state.expSync.id === id)) { state.expDirty[id] = false; delete state.expUnsent[id]; return pending; }
+    if (m === state.expKept[id] && !(state.expSync && state.expSync.id === id)) { state.expDirty[id] = false; setUnsent(id, undefined); return pending; }
     var edits = editsOf(id), mine = { id: id, m: m, p: null };
     var send = gradeNow() ? runGrade() : api('/v1/traces/' + id + '/expected-length', { method: 'PUT', json: { expected_length_m: m } }).then(function (r) {
-      if (editsOf(id) === edits) { state.expDirty[id] = false; delete state.expUnsent[id]; }
+      if (editsOf(id) === edits) { state.expDirty[id] = false; setUnsent(id, undefined); }
       adoptExpected(id, r && r.expected_length_m !== undefined ? r.expected_length_m : m, false);
     });
     mine.p = send.then(function () {
       if (state.expSync === mine) state.expSync = null;
       if (state.expDirty[id] && editsOf(id) === edits) throw new Error('The new length did not reach the server. It is sent again at your next action.');
+      setUnsent(id, undefined);
       // A cable summary on screen was made at the old length: summarize it again.
       if (state.cable && state.cable.res && state.cable.body.trace_ids.indexOf(id) >= 0) return runCable(state.cable.body.trace_ids, state.cable.bad).then(function () {});
-    }, function (err) {
+    }).catch(function (err) {
       if (state.expSync === mine) state.expSync = null;
-      state.expUnsent[id] = m;
+      if (state.expDirty[id]) setUnsent(id, m);
       throw err;
     });
     state.expSync = mine;
@@ -1971,7 +2019,7 @@
       throw err;
     }).then(function (r) {
       var used = r.expected_length_m !== undefined ? r.expected_length_m : sent ? body.expected_length_m : undefined;
-      if (sent && editsOf(id) === edits) { state.expDirty[id] = false; delete state.expUnsent[id]; }
+      if (sent && editsOf(id) === edits) { state.expDirty[id] = false; setUnsent(id, undefined); }
       if (id !== state.traceId) { adoptExpected(id, used, false); return; }
       // The person edited the length while this grade was on its way: it answers inputs no longer on screen. Grade again.
       if (editsOf(id) !== edits) { superseded = true; return; }
@@ -2650,7 +2698,7 @@
 
   // ───────────────────────── whole cable ─────────────────────────
   function runCable(ids, bad) {
-    return syncExpected().then(function () { return cableNow(ids, bad); }, function (err) {
+    return flushUnsent(ids).then(function () { return cableNow(ids, bad); }, function (err) {
       state.cable = { body: { trace_ids: ids }, res: null, err: err.message, bad: bad || [], busy: false };
       renderCable();
       return ids[0];
@@ -2761,7 +2809,8 @@
         clear(msg);
         b.disabled = true;
         b.classList.add('busy');
-        syncExpected().then(function () { return download('/v1/cable/' + x[1], { json: c.body }, 'cable-' + x[1]); }).then(function (name) { msg.appendChild(h('span', { class: 'muted', text: 'Saved ' + name })); })
+        // A length sent just now changes the rows on screen too: the summary is made again, so it says what the file says.
+        flushUnsent(c.body.trace_ids).then(function (n) { if (n) runCable(c.body.trace_ids, state.cable.bad); return download('/v1/cable/' + x[1], { json: c.body }, 'cable-' + x[1]); }).then(function (name) { msg.appendChild(h('span', { class: 'muted', text: 'Saved ' + name })); })
           .catch(function (err) { if (!needKey(err)) msg.appendChild(errBox(err.message, function () { b.click(); })); })
           .then(function () { b.disabled = false; b.classList.remove('busy'); });
       });

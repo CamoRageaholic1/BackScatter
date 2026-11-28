@@ -281,3 +281,133 @@ describe('page: what a length change makes again', () => {
     });
   });
 });
+
+describe('page: an edit the server has not accepted is never left out of a result', () => {
+  const rowText = (page: Page, file: string) => (page.byId('session-list').children.find((c) => 'textContent' in c && (c as { textContent: string }).textContent.includes(file)) as { textContent: string } | undefined)?.textContent ?? '';
+  const failPutFor = (id: string, times: number): PageOptions['link'] => {
+    let left = times;
+    return (method, url) => (method === 'PUT' && url === `/v1/traces/${id}/expected-length` && left-- > 0 ? { status: 500 } : undefined);
+  };
+
+  it('a failed write, then another trace, then Summarize cable: the length goes first, and cut-a reads Fail everywhere, its CSV row too', async () => {
+    await withApp(async (a) => {
+      const { idA } = await twoTraces(a);
+      const page = loadPage(a, KEY, { link: failPutFor(idA, 1) });
+      await page.settle();
+      setBox(page, '4000');
+      await page.settle();
+      assert.equal(await kept(a, idA), null, 'the write failed');
+      page.openRow('cut-b.sor');
+      await page.settle();
+      assert.match(rowText(page, 'cut-a.sor'), /Length 4,000\.0 m not saved/, "cut-a's row says its length is not saved, before anything is pressed");
+      const n = page.requests.length;
+      page.byId('tl-cable').click();
+      await page.settle();
+      const sent = page.requests.slice(n).map((r) => r.said);
+      const w = sent.indexOf(`PUT /v1/traces/${idA}/expected-length`), c = sent.indexOf('POST /v1/cable');
+      assert.ok(w >= 0 && c > w, "cut-a's length was sent before the summary");
+      assert.equal(await kept(a, idA), 4000);
+      assert.equal(page.cableBadge('A'), 'Fail', "cut-a's cable row");
+      assert.equal(page.listBadge('cut-a.sor'), 'Fail', "cut-a's list badge");
+      assert.doesNotMatch(rowText(page, 'cut-a.sor'), /not saved/, 'the row no longer says so');
+      const row = ((await a.inject({ method: 'GET', url: '/v1/traces', headers: auth })).json() as { traces: Array<{ id: string; graded: unknown }> }).traces.find((t) => t.id === idA);
+      assert.deepEqual(row?.graded, { pass: false }, 'the server records a Fail, not a Pass');
+      const csvBtn = page.byId('cable-out').all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Cable CSV');
+      assert.ok(csvBtn);
+      const m = page.requests.length;
+      csvBtn.click();
+      await page.settle();
+      const csv = page.requests.slice(m).find((r) => r.url.includes('/v1/cable/report.csv'));
+      assert.ok(csv);
+      const line = csv.raw.toString('utf8').split('\r\n').find((l) => l.includes('cut-a.sor')) ?? '';
+      assert.match(line, /,fail,/, "the cable CSV's row for cut-a fails");
+    });
+  });
+
+  it('a summary on screen, then a failed write, then another trace, then Cable CSV: the length goes first, the file and the rows fail', async () => {
+    await withApp(async (a) => {
+      const { idA } = await twoTraces(a);
+      // The summary opens cut-a with its grade, so the edit may ride on a grade: once armed, the first write of either kind fails.
+      let armed = false, left = 1;
+      const page = loadPage(a, KEY, { link: (method, url) => (armed && ((method === 'PUT' && url === `/v1/traces/${idA}/expected-length`) || (method === 'POST' && url === `/v1/traces/${idA}/grade`)) && left-- > 0 ? { status: 500 } : undefined) });
+      await page.settle();
+      page.byId('tl-cable').click();
+      await page.settle();
+      assert.equal(page.cableBadge('A'), 'Pass');
+      page.openRow('cut-a.sor');
+      await page.settle();
+      armed = true;
+      setBox(page, '4000');
+      await page.settle();
+      assert.equal(await kept(a, idA), null, 'the write failed');
+      page.openRow('cut-b.sor');
+      await page.settle();
+      const csvBtn = page.byId('cable-out').all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Cable CSV');
+      assert.ok(csvBtn, 'the summary is still on screen');
+      const n = page.requests.length;
+      csvBtn.click();
+      await page.settle();
+      const sent = page.requests.slice(n);
+      const w = sent.findIndex((r) => r.said === `PUT /v1/traces/${idA}/expected-length`);
+      const f = sent.findIndex((r) => r.url.includes('/v1/cable/report.csv'));
+      assert.ok(w >= 0 && f > w, "cut-a's length was sent before the file");
+      const line = sent[f].raw.toString('utf8').split('\r\n').find((l) => l.includes('cut-a.sor')) ?? '';
+      assert.match(line, /,fail,/, "the cable CSV's row for cut-a fails");
+      assert.equal(page.cableBadge('A'), 'Fail', 'and the rows on screen were made again: they say what the file says');
+    });
+  });
+
+  it('when the write still fails, the summary does not run and the page names the trace whose length is not saved', async () => {
+    await withApp(async (a) => {
+      const { idA } = await twoTraces(a);
+      const page = loadPage(a, KEY, { link: failPutFor(idA, 99) });
+      await page.settle();
+      setBox(page, '4000');
+      await page.settle();
+      page.openRow('cut-b.sor');
+      await page.settle();
+      const n = page.requests.length;
+      page.byId('tl-cable').click();
+      await page.settle();
+      assert.ok(!page.requests.slice(n).some((r) => r.said === 'POST /v1/cable'), 'no summary without that length');
+      assert.match(page.byId('cable-out').textContent, /expected length of cut-a\.sor is not saved/);
+      assert.match(rowText(page, 'cut-a.sor'), /not saved/);
+      assert.equal(page.cableBadge('A'), '(no row)', 'no cable row says Pass');
+      assert.equal(await kept(a, idA), null);
+    });
+  });
+});
+
+describe('page: a tab seen again reads the open trace', () => {
+  it('shown again after another tab set 4,000 m: one read, and the box, the bar and the list follow', async () => {
+    await withApp(async (a) => {
+      const { idA } = await twoTraces(a);
+      const page = loadPage(a, KEY);
+      await page.settle();
+      page.byId('res-grade').click();
+      await page.settle();
+      assert.equal(page.byId('res-word').textContent, 'Pass');
+      await keepOnServer(a, idA, 4000);
+      const n = page.requests.length;
+      page.dispatchDoc('visibilitychange');
+      await page.settle();
+      const sent = page.requests.slice(n).map((r) => r.said);
+      assert.equal(sent.filter((x) => x === `GET /v1/traces/${idA}`).length, 1, 'one read of the open trace');
+      assert.equal(page.byId('expected').value, '4000');
+      assert.equal(page.byId('res-word').textContent, 'Fail', 'the Pass made with no length was graded again');
+      assert.equal(page.listBadge('cut-a.sor'), 'Fail');
+      assert.ok(!sent.some((x) => x.endsWith('/expected-length')), 'and nothing was written');
+    });
+  });
+
+  it('nothing is sent when no trace is open', async () => {
+    await withApp(async (a) => {
+      const page = loadPage(a, KEY);
+      await page.settle();
+      const n = page.requests.length;
+      page.dispatchDoc('visibilitychange');
+      await page.settle();
+      assert.deepEqual(page.requests.slice(n).map((r) => r.said), []);
+    });
+  });
+});
