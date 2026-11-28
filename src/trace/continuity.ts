@@ -80,16 +80,44 @@ export function endAllowance(t: AnalyzedTrace, expectedEndM: number): EndAllowan
 export function unresolvedShortfall(t: AnalyzedTrace, expectedEndM: number | null): { shortM: number; pulseM: number } | null {
   if (expectedEndM === null) return null;
   const end = lightEndOf(t);
-  if (!end) return null;
+  if (!end || hiddenAfter(t, end)) return null;
   const a = endAllowance(t, expectedEndM);
   const short = expectedEndM - seenToM(t, end);
   return short > Math.max(a.recordsM, a.plusMinusM) && short <= a.toleranceM ? { shortM: short, pulseM: a.toleranceM } : null;
+}
+
+/**
+ * The stretch a strong reflection's receiver tail hides when the end of the light is that reflection
+ * (AnalyzedTrace.endTail, read by slope in src/trace/analyze.ts): from the reflection to where its tail
+ * returns to the noise floor. Null when the end is not that reflection.
+ */
+export function hiddenAfter(t: AnalyzedTrace, end: TraceEvent | null): { fromM: number; toM: number } | null {
+  const h = t.endTail;
+  if (!h || !end || Math.abs(end.xM - h.reflectionM) > Math.max(4 * pulseWidthOf(t), 50)) return null;
+  return { fromM: h.reflectionM, toM: h.tailEndM };
+}
+
+/** With an expected far end: cannot tell because the reflection at the end hides the fiber the answer turns on. */
+export function hiddenShortfall(t: AnalyzedTrace, expectedEndM: number | null): { fromM: number; toM: number } | null {
+  if (expectedEndM === null) return null;
+  const end = lightEndOf(t);
+  const h = hiddenAfter(t, end);
+  return h && end && continuityOfEnd(t, end, expectedEndM) === 'cannot_tell' && !endUnconfirmed(end) ? h : null;
 }
 
 /** Continuity of one end event against an expected far end (display m). */
 export function continuityOfEnd(t: AnalyzedTrace, end: TraceEvent | null, expectedEndM: number): Continuity {
   if (!end) return 'reaches';
   const a = endAllowance(t, expectedEndM);
+  // The end is a strong reflection whose tail hides the fiber after it: reaching needs the expected end at
+  // the reflection (inside the allowance); a break needs it past the tail's end by more than the tolerance
+  // (the trace is at the noise floor there, with no fiber-like stretch); in between, one trace cannot tell.
+  const hidden = hiddenAfter(t, end);
+  if (hidden) {
+    if (expectedEndM - hidden.fromM <= Math.max(a.recordsM, a.plusMinusM)) return 'reaches';
+    if (expectedEndM > hidden.toM + a.toleranceM) return endUnconfirmed(end) ? 'cannot_tell' : 'break';
+    return 'cannot_tell';
+  }
   const short = expectedEndM - seenToM(t, end);
   if (short <= Math.max(a.recordsM, a.plusMinusM)) return 'reaches';
   if (short <= a.toleranceM) return 'cannot_tell';

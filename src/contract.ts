@@ -127,6 +127,12 @@ export interface AnalyzedTrace {
   warnings: string[];
   /** (optional, labels) events a person labeled, with what the engine had called them */
   labels?: Array<{ eventId: string; role: EventRole; engineType: TraceEventType; xM: number }>;
+  /**
+   * (optional) the end of the light is a strong reflection whose receiver tail hides the fiber after it:
+   * the reflection (display m) and where its tail returns to the noise floor. No fiber-like stretch is
+   * seen after the tail, so the fiber ends somewhere from reflectionM to tailEndM (src/trace/continuity.ts).
+   */
+  endTail?: { reflectionM: number; tailEndM: number };
   /** Backscatter engine Result shape (trace Float32Array, dx, n, settings...), for plotting and measure.* tools. Not serialized to clients by default. */
   result?: unknown;
 }
