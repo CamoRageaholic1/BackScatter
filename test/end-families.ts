@@ -16,6 +16,7 @@
  */
 import { BSEngine } from '../src/engine.js';
 import { traceToSor } from '../src/trace/analyze.js';
+import { mToTime } from '../src/sor/parse.js';
 import type { TraceEvent } from '../src/contract.js';
 
 export interface FamilyCase {
@@ -45,8 +46,8 @@ function shot(elements: unknown[], pulseNs: number, rangeM: number, extra: Recor
 }
 
 /** The .sor of a shot with this event table (display m). */
-function sorOf(res: any, table: TableEv[]): Uint8Array {
-  return traceToSor(res, table.map((e, i) => ({ id: 'e' + i, source: 'sor', index: i, saturated: false, attBeforeDbPerKm: null, flags: [], lossDb: null, reflDb: null, ...e })) as TraceEvent[]);
+function sorOf(res: any, table: TableEv[], userOffset = 0): Uint8Array {
+  return traceToSor(res, table.map((e, i) => ({ id: 'e' + i, source: 'sor', index: i, saturated: false, attBeforeDbPerKm: null, flags: [], lossDb: null, reflDb: null, ...e })) as TraceEvent[], userOffset ? { userOffset } : undefined);
 }
 
 const KS = [5, 6, 6.5, 7, 7.5, 8, 9, 10, 11, 12, 13, 14, 16, 20];
@@ -360,10 +361,69 @@ export function* connectorThenLoss(): Generator<FamilyCase> {
   }
 }
 
+/**
+ * Round twelve, family 3: echoes the reflection proof must read (strict: never reaches, never PASS). A double
+ * bounce scales with the weak reflection times the strong one twice, so the proof's echo skip reads every
+ * reflection the samples show and every top the tail reading reached. Three parts:
+ * - a weak connector (-46 to -60 dB) 6 to 14 pulse widths before a -14.7 or -20 dB break, the expected end on its
+ *   echo of the break (2B - A, within one allowance), the table's end on the echo (the connector listed or not), on
+ *   the break, or absent (the review's Inputs A and A2);
+ * - a connector merged with the break, 0.5 to 4 pulse widths before it, the port -35 or -45 dB, the expected end on
+ *   2B, A + B or 2A (within one allowance), the table's end on the echo (Inputs B and B2);
+ * - B and B2 behind a launch cable, as shot and with a user offset that compensates it (display 0 at the launch end),
+ *   the expected end on the port's echo of the break.
+ */
+export function* echoesTheProofReads(): Generator<FamilyCase> {
+  const family = 'echoes the proof must read';
+  for (const pulseNs of [30, 100, 300, 1000, 3000, 10000]) for (const refl of [-14.7, -20]) for (const conn of [-46, -48, -50, -55, -60]) for (const dW of [6, 9, 12, 14]) {
+    const W = wOf(pulseNs), { B, range } = geoR11(pulseNs), A = B - dW * W;
+    const { res, d } = shot([{ t: 'fiber', len: A }, { t: 'connector', loss: 0.3, refl: conn }, { t: 'fiber', len: B - A }, { t: 'break', refl }], pulseNs, range);
+    const bd = d(B), ad = d(A), z = 2 * bd - ad, allow = allowOf(z, W);
+    for (const k of [-1, 0, 1]) {
+      const exp = z + k * allow;
+      if (exp - bd <= allow + 2) continue;
+      for (const table of ['end on the echo, connector listed', 'end on the echo', 'end on the break', 'no end']) {
+        const evs: TableEv[] = [FRONT, ...(table.includes('listed') ? [{ xM: ad, type: 'reflective' as const, reflDb: conn, lossDb: 0.3 }] : []),
+          ...(table.startsWith('end on the echo') ? [{ xM: exp, type: 'end' as const, reflDb: refl }] : table === 'end on the break' ? [{ xM: bd, type: 'end' as const, reflDb: refl }] : [])];
+        yield { family, name: `${pulseNs} ns, ${conn} dB connector ${dW} W before a ${refl} dB break at ${B} m, expected 2B - A ${k >= 0 ? '+' : ''}${k} allowance, ${table}`, bytes: () => sorOf(res, evs), expectedEndM: exp, breakM: bd, W, strict: true };
+      }
+    }
+  }
+  for (const pulseNs of [30, 100, 300, 1000, 3000]) for (const refl of [-14.7, -25]) for (const conn of [-20, -35, -45]) for (const dW of [0.5, 1, 1.5, 1.9, 2.5, 3, 4]) for (const frontRefl of [-35, -45]) {
+    const W = wOf(pulseNs), { B, range } = geoR11(pulseNs), A = B - dW * W;
+    const { res, d } = shot([{ t: 'fiber', len: A }, { t: 'connector', loss: 0.5, refl: conn }, { t: 'fiber', len: B - A }, { t: 'break', refl }], pulseNs, range, { frontRefl });
+    const bd = d(B), ad = d(A);
+    for (const [ename, z] of [['2B', 2 * bd], ['A + B', ad + bd], ['2A', 2 * ad]] as Array<[string, number]>) {
+      const allow = allowOf(z, W);
+      for (const k of [-1, 0, 1]) {
+        const exp = z + k * allow;
+        if (exp - bd <= allow + 2) continue;
+        for (const listed of [true, false]) {
+          const evs: TableEv[] = [{ ...FRONT, reflDb: frontRefl }, ...(listed ? [{ xM: ad, type: 'reflective' as const, reflDb: conn, lossDb: 0.5 }] : []), { xM: exp, type: 'end', reflDb: refl }];
+          yield { family, name: `${pulseNs} ns, ${conn} dB connector ${dW} W before a ${refl} dB break at ${B} m, port ${frontRefl} dB, expected ${ename} ${k >= 0 ? '+' : ''}${k} allowance, end on the echo${listed ? '' : ', connector not listed'}`, bytes: () => sorOf(res, evs), expectedEndM: exp, breakM: bd, W, strict: true };
+        }
+      }
+    }
+  }
+  for (const [pulseNs, conn, L] of [[100, -35, 500], [1000, -20, 1000]] as Array<[number, number, number]>) for (const dW of [1, 1.5, 1.9]) for (const seed of [11, 4, 7]) {
+    const W = wOf(pulseNs), B = 3000, A = B - dW * W;
+    const { res, d } = shot([{ t: 'fiber', len: L }, { t: 'connector', loss: 0.3, refl: -45 }, { t: 'fiber', len: A }, { t: 'connector', loss: 0.5, refl: conn }, { t: 'fiber', len: B - A }, { t: 'break', refl: -14.7 }], pulseNs, 20000, { frontRefl: -35, seed });
+    const bd = d(L + B), echo = 2 * bd;
+    for (const offset of [false, true]) {
+      const sh = offset ? d(L) : 0;
+      const evs: TableEv[] = [...(offset ? [] : [{ ...FRONT, reflDb: -35 }]), { xM: d(L) - sh, type: 'reflective', reflDb: -45, lossDb: 0.3 }, { xM: d(L + A) - sh, type: 'reflective', reflDb: conn, lossDb: 0.5 }, { xM: echo - sh, type: 'end', reflDb: -14.7 }];
+      // (the expected end from the display's zero, the launch cable's far end with the offset; family cases give it
+      // from the front panel, and the judge takes the detected launch cable off)
+      yield { family, name: `${pulseNs} ns, a ${L} m launch cable${offset ? ' compensated by a user offset' : ''}, a ${conn} dB connector ${dW} W before a -14.7 dB break at ${B} m past it, port -35 dB, seed ${seed}, expected and table end on the port's echo`, bytes: () => sorOf(res, evs, offset ? mToTime(sh, res.settings.ior) : 0), expectedEndM: echo - sh, breakM: bd - sh, W, strict: true };
+    }
+  }
+}
+
 export const FAMILIES: Record<string, () => Generator<FamilyCase>> = {
   'probe A': probeA, 'probe B': probeB, 'connector before the break': connectorBeforeBreak, 'two or three events before the break': eventsBeforeBreak,
   '10 and 30 ns, 3, 10 and 20 us': pulseEnds, unbroken, 'echo on the expected end': echoOnExpected, noise: noiseExpected, 'proof conditions': proofConditions,
   'a loss before a weak break': lossBeforeWeakBreak, 'a lossy connector, then a loss before the break': connectorThenLoss,
+  'echoes the proof must read': echoesTheProofReads,
 };
 
 /**
@@ -397,6 +457,15 @@ export const FAMILY_GATES: Array<{ term: string; family: string; name: string }>
   { term: 'range to the floor', family: 'a loss before a weak break', name: '10000 ns, 2 dB bend 2 W before a non-reflective dB break at 33168 m, table end 8.0 W (8168 m) past' },
   // an end read off a tail's light is placed where the level falls, late by up to the pulse's own fall: its earliest
   // is kept in the range however close (finding.ts pointOf): the review's 3 us sibling
+  // the proof's echo skip reads every reflection the samples show (echoTable's `all`, weaker than -45 dB too) and every
+  // top a tail reading reached, sources a pulse width apart kept apart: the review's Inputs A and A2 (a weak
+  // connector's echo of the break) and B and B2 (the port's echo of a break merged with a connector), and B2 behind a
+  // launch cable compensated by a user offset (the port at display minus the launch cable)
+  { term: 'echo skip reads every reflection', family: 'echoes the proof must read', name: '300 ns, -46 dB connector 14 W before a -14.7 dB break at 3000 m, expected 2B - A +0 allowance, end on the echo, connector listed' },
+  { term: 'echo skip reads every reflection', family: 'echoes the proof must read', name: '1000 ns, -55 dB connector 9 W before a -14.7 dB break at 3000 m, expected 2B - A +0 allowance, end on the echo, connector listed' },
+  { term: 'echo skip reads the tail tops', family: 'echoes the proof must read', name: '1000 ns, -20 dB connector 1.5 W before a -14.7 dB break at 3000 m, port -35 dB, expected 2B +0 allowance, end on the echo' },
+  { term: 'echo sources a pulse width apart', family: 'echoes the proof must read', name: '100 ns, -35 dB connector 1.5 W before a -14.7 dB break at 3000 m, port -35 dB, expected 2B +0 allowance, end on the echo' },
+  { term: 'echo sources a pulse width apart', family: 'echoes the proof must read', name: "100 ns, a 500 m launch cable compensated by a user offset, a -35 dB connector 1.5 W before a -14.7 dB break at 3000 m past it, port -35 dB, seed 11, expected and table end on the port's echo" },
   { term: 'near side of a read-off end', family: 'a lossy connector, then a loss before the break', name: '3000 ns, 6 dB -35 dB connector at 9000 m, 8 W of fiber, a 2 dB bend 3.5 W before a non-reflective dB break, table end and expected 8 W past, all listed' },
 ];
 
