@@ -431,6 +431,17 @@ table.cable tr.is-sel td { background: var(--accent-weak); }
 
 .foot { max-width: 1440px; margin: 0 auto; color: var(--ink-2); font-size: var(--fs-1);
   padding-block: 0 var(--sp-6); padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+.foot-line { margin: 0; }
+/* The owner's product signature, the last thing on the page: "Engineered by", the mark, the name, the line. It is drawn
+   inline so it needs no new public path, and it keeps its own type (the system face, as the signature is designed).
+   The marks keep their brand gold; the letters take the page's ink so they read in both themes (the source file draws
+   them for a dark background). */
+.sig-block { display: flex; flex-direction: column; align-items: center; text-align: center; margin-top: var(--sp-6);
+  font-family: -apple-system, system-ui, "Segoe UI", sans-serif; line-height: 1.3; }
+.sig-by, .sig-tag { color: var(--ink-2); font-size: var(--fs-2); }
+.sig-block .sig { width: 172px; height: 43px; margin: var(--sp-2) 0 var(--sp-3); }
+.sig-letters { fill: var(--ink); }
+.sig-name { color: var(--ink); font-size: var(--fs-3); font-weight: 600; margin-bottom: var(--sp-2); }
 
 /* Legal: terms, privacy, security, open-source credits and copyright, a modal dialog over the page. */
 dialog.legal { width: min(760px, calc(100% - 32px)); max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); padding: 0; overflow: auto;
