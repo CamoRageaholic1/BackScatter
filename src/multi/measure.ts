@@ -53,13 +53,55 @@ export interface TraceDifference {
   /** largest |current - baseline| after the level offset, and where */
   largestDeviation: { xM: number; diffDb: number } | null;
   steps: Step[];
+  /** samples per block when the window was too long to use as it is (DIFFERENCE_LIMITS); absent otherwise */
+  blockSamples?: number;
+  /** the window in samples (or in blocks), the unit of the work: never more than DIFFERENCE_LIMITS.maxWindowSamples */
+  windowSamples?: number;
 }
 
-function medianOf(buf: Float64Array, n: number): number {
-  const s = Array.from(buf.subarray(0, n)).sort((p, q) => p - q);
-  const m = n >> 1;
-  return n % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+/** Rearrange a[lo..hi] in place so that a[k] is the k-th smallest (quickselect, median-of-three pivot, expected linear). */
+function selectK(a: Float64Array, k: number, lo: number, hi: number): void {
+  while (hi > lo) {
+    const mid = (lo + hi) >> 1;
+    if (a[mid] < a[lo]) { const t = a[mid]; a[mid] = a[lo]; a[lo] = t; }
+    if (a[hi] < a[lo]) { const t = a[hi]; a[hi] = a[lo]; a[lo] = t; }
+    if (a[hi] < a[mid]) { const t = a[hi]; a[hi] = a[mid]; a[mid] = t; }
+    const pv = a[mid];
+    let i = lo, j = hi;
+    while (i <= j) {
+      while (a[i] < pv) i++;
+      while (a[j] > pv) j--;
+      if (i <= j) { const t = a[i]; a[i] = a[j]; a[j] = t; i++; j--; }
+    }
+    if (k <= j) hi = j;
+    else if (k >= i) lo = i;
+    else return;
+  }
 }
+/** Median of buf[0..n) (the buffer is reordered). The same value as sorting a copy, in linear time. */
+function medianOf(buf: Float64Array, n: number): number {
+  const m = n >> 1;
+  selectK(buf, m, 0, n - 1);
+  if (n % 2) return buf[m];
+  let lo = buf[0];
+  for (let i = 1; i < m; i++) if (buf[i] > lo) lo = buf[i];
+  return (lo + buf[m]) / 2;
+}
+
+/**
+ * Work limit of traceDifference, in samples. The step statistic compares the medians of two windows of
+ * wS = 4 W / spacing samples at every refinement position, so the work grows with wS squared. A window
+ * of at most `maxWindowSamples` samples is used as it is (exact, no change); a longer one (more than
+ * 2,048 samples per pulse width) is first reduced to block medians of `ceil(wS / maxWindowSamples)`
+ * samples, so the window is at most 8,192 blocks. Cost of the reduction: the step is located to one
+ * block (4 W / 8,192 = W / 2,048 of fiber at most, far below the pulse width the step is smeared over
+ * anyway) and a single sample's noise is averaged away within its block (a block median of a few
+ * samples is a little less robust to one outlier sample than the median of the window, which still
+ * rejects blocks of outliers). Ordinary shots (up to about 1,000 samples per pulse width) never get here.
+ * The work is then at most about 2 x (wS / 4) x 2 medians of wS samples = wS squared / 1, with wS <= 8,192
+ * whatever the spacing (the median is a linear-time selection, not a sort).
+ */
+export const DIFFERENCE_LIMITS = Object.freeze({ maxWindowSamples: 8192 });
 
 /**
  * Sample-level difference over two aligned traces of the same fiber, direction and wavelength.
@@ -94,11 +136,28 @@ export function traceDifference(baseline: SorFile, current: SorFile, map: Linear
     ok[i] = 1;
   }
   const win = Math.max(4 * W, 16 * dx), gap = W + 2 * dx;
-  const wS = Math.max(8, Math.round(win / dx)), gS = Math.max(1, Math.round(gap / dx));
+  // a window of more than DIFFERENCE_LIMITS.maxWindowSamples samples: work on block medians (see the limit)
+  const wFull = Math.max(8, Math.round(win / dx));
+  const f = Math.max(1, Math.ceil(wFull / DIFFERENCE_LIMITS.maxWindowSamples));
+  let nn = n;
+  let dv = d, okv = ok;
+  if (f > 1) {
+    nn = Math.floor(n / f);
+    dv = new Float64Array(nn);
+    okv = new Uint8Array(nn);
+    const bb = new Float64Array(f);
+    for (let b = 0; b < nn; b++) {
+      let m = 0;
+      for (let i = b * f; i < (b + 1) * f; i++) if (ok[i]) bb[m++] = d[i];
+      if (m >= (f + 1) >> 1) { dv[b] = medianOf(bb, m); okv[b] = 1; }
+    }
+  }
+  const dxe = dx * f;
+  const wS = Math.max(8, Math.round(win / dxe)), gS = Math.max(1, Math.round(gap / dxe));
   const buf = new Float64Array(wS);
   const med = (a: number, b: number): number | null => {
     let m = 0;
-    for (let i = Math.max(0, a); i < Math.min(n, b); i++) if (ok[i]) buf[m++] = d[i];
+    for (let i = Math.max(0, a); i < Math.min(nn, b); i++) if (okv[i]) buf[m++] = dv[i];
     return m >= Math.max(4, wS >> 1) ? medianOf(buf, m) : null;
   };
   const level0 = med(0, wS);
@@ -111,7 +170,7 @@ export function traceDifference(baseline: SorFile, current: SorFile, map: Linear
     const L = med(i - gS - wS, i - gS), R = med(i + gS, i + gS + wS);
     return L !== null && R !== null ? L - R : null;
   };
-  for (let i = gS + wS; i + gS + wS <= n; i += stride) {
+  for (let i = gS + wS; i + gS + wS <= nn; i += stride) {
     const s = stepAt(i);
     if (s !== null && (!best || s > best.s)) best = { i, s };
     const m = med(i - (wS >> 1), i + (wS >> 1));
@@ -119,15 +178,17 @@ export function traceDifference(baseline: SorFile, current: SorFile, map: Linear
   }
   if (best) {
     // refine at full resolution around the coarse best
-    for (let i = Math.max(gS + wS, best.i - stride); i <= Math.min(n - gS - wS, best.i + stride); i++) {
+    for (let i = Math.max(gS + wS, best.i - stride); i <= Math.min(nn - gS - wS, best.i + stride); i++) {
       const s = stepAt(i);
       if (s !== null && s > best.s) best = { i, s };
     }
   }
-  const xOf = (i: number) => rc.x0M + (k0 + i) * dx;
+  // (a block's position is its middle sample)
+  const xOf = (i: number) => rc.x0M + (k0 + i * f + (f - 1) / 2) * dx;
   const largestStep = best ? { xM: xOf(best.i), stepDb: best.s } : null;
   const largestDeviation = dev ? { xM: xOf(dev.i), diffDb: dev.v } : null;
+  if (f > 1) addStep(steps, 'Samples per block', f, 'samples', `the window would be ${wFull} samples (${f2(W / dx)} samples per pulse width): above ${DIFFERENCE_LIMITS.maxWindowSamples}, so the difference is reduced to the median of each ${f} samples before the windows are compared; the step is located to within ${fm(f * dx)}`);
   if (largestStep) addStep(steps, 'Largest step in the difference', largestStep.stepDb, 'dB', `at ${fm(largestStep.xM)}: median(current - baseline) over ${fm(win)} before it minus the same after it (skipping ${fm(gap)} either side); positive = the current shot loses that much more light there`);
   if (largestDeviation) addStep(steps, 'Largest deviation from the start level', largestDeviation.diffDb, 'dB', `at ${fm(largestDeviation.xM)} (current - baseline - ${f2(level0)} dB)`);
-  return { fromM: from, toM: to, windowM: win, gapM: gap, levelOffsetDb: level0, largestStep, largestDeviation, steps };
+  return { fromM: from, toM: to, windowM: win, gapM: gap, levelOffsetDb: level0, largestStep, largestDeviation, steps, ...(f > 1 ? { blockSamples: f } : {}), windowSamples: wS };
 }
