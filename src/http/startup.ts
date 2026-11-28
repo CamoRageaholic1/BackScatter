@@ -35,7 +35,9 @@ export function startupNotices(config: Config): StartupNotice[] {
     out.push({ level: 'warn', msg: 'ALLOW_INSECURE=true is set but changes nothing with this AUTH_MODE; remove it' });
   }
   if (mode === 'local' && bound) {
-    out.push(off(`AUTH_MODE=local is bound to HOST=${config.host}: it accepts any peer on a private network address, not only this machine. Safe only when the container port is published on 127.0.0.1 (Compose does; docker run -p 8080:8080 does not). See docs/auth.md`));
+    // Not a warning: every container is bound to 0.0.0.0 and the safe setup (Compose) looks the same as the unsafe one
+    // (docker run -p 8080:8080) from in here, so a warning would be on every start and be learned and ignored.
+    out.push({ level: 'info', msg: `AUTH_MODE=local is bound to HOST=${config.host} and accepts any peer on a private network address. Check how the container's port is published: it must be 127.0.0.1:8080:8080 (Compose does that); with -p 8080:8080 any device on your network can use it with no key. See docs/auth.md` });
   }
   if (mode === 'lan') {
     out.push(off(`AUTH_MODE=lan: no sign-in; any device on a private network that opens ${config.auth.lanHosts.join(' or ')} can use every scope, including the AI features`));
