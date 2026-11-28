@@ -43,7 +43,7 @@ export const PlotQuery = z.object({
 });
 
 export const ErrorBody = z.object({
-  error: z.object({ code: z.string(), message: z.string(), request_id: z.string(), issues: z.array(z.object({ path: z.string(), message: z.string() })).optional() }),
+  error: z.object({ code: z.string(), message: z.string(), request_id: z.string(), client_request_id: z.string().optional(), issues: z.array(z.object({ path: z.string(), message: z.string() })).optional() }),
 });
 
 // ── the OTDR workbench: labels, hand-added events, cursors, pass/fail, several traces, reports ──

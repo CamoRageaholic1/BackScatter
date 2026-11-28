@@ -75,7 +75,7 @@ export function corsHeaders(config: Config, origin: string | undefined): Record<
     vary: 'Origin',
     'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
     'access-control-allow-headers': 'authorization, content-type, x-api-key, x-request-id, x-file-name, mcp-protocol-version, mcp-session-id, last-event-id',
-    'access-control-expose-headers': 'x-request-id, retry-after, mcp-session-id',
+    'access-control-expose-headers': 'x-request-id, x-client-request-id, retry-after, mcp-session-id',
     'access-control-max-age': '600',
   };
 }

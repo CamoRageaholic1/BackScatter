@@ -62,6 +62,8 @@ export interface AuditEvent {
   route?: string;
   http_status?: number;
   suppressed?: number;
+  /** refused summary: the busiest (address, reason) pairs among the refusals left out, with counts */
+  left_out?: Array<{ ip?: string; status: string; count: number }>;
   /**
    * upload: a replace of the same file with another launch length. launch_m is the length given; labels_kept counts the
    * labels carried over; events_kept and labels_dropped are ids and roles only, never the reason text (non-negotiable 7).

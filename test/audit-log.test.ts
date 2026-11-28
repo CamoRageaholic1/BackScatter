@@ -10,6 +10,8 @@ import { loadConfig } from '../src/config.js';
 import { buildApp } from '../src/http/app.js';
 import { openAudit, RefusalBound } from '../src/http/audit.js';
 import { installSignalHandlers } from '../src/http/shutdown.js';
+import { spawn } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { simShot } from '../src/multi/sim.js';
 import { defaultDeps } from '../src/tools/deps.js';
 import { fakeDeps, fakeSor } from './service-doubles.js';
@@ -113,7 +115,7 @@ describe('a failed audit write never fails the action', () => {
     }
   });
 
-  it('a half-written line is followed by a newline, so every line still parses', () => {
+  it('the line after a half-written one starts on a new line, so only the torn line is lost', () => {
     const dir = tmp();
     try {
       const path = join(dir, 'audit.log');
@@ -142,7 +144,30 @@ describe('a failed audit write never fails the action', () => {
     }
   });
 
-  it('after a sustained failure the audited requests are refused (503 audit_unavailable) until the file can be written; reads and /healthz are not', async () => {
+  it('by default the service keeps serving while the file fails: every record is on standard output, marked audit_degraded', async () => {
+    const dir = tmp();
+    const path = join(dir, 'audit.log');
+    let t = 1_000_000;
+    const audit = sink();
+    const s = openAudit(path, {
+      stdout: audit,
+      now: () => t,
+      io: { write: () => { throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' }); } },
+    });
+    const app = await buildApp({ config: cfg({ AUDIT_LOG: path }), deps: fakeDeps(), auditSink: s });
+    try {
+      assert.equal((await up(app, 'a')).statusCode, 201);
+      t += 600_000; // ten minutes of failures
+      assert.equal((await up(app, 'b')).statusCode, 201, 'not refused: AUDIT_REQUIRED is off');
+      assert.equal(s.refusing(), false);
+      assert.deepEqual(audit.json().map((r) => [r.action, r.audit_degraded]), [['upload', true], ['upload', true]], 'no silent gap');
+    } finally {
+      await app.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('with AUDIT_REQUIRED, after a sustained failure the audited requests are refused (503 audit_unavailable) until the file can be written; reads and /healthz are not', async () => {
     const dir = tmp();
     const path = join(dir, 'audit.log');
     let t = 1_000_000;
@@ -151,6 +176,7 @@ describe('a failed audit write never fails the action', () => {
     const s = openAudit(path, {
       stdout: audit,
       now: () => t,
+      required: true,
       io: { write: (fd, d) => (failing ? (() => { throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' }); })() : writeSync(fd, d)) },
     });
     const app = await buildApp({ config: cfg({ AUDIT_LOG: path }), deps: fakeDeps(), auditSink: s });
@@ -262,6 +288,14 @@ describe('the request id in an audit record is the server\'s own', () => {
       assert.equal(b.client_request_id, undefined);
       assert.equal(c.client_request_id, undefined);
       assert.match(a.request_id, /^[0-9a-f-]{36}$/);
+      // The client's id still comes back, apart from ours: in a header and in error bodies.
+      assert.equal(r.headers['x-client-request-id'], forged);
+      assert.equal(bad.headers['x-client-request-id'], undefined);
+      const err = await app.inject({ method: 'GET', url: '/v1/status', headers: { 'x-request-id': forged } });
+      assert.equal(err.statusCode, 401);
+      assert.equal(err.json().error.client_request_id, forged);
+      assert.equal(err.json().error.request_id, err.headers['x-request-id']);
+      assert.equal((await app.inject({ method: 'GET', url: '/v1/status' })).json().error.client_request_id, undefined);
     } finally {
       await app.close();
     }
@@ -297,19 +331,57 @@ describe('refusals are audited, with the address, and the log cannot be flooded 
     }
   });
 
-  it('RefusalBound: one record per address and reason a minute, 20 a minute in all, the rest counted on the next record', () => {
+  it('RefusalBound: one record per address and reason a minute, 20 a minute in all, and a summary of what was left out', () => {
     let t = 0;
     const b = new RefusalBound({ now: () => t });
-    assert.deepEqual(b.admit('1.1.1.1|unauthorized'), { write: true, suppressed: 0 });
-    for (let i = 0; i < 50; i++) assert.deepEqual(b.admit('1.1.1.1|unauthorized'), { write: false });
-    // a flood from many addresses stops at 20 records in the window (one is written already)
+    assert.equal(b.admit('1.1.1.1|unauthorized'), true);
+    for (let i = 0; i < 50; i++) assert.equal(b.admit('1.1.1.1|unauthorized'), false);
     let written = 1;
-    for (let i = 0; i < 1000; i++) if (b.admit(`10.0.${i >> 8}.${i & 255}|unauthorized`).write) written++;
+    for (let i = 0; i < 1000; i++) if (b.admit(`10.0.${i >> 8}.${i & 255}|unauthorized`)) written++;
     assert.equal(written, 20);
+    assert.equal(b.takeSummary(), null, 'the window has not ended');
     t += 61_000;
-    const next = b.admit('1.1.1.1|unauthorized');
-    assert.equal(next.write, true);
-    assert.ok(next.write && next.suppressed >= 50 + 981, `the next record says what was left out (${next.write ? next.suppressed : 0})`);
+    const sum = b.takeSummary()!;
+    assert.equal(sum.total, 50 + 981);
+    assert.deepEqual(sum.top[0], { ip: '1.1.1.1', status: 'unauthorized', count: 50 });
+    assert.equal(b.takeSummary(), null, 'taking it clears it');
+  });
+
+  it('a flood from a few addresses and reasons cannot hide a fifth address: it is in the summary, not on another address\'s record', () => {
+    // The reviewer's case: 4 addresses x 5 reasons fill the cap at the start of each window; 1,500 refusals follow from a fifth.
+    let t = 0;
+    const b = new RefusalBound({ now: () => t });
+    const reasons = ['unauthorized', 'forbidden', 'cross_site', 'rate_limited', 'host_not_allowed'];
+    for (let w = 0; w < 3; w++) {
+      t = w * 60_000;
+      for (let a = 1; a <= 4; a++) for (const r of reasons) b.admit(`10.0.0.${a}|${r}`);
+      for (let i = 0; i < 500; i++) {
+        t = w * 60_000 + 1000 + i;
+        assert.equal(b.admit('198.51.100.7|unauthorized'), false, 'the cap is full: no record of its own');
+      }
+      t = (w + 1) * 60_000 + 500;
+      const sum = b.takeSummary();
+      assert.ok(sum, 'one summary per window');
+      assert.deepEqual(sum.top[0], { ip: '198.51.100.7', status: 'unauthorized', count: 500 }, 'the address appears, with its count');
+    }
+  });
+
+  it('over HTTP: refusals past the cap leave one summary record naming the addresses, written when the log closes', async () => {
+    const audit = sink();
+    const app = await buildApp({ config: cfg(), deps: fakeDeps(), auditStream: audit });
+    try {
+      for (let i = 1; i <= 25; i++) await app.inject({ method: 'GET', url: '/v1/status', headers: { authorization: 'Bearer nope' }, remoteAddress: `198.51.100.${i}` });
+    } finally {
+      await app.close();
+    }
+    const recs = audit.json();
+    assert.equal(recs.filter((r) => r.status === 'unauthorized').length, 20);
+    const sum = recs.find((r) => r.status === 'summary');
+    assert.ok(sum);
+    assert.equal(sum.action, 'refused');
+    assert.equal(sum.suppressed, 5);
+    assert.deepEqual(sum.left_out.map((r: any) => r.ip).sort(), ['198.51.100.21', '198.51.100.22', '198.51.100.23', '198.51.100.24', '198.51.100.25']);
+    assert.equal(sum.ip, undefined, 'the summary is not filed under one address');
   });
 
   it('RefusalBound keeps its memory bounded', () => {
@@ -368,5 +440,27 @@ describe('every audit field keeps to its pattern', () => {
     assert.deepEqual(Object.keys(a).sort(), ['action', 'log', 'ts'], 'only the (valid) action survives');
     assert.equal(b.action, undefined);
     assert.deepEqual({ ip: b.ip, route: b.route, http_status: b.http_status, role: b.role, trace_id: b.trace_id }, { ip: '2001:db8::1', route: 'POST /v1/traces/:id/labels', http_status: 429, role: 'cleared-all', trace_id: '0123456789abcdef' });
+  });
+});
+
+describe('standard output as the audit stream', () => {
+  it('a closed pipe does not crash the server: the write fails inside the try, the record is counted as failed', async () => {
+    // The reviewer's case: stdout is a pipe whose reader has gone. A stream write would raise EPIPE later as an unhandled event.
+    const url = pathToFileURL(join(process.cwd(), 'src/http/audit.ts')).href;
+    const code = `import { openAudit } from ${JSON.stringify(url)};
+      const s = openAudit(null);
+      setTimeout(() => {
+        for (let i = 0; i < 3; i++) s.write({ action: 'refused', ip: '127.0.0.1', http_status: 403, status: 'forbidden' });
+        setTimeout(() => { console.error('stats ' + JSON.stringify(s.stats())); process.exit(0); }, 300);
+      }, 400);`;
+    const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'pipe'] });
+    child.stdout.destroy(); // the reader is gone
+    let err = '';
+    child.stderr.on('data', (d) => (err += d));
+    const exit = await new Promise<number | null>((r) => child.on('exit', r));
+    assert.equal(exit, 0, err);
+    const stats = JSON.parse(/stats (.*)/.exec(err)![1]);
+    assert.equal(stats.written, 0, 'not counted as written');
+    assert.equal(stats.failed, 3, 'counted as failed');
   });
 });

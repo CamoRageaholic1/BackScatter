@@ -37,6 +37,7 @@ import { DEFAULT_PROFILE_ID } from '../span/profiles.js';
 import { badUnitsMessage, parseUnits, withUnits } from '../units.js';
 import type { AuditEvent, Deps, ServiceCtx } from '../tools/types.js';
 import { openAudit, RefusalBound, type AuditIo, type AuditSink } from './audit.js';
+import { auditNotice } from './startup.js';
 import { loadPage } from '../web/page.js';
 import { fillLegal, legalFacts } from '../web/legal.js';
 import { SECURITY_TXT_EXPIRES, SECURITY_TXT_PATH, securityTxt, securityTxtNeedsRenewal } from '../web/security-txt.js';
@@ -94,6 +95,8 @@ export interface Lifecycle {
   abortRunning(): number;
   /** How many asks and reviews are open. */
   running(): number;
+  /** How many requests have reached the request pipeline and not finished (a connection with half a request is not one). */
+  activeRequests(): number;
   /** Reopen the audit file (SIGHUP after a rename-based rotation). False when there is no file or it could not be opened. */
   reopenAudit(): boolean;
   auditStats(): ReturnType<AuditSink['stats']>;
@@ -154,8 +157,8 @@ export function safePath(url: string | undefined): string {
 }
 const REQ_ID_RE = /^[A-Za-z0-9._:-]{8,64}$/;
 
-function errBody(code: string, message: string, requestId: string, issues?: Array<{ path: string; message: string }>) {
-  return { error: { code, message, request_id: requestId, ...(issues ? { issues } : {}) } };
+function errBody(code: string, message: string, req: { id: string; clientRequestId?: string | null }, issues?: Array<{ path: string; message: string }>) {
+  return { error: { code, message, request_id: req.id, ...(req.clientRequestId ? { client_request_id: req.clientRequestId } : {}), ...(issues ? { issues } : {}) } };
 }
 
 function parse<T extends z.ZodTypeAny>(schema: T, v: unknown): z.infer<T> {
@@ -234,9 +237,12 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     opts.auditSink ??
     openAudit(config.auditLog, {
       ...(opts.auditIo ? { io: opts.auditIo } : {}),
-      stdout: opts.auditStream !== undefined ? opts.auditStream : opts.logger === false ? null : (opts.logStream ?? process.stdout),
+      required: config.auditRequired,
+      // Default: file descriptor 1, written synchronously (a closed pipe is then an error the sink catches). With `logger: false` (tests): nowhere.
+      ...(opts.auditStream !== undefined ? { stdout: opts.auditStream } : opts.logger === false ? { stdout: null } : opts.logStream ? { stdout: opts.logStream } : {}),
       onError: (i) => app.log.error({ audit_error: { message: i.message, code: i.code }, consecutive_failures: i.consecutive, failed_writes: i.failed }, 'audit write failed: the record went to standard output; the next write tries again'),
     });
+  app.log.info(auditNotice(config));
   const auditFor = (req: FastifyRequest) => (e: AuditEvent) => {
     try {
       audit.write({
@@ -251,12 +257,31 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       // The sink does not throw; this is the last guard: a completed action is never turned into an error by its audit record.
     }
   };
-  // Refusals (401, 403, cross-site, 429, ...) are audited with the client's address, bounded so the log cannot be flooded.
+  // Refusals (401, 403, cross-site, 429, ...) are audited with the client's address, bounded so the log cannot be flooded:
+  // one record per address and reason a minute, 20 a minute in all, and once a window one summary record that names the
+  // busiest (address, reason) pairs among the ones left out, so a flood cannot hide who sent it.
   const refusals = new RefusalBound();
+  const writeSummary = (force: boolean) => {
+    const sum = refusals.takeSummary(force);
+    if (!sum) return;
+    try {
+      audit.write({ action: 'refused', status: 'summary', suppressed: sum.total, left_out: sum.top.map((t) => ({ ip: t.ip, status: t.status, count: t.count })) });
+    } catch {
+      /* never fails the caller */
+    }
+  };
+  let summaryTimer: NodeJS.Timeout | null = null;
   const auditRefusal = (req: FastifyRequest, status: number, code: string) => {
     const ip = req.ip || 'unknown';
-    const admit = refusals.admit(`${ip}|${code}`);
-    if (!admit.write) return;
+    writeSummary(false); // the summary of the window that has just ended, if any
+    if (!refusals.admit(`${ip}|${code}`)) {
+      // Left out: make sure the summary is written when the window ends, even if no refusal follows.
+      summaryTimer ??= setTimeout(() => {
+        summaryTimer = null;
+        writeSummary(true);
+      }, 61_000).unref();
+      return;
+    }
     const route = req.routeOptions?.url;
     try {
       audit.write({
@@ -269,7 +294,6 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
         ...(route ? { route: `${req.method} ${route}` } : {}),
         http_status: status,
         status: code,
-        ...(admit.suppressed ? { suppressed: admit.suppressed } : {}),
       });
     } catch {
       /* never fails the refusal */
@@ -278,6 +302,8 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
 
   // ── shutdown: stop taking requests, and abort open asks and reviews on demand (see src/http/shutdown.ts) ──
   let draining = false;
+  /** requests that have reached the onRequest hook and not finished: a connection with half a request is not one */
+  let active = 0;
   const openAsks = new Set<AbortController>();
   app.decorate('lifecycle', {
     beginDrain: () => {
@@ -295,6 +321,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       return n;
     },
     running: () => openAsks.size,
+    activeRequests: () => active,
     reopenAudit: () => audit.reopen(),
     auditStats: () => audit.stats(),
   } satisfies Lifecycle);
@@ -307,6 +334,8 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
 
   app.addHook('onClose', async () => {
     store.close();
+    if (summaryTimer) clearTimeout(summaryTimer);
+    writeSummary(true);
     audit.close();
   });
   app.decorateRequest('clientRequestId', null);
@@ -318,16 +347,23 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     req.via = 'public';
     const sent = req.headers['x-request-id'];
     req.clientRequestId = typeof sent === 'string' && REQ_ID_RE.test(sent) ? sent : null;
+    // The id the client sent is echoed apart from ours, so it can still match its own logs.
+    if (req.clientRequestId) reply.header('x-client-request-id', req.clientRequestId);
+    // Counted from here to the end of the response (even a refusal), so shutdown knows when nothing is left to wait for.
+    active++;
+    reply.raw.once('close', () => {
+      active--;
+    });
     // Shutting down: nothing new is started. A request that is already running is not affected. GET /healthz keeps its answer.
     if (draining && !(safePath(req.url) === '/healthz' && (req.method === 'GET' || req.method === 'HEAD'))) {
       reply.header('retry-after', '5').header('connection', 'close');
-      return reply.code(503).send(errBody('shutting_down', 'The service is shutting down. Send the request again in a few seconds; another instance will take it.', req.id));
+      return reply.code(503).send(errBody('shutting_down', 'The service is shutting down. Send the request again in a few seconds; another instance will take it.', req));
     }
     const mode = config.auth.mode;
     // Every refusal below is audited (bounded: see RefusalBound) before it is sent.
     const refuse = (status: number, code: string, message: string) => {
       auditRefusal(req, status, code);
-      return reply.code(status).send(errBody(code, message, req.id));
+      return reply.code(status).send(errBody(code, message, req));
     };
     if (mode === 'local' && !peerIsLocal(req.socket?.remoteAddress)) {
       return refuse(403, 'not_local', 'AUTH_MODE=local only serves this machine. Publish the port on 127.0.0.1 only, or use AUTH_MODE=proxy or apikey.');
@@ -439,30 +475,30 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     if (err instanceof ServiceError) {
       // Every 429 and 503 says when to come back (the page and scripts pause for it).
       if ((err.status === 429 || err.status === 503) && !reply.hasHeader('retry-after')) reply.header('retry-after', '5');
-      return reply.code(err.status).send(errBody(err.code, err.message, req.id));
+      return reply.code(err.status).send(errBody(err.code, err.message, req));
     }
     if (err instanceof ZodError) {
       const issues = err.issues.slice(0, 10).map((i) => ({ path: i.path.join('.'), message: i.message }));
-      return reply.code(400).send(errBody('invalid_request', 'The request is not valid: ' + issues.map((i) => `${i.path || 'body'}: ${i.message}`).join('; '), req.id, issues));
+      return reply.code(400).send(errBody('invalid_request', 'The request is not valid: ' + issues.map((i) => `${i.path || 'body'}: ${i.message}`).join('; '), req, issues));
     }
     const status = typeof err.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 500;
-    if (err.code === 'FST_FILES_LIMIT') return reply.code(400).send(errBody('too_many_files', 'Send one file per request.', req.id));
-    if (err.code === 'FST_PARTS_LIMIT' || err.code === 'FST_FIELDS_LIMIT') return reply.code(400).send(errBody('too_many_parts', 'Too many form fields in the upload.', req.id));
-    if (err.code === 'FST_PROTO_VIOLATION' || err.code === 'FST_INVALID_MULTIPART_CONTENT_TYPE') return reply.code(400).send(errBody('bad_multipart', 'The multipart body is malformed.', req.id));
+    if (err.code === 'FST_FILES_LIMIT') return reply.code(400).send(errBody('too_many_files', 'Send one file per request.', req));
+    if (err.code === 'FST_PARTS_LIMIT' || err.code === 'FST_FIELDS_LIMIT') return reply.code(400).send(errBody('too_many_parts', 'Too many form fields in the upload.', req));
+    if (err.code === 'FST_PROTO_VIOLATION' || err.code === 'FST_INVALID_MULTIPART_CONTENT_TYPE') return reply.code(400).send(errBody('bad_multipart', 'The multipart body is malformed.', req));
     if (status === 413 || err.code === 'FST_REQ_FILE_TOO_LARGE' || err.code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
-      return reply.code(413).send(errBody('payload_too_large', `The file is over the ${config.maxUploadMb} MB limit.`, req.id));
+      return reply.code(413).send(errBody('payload_too_large', `The file is over the ${config.maxUploadMb} MB limit.`, req));
     }
-    if (status === 415) return reply.code(415).send(errBody('unsupported_media_type', 'Unsupported Content-Type.', req.id));
+    if (status === 415) return reply.code(415).send(errBody('unsupported_media_type', 'Unsupported Content-Type.', req));
     if (status >= 400 && status < 500) {
       const code = err.code === 'FST_ERR_CTP_INVALID_JSON_BODY' || err.name === 'SyntaxError' ? 'invalid_json' : 'bad_request';
-      return reply.code(status).send(errBody(code, cleanText(err.message, 200) || 'Bad request.', req.id));
+      return reply.code(status).send(errBody(code, cleanText(err.message, 200) || 'Bad request.', req));
     }
     req.log.error({ err: { name: err.name, message: cleanText(err.message, 300), stack: err.stack } }, 'unhandled error');
-    return reply.code(500).send(errBody('internal_error', 'Internal error. Quote the request id when reporting it.', req.id));
+    return reply.code(500).send(errBody('internal_error', 'Internal error. Quote the request id when reporting it.', req));
   });
 
   app.setNotFoundHandler((req, reply) => {
-    reply.code(404).send(errBody('not_found', `No route ${req.method} ${cleanText(safePath(req.url), 100)}.`, req.id));
+    reply.code(404).send(errBody('not_found', `No route ${req.method} ${cleanText(safePath(req.url), 100)}.`, req));
   });
 
   // ── public ──
@@ -810,8 +846,19 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       }
       const run = () => ask(ctx, { traceId, note, expectedLengthM }, { ...(opts.modelClient ? { client: opts.modelClient } : {}), signal });
       // A multipart form can carry units too; it is read after the hook, so it applies here.
-      const result = await (askUnits ? withUnits(askUnits, run) : run());
-      if (stoppedByShutdown(signal)) throw shutdownError(); // before it is logged or audited as an answer
+      // Ended by shutdown: the model may already have had the trace data, so the record is written, saying how it ended.
+      const stopped = () => {
+        auditFor(req)({ action: 'ask', trace_id: traceId, trace_sha: store.get(req.keyId, traceId)?.sha256, status: 'shutting_down' });
+        return shutdownError();
+      };
+      let result: Awaited<ReturnType<typeof run>>;
+      try {
+        result = await (askUnits ? withUnits(askUnits, run) : run());
+      } catch (err) {
+        if (stoppedByShutdown(signal)) throw stopped();
+        throw err;
+      }
+      if (stoppedByShutdown(signal)) throw stopped(); // the agent answers an abort with its deterministic fallback: not what was asked
       req.log.info({ trace: traceId, deterministic: result.deterministic, fallback: result.fallback, disagreement: !!result.disagreement, steps: result.steps, ms: result.latencyMs }, 'ask answered');
       const st = store.get(req.keyId, traceId);
       auditFor(req)({
@@ -837,8 +884,18 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     getStored(ctx, id); // 404 (also for another key's trace) before a slot is taken
     return withAskSlot(req, reply, async (signal) => {
       const anthropic = opts.modelClient instanceof Anthropic ? opts.modelClient : undefined;
-      const r = await reviewTrace(ctx, { traceId: id, expectedLengthM: b.expected_length_m, includeImage: b.include_image }, { ...(anthropic ? { client: anthropic } : {}), signal });
-      if (stoppedByShutdown(signal)) throw shutdownError();
+      const stopped = () => {
+        auditFor(req)({ action: 'review', trace_id: id, trace_sha: store.get(req.keyId, id)?.sha256, status: 'shutting_down' });
+        return shutdownError();
+      };
+      let r: Awaited<ReturnType<typeof reviewTrace>>;
+      try {
+        r = await reviewTrace(ctx, { traceId: id, expectedLengthM: b.expected_length_m, includeImage: b.include_image }, { ...(anthropic ? { client: anthropic } : {}), signal });
+      } catch (err) {
+        if (stoppedByShutdown(signal)) throw stopped();
+        throw err;
+      }
+      if (stoppedByShutdown(signal)) throw stopped();
       const st = store.get(req.keyId, id);
       req.log.info({ trace: id, status: r.status, count: r.observations.length, dropped: r.dropped.count, ms: r.latency_ms }, 'review answered');
       auditFor(req)({ action: 'review', trace_id: id, trace_sha: st?.sha256, count: r.observations.length, kinds: [...new Set(r.observations.map((o) => o.kind))], status: r.status });

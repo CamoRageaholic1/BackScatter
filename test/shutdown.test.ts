@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -12,6 +13,7 @@ import { buildApp } from '../src/http/app.js';
 import { installSignalHandlers, shutdownService } from '../src/http/shutdown.js';
 import { makeAnalyzer } from '../src/tools/service.js';
 import type { Deps } from '../src/tools/types.js';
+import { startupNotices } from '../src/http/startup.js';
 import { fakeDeps, fakeSor, KEY, testConfig } from './service-doubles.js';
 
 const ANTHROPIC_KEY = 'sk-ant-mock-shutdown-0123456789';
@@ -119,8 +121,12 @@ describe('shutdown', () => {
       assert.ok(took < 2500, `the model call (3 s) was cut at the deadline, not waited for (${took} ms)`);
       assert.ok(deps.closed >= 1, 'the worker pool was closed');
       assert.equal(app.lifecycle.running(), 0);
-      // No ask answer is audited for it.
-      assert.ok(!readFileSync(join(dir, 'audit.log'), 'utf8').includes('"action":"ask"'));
+      // The model may already have had the trace: the record is written, and says it was ended by shutdown.
+      const lines = readFileSync(join(dir, 'audit.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+      const rec = lines.find((l) => l.action === 'ask');
+      assert.equal(rec.status, 'shutting_down');
+      assert.match(rec.trace_id, /^[0-9a-f]{16}$/);
+      assert.equal(rec.event_id, undefined, 'no answer is recorded');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -131,7 +137,7 @@ describe('shutdown', () => {
     const { app, base } = await listening({}, deps);
     const proc = new EventEmitter();
     const exits: number[] = [];
-    const h = installSignalHandlers(app, deps, { deadlineMs: 10_000, auditFile: false, proc, exit: (c) => void exits.push(c) });
+    const h = installSignalHandlers(app, deps, { deadlineMs: 10_000, auditFile: false, proc, exit: (c) => void exits.push(c), repeatMs: 50 });
     try {
       const inFlight = fetch(`${base}/v1/traces`, { method: 'POST', headers: auth, body: form(fakeSor()) });
       await sleep(200);
@@ -148,23 +154,75 @@ describe('shutdown', () => {
     }
   });
 
-  it('SIGHUP is only handled when there is an audit file', () => {
+  it('SIGHUP always has a handler (its default action ends the process); it reopens the audit file only when there is one', () => {
     const proc = new EventEmitter();
-    const app = { lifecycle: { reopenAudit: () => true }, log: { info: () => undefined, warn: () => undefined, error: () => undefined } } as never;
+    let reopened = 0;
+    const app = { lifecycle: { reopenAudit: () => (++reopened, true) }, log: { info: () => undefined, warn: () => undefined, error: () => undefined } } as never;
     const without = installSignalHandlers(app, {}, { deadlineMs: 1000, auditFile: false, proc });
-    assert.equal(proc.listenerCount('SIGHUP'), 0);
+    assert.equal(proc.listenerCount('SIGHUP'), 1);
+    proc.emit('SIGHUP');
+    assert.equal(reopened, 0);
     without.dispose();
     const withFile = installSignalHandlers(app, {}, { deadlineMs: 1000, auditFile: true, proc });
-    assert.equal(proc.listenerCount('SIGHUP'), 1);
+    proc.emit('SIGHUP');
+    assert.equal(reopened, 1);
     withFile.dispose();
     assert.equal(proc.listenerCount('SIGHUP'), 0);
     assert.equal(proc.listenerCount('SIGTERM'), 0);
   });
 
-  it('SHUTDOWN_DEADLINE_MS defaults to the longest request plus 20 s, and is bounded', () => {
+  it('a repeat of the same signal within a second (one Ctrl-C under npm start) does not skip the drain', async () => {
+    const deps = slowDeps(600);
+    const { app, base } = await listening({}, deps);
+    const proc = new EventEmitter();
+    const exits: number[] = [];
+    const h = installSignalHandlers(app, deps, { deadlineMs: 10_000, auditFile: false, proc, exit: (c) => void exits.push(c) });
+    try {
+      const inFlight = fetch(`${base}/v1/traces`, { method: 'POST', headers: auth, body: form(fakeSor()) });
+      await sleep(150);
+      proc.emit('SIGINT');
+      proc.emit('SIGINT');
+      assert.deepEqual(exits, [], 'the second delivery was ignored');
+      assert.equal((await inFlight).status, 201, 'the request in flight finished');
+      await h.done();
+      assert.deepEqual(exits, [0]);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  it('a connection that has sent half a request does not hold the shutdown: it is cut as soon as no request is running', async () => {
+    const deps = slowDeps(0);
+    const { app, base } = await listening({}, deps);
+    const port = Number(new URL(base).port);
+    const sock = connect(port, '127.0.0.1');
+    sock.on('error', () => undefined);
+    try {
+      await new Promise((r) => sock.once('connect', r));
+      sock.write('GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Slow: '); // headers never finish
+      await sleep(100);
+      const closed = new Promise((r) => sock.once('close', r));
+      const t0 = Date.now();
+      const result = await shutdownService(app, deps, { deadlineMs: 30_000 });
+      await closed;
+      assert.ok(Date.now() - t0 < 2000, `ended at once, not at a timeout (${Date.now() - t0} ms)`);
+      assert.deepEqual({ clean: result.clean, deadlineReached: result.deadlineReached }, { clean: true, deadlineReached: false });
+    } finally {
+      sock.destroy();
+    }
+  });
+
+  it('SHUTDOWN_DEADLINE_MS defaults to the longest request plus 20 s, follows the settings that make a request longer, and warns when set below it', () => {
     // 90 s AI deadline + 10 s x (16 / 2 + 1) analysis = 180 s, plus 20 s.
-    assert.equal(testConfig().shutdownDeadlineMs, 200_000);
+    const c = testConfig();
+    assert.equal(c.longestRequestMs, 180_000);
+    assert.equal(c.shutdownDeadlineMs, 200_000);
+    assert.equal(testConfig({ AGENT_DEADLINE_MS: '300000' }).shutdownDeadlineMs, 300_000 + 90_000 + 20_000);
     assert.equal(testConfig({ SHUTDOWN_DEADLINE_MS: '30000' }).shutdownDeadlineMs, 30_000);
+    assert.ok(!startupNotices(c).some((n) => /SHUTDOWN_DEADLINE_MS/.test(n.msg)));
+    const low = startupNotices(testConfig({ SHUTDOWN_DEADLINE_MS: '30000' })).find((n) => /SHUTDOWN_DEADLINE_MS/.test(n.msg));
+    assert.equal(low?.level, 'warn');
+    assert.match(low!.msg, /30000 is below the longest request \(180000 ms\)/);
     assert.throws(() => testConfig({ SHUTDOWN_DEADLINE_MS: '10' }), /SHUTDOWN_DEADLINE_MS/);
     assert.throws(() => testConfig({ SHUTDOWN_DEADLINE_MS: 'soon' }), /SHUTDOWN_DEADLINE_MS/);
     // The EKS arithmetic: 270 s grace - 30 s preStop = 240 s after SIGTERM; deadline + about 8 s to answer and cut leaves 30 s or more.

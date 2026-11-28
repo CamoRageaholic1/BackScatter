@@ -2,17 +2,21 @@
  * Stopping the service: what main.ts does on SIGTERM, SIGINT and SIGHUP, kept apart so tests can run it.
  *
  * SIGTERM or SIGINT:
- *   1. Stop taking requests. New ones get 503 shutting_down (GET /healthz keeps its answer), the server stops
- *      listening and closes idle connections. Requests already running carry on.
- *   2. Wait for them, up to SHUTDOWN_DEADLINE_MS.
+ *   1. Stop taking requests. The server stops listening (a new connection is refused outright) and closes idle
+ *      connections; a request that still arrives on a connection that is already open gets 503 shutting_down
+ *      (GET /healthz keeps its answer there). Requests already running carry on.
+ *   2. Wait for them, up to SHUTDOWN_DEADLINE_MS. As soon as no request has reached the request pipeline, every
+ *      connection is cut: one that has sent half a request's headers is not a request and must not hold the process.
  *   3. At the deadline, end what is left: every open ask and review is aborted through its abort path and answered
  *      503 shutting_down (the client can send it again), the worker pool is closed (a running analysis is answered
  *      503 shutting_down), and after a short grace the remaining connections are cut.
  *   4. Close the worker pool and exit: status 0 when everything finished by itself or was answered, 1 when
  *      connections had to be cut.
- *   A second SIGTERM or SIGINT exits at once (status 1).
+ *   A second SIGTERM or SIGINT exits at once (status 1), unless it comes within a second of the first (`npm start`
+ *   delivers one Ctrl-C twice).
  *
- * SIGHUP reopens the audit file (only installed when AUDIT_LOG is set), for rename-based log rotation.
+ * SIGHUP reopens the audit file, for rename-based log rotation. A handler is always installed: without one the
+ * default action of SIGHUP ends the process (it does nothing when there is no audit file).
  *
  * Why 200 s is the default deadline (the EKS numbers; docs/operations.md has the same table):
  *   terminationGracePeriodSeconds                       270 s, counted from the start of preStop
@@ -34,6 +38,8 @@ export interface ShutdownOptions {
   answerMs?: number;
   /** After connections are cut: how long to wait for the server to finish closing (default 2000). */
   cutMs?: number;
+  /** How often to check that something is still running (default 100). */
+  pollMs?: number;
 }
 
 export interface ShutdownResult {
@@ -64,6 +70,13 @@ export async function shutdownService(app: FastifyInstance, deps: Pick<Deps, 'cl
   app.lifecycle.beginDrain();
   const closing = app.close(); // stops listening, closes idle connections, waits for running requests
   closing.catch(() => undefined);
+  // Nothing has reached the request pipeline: whatever connections are left hold no request (idle keep-alive, half a header).
+  const cutWhenIdle = () => {
+    if (app.lifecycle.activeRequests() === 0) app.server.closeAllConnections();
+  };
+  cutWhenIdle();
+  const poll = setInterval(cutWhenIdle, opts.pollMs ?? 100);
+  closing.finally(() => clearInterval(poll)).catch(() => undefined);
   let aborted = 0;
   let deadlineReached = false;
   let clean = true;
@@ -80,6 +93,7 @@ export async function shutdownService(app: FastifyInstance, deps: Pick<Deps, 'cl
       await within(closing, opts.cutMs ?? 2000);
     }
   }
+  clearInterval(poll);
   await deps.close?.().catch(() => undefined);
   return { clean, aborted, deadlineReached, ms: Date.now() - t0 };
 }
@@ -94,8 +108,10 @@ export interface SignalOptions extends ShutdownOptions {
   proc?: SignalSource;
   /** default process.exit */
   exit?: (code: number) => void;
-  /** AUDIT_LOG is set: SIGHUP reopens it */
+  /** AUDIT_LOG is set: SIGHUP reopens it (without one SIGHUP is caught and ignored) */
   auditFile: boolean;
+  /** A repeat of SIGTERM or SIGINT within this long of the first is ignored (default 1000). */
+  repeatMs?: number;
 }
 
 /** Install the handlers. `dispose` removes them; `done` is the shutdown's promise once one has started. */
@@ -103,13 +119,16 @@ export function installSignalHandlers(app: FastifyInstance, deps: Pick<Deps, 'cl
   const proc = opts.proc ?? (process as unknown as SignalSource);
   const exit = opts.exit ?? ((code: number) => process.exit(code));
   let running: Promise<ShutdownResult> | null = null;
+  let firstAt = 0;
   const stop = (sig: NodeJS.Signals) => {
     if (running) {
+      if (Date.now() - firstAt < (opts.repeatMs ?? 1000)) return; // the same keypress, delivered twice
       app.log.warn({ sig }, 'second signal: exiting now');
       exit(1);
       return;
     }
     app.log.info({ sig, deadline_ms: opts.deadlineMs }, 'shutting down');
+    firstAt = Date.now();
     running = shutdownService(app, deps, opts).then((r) => {
       app.log.info({ clean: r.clean, aborted: r.aborted, ms: r.ms }, 'shutdown complete');
       exit(r.clean ? 0 : 1);
@@ -119,12 +138,16 @@ export function installSignalHandlers(app: FastifyInstance, deps: Pick<Deps, 'cl
   const onTerm = () => stop('SIGTERM');
   const onInt = () => stop('SIGINT');
   const onHup = () => {
+    if (!opts.auditFile) {
+      app.log.info({}, 'SIGHUP ignored: no AUDIT_LOG file to reopen');
+      return;
+    }
     if (app.lifecycle.reopenAudit()) app.log.info({}, 'audit file reopened');
     else app.log.error({}, 'audit file could not be reopened: still writing to the old one');
   };
   proc.on('SIGTERM', onTerm);
   proc.on('SIGINT', onInt);
-  if (opts.auditFile) proc.on('SIGHUP', onHup);
+  proc.on('SIGHUP', onHup);
   return {
     dispose() {
       proc.off('SIGTERM', onTerm);
