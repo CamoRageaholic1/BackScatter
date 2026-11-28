@@ -387,7 +387,7 @@ export async function fiberFile(ctx: ServiceCtx, traceId: string, format: FiberF
     events,
     launchM: launchOf(t),
     ...(g ? { span: { startM: g.span.start.xM, endM: g.span.end.xM, lengthM: g.span.lengthM, lossDb: g.span.loss.levelDb ?? g.span.loss.sumDb } } : {}),
-    ...(brk ? { verdict: { pass: false, reasons: [brk.summary, ...(g?.grade.reasons ?? [])] }, fault: { eventId: brk.eventId, xM: brk.xM } } : g ? { verdict: { pass: g.grade.pass, reasons: g.grade.reasons } } : {}),
+    ...(brk ? { verdict: { pass: false, reasons: [brk.summary, ...(g?.grade.reasons ?? [])] }, fault: { eventId: brk.eventId, xM: brk.xM } } : g && !g.grade.notGraded ? { verdict: { pass: g.grade.pass, reasons: g.grade.reasons } } : {}),
     notes: cleanList([...(noFaultNote ? [noFaultNote] : []), ...(t.labels?.length ? [labelLine(t)] : []), ...(g ? g.quality.findings.filter((f) => f.severity !== 'info').map((f) => f.message) : [])], 12, 300),
   };
   if (format === 'csv') return { bytes: eventsCsv(input, { bom: !!a.bom }), contentType: CONTENT_TYPES.csv, fileName: safeDownloadName([...nameParts, 'events'], 'csv', 'events') };
