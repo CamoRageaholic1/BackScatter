@@ -116,3 +116,50 @@ Full list: [configuration.md](configuration.md).
 ## Not covered here
 
 Where your data lives follows where you run the service and which AI region you pick. This repository carries no data processing agreement, and no list of sub-processors other than the AI provider you choose to switch on. Ask the vendor for those.
+
+## Retention
+
+One table of how long each kind of data is kept today, which setting controls it, and how it is deleted. The earlier table, [What it holds](#what-it-holds), says where each thing lives; this one is about time and deletion. The numbers are the code's defaults (`src/config.ts`, `src/store.ts`).
+
+| Kind of data | Kept today | Setting | How it is deleted |
+|---|---|---|---|
+| Uploaded traces in memory (the file bytes, the parsed samples and the analysis) | `TRACE_TTL_MIN` minutes after upload: 60 by default, 1 minute to 7 days. Uploading the same file again renews it. Dropped sooner (older traces first) when an owner holds more than `TRACE_MAX_PER_KEY` (200), or the store holds more than `TRACE_MAX` (200) traces or `TRACE_MAX_MB` (512) megabytes. All gone at a restart | `TRACE_TTL_MIN`, `TRACE_MAX_PER_KEY`, `TRACE_MAX`, `TRACE_MAX_MB` | Expiry (a sweep every minute and on each upload), `DELETE /v1/traces/:id`, or a restart |
+| Traces under `PERSIST_DIR` (the `.sor` file and a small metadata file, mode `0600`) | The same time as in memory: the expiry is written into the metadata file, and a sweep every minute removes both files when it passes. A metadata file that cannot be read is removed one `TTL` after it was last written. Off by default; nothing is written to disk without `PERSIST_DIR` | `PERSIST_DIR`, `TRACE_TTL_MIN`, `TRACE_MAX_PER_KEY` (the oldest files of an owner go first) | Expiry, or `DELETE /v1/traces/:id`, which unlinks both files. Unlinked is not overwritten, and backups or snapshots of the volume are not touched |
+| Labels and hand-added events | With their trace: memory, and the metadata file with `PERSIST_DIR` | As the trace | Deleted with the trace |
+| Rendered trace pictures (up to 32 PNGs) | Until newer pictures push them out or the process restarts. Deleting or expiring a trace does not remove them. They carry no file text | None | A restart |
+| Audit log as a file | Until you delete it. The service never prunes it | `AUDIT_LOG` (the path). Rotation is yours; `SIGHUP` reopens the file after a rename ([operations.md](operations.md#the-audit-log)) | You delete or rotate the file |
+| Audit log as standard output (no `AUDIT_LOG`) | As long as your platform keeps its output, the same as the request log, client addresses included | `AUDIT_LOG` (setting it moves the records to a file) | Your platform's log retention |
+| Request log (standard output) | As long as your platform keeps its output. The service does not rotate or ship it | `LOG_LEVEL` says how much is written, not how long it is kept | Your platform's log retention |
+| AI provider, when `AI_PROVIDER` is not `off` | Not kept by the service. The provider keeps what it receives under its own terms (below) | `AI_PROVIDER`, `REVIEW_ENABLED` | By the provider, under its terms. The service cannot delete it |
+
+**The AI providers' own terms.** These are what the providers state; they are theirs, not BackScatteR's promise, and your agreement with them governs. Check the pages again before you rely on them.
+
+- **Anthropic** says it deletes API inputs and outputs within 30 days by default and does not train on them: <https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data> and <https://www.anthropic.com/legal/commercial-terms>.
+- **Amazon Bedrock** says it does not use inputs or outputs to train models: <https://aws.amazon.com/bedrock/faqs/>. This page states nothing about how long Bedrock keeps them.
+
+**Planned with the database (not built).** When the planned database exists, the plan is to state a number of days for how long traces and statistics are kept, and to delete a customer's data when the contract ends. Today there is no stated number of days apart from `TRACE_TTL_MIN`, and no contract-end deletion beyond deleting traces one by one.
+
+## Telecom customer network information
+
+Carrier customers are bound by rules on customer network information (47 U.S.C. 222; Maine 35-A M.R.S. 9301) and pass them to their vendors by contract. That is from the owner's legal research, which is research and not legal advice, and what the contract must say is for a lawyer ([vendor-checklist.md](vendor-checklist.md)). This section says only where text that could identify a subscriber or an address can exist in this product, and where the code never lets it go.
+
+**Where such text can exist.** Only in text a person or an instrument typed:
+
+- **The uploaded file's own text fields:** cable id, fiber id, locations A and B, operator, comment, supplier and date, and the event notes in the file. The file name is also text the uploader chose.
+- **The note a technician types** with a question to `/v1/ask`, `bsx ask` or the page's ask (cleaned and cut to 1,000 characters). It is not stored by the service. With an AI provider on, it goes to the provider as typed ([What is sent to the AI provider](#what-is-sent-to-the-ai-provider)).
+- Labels and hand-added events carry no free text: a label is one role from a fixed list, and a hand-added event is a position and the numbers measured there. A technician cannot type a name or an address into either.
+
+The service keeps the file text with the trace, returns it to the caller who owns the trace, and prints some of it in that caller's PDF and CSV exports. With the AI on, it can also go to the provider (the agent only if the model calls `analyze_trace`; the second opinion always). Nothing in the product can tell which of it names a subscriber.
+
+**Where the code never puts it.**
+
+| Place | Held by | Test |
+|---|---|---|
+| The service log | `src/http/app.ts` logs no file text, file names, notes or query strings | `test/service.test.ts`, "never logs keys, file contents or query strings" |
+| The audit log | Every field is on an allowlist with a value pattern, so a value that does not match is dropped | `test/service.test.ts`, "append-only audit log: who, which trace, which event; no file text"; `test/audit-log.test.ts`, "drops values that are not the plain shape: no file text, model text or injected line can ride along" |
+| Tool summaries (MCP and agent) | File text goes only into a field labelled as untrusted data, never into the one-paragraph `summary` | `test/service.test.ts`, "wraps .sor text as untrusted data and keeps outputs compact" |
+| Parser warnings | Text from the file is quoted only when it is a plain identifier | `test/sor-warning-text.test.ts` |
+| Cable batch notes, warnings and steps | Built from numbers and fixed words | `test/multi-cable.test.ts`, "no file text in notes, warnings or steps" |
+| The planned statistics | Planned, not built. They are meant to hold counts and numbers only. No test holds that line yet, and one should come with the database | none yet |
+
+What these tests check is the line above, not that the text is harmless: file text still sits in the trace, the exports and, with the AI on, the provider's side.

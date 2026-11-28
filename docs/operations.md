@@ -310,3 +310,100 @@ Every error is JSON: `{"error": {"code", "message", "request_id"}}`, and validat
 | Answers carry `fallback: true` | The AI step did not finish or disagreed; the code's answer is returned. | Read `fallbackReason`. Fix the key, the network or the model setting. The answer itself is still valid. |
 | Audit records are missing | The action is not audited (see above), a rotated file was not reopened (send `SIGHUP`), or the file failed and the records went to standard output marked `audit_degraded` (look for `audit write failed` in the log). | Send `SIGHUP` after a rotation; check the audit volume. `LOG_LEVEL` does not matter. |
 | A setting seems ignored | The name is misspelled (unknown names are ignored silently). | Compare it with [configuration.md](configuration.md) and `GET /v1/status`. |
+
+## Suspected exposure of data
+
+Use this when you think data may have been seen by someone who should not have seen it: a key that leaked, a server or volume that was open, a log that went to the wrong place, a customer who says they saw another customer's trace. You do not need proof. Start the steps, and write the time down first.
+
+This is a runbook, not legal advice. The first outside step is telling the customer, because the vendor holds their data and does not own it. Maine law says whoever holds data it does not own must tell the owner immediately after discovering a breach (10 M.R.S. 1348(2), <https://legislature.maine.gov/statutes/10/title10sec1348.html>). Do not wait until you know whether the incident counts as a "breach" under that law. Tell the customer what you know now. Anything beyond that notice (to people, to the state, to anyone else) is for the customer and a lawyer to decide with you; do not send it first ([vendor-checklist.md](vendor-checklist.md)).
+
+### 1. Contain
+
+Do these first, in this order. Each takes minutes.
+
+1. **Copy the evidence.** Copy the audit log file (`AUDIT_LOG`) and the service log somewhere safe before any restart. If the audit records went to standard output, copy that output from your platform (`docker compose logs`, `kubectl logs`). A restart empties the in-memory traces, but it does not touch these.
+2. **Rotate the API keys.** Put only new keys in `API_KEYS` (or the mounted `API_KEYS_FILE`) and restart, so the old key stops working at once. The usual rotation, with the old key kept beside the new one, is in [Key rotation](#key-rotation); in an incident do not keep the old key. A trace belongs to the key that uploaded it, so the new key does not see the old key's traces; with `PERSIST_DIR` those files stay on disk until they expire.
+3. **Rotate the AI provider key.** Replace `ANTHROPIC_API_KEY` or `BEDROCK_API_KEY` (or the mounted file), restart, and revoke the old key in the provider's console, so it cannot be used from anywhere else. Do this even if you think only trace data was exposed: whoever reached the server may have reached the key too.
+4. **Cut access.** Whichever applies: stop the service (`docker compose down`), close the port or load-balancer rule, remove the person or group in the identity provider (behind a sign-in gate, see [auth.md](auth.md)), or set `AI_PROVIDER=off` so nothing more goes to a provider. If a server or volume was exposed, change who can reach it before you do anything else to it.
+5. **Do not delete traces yet.** Deleting does not undo an exposure, and you need to know what was there. Delete after step 2 below is written down ([data-handling.md](data-handling.md#how-to-delete-a-trace)).
+
+### 2. Work out what was exposed
+
+Use only what the product really keeps. The audit log and the service log are the record; read them for the time window of the incident.
+
+| Where | What it can tell you | What it cannot |
+|---|---|---|
+| Audit log (`AUDIT_LOG` or standard output, lines marked `"log":"audit"`) | Who: `key_id` (never the key), and the account email behind a gate. From where: the IP address, on writes (`upload`, `delete`, `label`, `event_add`, `event_remove`) and on every refused request. Which trace: `trace_id` and its SHA-256 (`trace_sha`), the fingerprint of the file. What was done: `ask`, `review`, `export` (with its `format`), `compare`, `cable`, `mcp_tool`, and the event and display distance an ask reported | File text, file names, notes and keys are never in it. Reads of a trace, measurements and grading are not audited, so no record of a read is not proof that nothing was read. Uploads through MCP or together with an ask carry no IP address |
+| Service log (standard output) | Request time, method, path without the query string, status, the server's request id, the trace id and size at upload | No file text, file names, keys or IP addresses |
+| The trace store | Traces still held, by owner. `GET /v1/traces` lists the ids one key holds. With `PERSIST_DIR`, each owner has a folder under it | Memory is gone after a restart |
+| The AI provider's account | Calls made with the key, in the provider's own usage records | What the provider kept is set by their terms ([data-handling.md](data-handling.md#retention)) |
+
+Work through these questions and write each answer down, including "not known":
+
+1. **Which keys or accounts?** Take every `key_id` and `user` in the window. To turn a candidate key into its `key_id`, use the command under [The audit log](#the-audit-log). Traces belong to the key that uploaded them, so the exposed keys name the exposed traces.
+2. **Which traces?** List the `trace_id` and `trace_sha` of every trace those keys uploaded or were asked about. Match them to the customer by who owns the key.
+3. **What was in them?** A trace file carries free text its maker typed: cable and fiber ids, locations, operator names, comments, sometimes ticket numbers ([data-handling.md](data-handling.md#what-a-trace-file-can-contain)). That text is in the file and the stored analysis, not in the logs. Treat every exposed trace as holding all of it. Labels and hand-added events are a person's notes on it.
+4. **Was anything exported or sent out?** `export`, `compare` and `cable` records show downloads. `ask` and `review` records mean text went to the AI provider: the note and tool results for an ask, and the pictures plus cleaned file text for a second opinion.
+5. **If the logs themselves were exposed:** they hold account emails, IP addresses and trace fingerprints, and no file text or keys. Say that to the customer in those words.
+6. **Who else?** Any `refused` records from addresses you do not know in the window show attempts. Failed attempts are not an exposure, but they show when it started.
+
+### 3. Tell the customer at once
+
+Send the notice as soon as you know that data of theirs may be involved. Do not wait for the cause or the full list. Say what you know, what you do not know and when you will write again. Phone first if you can, then send the notice in writing, and keep a copy.
+
+Fill-in notice. Every name below is a placeholder.
+
+```text
+Subject: Security notice: possible exposure of [CUSTOMER] data in BackScatteR
+
+To: [CUSTOMER CONTACT, ROLE]
+From: [VENDOR CONTACT]
+Date and time sent: [YYYY-MM-DD HH:MM, time zone]
+
+We found on [DATE AND TIME] that [ONE PLAIN SENTENCE: what happened, for example
+"an API key used by your account was copied from a log" or "the service was reachable
+without sign-in from [DATE] to [DATE]"].
+
+What is involved, as far as we know now:
+- Traces: [NUMBER] OTDR trace files uploaded by [YOUR ACCOUNT OR KEY ID], listed in the
+  attached sheet by trace id and SHA-256.
+- Text in those files: cable and fiber ids, locations, operator names and comments, as
+  typed into the files. We cannot tell which of it is personal.
+- Records about your staff: [account emails and IP addresses in our audit log / none].
+- Not involved: [for example, API keys were not exposed / we have not found file text in logs].
+
+What we do not know yet: [LIST, for example "whether the files were read"].
+
+What we have done: [for example "rotated all API keys and the AI provider key at HH:MM",
+"stopped the service at HH:MM", "closed the open port at HH:MM"].
+
+What we ask of you: [for example "stop using the old key", "tell us who at your end should
+receive updates"].
+
+Next update from us: [DATE AND TIME]. You can reach us at [PHONE] or [EMAIL] at any hour.
+
+[VENDOR NAME]
+```
+
+### 4. Keep a timeline
+
+Start it when you start step 1 and keep adding to it. Keep it outside this repository; it will hold customer names. One line per event:
+
+| Time (with time zone) | What happened or what you did | Who | Evidence kept (file or log name) |
+|---|---|---|---|
+| | First sign of the problem | | |
+| | Discovered by you | | |
+| | Keys rotated | | |
+| | Access cut | | |
+| | Customer told (by phone, in writing) | | |
+| | Next steps as they come | | |
+
+The time you discovered it and the time the customer was told matter most.
+
+### 5. After it is over
+
+1. Find the cause and fix it. If the fix is in the code or the settings, add a test or a check so it cannot come back.
+2. Check that everything rotated stays rotated, and that the old keys are revoked at the provider.
+3. Delete what is no longer needed ([data-handling.md](data-handling.md#how-to-delete-a-trace)), once the facts in step 2 are written down.
+4. Write it up for the customer and for yourself: what happened, when, what was involved, how it was found, what was done, and what changes. Keep the timeline with it.
+5. If the incident showed that a page in this repository is wrong (what is logged, what is kept, how long), correct it in the same change.

@@ -291,6 +291,12 @@ src/multi            bidirectional, bend check, baseline, cable batch
 src/report           PDFs, CSVs, the .sor export, the PNG trace pictures
 ```
 
+## Docs
+
+- Using it: [quickstart](docs/quickstart.md), [API](docs/api.md), [configuration](docs/configuration.md), [glossary](docs/glossary.md).
+- Running it: [Docker](docs/docker.md), [EKS](docs/eks.md), [auth](docs/auth.md), [operations](docs/operations.md) (including what to do on a suspected exposure of data), [architecture](docs/architecture.md).
+- Data and legal: [data handling](docs/data-handling.md) (what is kept, retention, telecom customer information), [security](SECURITY.md), [vendor checklist](docs/vendor-checklist.md) (the sanctions check before a customer, and the agreements still to do).
+
 ## Legal
 
 - The page's footer links **Legal** and **Security** open one dialog: terms of use, privacy notice, security
