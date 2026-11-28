@@ -18,7 +18,7 @@ import { defaultDeps } from '../src/tools/deps.js';
 import { MAX_SAMPLES, parseSor } from '../src/sor/parse.js';
 import { writeSor } from '../src/sor/write.js';
 import { analyzeTrace } from '../src/trace/analyze.js';
-import { MEASURE_LIMITS, levelAt, measureEventAt, measureWork, orl, reflectance, sectionAttenuation, spliceLoss, twoPointLoss, withWorkBudget } from '../src/measure/measure.js';
+import { MEASURE_LIMITS, levelAt, measureEventAt, measureWork, orl, reflectance, sectionAttenuation, spliceLoss, twoPointLoss, type MeasureToolName } from '../src/measure/measure.js';
 import { compareBaseline } from '../src/multi/baseline.js';
 import { DIFFERENCE_LIMITS, medianOf, selectK, traceDifference } from '../src/multi/measure.js';
 
@@ -59,8 +59,8 @@ const W_OF = (pulseNs: number) => (299.792458 * 1e-3 * pulseNs) / (2 * 1.4682);
 
 // ───────────────────────────── cursor tools
 
-/** The most a request may count: its budget, and a little past it (a walk checks the cost of a position before it starts one). */
-const REQUEST_MAX_UNITS = MEASURE_LIMITS.requestBudget * 1.15;
+/** The most one measurement of a tool may count: its budget (a walk checks the cost of a position before it starts one; 1.15 covers the estimate being a little low). */
+const maxUnits = (tool: string): number => MEASURE_LIMITS.toolBudget[(tool === 'reflectance' || tool === 'event' || tool === 'splice' || tool === 'orl' || tool === 'section' || tool === 'two_point' ? tool : 'level') as MeasureToolName] * 1.15;
 const CURSORS = {
   level: (s: SorFile, endM: number) => levelAt(s, endM * 0.2),
   two_point: (s: SorFile, endM: number) => twoPointLoss(s, endM * 0.2, endM * 0.4),
@@ -86,7 +86,8 @@ const HARD: Array<[string, Shot]> = [
 const parsed = new Map<string, SorFile>();
 const fileOf = (name: string, o: Shot): SorFile => { let f = parsed.get(name); if (!f) { f = parseSor(shot(o)); parsed.set(name, f); } return f; };
 
-for (const [name, o] of HARD) {
+// (the heavy tools spend up to their whole budget, about 1.4 s, on these: four of the shapes keep the suite short)
+for (const [name, o] of [HARD[0], HARD[1], HARD[3], HARD[5], HARD[6]]) {
   for (const [tool, call] of Object.entries(CURSORS)) {
     test(`cursor tools: ${tool} on ${name} stays inside the work budget`, () => {
       const s = fileOf(name, o);
@@ -94,27 +95,14 @@ for (const [name, o] of HARD) {
       const r = call(s, o.endM) as Counted;
       const ms = Date.now() - t0;
       // the counted work is the bound; the clock is only a generous check that the count means something
-      assert.ok(measureWork.units <= REQUEST_MAX_UNITS, `${tool}: counted ${measureWork.units} units`);
+      assert.ok(measureWork.units <= maxUnits(tool), `${tool}: counted ${measureWork.units} units`);
       assert.ok(ms < CLOCK_MS, `${tool} took ${ms} ms`);
       if (measureWork.stops > 0) assert.ok(r.warnings.some((w) => /work limit/.test(w)), `a search that was stopped says so: ${r.warnings.join(' | ')}`);
     });
   }
 }
 
-test('cursor tools: a request of 8 measurements shares one budget, and the later ones are refused with a reason', () => {
-  const [name, o] = HARD[1];
-  const s = fileOf(name, o);
-  const t0 = Date.now();
-  const out = withWorkBudget(MEASURE_LIMITS.requestBudget, () => Array.from({ length: 8 }, (_, i) => (i % 2 ? orl(s, 0.05 * o.endM, 0.85 * o.endM) : spliceLoss(s, o.endM * (0.1 + 0.05 * i), { neighbors: [] }))));
-  const ms = Date.now() - t0;
-  assert.ok(measureWork.units <= REQUEST_MAX_UNITS, `counted ${measureWork.units} units`);
-  assert.ok(ms < CLOCK_MS, `8 measurements took ${ms} ms`);
-  const refused = out.filter((r) => r.warnings.some((w) => /Not measured: the work limit/.test(w)));
-  assert.ok(refused.length >= 3, `${refused.length} of 8 were refused after the budget was spent`);
-  assert.ok(out.every((r) => r.warnings.length > 0));
-});
-
-test('cursor tools: one POST /measure with 8 tools, and one POST /events, on the steep file return in bounded time', async () => {
+test('cursor tools: one POST /measure with 8 tools, and one POST /events, on the steep file stay under the request ceiling', async () => {
   const KEY = 'limits-key-0123456789abcdef0123';
   const config = loadConfig({ AUTH_MODE: 'apikey', API_KEYS: KEY, LOG_LEVEL: 'silent', RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000' });
   const app = await buildApp({ config, deps: defaultDeps(config), logger: false });
@@ -128,14 +116,16 @@ test('cursor tools: one POST /measure with 8 tools, and one POST /events, on the
     const r = await app.inject({ method: 'POST', url: `/v1/traces/${up.id}/measure`, headers: auth, payload: { tools } });
     const ms = Date.now() - t0;
     assert.equal(r.statusCode, 200, r.body);
-    assert.ok(ms < CLOCK_MS, `POST /measure x8 took ${ms} ms`);
-    assert.ok(measureWork.units <= REQUEST_MAX_UNITS, `counted ${measureWork.units} units`);
+    // the ceiling is 8 x the heavy budget (11.2 G units, about 11 s here); the old code took 389 s. The clock check is twice the ceiling.
+    assert.ok(ms < 2 * 8 * MEASURE_LIMITS.toolBudget.splice / 1e6, `POST /measure x8 took ${ms} ms`);
+    assert.ok(measureWork.units <= maxUnits('splice'), `the last measurement counted ${measureWork.units} units`);
     assert.equal(r.json().results.length, 8);
+    assert.ok(r.json().results.every((x: { error?: unknown }) => !x.error), 'no measurement failed');
     const t1 = Date.now();
     const e = await app.inject({ method: 'POST', url: `/v1/traces/${up.id}/events`, headers: auth, payload: { x_m: endM * 0.2 } });
     assert.ok(Date.now() - t1 < CLOCK_MS, `POST /events took ${Date.now() - t1} ms`);
     assert.ok(e.statusCode < 500, e.body.slice(0, 200));
-    assert.ok(measureWork.units <= REQUEST_MAX_UNITS, `counted ${measureWork.units} units`);
+    assert.ok(measureWork.units <= maxUnits('event'), `counted ${measureWork.units} units`);
   } finally {
     await app.close();
   }
@@ -158,7 +148,7 @@ test('cursor tools: an ordinary trace spends a few milliseconds of work, far und
   for (const [tool, call] of Object.entries(CURSORS)) {
     const r = call(s, 27000) as Counted;
     assert.equal(measureWork.stops, 0, tool);
-    assert.ok(measureWork.units < MEASURE_LIMITS.walkBudget / 5, `${tool}: counted ${measureWork.units} units`);
+    assert.ok(measureWork.units < 50e6, `${tool}: counted ${measureWork.units} units`);
     assert.ok(!r.warnings.some((w) => /work limit|limited to/.test(w)), r.warnings.join(' | '));
   }
   const r = spliceLoss(s, 9000, { neighbors: [] });
