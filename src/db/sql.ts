@@ -25,6 +25,9 @@ export const MIGRATION_ONE = `SELECT checksum FROM schema_migrations WHERE versi
 
 export const MIGRATION_RECORD = `INSERT INTO schema_migrations (version, name, checksum) VALUES ($1, $2, $3)`;
 
+/** This transaction's id (assigned now if it has none): read before and after a file, so a file that ended it is caught. */
+export const MIGRATION_XACT = `SELECT pg_current_xact_id()::text AS xid`;
+
 // ── organizations and principals (src/db/pg-trace-repo.ts) ──
 
 export const ORG_BY_SLUG = `SELECT id FROM orgs WHERE slug = $1`;

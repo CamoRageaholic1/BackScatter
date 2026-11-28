@@ -18,7 +18,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Db } from './db.js';
-import { MIGRATE_LOCK, MIGRATION_ONE, MIGRATION_RECORD, MIGRATIONS_APPLIED, MIGRATIONS_TABLE, MIGRATIONS_TABLE_EXISTS } from './sql.js';
+import { MIGRATE_LOCK, MIGRATION_ONE, MIGRATION_RECORD, MIGRATION_XACT, MIGRATIONS_APPLIED, MIGRATIONS_TABLE, MIGRATIONS_TABLE_EXISTS } from './sql.js';
 
 export interface Migration {
   version: number;
@@ -50,12 +50,19 @@ export function migrationsDir(): string {
   return dir;
 }
 
+/** A character that continues an identifier: before a $ it makes the $ part of a name, not a dollar quote. */
+const IDENT_CHAR = /[A-Za-z0-9_$\u0080-\uffff]/;
+
 /**
  * Statements a migration file must not hold. The runner runs each file inside its own transaction, holding the migration
  * lock: a BEGIN, COMMIT, ROLLBACK, END, ABORT, START TRANSACTION, SAVEPOINT, RELEASE or PREPARE TRANSACTION in the file
  * would end or split that transaction early (and drop the lock), so a later failure would leave the file half applied
- * and unrecorded; CONCURRENTLY (CREATE INDEX CONCURRENTLY and the like) cannot run in a transaction at all. Comments,
- * quoted strings and identifiers and dollar-quoted bodies (a DO block's BEGIN ... END) are not read.
+ * and unrecorded; CONCURRENTLY cannot run in a transaction in CREATE INDEX, DROP INDEX, REINDEX and DETACH PARTITION.
+ * REFRESH MATERIALIZED VIEW CONCURRENTLY can, and is allowed. Comments, quoted
+ * strings (with backslash escapes in E'...' strings) and identifiers, and dollar-quoted bodies (a DO block's
+ * BEGIN ... END) are not read. A dollar quote opens only at the start of a token: PostgreSQL allows $ inside an
+ * identifier (a$x$), and that is not a quote. This is a guard against a mistake, read from the text; the runner also
+ * checks the transaction id around each file.
  */
 export function forbiddenStatement(sql: string): string | null {
   // Blank out what is not SQL keywords: comments, '...' and E'...' strings, "..." identifiers, $tag$...$tag$ bodies.
@@ -83,15 +90,18 @@ export function forbiddenStatement(sql: string): string | null {
       }
       out += ' ';
     } else if (c === "'" || c === '"') {
+      // E'...' (or e'...'): a backslash escapes the next character, \' included. The E must be a token of its own.
+      const escapes = c === "'" && /[Ee]/.test(sql[i - 1] ?? '') && !IDENT_CHAR.test(sql[i - 2] ?? '');
       i++;
       while (i < sql.length) {
-        if (sql[i] === c && sql[i + 1] === c) i += 2;
+        if (escapes && sql[i] === '\\') i += 2;
+        else if (sql[i] === c && sql[i + 1] === c) i += 2;
         else if (sql[i] === c) break;
         else i++;
       }
       i++;
       out += ' x ';
-    } else if (c === '$' && /^\$[A-Za-z_]?[A-Za-z0-9_]*\$/.test(sql.slice(i))) {
+    } else if (c === '$' && !IDENT_CHAR.test(sql[i - 1] ?? '') && /^\$[A-Za-z_]?[A-Za-z0-9_]*\$/.test(sql.slice(i))) {
       const tag = /^\$[A-Za-z_]?[A-Za-z0-9_]*\$/.exec(sql.slice(i))![0];
       const end = sql.indexOf(tag, i + tag.length);
       i = end < 0 ? sql.length : end + tag.length;
@@ -107,7 +117,11 @@ export function forbiddenStatement(sql: string): string | null {
     if (['BEGIN', 'COMMIT', 'ROLLBACK', 'END', 'ABORT', 'SAVEPOINT', 'RELEASE'].includes(first)) return first;
     if (first === 'START' && words[1] === 'TRANSACTION') return 'START TRANSACTION';
     if (first === 'PREPARE' && words[1] === 'TRANSACTION') return 'PREPARE TRANSACTION';
-    if (words.includes('CONCURRENTLY')) return 'CONCURRENTLY';
+    // The forms that cannot run in a transaction; REFRESH MATERIALIZED VIEW CONCURRENTLY
+    // (which can) is not among them.
+    const text = words.join(' ');
+    const outside = /^(CREATE (UNIQUE )?INDEX|DROP INDEX|REINDEX)\b/.test(text) || /\bDETACH PARTITION\b/.test(text);
+    if (outside && words.includes('CONCURRENTLY')) return 'CONCURRENTLY';
   }
   return null;
 }
@@ -189,7 +203,14 @@ export async function migrate(db: Db, files: Migration[] = loadMigrations()): Pr
         if (rows[0].checksum !== m.checksum) throw new MigrationError(`Migration ${m.version} (${m.name}) was applied meanwhile with another checksum.`);
         return false;
       }
+      // The transaction id before and after the file: a file that ended the runner's transaction (a COMMIT the text check
+      // missed) is not recorded but stops the run, naming the file. That cannot undo what was committed; it makes it loud.
+      const before = (await tx.query<{ xid: string }>(MIGRATION_XACT)).rows[0]?.xid;
       await tx.exec(m.sql);
+      const after = (await tx.query<{ xid: string }>(MIGRATION_XACT)).rows[0]?.xid;
+      if (!before || before !== after) {
+        throw new MigrationError(`Migration ${m.version} (${m.name}) ended its transaction while it ran (a COMMIT, ROLLBACK or BEGIN in the file): part of it may be applied, and it is not recorded. Look at the database by hand, take the statement out of the file, then run the migrations again.`);
+      }
       await tx.query(MIGRATION_RECORD, [m.version, m.name, m.checksum]);
       return true;
     });
