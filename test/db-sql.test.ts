@@ -9,9 +9,11 @@
  *    ANY_VALUE ...).
  */
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
+import { forbiddenStatement, loadMigrations, MigrationError, migrationsDir } from '../src/db/migrate.js';
 import * as SQL from '../src/db/sql.js';
 
 const statements = (Object.entries(SQL) as Array<[string, unknown]>).filter((e): e is [string, string] => typeof e[1] === 'string');
@@ -56,6 +58,48 @@ describe('the SQL (src/db/sql.ts)', () => {
     for (const [name, sql] of statements.filter(([, s]) => /\bblobs\b/.test(s))) {
       assert.ok(/WHERE org_id = \$1 AND sha256 = \$2/.test(sql) || /INSERT INTO blobs \(org_id, sha256,/.test(sql), name);
     }
+  });
+
+  it('a migration file may not hold a transaction statement or CONCURRENTLY; comments, strings and DO bodies are not read', () => {
+    const bad: Array<[string, string]> = [
+      ['CREATE TABLE a (x int);\nCOMMIT;\nCREATE TABLE b (x int);', 'COMMIT'],
+      ['begin;\nCREATE TABLE a (x int);', 'BEGIN'],
+      ['CREATE TABLE a (x int); ROLLBACK', 'ROLLBACK'],
+      ['CREATE TABLE a (x int);\n  end ;', 'END'],
+      ['START TRANSACTION; SELECT 1;', 'START TRANSACTION'],
+      ['SAVEPOINT s; SELECT 1; RELEASE s;', 'SAVEPOINT'],
+      ['ABORT;', 'ABORT'],
+      ["PREPARE TRANSACTION 'x';", 'PREPARE TRANSACTION'],
+      ['CREATE INDEX CONCURRENTLY i ON t (x);', 'CONCURRENTLY'],
+      ['DROP INDEX\nconcurrently i;', 'CONCURRENTLY'],
+    ];
+    for (const [sql, want] of bad) assert.equal(forbiddenStatement(sql), want, sql);
+    const fine = [
+      "-- COMMIT; is in a comment\nCREATE TABLE a (x int);",
+      '/* BEGIN; /* nested */ COMMIT; */ SELECT 1;',
+      "INSERT INTO t VALUES ('COMMIT; ROLLBACK; it''s text');",
+      'CREATE TABLE "end" (x int); SELECT "commit" FROM "end";',
+      'DO $$ BEGIN PERFORM 1; END $$;',
+      'CREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS $body$ BEGIN RETURN 1; END; $body$;',
+      "SELECT 'CONCURRENTLY';",
+      'CREATE TABLE begin_times (began timestamptz, ended timestamptz);',
+    ];
+    for (const sql of fine) assert.equal(forbiddenStatement(sql), null, sql);
+    assert.equal(forbiddenStatement(readFileSync(join(import.meta.dirname, '..', 'migrations', '0001_init.sql'), 'utf8')), null);
+  });
+
+  it('loadMigrations refuses such a file by name and statement, before anything runs; the folder is one fixed place', () => {
+    const d = mkdtempSync(join(tmpdir(), 'bsx-mig-tx-'));
+    try {
+      copyFileSync(join(migrationsDir(), '0001_init.sql'), join(d, '0001_init.sql'));
+      writeFileSync(join(d, '0002_split.sql'), 'CREATE TABLE a (x int);\nCOMMIT;\nCREATE TABLE b (x int);\n');
+      assert.throws(() => loadMigrations(d), (e: unknown) => e instanceof MigrationError && /^Migration file 0002_split\.sql holds COMMIT, which a migration may not/.test(e.message));
+      writeFileSync(join(d, '0002_split.sql'), 'CREATE INDEX CONCURRENTLY i ON traces (expires_at);\n');
+      assert.throws(() => loadMigrations(d), (e: unknown) => e instanceof MigrationError && /holds CONCURRENTLY/.test(e.message));
+    } finally {
+      rmSync(d, { recursive: true, force: true });
+    }
+    assert.equal(migrationsDir(), resolve(import.meta.dirname, '..', 'migrations'), 'two levels up from src/db, never a search');
   });
 
   it('the version sequence keeps CACHE 1, which CHECK (version >= gen) rests on', () => {
