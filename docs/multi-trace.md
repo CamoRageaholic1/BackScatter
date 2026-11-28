@@ -97,15 +97,24 @@ The step statistic compares the medians of two windows of `wS = 4 W / spacing` s
 position, so the work grows with `wS` squared (two 0.5 MB files with a 65,535 ns pulse at 0.67 m spacing, 10,000
 samples per pulse width, took 43 s). Two changes, both in `src/multi/measure.ts`:
 
-- The median is a linear-time selection, not a sort of a copy. The value is the same, so this changes no result.
-- A window of at most `maxWindowSamples` (8,192) samples is used as it is: results are identical to before.
-  Above that (more than 2,048 samples per pulse width) the difference is first reduced to the median of each
-  block of `ceil(wS / 8192)` samples, so the window is at most 8,192 blocks, whatever the spacing. The result
-  says so (`blockSamples`, `windowSamples`, a worked step "Samples per block"). Precision cost: the step is
-  located to one block (at most W / 2,048 of fiber), far below the pulse width the step is smeared over; its size
-  is unchanged within the noise (a block median of a few samples is a little less robust to a single outlier
-  sample than the median of the whole window, which still rejects blocks of outliers). Ordinary shots (up to
-  about 1,000 samples per pulse width) never reach it. The same 43 s input now takes about 0.1 s.
+- The median is a linear-time selection (`selectK`), not a sort of a copy. The value is the same (1,043
+  old-versus-new comparisons: 0 differences; 20,014 selections equal the sort). An adversarial order could make
+  every partition peel off a few elements (a McIlroy sequence took 3.98 ms per median at n = 8,192 against 0.04
+  ms random), so after 2 log2(n) + 8 partitions the rest is sorted: never quadratic. Only finite differences
+  are kept, so the selection never sees a NaN.
+- A window of at most 8,192 samples (up to 2,048 samples per pulse width) is used as it is: results identical to
+  before. Above that the difference is first reduced to the median of each block of `ceil(wS / 8192)` samples
+  (`blockSamples`; `windowSamples` is the window in samples of the trace, `workWindow` what the work ran on, at
+  most 8,192). The same 43 s input now takes about 0.1 s.
+
+Where the block path applies: 20 us at 0.5 m is 4,084 samples per pulse width, so a real long-range shot can
+reach it (block factor 2 from 2,049 up to 4,096, 3 up to 6,144, and so on). What it costs, measured: the size of
+the step is identical; the reported position moved 0.3 to 0.5 m at a block factor of 2 and 18.4 m at 3 on the test
+files. The statistic is flat while a step is inside the gap or the outer half of a window (about 3 pulse widths
+either way), so the position is the highest point of a plateau that noise decides, and the blocks change which
+point that is: the position is as good as before (within the plateau), not the same sample. A block median of a
+few samples is also a little less robust to one outlier sample than the median of the whole window, which still
+rejects blocks of outliers.
 
 ## Whole-cable batch (`cable.ts`)
 
