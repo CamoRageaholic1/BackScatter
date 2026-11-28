@@ -368,7 +368,7 @@
         <li><b>Exports are safe to open.</b> CSV cells that a spreadsheet could run as a formula are marked as plain text, and PDF reports contain no links or scripts.</li>
         <li><b>Limits against abuse.</b> Requests have a rate limit (a cap on how many can be sent per minute), and uploads, AI questions and stored traces are capped.</li>
         <li><b>The server is locked down.</b> It runs as a non-root user (an account without administrator rights) and cannot change its own code. In production it tells browsers to use only encrypted (HTTPS) connections.</li>
-        <li><b>It is tested and scanned.</b> Automated tests include scripted AIs that try to break these rules. Before each release, the code, its libraries and the container are scanned with Trivy for known vulnerabilities, leaked secrets and unsafe settings, and the same scan of the code is part of the automated checks on each change once those are switched on.</li>
+        <li><b>It is tested and scanned.</b> Automated tests include scripted AIs that try to break these rules. The release checklist scans the code, its libraries and the container with Trivy for known vulnerabilities, leaked secrets and unsafe settings, and the same scan of the code is part of the automated checks on each change once those are switched on.</li>
       </ul>
       <p>No software is perfectly secure, so keep using your own judgment and the checks in the terms above. Operators can find the full threat model (the list of risks and the defense for each) in SECURITY.md, which comes with the source code.</p>
     </section>

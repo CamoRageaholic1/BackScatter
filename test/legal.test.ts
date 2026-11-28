@@ -200,7 +200,7 @@ describe('Legal dialog', () => {
 
   it('says who can get in, for the sign-in mode this server runs', async () => {
     const key = dialogOf(await pageWith());
-    assert.match(key, /<li><b>Who can get in\.<\/b> Everything except this page itself, its logo and fonts, and a health check needs an access key\./);
+    assert.match(key, /<li><b>Who can get in\.<\/b> Everything except this page itself, its logo, favicon and fonts, a health check and the security contact file needs an access key\./);
     assert.match(key, /The page keeps your key only in the open tab; it is never saved in your browser\./);
     const gate = dialogOf(await pageWith(GATE));
     assert.match(gate, /needs you to sign in\. The server trusts only the sign-in service's signed token/);

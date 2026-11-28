@@ -95,7 +95,7 @@ function ai(f: LegalFacts): string {
     '<ul>' +
     '<li>the note you typed and the expected length you entered;</li>' +
     '<li>the events and measurements the code found;</li>' +
-    '<li>the text stored in the file: cable and fiber IDs, the A and B locations, the operator name, comments, the OTDR maker and the test date.</li>' +
+    '<li>what the AI receives can include the text stored in the file: cable and fiber IDs, the A and B locations, the operator name, comments, the OTDR maker and the test date.</li>' +
     (f.review ? '<li>For a second opinion, also the file name, the event comments stored in the file, and two pictures of the trace.</li>' : '') +
     '</ul>' +
     `<p>${who.name} handles that data under its own ${who.terms} and ${who.privacy}. ` +
@@ -104,7 +104,7 @@ function ai(f: LegalFacts): string {
 }
 
 function access(f: LegalFacts): string {
-  const shell = 'Everything except this page itself, its logo and fonts, and a health check';
+  const shell = 'Everything except this page itself, its logo, favicon and fonts, a health check and the security contact file';
   switch (f.auth) {
     case 'apikey':
       return (
