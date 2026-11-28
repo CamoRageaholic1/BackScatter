@@ -158,13 +158,12 @@ export function compactFinding(f: FaultFinding): { summary: string; data: Record
     // the named event is not always the table's end)
     const tableEnd = t.events.find((e) => e.source === 'sor' && (e.type === 'end' || e.flags.includes('otdr-end-marker')));
     if (tableEnd) data.table_end_past_launch_m = round(tableEnd.xM - f.point.launchM, 1);
-    // reaching shown by a reflection alone, past where the backscatter is lost (and a splitter on the path)
+    // reaching shown by a reflection alone, past where the backscatter is lost
     // (and the allowance is measured from the reflection's rise, not from where the trace's end is placed)
     const byRefl = reachesByReflectionAlone(t, expEnd) && t.lightReflectedAtM !== undefined;
     if (byRefl) {
       data.reached_by_reflection_past_launch_m = round(t.lightReflectedAtM! - f.point.launchM, 1);
       if (t.lightProvenToM !== undefined) data.backscatter_seen_to_past_launch_m = round(t.lightProvenToM - f.point.launchM, 1);
-      data.splitter_on_path = t.events.some((e) => (e.type === 'splitter' || e.role === 'splitter') && e.xM < t.lightReflectedAtM!);
     }
     const a = endAllowance(t, expEnd), from = byRefl ? t.lightReflectedAtM! : seen;
     if (f.continuity === 'reaches' && expEnd - from > a.plusMinusM) {

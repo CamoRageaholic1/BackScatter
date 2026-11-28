@@ -27,7 +27,7 @@ import { cleanList, cleanText, round } from './sanitize.js';
 import { allEvents, findEvent, getStored, launchOf, refinePick, resolutionM, ServiceError, undetectedLaunchCandidate } from './service.js';
 import type { ServiceCtx } from './types.js';
 import { fmtDist, reunitText } from '../units.js';
-import { continuityOf, continuityOfEnd, endAllowance, endInterval, reachesByReflectionAlone, endUnconfirmed, hiddenShortfall, lightEndOf, notSeenOnTrace, seenToM, traceEndOf, unresolvedShortfall, type Continuity } from '../trace/continuity.js';
+import { continuityOf, continuityOfEnd, endAllowance, endInterval, reachesByReflectionAlone, splitterBeforeEnd, endUnconfirmed, hiddenShortfall, lightEndOf, notSeenOnTrace, seenToM, traceEndOf, unresolvedShortfall, type Continuity } from '../trace/continuity.js';
 import { gradeTrace, traceQuality } from './workbench.js';
 import { DIG_SAFE_LINE } from '../report/text.js';
 
@@ -110,6 +110,18 @@ export interface FindFaultArgs {
 }
 
 const SEV = { fail: 2, warn: 1, info: 0 } as Record<string, number>;
+
+/**
+ * The owner's warning (2026-11-28) on every answer that reaches its expected length with the far end past a
+ * splitter, whether the proof is the far end's reflection or the backscatter: one wording, kept here only. A
+ * warning, not a change to the verdict, the grade or the confidence.
+ */
+export const PAST_SPLITTER_WARNING = 'Past the splitter the shot sees every branch together, so it shows that a branch of this length is whole, not which one.';
+
+/** PAST_SPLITTER_WARNING where it applies (a reaching answer with a splitter before the end of the light), else null. */
+function pastSplitterWarning(t: AnalyzedTrace, expectedEndM: number | null): string | null {
+  return continuityOf(t, expectedEndM) === 'reaches' && splitterBeforeEnd(t) ? PAST_SPLITTER_WARNING : null;
+}
 
 /**
  * The answer's position and its +/-. For an end, when the place named (the OTDR's end, or the event at it)
@@ -464,9 +476,11 @@ export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<Faul
   const lw = launchWarning(stored);
   const ghost = ghostThatWouldBePicked(ctx, t, expectedEndM, fault.event);
   const ww = widenedWarning(t, point);
-  const warnings = cleanList([...(gainers.length ? [gainerWarning(t, gainers)] : []), ...endWarnings(t, fault.event, expectedEndM), ...(ww ? [ww] : []), ...(ghost ? [ghostWarning(t, ghost, true)] : []), ...pick.notes, ...(lw ? [lw] : [])], 8, 600);
+  const ps = pastSplitterWarning(t, expectedEndM);
+  const warnings = cleanList([...(ps ? [ps] : []), ...(gainers.length ? [gainerWarning(t, gainers)] : []), ...endWarnings(t, fault.event, expectedEndM), ...(ww ? [ww] : []), ...(ghost ? [ghostWarning(t, ghost, true)] : []), ...pick.notes, ...(lw ? [lw] : [])], 8, 600);
   let confidence: FaultFinding['confidence'] = 'high';
-  if (warnings.length - (ww ? 1 : 0) > 0 || (expectedLengthM === null && fault.event.type === 'end' && fault.event.role !== 'fault')) confidence = 'medium';
+  // (the past-splitter warning leaves the confidence as it was)
+  if (warnings.length - (ww ? 1 : 0) - (ps ? 1 : 0) > 0 || (expectedLengthM === null && fault.event.type === 'end' && fault.event.role !== 'fault')) confidence = 'medium';
   if (pick.lowSignal || quality?.severity === 'fail' || gainers.length || unconfirmedShort(t, expectedEndM) || unresolvedShortfall(t, expectedEndM) || hiddenShortfall(t, expectedEndM)) confidence = 'low';
   // the named place and the trace's end disagree by more than the shot's +/-: one step less sure
   if (ww) confidence = lower(confidence);
@@ -517,7 +531,8 @@ export async function describeEvent(ctx: ServiceCtx, a: { traceId: string; event
   const gainers = possibleGainers(stored, event);
   const ghostNamed = event.flags.includes('possible-ghost') && !event.flags.includes('ignored') && event.role !== 'ghost';
   const ww = widenedWarning(t, point);
-  const warnings = cleanList([...(gainers.length ? [gainerWarning(t, gainers)] : []), ...endWarnings(t, event, expectedEndM), ...(ww ? [ww] : []), ...(ghostNamed ? [ghostWarning(t, event, false)] : []), ...(lw ? [lw] : [])], 8, 600);
+  const ps = pastSplitterWarning(t, expectedEndM);
+  const warnings = cleanList([...(ps ? [ps] : []), ...(gainers.length ? [gainerWarning(t, gainers)] : []), ...endWarnings(t, event, expectedEndM), ...(ww ? [ww] : []), ...(ghostNamed ? [ghostWarning(t, event, false)] : []), ...(lw ? [lw] : [])], 8, 600);
   let confidence: FaultFinding['confidence'] = gainers.length || unconfirmedShort(t, expectedEndM) || unresolvedShortfall(t, expectedEndM) || hiddenShortfall(t, expectedEndM) ? 'low' : 'medium';
   if (ww) confidence = lower(confidence);
   const g0 = gainers.find((g) => g.event.id !== event.id);

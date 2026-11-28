@@ -30,11 +30,6 @@ const WHAT: Record<string, string> = {
 
 const OUTCOMES = new Set(FINDING_OUTCOMES as readonly string[]);
 
-/**
- * The one sentence for reaching past a listed splitter on the far end's reflection alone (review 10, item R10;
- * the owner's decision on grading such fibers is pending, so it says what the shot shows and nothing more).
- */
-export const PAST_SPLITTER_NOTE = 'Past the splitter the shot sees every branch together, so a reflection at this distance shows that a branch of this length is whole, not which one.';
 /** The outcome of a compact tool output, or null (a position-only view has none). */
 export function outcomeFrom(d: Record<string, unknown>): FindingOutcome | null {
   return typeof d.outcome === 'string' && OUTCOMES.has(d.outcome) ? (d.outcome as FindingOutcome) : null;
@@ -104,7 +99,7 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
   const reflRecords = reflAt !== null && typeof d.short_of_expected_m === 'number' && typeof d.records_allowance_m === 'number'
     ? `, ${dist(d.short_of_expected_m, true)} short of the expected length: inside the ${dist(d.records_allowance_m, true)} allowed for records that are a little off (2 % of the expected length, at least ${dist(50)})` : '';
   const byReflection = reflAt !== null
-    ? ` ${bsTo !== null ? `The backscatter is seen to ${dist(bsTo, true)}${lc} and is lost in the noise after it; a` : 'No backscatter is seen to the far end; a'} reflection at ${dist(reflAt, true)}${lc} shows the light reaching the far end${reflRecords}.${d.splitter_on_path === true ? ' ' + PAST_SPLITTER_NOTE : ''}` : '';
+    ? ` ${bsTo !== null ? `The backscatter is seen to ${dist(bsTo, true)}${lc} and is lost in the noise after it; a` : 'No backscatter is seen to the far end; a'} reflection at ${dist(reflAt, true)}${lc} shows the light reaching the far end${reflRecords}.` : '';
   // (a fiber that reaches only by the records allowance says so whatever the picked event is)
   const reached = reached0 && byRecords && seenM !== null && !byReflection ? `No break found: the fiber reaches its expected length (${dist(exp, true)}); the light ends at ${seenAt}${named}${byRecords}. ` : reached0;
   const notConfirmed = hiddenText ? `The far end is not confirmed: ${hiddenText} `
