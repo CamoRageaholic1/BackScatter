@@ -334,7 +334,7 @@ function markedBreak(name: string, elements: any[], B: number, pulseNs: number, 
   const W = wOf(pulseNs), M = B + k * W, records = Math.max(0.02 * M, 50);
   return {
     name,
-    bytes: () => sim(elements, pulseNs, 20000, (d) => [front, ...listed.map((e) => ({ ...e, xM: d(e.xM) })), endAt(d(M), refl)], seed),
+    bytes: () => sim(elements, pulseNs, Math.max(20000, 2 * M), (d) => [front, ...listed.map((e) => ({ ...e, xM: d(e.xM) })), endAt(d(M), refl)], seed),
     expectedEndM: M, must: 'break', atM: B, tolM: Math.max(1.5 * W, 50), honestRange: true, hiddenCannotOk: true,
     ...(M - B <= Math.max(records, W) + W / 8 ? { recordsReachOk: true } : {}), // (W / 8: the end is read to about a sample)
   };
@@ -382,6 +382,58 @@ export function nearPortFamily(stride = 1, offset = 0): GridCase[] {
   return out;
 }
 
+/**
+ * A reflective connector shortly before a strong break (review 8): its tail runs into the break's
+ * reflection, and the reading must go on to the break's own tail.
+ *  - one connector (0.3 or 3 dB; -20, -30 or -45 dB) 0.5 to 6 pulse widths before a -14.7, -30 or -45 dB break
+ *    at 3 km, 30 ns to 3 us, the table's end 4.5 to 24 pulse widths past: 3,240 cells;
+ *  - two 0.3 dB -35 dB connectors 4 and 1.5, or 3 and 1, pulse widths before a -14.7 or -30 dB break, 100 ns to
+ *    1 us: 72 cells;
+ *  - at 10 and 20 us, a 0.5 dB -45 dB connector 5 pulse widths before a -14.7 dB break at 15 km: 8 cells.
+ * Every cell: never reaches past the records allowance, never PASS. The suite runs every twelfth of the first
+ * set and all of the others; `npm run test:end-full` runs all.
+ */
+export function reflectiveBeforeFamily(stride = 1, offset = 0): GridCase[] {
+  const out: GridCase[] = [];
+  const B = 3000, K = [4.5, 6, 8, 12, 16, 24];
+  let n = 0;
+  for (const cRefl of [-20, -30, -45]) for (const loss of [0.3, 3]) for (const bRefl of [-14.7, -30, -45]) for (const pulseNs of [30, 100, 300, 1000, 3000]) for (const dW of [0.5, 1, 2, 3, 4, 6]) for (const k of K) {
+    if (n++ % stride !== offset) continue;
+    const W = wOf(pulseNs), at = B - dW * W;
+    out.push(markedBreak(`reflective before: a ${loss} dB ${cRefl} dB connector ${dW} W before a ${bRefl} dB break at ${B} m, ${pulseNs} ns, table end ${k} W past`,
+      [{ t: 'fiber', len: at }, { t: 'connector', loss, refl: cRefl }, { t: 'fiber', len: B - at }, { t: 'break', refl: bRefl }], B, pulseNs, k, bRefl));
+  }
+  for (const [a, b] of [[4, 1.5], [3, 1]]) for (const bRefl of [-14.7, -30]) for (const pulseNs of [100, 300, 1000]) for (const k of K) {
+    const W = wOf(pulseNs);
+    out.push(markedBreak(`reflective before: two 0.3 dB -35 dB connectors ${a} and ${b} W before a ${bRefl} dB break at ${B} m, ${pulseNs} ns, table end ${k} W past`,
+      [{ t: 'fiber', len: B - a * W }, { t: 'connector', loss: 0.3, refl: -35 }, { t: 'fiber', len: (a - b) * W }, { t: 'connector', loss: 0.3, refl: -35 }, { t: 'fiber', len: b * W }, { t: 'break', refl: bRefl }], B, pulseNs, k, bRefl));
+  }
+  for (const pulseNs of [10000, 20000]) for (const k of [4.5, 6, 8, 12]) {
+    const W = wOf(pulseNs), B2 = 15000;
+    out.push(markedBreak(`reflective before: a 0.5 dB -45 dB connector 5 W before a -14.7 dB break at ${B2} m, ${pulseNs} ns, table end ${k} W past`,
+      [{ t: 'fiber', len: B2 - 5 * W }, { t: 'connector', loss: 0.5, refl: -45 }, { t: 'fiber', len: 5 * W }, { t: 'break', refl: -14.7 }], B2, pulseNs, k, -14.7));
+  }
+  return out;
+}
+
+/** The review-8 inputs exactly as reported (seed 11, front plus end in the table, expected at the table end). */
+export function reviewEightCases(): GridCase[] {
+  const W3 = wOf(300), W1 = wOf(100), Wu = wOf(1000);
+  const out: GridCase[] = [
+    markedBreak('review 8: 300 ns, a 3 dB -20 dB connector at 2939 m, a -30 dB break at 3000 m, table end 3183.8 m',
+      [{ t: 'fiber', len: 2939 }, { t: 'connector', loss: 3, refl: -20 }, { t: 'fiber', len: 61 }, { t: 'break', refl: -30 }], 3000, 300, (3183.8 - 3000) / W3, -30),
+    markedBreak('review 8: 300 ns, two 0.3 dB -35 dB connectors 4 and 1.5 W before a -14.7 dB break, table end 138 m past',
+      [{ t: 'fiber', len: 3000 - 4 * W3 }, { t: 'connector', loss: 0.3, refl: -35 }, { t: 'fiber', len: 2.5 * W3 }, { t: 'connector', loss: 0.3, refl: -35 }, { t: 'fiber', len: 1.5 * W3 }, { t: 'break', refl: -14.7 }], 3000, 300, 138 / W3, -14.7),
+    markedBreak('review 8: 1 us, two 0.3 dB -35 dB connectors 4 and 1.5 W before a -14.7 dB break, table end 1021 m past',
+      [{ t: 'fiber', len: 3000 - 4 * Wu }, { t: 'connector', loss: 0.3, refl: -35 }, { t: 'fiber', len: 2.5 * Wu }, { t: 'connector', loss: 0.3, refl: -35 }, { t: 'fiber', len: 1.5 * Wu }, { t: 'break', refl: -14.7 }], 3000, 1000, 1021 / Wu, -14.7),
+  ];
+  for (const k of [4.5, 5, 6]) out.push(markedBreak(`review 8: 300 ns, a 0.3 dB -30 dB connector 1 W before a -14.7 dB break, table end ${k} W past`,
+    [{ t: 'fiber', len: 3000 - W3 }, { t: 'connector', loss: 0.3, refl: -30 }, { t: 'fiber', len: W3 }, { t: 'break', refl: -14.7 }], 3000, 300, k, -14.7));
+  for (const k of [7, 8, 10, 12]) out.push(markedBreak(`review 8: 100 ns, a 0.5 dB -20 dB connector 2 W before a -14.7 dB break, table end ${k} W past`,
+    [{ t: 'fiber', len: 3000 - 2 * W1 }, { t: 'connector', loss: 0.5, refl: -20 }, { t: 'fiber', len: 2 * W1 }, { t: 'break', refl: -14.7 }], 3000, 100, k, -14.7));
+  return out;
+}
+
 /** The review-7 inputs exactly as reported (seeds 11, 4 and 7 for the splice, the splice listed or not). */
 export function reviewSevenCases(): GridCase[] {
   const out: GridCase[] = [];
@@ -400,6 +452,83 @@ export function reviewSevenCases(): GridCase[] {
   return out;
 }
 
+/** Cells of reflectiveBeforeFamily that need the tail reading's chain terms (see gateCells). */
+const CHAIN_CELLS = new Set([
+      'a 0.3 dB -20 dB connector 6 W before a -14.7 dB break at 3000 m, 3000 ns, table end 16 W past',
+      'a 0.3 dB -20 dB connector 6 W before a -14.7 dB break at 3000 m, 3000 ns, table end 24 W past',
+      'a 0.3 dB -20 dB connector 6 W before a -30 dB break at 3000 m, 3000 ns, table end 12 W past',
+      'a 0.3 dB -20 dB connector 6 W before a -30 dB break at 3000 m, 3000 ns, table end 16 W past',
+      'a 0.3 dB -20 dB connector 6 W before a -30 dB break at 3000 m, 3000 ns, table end 24 W past',
+      'a 0.3 dB -20 dB connector 6 W before a -30 dB break at 3000 m, 3000 ns, table end 8 W past',
+      'a 0.3 dB -30 dB connector 6 W before a -30 dB break at 3000 m, 3000 ns, table end 24 W past',
+      'a 3 dB -20 dB connector 6 W before a -14.7 dB break at 3000 m, 3000 ns, table end 24 W past',
+      'a 3 dB -20 dB connector 6 W before a -30 dB break at 3000 m, 3000 ns, table end 12 W past',
+      'a 3 dB -20 dB connector 6 W before a -30 dB break at 3000 m, 3000 ns, table end 16 W past',
+      'a 3 dB -20 dB connector 6 W before a -30 dB break at 3000 m, 3000 ns, table end 24 W past',
+      'a 3 dB -20 dB connector 6 W before a -30 dB break at 3000 m, 3000 ns, table end 8 W past',
+      'a 3 dB -30 dB connector 6 W before a -14.7 dB break at 3000 m, 3000 ns, table end 16 W past',
+      'a 3 dB -30 dB connector 6 W before a -14.7 dB break at 3000 m, 3000 ns, table end 24 W past',
+      'a 3 dB -30 dB connector 6 W before a -30 dB break at 3000 m, 100 ns, table end 12 W past',
+      'a 3 dB -30 dB connector 6 W before a -30 dB break at 3000 m, 100 ns, table end 16 W past',
+      'a 3 dB -30 dB connector 6 W before a -30 dB break at 3000 m, 100 ns, table end 24 W past',
+      'a 3 dB -30 dB connector 6 W before a -30 dB break at 3000 m, 100 ns, table end 8 W past',
+      'a 3 dB -30 dB connector 6 W before a -30 dB break at 3000 m, 1000 ns, table end 12 W past',
+      'a 3 dB -30 dB connector 6 W before a -30 dB break at 3000 m, 1000 ns, table end 16 W past',
+      'a 3 dB -30 dB connector 6 W before a -30 dB break at 3000 m, 1000 ns, table end 24 W past',
+      'a 3 dB -30 dB connector 6 W before a -30 dB break at 3000 m, 1000 ns, table end 8 W past',
+      'a 3 dB -30 dB connector 6 W before a -30 dB break at 3000 m, 300 ns, table end 12 W past',
+      'a 3 dB -30 dB connector 6 W before a -30 dB break at 3000 m, 300 ns, table end 16 W past',
+      'a 3 dB -30 dB connector 6 W before a -30 dB break at 3000 m, 300 ns, table end 24 W past',
+      'a 3 dB -30 dB connector 6 W before a -30 dB break at 3000 m, 300 ns, table end 8 W past',
+      'a 3 dB -30 dB connector 6 W before a -45 dB break at 3000 m, 100 ns, table end 12 W past',
+      'a 3 dB -30 dB connector 6 W before a -45 dB break at 3000 m, 100 ns, table end 16 W past',
+      'a 3 dB -30 dB connector 6 W before a -45 dB break at 3000 m, 100 ns, table end 24 W past',
+      'a 3 dB -30 dB connector 6 W before a -45 dB break at 3000 m, 100 ns, table end 8 W past',
+      'a 3 dB -30 dB connector 6 W before a -45 dB break at 3000 m, 1000 ns, table end 12 W past',
+      'a 3 dB -30 dB connector 6 W before a -45 dB break at 3000 m, 1000 ns, table end 16 W past',
+      'a 3 dB -30 dB connector 6 W before a -45 dB break at 3000 m, 1000 ns, table end 24 W past',
+      'a 3 dB -30 dB connector 6 W before a -45 dB break at 3000 m, 1000 ns, table end 8 W past',
+      'a 3 dB -30 dB connector 6 W before a -45 dB break at 3000 m, 300 ns, table end 12 W past',
+      'a 3 dB -30 dB connector 6 W before a -45 dB break at 3000 m, 300 ns, table end 16 W past',
+      'a 3 dB -30 dB connector 6 W before a -45 dB break at 3000 m, 300 ns, table end 24 W past',
+      'a 3 dB -30 dB connector 6 W before a -45 dB break at 3000 m, 300 ns, table end 8 W past',
+      'a 3 dB -45 dB connector 6 W before a -14.7 dB break at 3000 m, 1000 ns, table end 12 W past',
+      'a 3 dB -45 dB connector 6 W before a -14.7 dB break at 3000 m, 1000 ns, table end 16 W past',
+      'a 3 dB -45 dB connector 6 W before a -14.7 dB break at 3000 m, 1000 ns, table end 24 W past',
+      'a 3 dB -45 dB connector 6 W before a -14.7 dB break at 3000 m, 1000 ns, table end 4.5 W past',
+      'a 3 dB -45 dB connector 6 W before a -14.7 dB break at 3000 m, 300 ns, table end 12 W past',
+      'a 3 dB -45 dB connector 6 W before a -14.7 dB break at 3000 m, 300 ns, table end 16 W past',
+      'a 3 dB -45 dB connector 6 W before a -14.7 dB break at 3000 m, 300 ns, table end 24 W past',
+      'a 3 dB -45 dB connector 6 W before a -14.7 dB break at 3000 m, 300 ns, table end 4.5 W past',
+      'a 3 dB -45 dB connector 6 W before a -14.7 dB break at 3000 m, 300 ns, table end 6 W past',
+      'a 3 dB -45 dB connector 6 W before a -30 dB break at 3000 m, 100 ns, table end 12 W past',
+      'a 3 dB -45 dB connector 6 W before a -30 dB break at 3000 m, 100 ns, table end 16 W past',
+      'a 3 dB -45 dB connector 6 W before a -30 dB break at 3000 m, 100 ns, table end 24 W past',
+      'a 3 dB -45 dB connector 6 W before a -30 dB break at 3000 m, 100 ns, table end 8 W past',
+      'a 3 dB -45 dB connector 6 W before a -30 dB break at 3000 m, 1000 ns, table end 12 W past',
+      'a 3 dB -45 dB connector 6 W before a -30 dB break at 3000 m, 1000 ns, table end 16 W past',
+      'a 3 dB -45 dB connector 6 W before a -30 dB break at 3000 m, 1000 ns, table end 24 W past',
+      'a 3 dB -45 dB connector 6 W before a -30 dB break at 3000 m, 1000 ns, table end 8 W past',
+      'a 3 dB -45 dB connector 6 W before a -30 dB break at 3000 m, 30 ns, table end 24 W past',
+      'a 3 dB -45 dB connector 6 W before a -30 dB break at 3000 m, 300 ns, table end 12 W past',
+      'a 3 dB -45 dB connector 6 W before a -30 dB break at 3000 m, 300 ns, table end 16 W past',
+      'a 3 dB -45 dB connector 6 W before a -30 dB break at 3000 m, 300 ns, table end 24 W past',
+      'a 3 dB -45 dB connector 6 W before a -30 dB break at 3000 m, 300 ns, table end 8 W past',
+      'a 3 dB -45 dB connector 6 W before a -45 dB break at 3000 m, 100 ns, table end 12 W past',
+      'a 3 dB -45 dB connector 6 W before a -45 dB break at 3000 m, 100 ns, table end 16 W past',
+      'a 3 dB -45 dB connector 6 W before a -45 dB break at 3000 m, 100 ns, table end 24 W past',
+      'a 3 dB -45 dB connector 6 W before a -45 dB break at 3000 m, 100 ns, table end 8 W past',
+      'a 3 dB -45 dB connector 6 W before a -45 dB break at 3000 m, 1000 ns, table end 12 W past',
+      'a 3 dB -45 dB connector 6 W before a -45 dB break at 3000 m, 1000 ns, table end 16 W past',
+      'a 3 dB -45 dB connector 6 W before a -45 dB break at 3000 m, 1000 ns, table end 24 W past',
+      'a 3 dB -45 dB connector 6 W before a -45 dB break at 3000 m, 1000 ns, table end 8 W past',
+      'a 3 dB -45 dB connector 6 W before a -45 dB break at 3000 m, 30 ns, table end 24 W past',
+      'a 3 dB -45 dB connector 6 W before a -45 dB break at 3000 m, 300 ns, table end 12 W past',
+      'a 3 dB -45 dB connector 6 W before a -45 dB break at 3000 m, 300 ns, table end 16 W past',
+      'a 3 dB -45 dB connector 6 W before a -45 dB break at 3000 m, 300 ns, table end 24 W past',
+      'a 3 dB -45 dB connector 6 W before a -45 dB break at 3000 m, 300 ns, table end 8 W past',
+]);
+
 /**
  * One cell per gate term of the tail reading that the default strides would not reach, so weakening the
  * term fails the default suite (review 7, round 8): each names the term it holds.
@@ -409,8 +538,28 @@ export function gateCells(): GridCase[] {
   return [
     // lightReaches looks for light at the marker only past an echo bump on the way (echoEndIn)
     markedBreak('gate (echo bump on the way): -14.7 dB break at 3000 m, 3000 ns, table end 13.5 W past, the double bounce falling before it', brk, 3000, 3000, 13.5, -14.7),
+    // a tail that reaches the floor more than the end tolerance before the table's end is a break, even where
+    // the light before the reflection cannot be read (near the port): without it the marker is "not seen on
+    // the trace" and the answer is not graded
+    markedBreak('gate (tail to the floor before the marker): a -14.7 dB break 2 W from the port, 100 ns, table end 20 W past', [{ t: 'fiber', len: 2 * wOf(100) }, { t: 'break', refl: -14.7 }], 2 * wOf(100), 100, 20, -14.7),
     // a table end under the tail is set aside (under-reflection-tail), not taken as light reaching it
     markedBreak('gate (table end under the tail): -14.7 dB break at 3000 m, 100 ns, table end 12.5 W past', brk, 3000, 100, 12.5, -14.7),
+    // review 8: connector-before cells the default stride misses, each one that a round-nine term of the tail
+    // reading needs or once needed (a term that no cell needed was removed)
+    ...reflectiveBeforeFamily().filter((c) => [
+      'a 0.3 dB -20 dB connector 3 W before a -14.7 dB break at 3000 m, 1000 ns, table end 16 W past',
+      // a connector and its own top are one reflection, not a double bounce: the break's rise is read
+      'a 0.3 dB -20 dB connector 3 W before a -14.7 dB break at 3000 m, 300 ns, table end 16 W past',
+      'two 0.3 dB -35 dB connectors 4 and 1.5 W before a -14.7 dB break at 3000 m, 300 ns, table end 16 W past',
+      'a 0.3 dB -20 dB connector 4 W before a -14.7 dB break at 3000 m, 100 ns, table end 8 W past',
+      // one saturated top over both: the range reaches the break
+      'a 0.3 dB -20 dB connector 1 W before a -14.7 dB break at 3000 m, 300 ns, table end 16 W past',
+    ].some((n) => c.name === 'reflective before: ' + n)).map((c) => ({ ...c, name: 'gate (' + c.name + ')' })),
+    // the connector-before cells that read wrong with six of round nine's terms taken out together; the two
+    // kept (the chain out of fiber-like light, no walk back from a stronger end) each fail some of them
+    ...reflectiveBeforeFamily().filter((c) => CHAIN_CELLS.has(c.name.slice('reflective before: '.length))).map((c) => ({ ...c, name: 'gate (chain): ' + c.name })),
+    // a saturated 3 ns reflection is one wide top, not two reflections (no dip between): the end stays
+    ...sweepCases(600, 7).filter((c) => /^sweep 530:/.test(c.name)).map((c) => ({ ...c, name: 'gate (one wide top): ' + c.name })),
     // the front of a 20 us shot rises over kilometres: with no backscatter before it to confirm a reflection, a
     // top must fall the end step within 1.5 pulse widths, or the walk back takes the front's rise for the end
     ...sweepCases(150, 7).filter((c) => /^sweep (114|145):/.test(c.name)).map((c) => ({ ...c, name: 'gate (front of a long pulse): ' + c.name })),
@@ -420,7 +569,8 @@ export function gateCells(): GridCase[] {
 const FULL = !!process.env.END_FAMILY_FULL;
 export const allGridCases = (): GridCase[] => [
   ...breakGrid(), ...healthyGrid(), ...pulseGrid(), ...tailFamily(FULL ? 1 : 8), ...connectorFamily(FULL ? 1 : 8),
-  ...eventBeforeFamily(FULL ? 1 : 6), ...nearPortFamily(FULL ? 1 : 3), ...reviewSevenCases(), ...gateCells(), ...namedCases(),
+  ...eventBeforeFamily(FULL ? 1 : 6), ...nearPortFamily(FULL ? 1 : 3), ...reflectiveBeforeFamily(FULL ? 1 : 12),
+  ...reviewSevenCases(), ...reviewEightCases(), ...gateCells(), ...namedCases(),
 ];
 
 // ── a generated sweep off the grid (the reviewers' method): random variants per family, judged only on
