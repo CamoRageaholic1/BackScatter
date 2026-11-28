@@ -21,6 +21,7 @@ import { TraceStore } from '../store.js';
 import { cleanFileName, cleanText } from '../tools/sanitize.js';
 import {
   analyzeBytes,
+  carriedAudit,
   decimate,
   getStored,
   makeAnalyzer,
@@ -419,10 +420,14 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
 
   app.post('/v1/traces', { bodyLimit: config.maxUploadBytes + 64 * 1024 }, async (req, reply) => {
     const up = await readUpload(req, ['launch_m']);
-    const { stored, fault, reused } = await analyzeBytes(ctxFor(req), up.bytes, up.fileName, { launchM: launchFrom(req.query, up.fields.launch_m) });
+    // A person's own upload may replace the analysis of a file they stored before, even when a label cannot be kept
+    // (non-negotiable 7): what was dropped comes back in `carried`. /v1/ask and the MCP tools never pass this.
+    const launchM = launchFrom(req.query, up.fields.launch_m);
+    const { stored, fault, reused, carried } = await analyzeBytes(ctxFor(req), up.bytes, up.fileName, { launchM, allowLabelLoss: true });
     req.log.info({ trace: stored.id, size: stored.size, reused }, 'trace analyzed');
-    auditFor(req)({ action: 'upload', trace_id: stored.id, trace_sha: stored.sha256 });
-    return reply.code(201).send({ id: stored.id, trace: publicTrace(stored.trace), fault, expires_at: new Date(stored.expiresAt).toISOString(), ...(reused ? { reused: true } : {}) });
+    const something = !!carried && (carried.labels_kept.length > 0 || carried.labels_dropped.length > 0 || carried.events_kept.length > 0);
+    auditFor(req)({ action: 'upload', trace_id: stored.id, trace_sha: stored.sha256, ...(something ? carriedAudit(carried, launchM) : {}) });
+    return reply.code(201).send({ id: stored.id, trace: publicTrace(stored.trace), fault, expires_at: new Date(stored.expiresAt).toISOString(), ...(reused ? { reused: true } : {}), ...(something ? { carried } : {}) });
   });
 
   // The caller's own traces (never another key's): enough to rebuild the page's list after a reload. The full trace is
