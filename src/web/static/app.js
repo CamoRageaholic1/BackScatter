@@ -1562,6 +1562,7 @@
     var askedExpected = body.expected_length_m === null ? undefined : body.expected_length_m, askSuperseded = false;
     state.busy = true;
     var id = state.traceId, btn = $('ask'), askedIn = state.unit;
+    renderResult();
     btn.disabled = true;
     btn.classList.add('busy');
     $('ai-hint').classList.add('busy');
@@ -1581,7 +1582,7 @@
       if (needKey(err)) return;
       if (quiet && err.status === 403) { clear(out).appendChild(h('p', { class: 'muted', text: 'This key cannot ask for the fault (it needs the "ask" scope).' })); return; }
       clear(out).appendChild(errBox(err.message, function () { runAsk(); }));
-    }).then(function () { state.busy = false; btn.disabled = false; btn.classList.remove('busy'); $('ai-hint').classList.remove('busy'); if (askSuperseded && id === state.traceId) { if (!aiOn()) runAsk(true); else markFindingStale(); } });
+    }).then(function () { state.busy = false; btn.disabled = false; btn.classList.remove('busy'); $('ai-hint').classList.remove('busy'); if (id !== state.traceId) return; if (askSuperseded) { if (!aiOn()) runAsk(true); else markFindingStale(); } renderResult(); });
   }
   var TYPE_WORD = { end: 'End of the light', reflective: 'Reflective event', nonreflective: 'Loss (splice or bend)', launch: 'Launch-end connector', gain: 'Gain (gainer)', splitter: 'Splitter', front: 'OTDR port', unknown: 'Event' };
   // How sure the position is, not whether the fiber is good: never green. Low is a caution.
@@ -1604,20 +1605,25 @@
     if (!f || !state.trace || f.trace_id !== state.traceId) return null;
     return (state.trace.events || []).filter(function (e) { return e.id === f.event_id; })[0] || null;
   }
-  // One sentence for the result bar, built here from the numbers so it follows the unit.
-  function findingLine(f) {
-    var at = D(f.past_launch_m) + ' ' + basisWord(f);
-    if (f.outcome === 'break') return 'Break: the light ends at ' + at + ', short of the expected length';
-    if (f.outcome === 'end_of_fiber') return 'Far end of the light at ' + at + ': not proof of a break';
-    if (f.outcome === 'reaches_expected') return 'No break found: the fiber reaches its expected length';
+  // What was found, in plain words, for the top of the page. One idea: where it is, how sure, and the readings sit under it.
+  function outcomeLine(f) {
+    if (f.outcome === 'break') return 'Break: the light ends short of the expected length';
+    if (f.outcome === 'end_of_fiber') return 'The light ends here. Without the expected length, that is not proof of a break';
+    if (f.outcome === 'reaches_expected') return f.type === 'end' ? 'No break: the fiber reaches its expected length' : 'No break: the fiber reaches its expected length. This is its biggest event';
     if (f.outcome === 'event_of_concern') {
-      var c = f.concern, d = c && c.check === 'reflectance' ? 1 : 2;
-      var reads = c ? ' (' + (c.check === 'reflectance' ? 'reflectance' : 'loss') + ' ' + fmt(c.value, d) + ' dB, limit ' + fmt(c.limit, d) + ' dB)' : '';
-      return cap((f.reaches_expected ? 'No break found; ' : '') + (isMarginal(f) ? 'marginal ' : 'over the limit: ') + (TYPE_WORD[f.type] || 'event').toLowerCase() + ' ' + f.event_id + ' at ' + at + reads);
+      var refl = f.concern && f.concern.check === 'reflectance';
+      var where = f.type === 'nonreflective' ? 'a splice or bend' : f.type === 'reflective' ? 'a connector' : 'an event';
+      return (isMarginal(f) ? 'Marginal ' + (refl ? 'reflectance' : 'loss') : (refl ? 'Reflectance' : 'Loss') + ' over the limit') + ' at ' + where;
     }
-    if (f.outcome === 'marked_fault') return 'Marked by hand as the fault: ' + f.event_id + ' at ' + at;
-    if (f.outcome === 'no_clear_fault') return 'No clear fault on this trace';
-    return f.event_id + ' at ' + at;
+    if (f.outcome === 'marked_fault') return 'Marked by hand as the fault';
+    if (f.outcome === 'no_clear_fault') return 'No clear fault. This is the biggest event';
+    return 'The event picked';
+  }
+  // The length check in words: the one thing that decides whether a Pass can be trusted.
+  function lengthWord(f) {
+    if (f.outcome === 'break' || f.reaches_expected === false) return 'ends short of the expected length';
+    if (f.reaches_expected === true) return 'reaches the expected length';
+    return 'not checked: no expected length given';
   }
   var STALE_GRADE = 'Out of date: settings or labels changed. Grade again.';
   var STALE_FIND = 'Out of date: settings or labels changed. Find the fault again.';
@@ -1719,10 +1725,9 @@
     if (f) {
       var ev = (state.trace && state.trace.events || []).filter(function (e) { return e.id === f.event_id; })[0];
       if (ev && !again) { state.selEvent = ev.id; renderEvents(); draw(); }
+      // The answer itself is at the top of the page; here is the long form.
       out.appendChild(h('div', { class: 'finding-head' + (isProblem(f) ? ' is-problem' : '') },
-        h('div', { class: 'kicker', text: outcomeTitle(f) }),
-        h('div', { class: 'big', text: D(f.past_launch_m) }),
-        h('div', { class: 'muted', text: basisWord(f) + ', plus or minus ' + D(f.plus_minus_m) + (f.launch_m > 0 ? '. The OTDR reads ' + DM(f.display_m) + '.' : '') })));
+        h('h3', { class: 'sub-h', text: outcomeTitle(f) + ': ' + D(f.past_launch_m) + ' ' + basisWord(f) })));
       if (r.headline) out.appendChild(h('p', { class: 'answer-text' }, termify(cvd(r.headline))));
       var facts = h('dl', { class: 'facts' });
       var fact = function (k, v) { facts.appendChild(h('dt', { text: k })); facts.appendChild(h('dd', null, v)); };
@@ -1738,15 +1743,12 @@
     } else {
       out.appendChild(h('p', { class: 'answer-text' }, termify(cvd(r.answer))));
     }
-    var warns = (r.warnings || []).filter(function (w) { return (r.headline || r.answer).indexOf(String(w).slice(0, 60)) < 0 || isGainerWarning(w); });
-    warns.filter(isGainerWarning).forEach(function (w) {
-      out.appendChild(h('div', { class: 'callout warn', role: 'note' }, h('strong', { text: 'Possible gainer' }), h('span', null, termify(cvd(w)))));
-    });
+    // The warnings are with the answer at the top of the page (said once); a finding-less answer keeps them here.
+    var warns = f ? [] : (r.warnings || []).filter(function (w) { return (r.headline || r.answer).indexOf(String(w).slice(0, 60)) < 0; });
     // Each fix is said once: a shot-quality fix is in the Shot quality list under the trace, so it is pointed to, not repeated.
-    var steps = (r.nextSteps || []).filter(function (x) { return !/^Shot quality \(/.test(x); });
-    var qualityStep = (r.nextSteps || []).length > steps.length;
+    var ns0 = askSteps(r), steps = ns0.steps, qualityStep = ns0.quality;
     if (steps.length || qualityStep) {
-      var nsBox = h('div', null, h('div', { class: 'kicker', text: 'Next steps' }));
+      var nsBox = h('div', null, h('h3', { class: 'sub-h', id: 'ai-steps', tabindex: '-1', text: 'Next steps' }));
       var ns = h('ol', { class: 'steps' });
       steps.forEach(function (x) { ns.appendChild(h('li', null, termify(cvd(x)))); });
       if (qualityStep) ns.appendChild(h('li', { text: 'Fix the shot first: see Shot quality under the trace.' }));
@@ -2023,65 +2025,56 @@
   // Said beside a Fail when the trace also cannot show the far end: neither is hidden.
   var FAR_END_WHY = 'The far end is not confirmed: this trace cannot show whether the fiber reaches its expected length.';
   function notGradedWhy(gr) { return gr && gr.profile && gr.wavelengthNm ? 'No check in ' + gr.profile.name + ' applies at ' + gr.wavelengthNm + ' nm, so there is no pass or fail.' : NOT_GRADED_WHY; }
-  // The result bar: the overall verdict, why, each check, the length and the fault position. Empty until there is data.
+  // Text the server wrote for the last answer (its deterministic next steps and warnings, never the model's words), in the unit now.
+  function askText(t) { return convertText(t, state.askDetUnit || state.askUnit, state.unit); }
+  // The next steps worth showing: a shot-quality fix is listed under the trace, so it is pointed to, not repeated.
+  function askSteps(r) {
+    var all = (r && r.nextSteps) || [], steps = all.filter(function (x) { return !/^Shot quality \(/.test(x); });
+    return { steps: steps, quality: all.length > steps.length };
+  }
+  // The result area, the top of the page. First the answer: what was found in plain words, where (past the launch cable, with
+  // what the OTDR reads), how sure, the first next step and any warning that bears on it. Then the verdict, why, and the grade's
+  // checks. Every number is a server field through the page's formatter; every sentence from the server is deterministic text.
   function renderResult() {
-    var bar = $('result'), t = state.trace, v = openVerdict(), g = v.g, f = v.f, ask = state.ask;
+    var bar = $('result'), t = state.trace, v = openVerdict(), g = v.g, f = v.f, ask = f ? state.ask : null;
     var word = $('res-word'), h2 = $('result-h'), why = $('res-why'), checks = clear($('res-checks'));
-    bar.classList.remove('is-pass', 'is-fail', 'is-stale');
-    word.className = 'verdict-word';
+    var broke = v.broke, gr = g ? g.grade : null, cs = gr ? gr.checks || [] : [];
+    var graded = cs.filter(function (c) { return c.pass !== null; }), failed = graded.filter(function (c) { return c.pass === false; });
+    bar.classList.remove('is-pass', 'is-fail', 'is-stale', 'has-answer');
     $('res-file').textContent = t ? t.fileName : '';
-    $('res-act').hidden = !t || (!!g && !state.gradeStale);
-    $('res-grade').textContent = g && state.gradeStale ? 'Grade again' : 'Grade this trace';
-    $('res-grade').disabled = state.grading;
-    // A break (the light ends short of the expected length) fails whatever the events grade as.
-    var broke = v.broke;
-    var items = [];
-    if (ask && (ask.warnings || []).some(isGainerWarning)) items.push({ label: 'Gainer', status: 'check', val: 'shoot the other end' });
-    if (!t) {
-      word.textContent = 'Not graded yet'; word.classList.add('v-none');
-      h2.textContent = 'No trace loaded';
-      why.textContent = 'Add a .sor file and the verdict, the checks, the length and the fault position appear here.';
-    } else if (!g) {
-      if (broke) {
-        h2.textContent = findingLine(f);
-        why.textContent = state.gradeErr ? state.gradeErr : 'No continuity: the fiber ends before its expected length. Press Grade for the event checks too.';
-      } else {
-        word.textContent = 'Not graded yet'; word.classList.add('v-none');
-        h2.textContent = state.gradeErr ? 'The trace could not be graded' : f ? findingLine(f) : 'This trace has not been graded';
-        why.textContent = state.gradeErr ? state.gradeErr : 'Press Grade to check it against the limits in Grade settings. The result shows here and in the events table.';
-      }
-    } else {
-      var gr = g.grade, cs = gr.checks || [];
-      var graded = cs.filter(function (c) { return c.pass !== null; }), failed = graded.filter(function (c) { return c.pass === false; });
-      if (broke) {
-        h2.textContent = findingLine(f);
-        why.textContent = 'No continuity: the fiber ends before its expected length. ' + (failed.length ? failed.length + ' of ' + graded.length + ' graded checks fail too.' : 'The graded checks pass up to where the light ends.');
-      } else if (v.notGraded) {
-        h2.textContent = 'Not graded: no graded check applies';
-        why.textContent = notGradedWhy(gr);
-      } else if (gr.pass) {
-        h2.textContent = 'All ' + graded.length + ' graded checks pass' + (v.lenChecked ? '' : ', but the length was not checked');
-        why.textContent = 'Graded against ' + gr.profile.name + ' at ' + gr.wavelengthNm + ' nm, ' + gr.connectorKind.toUpperCase() + ' connectors.' +
-          (v.lenChecked ? '' : ' Only the events up to where the light ends are graded, so a fiber that breaks early can still pass. Enter the expected fiber length to check it.');
-      } else {
-        h2.textContent = failed.length ? failSentence(failed[0]) : 'The trace fails';
-        why.textContent = failed.length + ' of ' + graded.length + ' graded checks fail against ' + gr.profile.name + '. Open Grade settings for every reason.' + (v.cannotTell ? ' ' + FAR_END_WHY : '');
-      }
-      items = groupChecks(cs).concat(items);
-    }
-    // The word: what effectivePass decided, in words the page can stand behind (verdictLabel), once there is something to say.
+    // The verdict word: what effectivePass decided, in words the page can stand behind (verdictLabel).
+    word.hidden = !t;
     if (t && (g || broke || v.stale || v.cannotTell)) {
       var vl = verdictLabel(v);
       word.textContent = vl.word;
       word.className = 'verdict-word ' + VERDICT_CLASS[vl.tone];
       if (vl.tone === 'ok') bar.classList.add('is-pass');
       else if (vl.tone === 'bad') bar.classList.add('is-fail');
+    } else {
+      word.textContent = 'Not graded yet';
+      word.className = 'verdict-word v-none';
     }
-    // Cannot tell: no verdict, its own words.
-    if (t && v.cannotTell && !broke && v.pass !== false) { h2.textContent = 'Cannot tell whether the fiber reaches its far end'; why.textContent = CANNOT_TELL_WHY; }
-    // After a label or event change the headline stays the last answer's (with the Out of date cue below), not another reason.
-    if (t && f && state.findingStale && !v.cannotTell) h2.textContent = findingLine(f);
-    items.forEach(function (it) {
+    // The answer.
+    renderAnswer(f, ask);
+    if (!t) h2.textContent = 'No trace loaded';
+    else if (f) h2.textContent = outcomeLine(f);
+    else if (state.busy) h2.textContent = 'Finding the fault';
+    else if (g && v.cannotTell && v.pass !== false) h2.textContent = 'Cannot tell whether the fiber reaches its far end';
+    else if (g && v.notGraded) h2.textContent = 'Not graded: no graded check applies';
+    else if (g) h2.textContent = gr.pass ? 'All ' + graded.length + ' graded checks pass' : failed.length ? failSentence(failed[0]) : 'The trace fails';
+    else h2.textContent = canAsk() ? 'Press Find the fault for where the fault is' : 'This trace has not been graded';
+    // Why the verdict is what it is.
+    if (!t) why.textContent = 'Add a .sor file and the fault position, the verdict and what to do next appear here.';
+    else if (state.gradeErr) why.textContent = state.gradeErr;
+    else if (v.cannotTell && v.pass === false && gr) why.textContent = 'Fail: ' + failed.length + ' of ' + graded.length + ' graded checks fail against ' + gr.profile.name + '.' + (failed.length ? ' ' + failSentence(failed[0]) : '') + ' ' + FAR_END_WHY;
+    else if (v.cannotTell) why.textContent = CANNOT_TELL_WHY;
+    else if (broke) why.textContent = 'Fail: no continuity, the fiber ends before its expected length. ' + (!g ? 'Grade it for the event checks too.' : failed.length ? failed.length + ' of ' + graded.length + ' graded checks fail too.' : 'The graded checks pass up to where the light ends.');
+    else if (!g) why.textContent = 'Not graded yet: grade it to check the events against the limits in Grade settings.';
+    else if (v.notGraded) why.textContent = notGradedWhy(gr);
+    else if (!gr.pass) why.textContent = 'Fail: ' + failed.length + ' of ' + graded.length + ' graded checks fail against ' + gr.profile.name + '.' + (f && failed.length ? ' ' + failSentence(failed[0]) : '') + ' Grade settings lists every reason.';
+    else if (v.lenChecked) why.textContent = 'Pass: all ' + graded.length + ' graded checks pass against ' + gr.profile.name + ' at ' + gr.wavelengthNm + ' nm, ' + gr.connectorKind.toUpperCase() + ' connectors, and the length was checked.';
+    else why.textContent = 'All ' + graded.length + ' graded checks pass against ' + gr.profile.name + ', but only up to where the light ends, so a fiber that breaks early can still pass. Enter the expected fiber length to check it.';
+    groupChecks(cs).forEach(function (it) {
       checks.appendChild(h('li', null, h('span', { text: it.label }), h('span', { class: 'badge ' + GRADE_CHECK_CLASS[it.status], text: it.status === 'pass' ? 'Pass' : it.status === 'fail' ? 'Fail' : 'Check' }), it.val ? h('span', { class: 'val', text: it.val }) : null));
     });
     // Out of date: the grade (settings changed) or the finding (labels, events or the expected length changed).
@@ -2089,24 +2082,77 @@
     $('res-stale').textContent = stale;
     $('res-stale').hidden = !stale;
     if (stale) bar.classList.add('is-stale');
-    // length, the finding's position (past the launch cable, like the card and the plot), limits
+    // What to do from here, in the order a tech would: find, give the length, grade.
+    var showFind = !!t && canAsk() && !state.busy && (!f || state.findingStale);
+    var showExp = !!f && !state.findingStale && !v.lenChecked && f.outcome !== 'break' && (f.reaches_expected === null || f.reaches_expected === undefined);
+    var showGrade = !!t && (!g || state.gradeStale);
+    $('res-find').hidden = !showFind;
+    $('res-find').textContent = f ? 'Find the fault again' : 'Find the fault';
+    $('res-exp').hidden = !showExp;
+    $('res-grade').hidden = !showGrade;
+    $('res-grade').className = 'btn' + (showFind ? '' : ' btn-primary');
+    $('res-grade').textContent = g && state.gradeStale ? 'Grade again' : 'Grade this trace';
+    $('res-grade').disabled = state.grading;
+    $('res-act').hidden = !(showFind || showExp || showGrade);
+    // The measured length and the limits, small, under the answer.
     var len = '-';
     if (g && g.span) len = DM(g.span.lengthM);
     else if (t && typeof t.endM === 'number') len = DM(Math.max(0, t.endM - (t.launch && t.launch.detected ? t.launch.xM : 0)));
     var lenEl = clear($('rf-len')), lenL = launchOffsetM(t);
     lenEl.appendChild(document.createTextNode(len));
     if (lenL > 0 && len !== '-') lenEl.appendChild(h('span', { class: 'rf-basis', text: g && g.span && !g.span.start.cable ? 'from the OTDR port' : 'past the launch cable' }));
-    $('rf-fault-k').textContent = f ? (f.outcome === 'break' ? 'Break at' : f.outcome === 'end_of_fiber' || (f.outcome === 'reaches_expected' && f.type === 'end') ? 'Light ends at' : f.outcome === 'marked_fault' ? 'Fault at' : 'Event at') : 'Fault at';
-    var ff = clear($('rf-fault'));
-    if (f) { ff.appendChild(document.createTextNode(DM(f.past_launch_m))); ff.appendChild(h('span', { class: 'rf-basis', text: basisWord(f) + ' (' + f.event_id + ')' })); }
-    else ff.textContent = '-';
     $('rf-prof').textContent = g ? g.grade.profile.name : '-';
     renderGradeHint();
     syncOpenPf();
     // The open trace's cable row says what the bar says, so it redraws with it (an Out of date cue clears in both at once).
     if (state.cable && state.cable.res && !state.cable.busy && state.cable.body.trace_ids.indexOf(state.traceId) >= 0) renderCable();
   }
+  // The answer block: the distance, its frame, how sure, the first next step and the warnings. Hidden until there is a finding.
+  function renderAnswer(f, ask) {
+    var fig = $('res-fig'), next = $('res-next'), warn = clear($('res-warn')), facts = clear($('res-facts'));
+    fig.hidden = !f;
+    $('result').classList.toggle('has-answer', !!f);
+    if (!f) { next.hidden = true; return; }
+    $('res-dist').textContent = D(f.past_launch_m);
+    $('res-frame').textContent = basisWord(f);
+    $('res-sub').textContent = 'Plus or minus ' + D(f.plus_minus_m) + '. ' + (f.launch_m > 0 ? 'The OTDR reads ' + DM(f.display_m) + ' at event ' + f.event_id + '.' : 'Event ' + f.event_id + '. No launch cable was found, so this is also what the OTDR reads.');
+    function fact(k, val) { facts.appendChild(h('div', null, h('dt', { text: k }), h('dd', null, val))); }
+    fact('Confidence', h('span', { class: 'badge ' + (CONF_BADGE[f.confidence] || 'b-neutral'), text: cap(f.confidence) }));
+    fact('Length', lengthWord(f));
+    if (f.concern) {
+      var d = f.concern.check === 'reflectance' ? 1 : 2;
+      fact(f.concern.check === 'reflectance' ? 'Reflectance' : 'Loss', fmt(f.concern.value, d) + ' dB, limit ' + fmt(f.concern.limit, d) + ' dB');
+    }
+    // The first next step, with the rest one press away in Fault finding.
+    var ns = askSteps(ask), first = ns.steps[0] || (ns.quality ? 'Fix the shot first: see Shot quality under the trace.' : '');
+    next.hidden = !first;
+    clear($('res-step'));
+    if (first) add($('res-step'), termify(askText(first)));
+    var total = ns.steps.length + (ns.quality ? 1 : 0);
+    $('res-steps').hidden = total < 2;
+    $('res-steps').textContent = 'All ' + total + ' next steps';
+    // Warnings that bear on the answer: a possible gainer, a launch cable that may be missed, an AI pick that disagrees.
+    ((ask && ask.warnings) || []).forEach(function (w) {
+      warn.appendChild(h('div', { class: 'callout warn', role: 'note' }, h('strong', { text: isGainerWarning(w) ? 'Why the confidence is low' : 'Check this' }), h('span', null, termify(askText(w)))));
+    });
+    if (ask && ask.disagreement && ask.alternative) {
+      var a = ask.alternative;
+      warn.appendChild(h('div', { class: 'callout warn', role: 'note' }, h('strong', { text: 'The AI picked another event' }),
+        h('span', { text: 'It picked ' + a.event_id + ' at ' + D(a.past_launch_m) + ' ' + basisWord(a) + '. The answer above is the code\'s. Confirm before sending a crew.' })));
+    }
+  }
+  // Fault finding is where the tech note, the expected length and the full answer live.
+  function showFaultTab(focusEl) {
+    var tab = $('tab-fault');
+    if (tab.getAttribute('aria-selected') !== 'true') selectTab(tab, false);
+    if (!focusEl) return;
+    focusEl.focus({ preventScroll: true });
+    if (focusEl.scrollIntoView) focusEl.scrollIntoView({ block: 'center' });
+  }
   $('res-grade').addEventListener('click', function () { runGrade(); });
+  $('res-find').addEventListener('click', function () { runAsk(true); });
+  $('res-exp').addEventListener('click', function () { showFaultTab($('expected')); });
+  $('res-steps').addEventListener('click', function () { var s = $('ai-steps'); showFaultTab(s || $('ai-out')); });
   // The Grade settings hint says what the bar says (a break fails a trace the events grade as passing), so the result bar redraws it too.
   function renderGradeHint() {
     if (state.grading) return;

@@ -1,6 +1,8 @@
 // The server side of the page polish: the caller's own trace list, Retry-After on every 429 and 503, and the
 // bidirectional compare guard for traces that are not the same fiber. Simulated plant only.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { loadConfig } from '../src/config.js';
 import { buildApp } from '../src/http/app.js';
@@ -146,5 +148,37 @@ describe('POST /v1/ask with deterministic_only', () => {
     } finally {
       await a.close();
     }
+  });
+});
+
+// The page itself (src/web/static): read as text, the way the browser gets it. Simulated plant only.
+const pageJs = readFileSync(join(process.cwd(), 'src/web/static/app.js'), 'utf8');
+const pageHtml = readFileSync(join(process.cwd(), 'src/web/static/index.html'), 'utf8');
+const pageCss = readFileSync(join(process.cwd(), 'src/web/static/app.css'), 'utf8');
+const fnSrc = (name: string): string => {
+  const i = pageJs.indexOf(`function ${name}(`);
+  assert.ok(i >= 0, name);
+  const j = pageJs.indexOf('\n  function ', i + 10);
+  return pageJs.slice(i, j < 0 ? undefined : j);
+};
+
+describe('page: the answer comes first', () => {
+  it('the result area holds the outcome, the distance with its frame, the confidence, the first next step and the warnings', () => {
+    const result = /<section class="verdict" id="result"[\s\S]*?<\/section>/.exec(pageHtml)?.[0] ?? '';
+    for (const id of ['result-h', 'res-word', 'res-dist', 'res-frame', 'res-facts', 'res-step', 'res-warn']) assert.match(result, new RegExp(`id="${id}"`), id);
+    // in the order the eye reads it on a phone, so the focus order matches too
+    const at = (id: string) => result.indexOf(`id="${id}"`);
+    assert.ok(at('result-h') < at('res-dist') && at('res-dist') < at('res-step') && at('res-step') < at('res-warn'));
+    const a = fnSrc('renderAnswer');
+    assert.match(a, /D\(f\.past_launch_m\)/, 'the distance through the page formatter');
+    assert.match(a, /basisWord\(f\)/, 'its frame named');
+    assert.match(a, /CONF_BADGE\[f\.confidence\]/);
+    assert.match(a, /askText\(first\)/, 'the server\'s deterministic next step');
+    assert.doesNotMatch(a, /modelNote/, 'never the model\'s words');
+  });
+
+  it('the verdict word is small beside the headline: the distance is the largest type in the result area', () => {
+    assert.match(pageCss, /\.ans-num \{ font: 500 clamp\(34px/);
+    assert.match(pageCss, /\.verdict-word \{[^}]*font: 600 var\(--fs-3\)/);
   });
 });
