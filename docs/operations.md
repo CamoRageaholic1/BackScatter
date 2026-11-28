@@ -52,7 +52,7 @@ A second `SIGTERM` or `SIGINT` exits at once (status 1), unless it arrives withi
 | After the deadline: aborted asks answer (up to 5), cut the rest (up to 2), close the pool | about 8 |
 | Slack before the kill | 30 or more |
 
-`CONNECTION_TIMEOUT_MS` (default 210 s, the same 180 s plus 30 s) is how long a socket may carry no traffic, even while a request runs on it; it is not a request length, so the deadline is built from the 180 s, not from it. A request that starts before the target is deregistered is at most 30 s old at `SIGTERM` and finishes inside the 180 s. If you raise `AGENT_DEADLINE_MS`, `REVIEW_DEADLINE_MS` or `ANALYZE_*` (a queue more than 8 times the workers makes the measurement the longest request), `SHUTDOWN_DEADLINE_MS` follows by itself (unset = the new longest request plus 20 s); raise the pod's grace period to `preStop` + deadline + 40 s. A value you set yourself is 1 s to 600 s, and the service warns at startup when it is below the longest request. `docker stop` kills after 10 s by default: the shipped Compose file sets `stop_grace_period: 240s`, and with plain Docker use `docker stop -t 240` ([docker.md](docker.md)).
+`CONNECTION_TIMEOUT_MS` (default 210 s, the same 180 s plus 30 s) is how long a socket may carry no traffic, even while a request runs on it; it is not a request length, so the deadline is built from the 180 s, not from it. A request that starts before the target is deregistered is at most 30 s old at `SIGTERM` and finishes inside the 180 s. If you raise `AGENT_DEADLINE_MS`, `REVIEW_DEADLINE_MS` or `ANALYZE_*` (a queue more than about 8 times the workers makes the measurement the longest request), `SHUTDOWN_DEADLINE_MS` follows by itself (unset = the new longest request plus 20 s); raise the pod's grace period to `preStop` + deadline + 40 s. A value you set yourself is 1 s to 600 s, and the service warns at startup when it is below the longest request. `docker stop` kills after 10 s by default: the shipped Compose file sets `stop_grace_period: 240s`, and with plain Docker use `docker stop -t 240` ([docker.md](docker.md)).
 
 ## Logs
 
@@ -299,7 +299,7 @@ Every error is JSON: `{"error": {"code", "message", "request_id"}}`, and validat
 | `rate_limited` | 429 | The request bucket is empty, too many failed sign-ins from one address, or (on a measurement) the key's measurement work budget is spent. | Wait `Retry-After` seconds. See [configuration.md](configuration.md#rate-and-ask-limits). |
 | `too_many_asks` | 429 | This key already has `ASK_MAX_PER_KEY` asks running. | Wait for one to finish. |
 | `too_many_analyses` | 429 | This key already has `ANALYZE_PER_KEY` files being analyzed. | Wait; the page retries by itself. |
-| `too_many_measurements` | 429 | This key already has `5 x ANALYZE_PER_KEY` (20) tools running or waiting (not in the no-key modes). | Wait for them; the page says so and measures again. |
+| `too_many_measurements` | 429 | This key already has `5 x ANALYZE_PER_KEY` tools, at least 8 (20 by default), running or waiting (not in the no-key modes). | Wait for them; the page says so and measures again. |
 | `internal_error` | 500 | An unexpected failure. (A failed audit write no longer causes one.) | Search the log for the `request_id` (`unhandled error`). |
 | `review_failed` | 502 | The AI provider failed on a second opinion. | Try later; check the provider and the key. |
 | `auth_unavailable` | 503 | The gate's signing keys cannot be fetched and none are cached. | Check the service's network access to the vendor's key address. |
