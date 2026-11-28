@@ -7,11 +7,13 @@
  * memory store refuses any other (src/trace-repo.ts), so a second organization cannot quietly share one owner namespace.
  * The trace store reads only those two fields.
  *
- * A person (signed in through the gate) is keyed by `issuer` and `subject` from the signed token, never by an email; the
- * organization claim and the Entra app roles are the inputs for mapping the person to an organization and a role later
- * (with one organization they are carried, not acted on). An API key and the no-key modes have neither.
+ * A person (signed in through the gate) is keyed by `issuer` and `subject` from the signed token, never by an email. Their
+ * role (src/roles.ts) is worked out on every request from that identity; the organization claim is the input for mapping
+ * them to an organization later (with one organization it is carried, not acted on). An API key and the no-key modes have
+ * neither: a key's rights are its scopes.
  */
 import type { GateOrg, GateUser } from './http/gate.js';
+import type { Role } from './roles.js';
 
 export type PrincipalKind = 'person' | 'key' | 'local';
 
@@ -22,11 +24,15 @@ export interface Principal {
   readonly kind: PrincipalKind;
   /** person only: the identity, from the signed token (GateUser.issuer, GateUser.subject). */
   readonly person?: PersonIdentity;
+  /** person only: the role worked out for this request (src/roles.ts). An API key's rights are its scopes. */
+  readonly role?: Role;
 }
 
 export interface PersonIdentity {
   readonly issuer: string;
   readonly subject: string;
+  /** As the signed token states it: for display, and to match a Google admin by email (src/roles.ts). Never the key. */
+  readonly email: string | null;
   readonly org: GateOrg;
   readonly roles: readonly string[];
   readonly guest: boolean;
@@ -51,10 +57,15 @@ export function principalFor(ownerKey: string, opts: { kind?: Exclude<PrincipalK
 }
 
 /** A person signed in through the gate. Their traces stay under the gate's id for them (GateUser.id), as before. */
-export function personPrincipal(user: GateUser, orgId: string = DEFAULT_ORG_ID): Principal {
+export function personPrincipal(user: GateUser, opts: { orgId?: string; role?: Role } = {}): Principal {
+  const orgId = opts.orgId ?? DEFAULT_ORG_ID;
   if (!isOwnerKey(user.id)) throw new Error('invalid owner key');
   if (!isOwnerKey(orgId)) throw new Error('invalid organization id');
   if (!user.subject) throw new Error('a person needs a subject');
-  const person: PersonIdentity = Object.freeze({ issuer: user.issuer, subject: user.subject, org: Object.freeze({ ...user.org }), roles: Object.freeze([...user.roles]), guest: user.guest });
-  return Object.freeze({ orgId, ownerKey: user.id, kind: 'person', person });
+  return Object.freeze({ orgId, ownerKey: user.id, kind: 'person', person: personIdentity(user), ...(opts.role ? { role: opts.role } : {}) });
+}
+
+/** The identity part of a signed-in account, frozen (what the role is decided from). */
+export function personIdentity(user: GateUser): PersonIdentity {
+  return Object.freeze({ issuer: user.issuer, subject: user.subject, email: user.email, org: Object.freeze({ ...user.org }), roles: Object.freeze([...user.roles]), guest: user.guest });
 }

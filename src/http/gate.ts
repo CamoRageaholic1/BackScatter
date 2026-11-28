@@ -32,6 +32,7 @@
  */
 import { createHash, createPublicKey, verify as cryptoVerify, type KeyObject } from 'node:crypto';
 import type { Scope } from '../config.js';
+import type { RoleSettings } from '../roles.js';
 
 export type GatePreset = 'alb' | 'cloudflare' | 'iap' | 'oidc';
 
@@ -51,7 +52,10 @@ export interface GateSettings {
   /** Extra check on the signed account: Workspace domain (hd) for Google, email domain otherwise. */
   allowedDomains: string[];
   allowedEmails: string[];
+  /** What a member gets (AUTH_USER_SCOPES): never `admin`. */
   scopes: Scope[];
+  /** Who is an admin or a viewer instead (src/roles.ts). */
+  roles: RoleSettings;
   skewS: number;
 }
 

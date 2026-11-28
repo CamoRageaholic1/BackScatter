@@ -263,7 +263,7 @@ Every error is JSON: `{"error": {"code", "message", "request_id"}}`, and validat
 | `invalid_trace_id`, `invalid_base64`, `unknown_event` | 400 | MCP and agent tool errors only: a bad trace id, bad base64, or an event id not on the trace. | Use the ids the tools returned. |
 | `unauthorized` | 401 | No key, or a wrong key. About 10 quick failures from one address get `429`. | Send `Authorization: Bearer <key>` or `X-API-Key`. |
 | `signin_required` | 401 | Behind a gate: no valid signed token. The message gives the reason. | Sign in again, or check the gate settings; the log line `gate sign-in rejected` has the reason. |
-| `forbidden` | 403 | The key or account lacks the scope the route needs (`read`, `locate` or `ask`). | Use a key with the scope, or change `AUTH_USER_SCOPES`. |
+| `forbidden` | 403 | The key or account lacks the scope the route needs (`read`, `locate`, `ask`, or `admin` under `/v1/admin`). | Use a key with the scope, or change `AUTH_USER_SCOPES`; for `admin`, `AUTH_ADMINS` or `AUTH_ADMIN_ROLE` (docs/auth.md, Roles). |
 | `account_not_allowed` | 403 | Signed in, but not in `AUTH_ALLOWED_DOMAINS` or `AUTH_ALLOWED_EMAILS`. | Ask the administrator to add the account. |
 | `cross_site` | 403 | A state-changing request from another website's page. | Call the API from a script, or from the page itself. |
 | `not_local` | 403 | `AUTH_MODE=local` was reached from outside this computer. | Publish the port on `127.0.0.1` only, or use `proxy` or `apikey`. |
