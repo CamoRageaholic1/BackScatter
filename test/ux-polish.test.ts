@@ -239,6 +239,17 @@ describe('page: the answer comes first', () => {
     assert.match(pageJs, /function markGroups\(marks\)/, 'marks a few pixels apart share one label');
   });
 
+  it('copy reads like a colleague wrote it: no flag names, one term per idea, no note about a feature that is off', () => {
+    assert.match(fnSrc('renderEvents'), /text: flagWords\(e\.flags\)/, 'flags in words');
+    assert.match(pageJs, /'confirmed-by-engine': 'engine agrees'/);
+    assert.match(pageJs, /\$\('ask-note'\)\.hidden = s\.ai\.provider === 'off';/);
+    assert.match(pageHtml, /id="ask-note" hidden>/, 'hidden until the status says the AI is on');
+    assert.match(pageJs, /\['end', 'far end of the fiber'\]/, 'a person\'s label says the fiber ends here; the detected reading stays "End of the light"');
+    assert.doesNotMatch(pageJs, /'deterministic' :|Deterministic answer|'Far end of the light'/);
+    assert.match(fnSrc('renderSession'), /!\(noRetry && x\.file && noRetry\.get\(x\.file\)\)/, 'no Retry on a file the server refused for what it is');
+    for (const [name, text] of [['app.js', pageJs], ['index.html', pageHtml], ['app.css', pageCss]]) assert.ok(!text.includes('—'), `no em dash in ${name}`);
+  });
+
   it('the verdict word is small beside the headline: the distance is the largest type in the result area', () => {
     assert.match(pageCss, /\.ans-num \{ font: 500 clamp\(34px/);
     assert.match(pageCss, /\.verdict-word \{[^}]*font: 600 var\(--fs-3\)/);
