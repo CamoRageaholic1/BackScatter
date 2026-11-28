@@ -5,8 +5,9 @@
  *
  * The main thread does everything before the work: it reads the trace (getStored: the owner check, the pinned entry of an
  * ask), checks every argument against the trace (`checkMeasure`, so every 400 is written there), and sends a job that
- * names only what it read: the parsed samples (`sor`, identified by the file's sha256), the trace's events as positions
- * (`neighbors`), the checked calls, and the request's unit. Nothing here decides who may read what.
+ * names only what it read: the samples (`samplesOf`: what src/measure reads of the parsed file and nothing more, no text,
+ * identified by the file's sha256), the trace's events as positions (`neighbors`), the checked calls, and the request's
+ * unit. Nothing here decides who may read what.
  *
  * Job kinds (`SampleJob.op`):
  *   measure   up to 8 cursor measurements (levelAt, twoPointLoss, sectionAttenuation, spliceLoss, reflectance, orl,
@@ -16,8 +17,7 @@
  * example the possible-gainer check (`{ op: 'gainers', neighbors, xs }` -> one 5-point reading per position, for
  * finding.ts), which needs the same samples and the same cache.
  */
-import type { SorFile } from '../contract.js';
-import { levelAt, measureEventAt, measureWork, orl, reflectance, sectionAttenuation, spliceLoss, twoPointLoss } from '../measure/measure.js';
+import { levelAt, MEASURE_LIMITS, measureEventAt, measureWork, orl, reflectance, sectionAttenuation, spliceLoss, twoPointLoss, type MeasureSor } from '../measure/measure.js';
 
 export type MeasureTool = 'level' | 'two_point' | 'section' | 'splice' | 'reflectance' | 'orl' | 'event';
 export const MEASURE_TOOLS: readonly MeasureTool[] = ['level', 'two_point', 'section', 'splice', 'reflectance', 'orl', 'event'];
@@ -65,7 +65,7 @@ export function thrownOf(e: unknown): ThrownError {
 }
 
 /** One checked measurement on the samples. `neighbors`: the trace's events (not the front), as display meters. */
-export function measureCall(sor: SorFile, a: CheckedMeasure, neighbors: number[]): Record<string, unknown> {
+export function measureCall(sor: MeasureSor, a: CheckedMeasure, neighbors: number[]): Record<string, unknown> {
   // a copy per call, as when each measurement read the events itself: no call can see another's changes
   const win = { ...('left' in a && a.left ? { left: a.left } : {}), ...('right' in a && a.right ? { right: a.right } : {}), neighbors: neighbors.slice() };
   let out: unknown;
@@ -97,7 +97,7 @@ export function measureCall(sor: SorFile, a: CheckedMeasure, neighbors: number[]
   return out as Record<string, unknown>;
 }
 
-export function runSampleJob(sor: SorFile, job: SampleJob): SampleJobOut {
+export function runSampleJob(sor: MeasureSor, job: SampleJob): SampleJobOut {
   if (job.op === 'measure') {
     const outcomes = job.calls.map((c): CallOutcome => {
       try {
@@ -112,13 +112,49 @@ export function runSampleJob(sor: SorFile, job: SampleJob): SampleJobOut {
   throw new RangeError(`sample job: unknown op ${String((job as { op?: unknown }).op).slice(0, 20)}`);
 }
 
+// ───────────────────────────── what crosses the thread ─────────────────────────────
+
+/**
+ * The part of a parsed file the measurements read (MeasureSor in src/measure/measure.ts, which the compiler holds them
+ * to), as a new plain object: the samples, their spacing and offset, the pulse width, IOR, backscatter coefficient and the
+ * two wavelengths, and each key event's position and end mark. No string from the file (cable, fiber, operator, comments,
+ * event comments) is in it, so file text never reaches a measure worker (non-negotiable 4) and what the worker caches is
+ * the samples alone. The sample array is shared, not copied, unless it is a view over a larger buffer (a clone of a view
+ * would copy the whole buffer): posting it clones exactly the samples.
+ */
+export function samplesOf(sor: MeasureSor): MeasureSor {
+  const y = sor.data.samplesDb;
+  const samplesDb = y.byteOffset === 0 && y.byteLength === y.buffer.byteLength ? y : y.slice();
+  const f = sor.fixed;
+  return {
+    data: { samplesDb, spacingM: sor.data.spacingM, ...(sor.data.offsetM !== undefined ? { offsetM: sor.data.offsetM } : {}) },
+    // the measurements read the first pulse width only
+    fixed: { pulseWidthsNs: f.pulseWidthsNs.slice(0, 1), groupIndex: f.groupIndex, backscatterCoefDb: f.backscatterCoefDb, actualWavelengthNm: f.actualWavelengthNm },
+    general: { wavelengthNm: sor.general.wavelengthNm },
+    events: sor.events.map((e) => ({ distanceM: e.distanceM, isEnd: e.isEnd })),
+  };
+}
+
+/**
+ * The most work a job may count: each call's tool budget (MEASURE_LIMITS), with the 15 % a walk may run over its budget on
+ * the position it had already started. What a per-key work budget reserves before the job runs (measure-pool.ts).
+ */
+export function jobMaxUnits(job: SampleJob): number {
+  return job.calls.reduce((s, c) => s + Math.ceil(MEASURE_LIMITS.toolBudget[c.tool] * 1.15), 0);
+}
+
+/** The work a finished job counted (the sum of its calls' units). */
+export function jobUnits(out: SampleJobOut): number {
+  return out.outcomes.reduce((s, o) => s + o.units, 0);
+}
+
 // ───────────────────────────── the worker's sample cache ─────────────────────────────
 
 /**
  * Per measure worker: the parsed samples of the traces it measured last, by the file's sha256, so a trace's samples cross
  * the thread once and not with every request. Least recently used out first, at most `maxEntries` traces and `maxBytes`
- * (each counted as its sample array plus 4 KiB and 256 bytes per key event, an overestimate of the rest of the parsed
- * file). A trace bigger than the whole cache is measured and not kept.
+ * (each counted as its sample array plus 1 KiB and 64 bytes per key event: it holds only `samplesOf`, the numbers the
+ * measurements read, so the count is the memory). A trace bigger than the whole cache is measured and not kept.
  *
  * Content-addressed: the sha256 is the hash of the file's bytes, computed by the server at upload, and the parsed file is
  * a function of those bytes alone, so two owners who uploaded the same file hold the same samples. A job names only the
@@ -129,22 +165,22 @@ export function runSampleJob(sor: SorFile, job: SampleJob): SampleJobOut {
  */
 export const MEASURE_CACHE = Object.freeze({ maxBytes: 32 * 1024 * 1024, maxEntries: 32 });
 
-export function sorFingerprint(sor: SorFile): string {
-  const d = sor.data as SorFile['data'] & { offsetM?: number };
-  return [d.n, d.spacingM, d.offsetM ?? 0, d.samplesDb.length, sor.events.length].join(':');
+export function sorFingerprint(sor: MeasureSor): string {
+  const d = sor.data;
+  return [d.samplesDb.length, d.spacingM, d.offsetM ?? 0, sor.events.length].join(':');
 }
 
-export function sorCacheBytes(sor: SorFile): number {
-  return sor.data.samplesDb.byteLength + 4096 + 256 * sor.events.length;
+export function sorCacheBytes(sor: MeasureSor): number {
+  return sor.data.samplesDb.byteLength + 1024 + 64 * sor.events.length;
 }
 
 export class SampleCache {
-  private entries = new Map<string, { fp: string; sor: SorFile; bytes: number }>();
+  private entries = new Map<string, { fp: string; sor: MeasureSor; bytes: number }>();
   private total = 0;
 
   constructor(private readonly limits: { maxBytes: number; maxEntries: number } = MEASURE_CACHE) {}
 
-  get(sha256: string, fp: string): SorFile | null {
+  get(sha256: string, fp: string): MeasureSor | null {
     const e = this.entries.get(sha256);
     if (!e || e.fp !== fp) return null;
     this.entries.delete(sha256);
@@ -152,7 +188,7 @@ export class SampleCache {
     return e.sor;
   }
 
-  put(sha256: string, fp: string, sor: SorFile): void {
+  put(sha256: string, fp: string, sor: MeasureSor): void {
     const old = this.entries.get(sha256);
     if (old) {
       this.entries.delete(sha256);

@@ -6,12 +6,12 @@
  * Conversation per job (every message carries the job id):
  *   pool -> { op: 'job', sha256, fp, units, job }
  *   worker -> { need: 'sor' }          when its cache does not hold these samples
- *   pool -> { sor }                    the parsed file, cloned from the entry the main thread read
+ *   pool -> { sor }                    the samples (samplesOf: numbers only, no file text) of the entry the main thread read
  *   worker -> { ok: true, out }        or { ok: false, message } for a job it could not run at all
  * A measurement's own error is part of `out` (data), never a failed job.
  */
 import { parentPort, workerData } from 'node:worker_threads';
-import type { SorFile } from '../contract.js';
+import type { MeasureSor } from '../measure/measure.js';
 import { isUnits, withUnits } from '../units.js';
 import { MEASURE_CACHE, runSampleJob, SampleCache, sorFingerprint, type SampleJob } from './measure-job.js';
 
@@ -31,7 +31,7 @@ let waiting: JobMsg | null = null;
 
 const msg = (err: unknown) => String((err as Error)?.message ?? err).slice(0, 300);
 
-function run(m: JobMsg, sor: SorFile): void {
+function run(m: JobMsg, sor: MeasureSor): void {
   try {
     const units = isUnits(m.units) ? m.units : 'm';
     const out = withUnits(units, () => runSampleJob(sor, m.job));
@@ -41,7 +41,7 @@ function run(m: JobMsg, sor: SorFile): void {
   }
 }
 
-parentPort?.on('message', (m: { id: number; op?: string; sor?: SorFile } & Partial<JobMsg>) => {
+parentPort?.on('message', (m: { id: number; op?: string; sor?: MeasureSor } & Partial<JobMsg>) => {
   if (m.op === 'job') {
     const job = m as JobMsg;
     const sor = cache.get(job.sha256, job.fp);

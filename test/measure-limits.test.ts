@@ -182,6 +182,33 @@ test('cursor tools: one measure call on 1,048,576 samples at 0.05 mm finishes in
   }
 });
 
+test('cursor tools: a caller cycling 40 distinct traces of the largest size (each a cache miss) holds the main thread under 250 ms', async () => {
+  // Every miss sends one trace's samples (samplesOf: 1,048,576 samples, 4 MiB, and nothing else) to the worker: the main
+  // thread's cost of the measurement path is that clone. 40 distinct sha256s cycle a 32 MiB cache that holds 7 of them, so
+  // every request is a miss. (That no file text crosses is checked in test/measure-pool.test.ts.)
+  const config = loadConfig({ AUTH_MODE: 'apikey', API_KEYS: 'limits-key-0123456789abcdef0123', LOG_LEVEL: 'silent' });
+  const pool = new MeasurePool({ size: config.measure.workers, timeoutMs: config.measure.timeoutMs, queue: config.measure.queue, perOwner: 64, runningPerOwner: 2 });
+  try {
+    const [, o] = HARD[0];
+    const sor = parseSor(shot(o));
+    assert.equal(sor.data.n, MAX_SAMPLES);
+    const job = { op: 'measure' as const, neighbors: [], calls: [{ tool: 'level' as const, x_m: o.endM * 0.5 }] };
+    await pool.run(sor, 'warm'.padEnd(64, '0'), job, { units: 'm', owner: 'cycler' }); // both workers started
+    const delay = monitorEventLoopDelay({ resolution: 10 });
+    delay.enable();
+    await new Promise((res) => setTimeout(res, 50));
+    const t0 = Date.now();
+    // four at a time, as a page and a script of one key could have them in flight
+    for (let k = 0; k < 40; k += 4) await Promise.all([0, 1, 2, 3].map((j) => pool.run(sor, String(k + j).padStart(64, '0'), job, { units: 'm', owner: 'cycler' })));
+    const ms = Date.now() - t0;
+    await new Promise((res) => setTimeout(res, 50));
+    delay.disable();
+    assert.ok(delay.max / 1e6 < 250, `the event loop was held ${Math.round(delay.max / 1e6)} ms (p99 ${Math.round(delay.percentile(99) / 1e6)} ms) over 40 misses in ${ms} ms`);
+  } finally {
+    await pool.close();
+  }
+});
+
 test('cursor tools: a plausible high-resolution shot that settles at once is not cut, stopped or warned', () => {
   for (const [dxM, pulseNs] of [[0.02, 3], [0.04, 1], [0.01, 5], [0.04, 3]] as const) {
     const n = 200000, endM = 0.9 * n * dxM;

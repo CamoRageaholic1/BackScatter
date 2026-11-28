@@ -248,13 +248,38 @@ export class WorkerPool<R> {
    * accepted, so a refused job copies nothing. Refusals and failures are the kind's ServiceErrors.
    */
   run(owner: string, exchange: () => Exchange<R>): Promise<R> {
-    if (this.closed) return Promise.reject(shuttingDown());
+    const refused = this.admit(owner, 1);
+    return refused ? Promise.reject(refused) : this.enqueue(owner, exchange);
+  }
+
+  /**
+   * Queue `exchanges.length` jobs for `owner`, all or none: the call is refused (rejects with the kind's error) unless every
+   * one fits the owner's cap and the queue, so a request split into jobs never half runs. Resolves when every job has
+   * settled, with each job's outcome in order; a job's own failure (its timeout, its worker dying) is its outcome, not
+   * the call's.
+   */
+  runEach(owner: string, exchanges: Array<() => Exchange<R>>): Promise<Array<PromiseSettledResult<R>>> {
+    const refused = this.admit(owner, exchanges.length);
+    if (refused) return Promise.reject(refused);
+    return Promise.allSettled(exchanges.map((ex) => this.enqueue(owner, ex)));
+  }
+
+  /** Why `n` more jobs of `owner` cannot be queued now, or null when they can. */
+  private admit(owner: string, n: number): ServiceError | null {
+    if (this.closed) return shuttingDown();
+    // pump() drains the queue onto every free worker it may use, so the jobs waiting are those no free worker could take
+    // (all are busy, or their owners are at their running cap). Of the new jobs, as many as this owner can start on free
+    // workers now do not wait; the rest must fit in the queue. A full queue is the service's state, so it is said first.
+    const busy = this.slots.filter((s) => s.job).length;
+    const startNow = Math.max(0, Math.min(this.o.size - busy, this.runCap - (this.running.get(owner) ?? 0), n));
+    if (this.waitingCount + n - startNow > this.o.queue) return this.o.errors.busy();
     const perOwner = this.o.perOwner ?? Number.MAX_SAFE_INTEGER;
     const mine = this.inflight.get(owner) ?? 0;
-    if (mine >= perOwner) return Promise.reject(this.o.errors.tooMany(mine, perOwner));
-    // pump() drains the queue onto every free worker it may use, so a full queue means the workers are taken (or held by
-    // owners at their running cap, whose waiting jobs count against the queue all the same).
-    if (this.waitingCount >= this.o.queue) return Promise.reject(this.o.errors.busy());
+    if (mine + n > perOwner) return this.o.errors.tooMany(mine, perOwner);
+    return null;
+  }
+
+  private enqueue(owner: string, exchange: () => Exchange<R>): Promise<R> {
     this.count(this.inflight, owner, 1);
     return new Promise<R>((resolve, reject) => {
       const done = <T>(f: (v: T) => void) => (v: T) => {
