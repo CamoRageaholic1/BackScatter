@@ -22,7 +22,7 @@ import { grade, type GradeOptions, type GradeResult } from '../span/grade.js';
 import { DEFAULT_PROFILE_ID, listProfiles, ProfileError, resolveProfile, type ConnectorKind } from '../span/profiles.js';
 import { defineSpan, SpanError, type Span } from '../span/span.js';
 import type { ManualEventRecord, StoredTrace } from '../store.js';
-import { continuityAt, endRange, findFault, pointRange } from './finding.js';
+import { continuityAt, endRange, farRangeWords, findFault, pointRange } from './finding.js';
 import { lightEndOf, seenToM } from '../trace/continuity.js';
 import { cleanList, cleanText } from './sanitize.js';
 import { checkTraceId, getStored, launchOf, ServiceError, traceNotFound, viewOf } from './service.js';
@@ -352,7 +352,7 @@ export function cablePass(g: CableGrade | { error: string } | undefined): boolea
  * expected length change returned: those are graded as read, the others are read here. Every fiber is graded on the one
  * entry the batch holds for it, so the grade it records rests on that entry's `rev`.
  */
-export async function cable(ctx: ServiceCtx, a: CableArgs, read: ReadonlyMap<string, StoredTrace> = new Map()): Promise<{ summary: ReturnType<typeof cableSummary>; grades: Record<string, CableGrade | { error: string }>; stored: StoredTrace[] }> {
+export async function cable(ctx: ServiceCtx, a: CableArgs, read: ReadonlyMap<string, StoredTrace> = new Map()): Promise<{ summary: ReturnType<typeof cableSummary>; grades: Record<string, CableGrade | { error: string }>; stored: StoredTrace[]; rangeWords: Record<string, string> }> {
   const ids = [...new Set(a.trace_ids)];
   if (ids.length < 2) throw new ServiceError(400, 'invalid_request', 'Give at least two trace ids of the same cable.');
   if (ids.length > 432) throw new ServiceError(400, 'invalid_request', 'At most 432 traces at once.');
@@ -376,13 +376,15 @@ export async function cable(ctx: ServiceCtx, a: CableArgs, read: ReadonlyMap<str
       grades[s.id] = { error: cleanText((e as Error).message, 200) };
     }
   }
+  // The range sentence of a fiber that is short or cannot be told, by trace id: the report lines it up on its own, so it is never cut off a long reason.
+  const rangeWords: Record<string, string> = {};
   // A fiber that ends short of the rest has no continuity, whatever its events grade as.
   for (const r of summary.rows) {
     if (r.status !== 'short') continue;
     // the stretch the break can be in, as the finding states it (absent when it is the plain +/-)
     const s = stored.find((x) => x.id === r.traceId);
     const range = s ? endRange(s, summary.expected.lengthM !== null ? r.startM + summary.expected.lengthM : null) : null;
-    if (range) { r.rangeFromM = range.fromM; r.rangeToM = range.toM; }
+    if (range) { r.rangeFromM = range.fromM; r.rangeToM = range.toM; rangeWords[r.traceId] = range.words; }
     const g = grades[r.traceId];
     // Fiber lengths and the expected length are past the launch cable; the OTDR's own reading is labeled.
     const launched = r.startM > 0.5 && r.endM !== null;
@@ -395,13 +397,18 @@ export async function cable(ctx: ServiceCtx, a: CableArgs, read: ReadonlyMap<str
   for (const r of summary.rows) {
     if (!r.flags.includes('far-end-not-confirmed')) continue;
     const g = grades[r.traceId];
+    // The far side of the stretch the end can be in, as /v1/ask says it for the same fiber (never a break's near side).
+    const s = stored.find((x) => x.id === r.traceId);
+    const range = s && summary.expected.lengthM !== null ? endRange(s, r.startM + summary.expected.lengthM, true) : null;
+    if (range) { r.rangeFromM = range.fromM; r.rangeToM = range.toM; if (range.words) rangeWords[r.traceId] = range.words; }
+    const far = range?.words ? [range.words] : [];
     const why = 'The trace does not show this fiber reaching the far end of the cable, and it is not a break either (the light fades into the noise, or the OTDR\'s end is not seen on the trace): the far end is not confirmed. Shoot it from the far end or with a wider pulse.';
     // A fiber whose checks fail stays a FAIL (never hidden as not graded), with the far end said beside it; one with
     // nothing failing is not graded ("all checks pass" does not stand, since the far end is not confirmed).
-    if (g && 'pass' in g && !g.pass && !g.notGraded) grades[r.traceId] = { ...g, continuity: 'cannot_tell', reasons: g.reasons.some((x) => /^The far end is not confirmed/.test(x)) ? g.reasons : [...g.reasons, why].slice(0, 6) };
-    else grades[r.traceId] = { pass: false, notGraded: true, continuity: 'cannot_tell', summary: 'NOT GRADED: the far end is not confirmed on this trace.', reasons: [why], ...(g && 'pass' in g ? { expected_length_m: g.expected_length_m } : {}) };
+    if (g && 'pass' in g && !g.pass && !g.notGraded) grades[r.traceId] = { ...g, continuity: 'cannot_tell', reasons: (g.reasons.some((x) => /^The far end is not confirmed/.test(x)) ? [...g.reasons, ...far] : [...g.reasons, why, ...far]).slice(0, 6) };
+    else grades[r.traceId] = { pass: false, notGraded: true, continuity: 'cannot_tell', summary: 'NOT GRADED: the far end is not confirmed on this trace.', reasons: [why, ...far], ...(g && 'pass' in g ? { expected_length_m: g.expected_length_m } : {}) };
   }
-  return { summary, grades, stored };
+  return { summary, grades, stored, rangeWords };
 }
 
 // ───────────────────────────── reports and exports (src/report) ─────────────────────────────
@@ -474,6 +481,8 @@ export async function fiberFile(ctx: ServiceCtx, traceId: string, format: FiberF
   // that ends short of it is a break, and the verdict is FAIL (no continuity) whatever its events grade as.
   let noFaultNote: string | null = null;
   let brk: { eventId: string; xM: number; summary: string; pastLaunchM: number; range: { fromM: number; toM: number } | null } | null = null;
+  // Cannot tell (src/trace/continuity.ts): the same stretch /v1/ask carries in range_from_m and range_to_m, and its far side in words.
+  let unsure: { eventId: string; range: { fromM: number; toM: number }; words: string } | null = null;
   if (expectedM !== undefined) {
     let f: Awaited<ReturnType<typeof findFault>> | null = null;
     try {
@@ -483,6 +492,8 @@ export async function fiberFile(ctx: ServiceCtx, traceId: string, format: FiberF
       if (!(e instanceof ServiceError) || e.code !== 'no_fault') throw e;
       noFaultNote = 'No end of the light was found, so the expected length could not be checked.';
     }
+    const stretch = f && f.continuity === 'cannot_tell' ? pointRange(f.point) : null;
+    if (f && stretch) unsure = { eventId: f.fault.event.id, range: stretch, words: farRangeWords(f.point) };
     if (f && f.outcome === 'break' && f.grade && !f.grade.pass) brk = { eventId: f.fault.event.id, xM: f.fault.event.xM, summary: f.grade.summary, pastLaunchM: f.point.pastLaunchM, range: pointRange(f.point) };
   }
   const events = reportEvents(t, g?.grade ?? null);
@@ -502,6 +513,9 @@ export async function fiberFile(ctx: ServiceCtx, traceId: string, format: FiberF
     // so it neither fails the row nor passes it; the verdict and the notes say the sentence.
     const end = [...events].reverse().find((e) => e.type === 'end');
     if (end) end.checks = [...(end.checks ?? []), { name: 'far end not confirmed', value: end.xM - launchOf(t), limit: expectedM, unit: 'm', pass: null }];
+    // the stretch the end can be in is on the row of the end the answer names (else the last end row), as for a break
+    const named = unsure ? events.find((e) => e.id === unsure!.eventId && e.type === 'end') ?? end : undefined;
+    if (unsure && named) { named.rangeFromM = unsure.range.fromM; named.rangeToM = unsure.range.toM; }
   }
   const base = fiberInputFromTrace(t, s.sor);
   const input: FiberReportInput = {
@@ -511,7 +525,7 @@ export async function fiberFile(ctx: ServiceCtx, traceId: string, format: FiberF
     launchM: launchOf(t),
     ...(g ? { span: { startM: g.span.start.xM, endM: g.span.end.xM, lengthM: g.span.lengthM, lossDb: g.span.loss.levelDb ?? g.span.loss.sumDb } } : {}),
     ...(brk ? { verdict: { pass: false, reasons: [brk.summary, ...(g?.grade.reasons ?? [])] }, fault: { eventId: brk.eventId, xM: brk.xM } } : g && !g.grade.notGraded ? { verdict: { pass: g.grade.pass, reasons: g.grade.reasons } } : {}),
-    notes: cleanList([...(noFaultNote ? [noFaultNote] : []), ...(g?.grade.notGraded && g.grade.continuity === 'cannot_tell' ? [g.grade.reasons[0]] : []),
+    notes: cleanList([...(noFaultNote ? [noFaultNote] : []), ...(g?.grade.notGraded && g.grade.continuity === 'cannot_tell' ? [g.grade.reasons[0]] : []), ...(unsure && unsure.words ? [unsure.words] : []),
       // a FAIL whose far end is not confirmed says both, in the notes as well as the verdict's reasons
       ...(g && !g.grade.notGraded && !g.grade.pass && g.grade.continuity === 'cannot_tell' ? g.grade.reasons.filter((x) => /^The far end is not confirmed/.test(x)) : []), ...(t.labels?.length ? [labelLine(t)] : []), ...(g ? g.quality.findings.filter((f) => f.severity !== 'info').map((f) => f.message) : [])], 12, 300),
   };
@@ -543,6 +557,7 @@ export async function cableFile(ctx: ServiceCtx, a: CableArgs & { format: 'pdf' 
         worst: r.worstEvent ? { id: r.worstEvent.eventId, xM: r.worstEvent.xM, lossDb: r.worstEvent.lossDb, what: r.worstEvent.type } : null,
         faultM: r.status === 'short' ? r.endM : null,
         ...(r.rangeFromM !== undefined ? { rangeFromM: r.rangeFromM, rangeToM: r.rangeToM } : {}),
+        ...(c.rangeWords[r.traceId] ? { rangeWords: c.rangeWords[r.traceId] } : {}),
         pass: cablePass(g),
         reasons: g && 'reasons' in g ? fileReasons(g) : g && 'error' in g ? [g.error] : [],
       };

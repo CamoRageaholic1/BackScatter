@@ -121,10 +121,15 @@ export function cableReportPdf(input: CableReportInput): Uint8Array {
     pdf.y += 14;
   } else head();
   for (const f of fibers) {
-    const reasons = (Array.isArray(f.reasons) ? f.reasons : []).map((r) => pdfText(r, 200)).filter(Boolean);
+    // The range words are among the reasons (the CSV has them there); the PDF sets them on a line of their own, under the reason
+    // line, so the 200-character cut and the width clip of a long "Ends at ..." reason cannot drop them.
+    const words = pdfText(f.rangeWords, 300);
+    const reasons = (Array.isArray(f.reasons) ? f.reasons : []).map((r) => pdfText(r, 200)).filter((r) => r && !(words && pdfText(r, 300) === words));
     // (a reason that is a full sentence is followed by a space, the others by "; ")
     const reason = reasons.slice(0, 3).reduce((acc, r) => (acc ? acc + (/[.!?]$/.test(acc) ? ' ' : '; ') + r : r), '');
-    const h = reason ? 20 : 11.5;
+    const textW = CONTENT_W - COLS[0].w - COLS[COLS.length - 1].w - 6;
+    const wordLines = words ? pdf.wrap(words, textW, { size: 6.8, italic: true }, 2) : [];
+    const h = (reason ? 20 : 11.5) + 8 * wordLines.length;
     if (pdf.ensure(h)) {
       pdf.text('Fibers (continued)', PAGE.left, pdf.y, { size: 8, bold: true, color: INK.muted });
       pdf.y += 12;
@@ -143,7 +148,8 @@ export function cableReportPdf(input: CableReportInput): Uint8Array {
       x += c.w;
     });
     pdf.result(f.pass, x + 3, y, 7.5);
-    if (reason) pdf.text(reason, PAGE.left + COLS[0].w + 3, y + 9, { size: 6.8, italic: true, color: INK.muted }, CONTENT_W - COLS[0].w - COLS[COLS.length - 1].w - 6);
+    if (reason) pdf.text(reason, PAGE.left + COLS[0].w + 3, y + 9, { size: 6.8, italic: true, color: INK.muted }, textW);
+    wordLines.forEach((l, k) => pdf.text(l, PAGE.left + COLS[0].w + 3, y + (reason ? 17 : 9) + 8 * k, { size: 6.8, italic: true, color: INK.muted }, textW));
     pdf.rule(y + h - 1.5, PAGE.left, PAGE.right, INK.grid, 0.3);
     pdf.y += h;
   }

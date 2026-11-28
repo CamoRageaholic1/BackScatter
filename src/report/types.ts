@@ -109,6 +109,8 @@ export interface CableFiberRow {
   /** The stretch the break can be in, display metres, the shot's +/- at each side (absent for the plain +/-). */
   rangeFromM?: number | null;
   rangeToM?: number | null;
+  /** The range in words (one sentence), which the PDF sets on a line of its own so a long reason cannot cut it off; it is also among `reasons`. */
+  rangeWords?: string;
   pass?: boolean | null;
   reasons?: string[];
 }
