@@ -91,6 +91,22 @@ Changes (`BaselineChange`), each with `work` and a note:
 
 Ranked by score; the top change is `likelyFault: true`. Baseline events past a current break are `hiddenPastEnd`, not gone. With both `.sor` files, `difference` holds the aligned sample difference `d = current - baseline` (current clamped at its noise floor, baseline samples within 6 dB of its floor skipped), the level offset at the start, the largest deviation, and the largest step: `median(d over 4 W before x, skipping W + 2 dx) - median(d over 4 W after x)`, positive where the current shot loses light the baseline did not. A change near that step is `confirmedBySamples`.
 
+### Work limit of the sample difference (`DIFFERENCE_LIMITS`)
+
+The step statistic compares the medians of two windows of `wS = 4 W / spacing` samples at every refinement
+position, so the work grows with `wS` squared (two 0.5 MB files with a 65,535 ns pulse at 0.67 m spacing, 10,000
+samples per pulse width, took 43 s). Two changes, both in `src/multi/measure.ts`:
+
+- The median is a linear-time selection, not a sort of a copy. The value is the same, so this changes no result.
+- A window of at most `maxWindowSamples` (8,192) samples is used as it is: results are identical to before.
+  Above that (more than 2,048 samples per pulse width) the difference is first reduced to the median of each
+  block of `ceil(wS / 8192)` samples, so the window is at most 8,192 blocks, whatever the spacing. The result
+  says so (`blockSamples`, `windowSamples`, a worked step "Samples per block"). Precision cost: the step is
+  located to one block (at most W / 2,048 of fiber), far below the pulse width the step is smeared over; its size
+  is unchanged within the noise (a block median of a few samples is a little less robust to a single outlier
+  sample than the median of the whole window, which still rejects blocks of outliers). Ordinary shots (up to
+  about 1,000 samples per pulse width) never reach it. The same 43 s input now takes about 0.1 s.
+
 ## Whole-cable batch (`cable.ts`)
 
 `cableSummary(traces, opts?: { expectedLengthM?, tolM?, largeLossDb?, minFibers? })`.
