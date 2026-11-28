@@ -193,7 +193,7 @@ describe('page: the grade knows the expected length', () => {
     assert.match(fn('runGrade'), /err\.status === 400 && body\.expected_length_m !== undefined/);
     // A new expected length reaches the server at once: with a grade on screen by grading again (test/web-expected-length-rule.test.ts walks it).
     assert.match(js, /\$\('expected'\)\.addEventListener\('change', function \(\) \{\n    syncExpected\(\)/, 'a new expected length is sent at once');
-    assert.match(fn('syncExpected'), /if \(gradeNow\(\) \|\| !canAsk\(\)\) send = runGrade\(\);/, 'a grade on screen is graded again');
+    assert.match(fn('syncExpected'), /var send = gradeNow\(\) \? runGrade\(\) : api\('\/v1\/traces\/' \+ id \+ '\/expected-length', \{ method: 'PUT'/, 'a grade on screen is graded again; otherwise the length alone is written');
   });
 });
 
