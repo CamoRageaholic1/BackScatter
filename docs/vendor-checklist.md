@@ -12,13 +12,13 @@ Keep the filled-in records for each customer outside this repository. No custome
 
 Why it is a step and not an option: every US person must comply with the Treasury's sanctions rules, and liability is strict, which means a person can be liable without meaning to break them. The Treasury does not prescribe one screening method, so the vendor picks a method, uses it every time and keeps the record. Sources: <https://ofac.treasury.gov/faqs/11> and <https://ofac.treasury.gov/faqs/65>.
 
-A record needs only four things:
+This checklist suggests keeping four things:
 
 | Customer legal name searched | Date | Searched by | Result |
 |---|---|---|---|
 | (the name as it appears on the signed agreement) | YYYY-MM-DD | (name) | (no match, or the match and what was done) |
 
-If a search returns a possible match, stop and ask a lawyer before going on.
+If a search returns a possible match, stop and ask a lawyer before going on. How long to keep these records is also a question for the lawyer or accountant.
 
 ## Not done yet
 
