@@ -35,7 +35,8 @@ export interface GridCase {
   /** a break answer off the position is right when its stated range covers the break, widened, with the warning and lower confidence */
   honestRange?: boolean;
   /**
-   * hand-built samples drop from backscatter to noise in one sample, with no pulse-shaped fall, so the
+   * A fixture artifact, not a product allowance (accepted in review 5): hand-built samples drop from
+   * backscatter to noise in one sample, with no pulse-shaped fall, so the
    * analysis (which expects the fall) places such an end up to about 1.5 pulse widths early: the stated
    * range is checked against the break with that much slack. Simulated shots get none.
    */
@@ -279,7 +280,30 @@ export function pulseGrid(): GridCase[] {
   return out;
 }
 
-export const allGridCases = (): GridCase[] => [...breakGrid(), ...healthyGrid(), ...pulseGrid(), ...namedCases()];
+/**
+ * A strong break with the table's end a few pulse widths past it (review 6): the receiver's tail after the
+ * break's own reflection must not pass for light reaching the marker. Reflectance -14.7 to -45 dB, 100 ns
+ * to 1 us, the table's end 2.5 to 20 pulse widths past the break (2.5, not 2: at 300 ns 2 W is the 2 % records allowance to the metre), the expected length at the table's end or
+ * well past it. With the expected length at the table's end the class follows the allowances (records
+ * 2 % / 50 m, the shot's +/- one pulse width, the pulse's 4 pulse widths); well past it is always a break.
+ */
+export function tailGrid(): GridCase[] {
+  const out: GridCase[] = [];
+  const B = 3000;
+  for (const refl of [-14.7, -20, -30, -45]) for (const pulseNs of [100, 300, 1000]) for (const k of [2.5, 5, 8, 11, 14, 20]) for (const at of ['the table end', 'well past'] as const) {
+    const W = wOf(pulseNs), M = B + k * W, L = at === 'the table end' ? M : 3 * B;
+    const short = L - B, records = Math.max(0.02 * L, 50);
+    const must: OutcomeClass = short <= Math.max(records, W) ? 'reaches' : short <= Math.max(records, 4 * W) ? 'cannot' : 'break';
+    out.push({
+      name: `tail: ${refl} dB break at ${B} m, ${pulseNs} ns, table end ${k} W past (${Math.round(M)} m), expected at ${at}`,
+      bytes: () => sim([{ t: 'fiber', len: B }, { t: 'break', refl }], pulseNs, 20000, (d) => [front, endAt(d(M), refl)], 11),
+      expectedEndM: L, must, ...(must === 'break' ? { atM: B, tolM: Math.max(1.5 * W, 50), honestRange: true } : {}),
+    });
+  }
+  return out;
+}
+
+export const allGridCases = (): GridCase[] => [...breakGrid(), ...healthyGrid(), ...pulseGrid(), ...tailGrid(), ...namedCases()];
 
 // ── a generated sweep off the grid (the reviewers' method): random variants per family, judged only on
 // the answers that are never right. A broken fiber never reads as reaching (or PASS) and points at the
