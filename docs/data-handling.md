@@ -39,7 +39,7 @@ The sample files in this repository are public samples from open-source projects
 
 ## What is sent to the AI provider
 
-With `AI_PROVIDER=off` (the default) nothing is sent anywhere. With a provider set, two features can send data, and only when someone uses them. The provider is Anthropic (`api.anthropic.com`, or the https address you set in `ANTHROPIC_BASE_URL`) or Amazon Bedrock Mantle (`bedrock-mantle.<region>.api.aws`). For Bedrock Mantle the address must match the AWS pattern. For Anthropic it must be `https`, so a gateway you run yourself is possible; check where such a gateway forwards. A plain-http or non-AWS stand-in is accepted only with the test switch `AGENT_ALLOW_NON_AWS`, which production refuses ([configuration.md](configuration.md)).
+With `AI_PROVIDER=off` (the default) nothing is sent anywhere. With a provider set, two features can send data, and only when someone uses them. The provider is Anthropic (`api.anthropic.com`, or another https host you name in `AI_ALLOWED_HOSTS` and set in `ANTHROPIC_BASE_URL`) or Amazon Bedrock Mantle (`bedrock-mantle.<region>.api.aws`). In production the model client reaches only the provider's own host or a host named in `AI_ALLOWED_HOSTS`, always over https: a stray `ANTHROPIC_BASE_URL` is refused at startup instead of receiving your key and file text, and the service logs the AI endpoint's host when it starts. A gateway you run yourself is possible if you name it; check where such a gateway forwards. A plain-http or non-AWS stand-in is accepted only outside production, with the test switch `AGENT_ALLOW_NON_AWS` ([configuration.md](configuration.md)).
 
 | | The agent behind `/v1/ask` | The AI second opinion |
 |---|---|---|

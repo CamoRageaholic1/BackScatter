@@ -1,6 +1,6 @@
 # Running it on AWS EKS
 
-The service runs as one pod behind an Application Load Balancer that the AWS Load Balancer Controller creates from an Ingress. The ALB signs people in with Microsoft Entra ID (or Google Workspace) before any request reaches the pod, and adds a signed `x-amzn-oidc-data` header. The pod runs `AUTH_MODE=proxy` with `AUTH_PROXY=alb` and checks that header: the ES256 signature, that it was signed by **this** ALB (`AUTH_ALB_ARN`), that it came from **your** identity provider (`AUTH_ALB_ISSUER`), and that it has not expired. No API key box, and the page shows who is signed in. Background on the checks: [auth.md](auth.md).
+The service runs as one pod behind an Application Load Balancer that the AWS Load Balancer Controller creates from an Ingress. The ALB signs people in with Microsoft Entra ID (or Google Workspace) before any request reaches the pod, and adds a signed `x-amzn-oidc-data` header. The pod runs `AUTH_MODE=proxy` with `AUTH_PROXY=alb` and checks that header: the ES256 signature, that it was signed by **this** ALB (`AUTH_ALB_ARN`), that it came from **your** identity provider (`AUTH_ALB_ISSUER`) through **your** listener rule's OIDC client (`AUTH_ALB_CLIENT_ID`, the `clientID` in `oidc.env`; `deploy.sh` sets both), and that it has not expired. No API key box, and the page shows who is signed in. Background on the checks: [auth.md](auth.md).
 
 ```
 browser ──HTTPS──> ALB (sign-in: Entra ID) ──x-amzn-oidc-data──> pod (checks it) ──> Bedrock or Anthropic (optional)
@@ -28,7 +28,7 @@ In the Entra admin center:
 
 Google Workspace instead: in Google Cloud, set the OAuth consent screen to **Internal**, create an OAuth client of type **Web application** with the same redirect URI, and use `IDP=google` with `GOOGLE_DOMAIN=yourcompany.com` below. The service then also requires the signed `hd` claim to be your Workspace domain.
 
-Both on one ALB is possible with two hostnames (one rule each); `AUTH_ALB_ISSUER` takes both issuers. Start with one.
+Both on one ALB is possible with two hostnames (one rule each); `AUTH_ALB_ISSUER` takes both issuers and `AUTH_ALB_CLIENT_ID` takes both client IDs, comma separated. `deploy.sh` renders one rule and writes the one `clientID` from `oidc.env`, so you add the second yourself. Start with one.
 
 ## 2. Fill in the settings
 

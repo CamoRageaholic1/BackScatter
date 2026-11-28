@@ -43,13 +43,16 @@ The listener rule authenticates with OIDC against Entra ID (issuer `https://logi
 AUTH_MODE=proxy
 AUTH_PROXY=alb
 AUTH_ALB_ARN=arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/backscatter/0123456789abcdef
-AUTH_ALB_ISSUER=https://login.microsoftonline.com/<tenant id>/v2.0     # recommended: only this IdP (comma separated for two)
+AUTH_ALB_ISSUER=https://login.microsoftonline.com/<tenant id>/v2.0     # required in production: only this IdP (comma separated for two)
+AUTH_ALB_CLIENT_ID=<the OIDC client ID on the listener rule>            # required in production: the token's client value must match
 TRUST_PROXY=1
 ```
 
 On EKS, `deploy/eks/deploy.sh` sets all of this from the Ingress it creates: see [eks.md](eks.md).
 
-Checked: ES256 signature with the key for `kid` from `https://public-keys.auth.elb.<region>.amazonaws.com/<kid>` (GovCloud: the regional S3 bucket), `signer` equals `AUTH_ALB_ARN` (any ALB in the region signs with the same keys, so this is what makes it yours), `iss` is one of `AUTH_ALB_ISSUER` when set (`common`, `organizations` and `consumers` are refused), `exp`. With Google as the IdP (`https://accounts.google.com`), the claims come from Google's user info: `email_verified` must be true and `hd`, the signed Workspace domain, must be in `AUTH_ALLOWED_DOMAINS`, which is then required. The account is `sub` from the IdP; the email shown is the IdP's `email` claim. With Entra, set the app registration to "Assignment required" so only assigned people get through. Set the rule's unauthenticated behavior to `authenticate` for the page; the ALB's session cookie is `SameSite=None`, which is why the service also refuses state-changing requests from other sites.
+Checked: ES256 signature with the key for `kid` from `https://public-keys.auth.elb.<region>.amazonaws.com/<kid>` (GovCloud: the regional S3 bucket), `signer` equals `AUTH_ALB_ARN` (any ALB in the region signs with the same keys, so this is what makes it yours), `iss` is one of `AUTH_ALB_ISSUER` (`common`, `organizations` and `consumers` are refused), `client` is one of `AUTH_ALB_CLIENT_ID` (the OIDC client of your listener rule, which the ALB writes into the signed header), `exp`. In production the service does not start without `AUTH_ALB_ISSUER` and `AUTH_ALB_CLIENT_ID`; outside production they stay optional and the startup log says they are off. With Google as the IdP (`https://accounts.google.com`), the claims come from Google's user info: `email_verified` must be true and `hd`, the signed Workspace domain, must be in `AUTH_ALLOWED_DOMAINS` (or the account's address in `AUTH_ALLOWED_EMAILS`); one of the two is required, and a Google token is refused (`403`) when neither is set, whether or not an issuer is pinned.
+
+Signing keys are fetched per key ID, and a token names its own key ID before it is trusted, so an unsigned caller can cause at most 8 key fetches per minute (all key IDs together), 32 cached keys and 32 remembered unknown IDs. A key ID the key server does not know is a failed sign-in (`401`, counted by the same throttle as any other); `503 auth_unavailable` is only for a key server that cannot be reached. A real new key ID arriving while the minute's budget is spent is refused until the minute passes; keys already cached are not affected. The account is `sub` from the IdP; the email shown is the IdP's `email` claim. With Entra, set the app registration to "Assignment required" so only assigned people get through. Set the rule's unauthenticated behavior to `authenticate` for the page; the ALB's session cookie is `SameSite=None`, which is why the service also refuses state-changing requests from other sites.
 
 ### Cloudflare Access (`cloudflare`)
 
@@ -107,10 +110,12 @@ ID tokens last about an hour; when the gate lets one expire, the page shows "Sig
 No key. The service answers only when all of these hold:
 
 - the `Host` is `localhost`, `127.x.y.z` or `::1` (a page on another site cannot reach it through DNS rebinding);
-- the connection comes from this machine: loopback, or the private address Docker uses to forward a port published on `127.0.0.1`. A public address gets `403 not_local`;
+- the connection comes from a loopback or private-range address (10.x, 172.16-31.x, 192.168.x, link-local, IPv6 unique-local). A public address gets `403 not_local`. **This is a test of the address range, not of "this machine"**: see the next paragraph;
 - it is not a state-changing request from another site's page (`Sec-Fetch-Site` / `Origin`); scripts and the CLI, which send neither, are fine.
 
-It cannot be combined with `TRUST_PROXY=true` or non-localhost `CORS_ORIGINS`. Keep the Compose port as `127.0.0.1:8080:8080`. Programs running as you on the same computer can use it, as they could read `.env` anyway.
+It cannot be combined with `TRUST_PROXY=true` or non-localhost `CORS_ORIGINS`. Programs running as you on the same computer can use it, as they could read `.env` anyway.
+
+**What keeps other machines out is where the port is published, not the peer test.** The check accepts any private address because a container does not see the real client: with Docker Desktop (macOS, Windows) every connection to a published port reaches the container through the VM's forwarder, from a private address such as `192.168.65.1` or `172.17.0.1`, whoever the client is; on Linux a connection from the host to `127.0.0.1:8080` arrives from the bridge gateway (`172.17.0.1` or the Compose network's gateway). From the container, those cannot be told apart from a laptop on `192.168.1.x`. On Linux, a connection from another machine to a port published on all interfaces (`docker run -p 8080:8080`, or Compose without the `127.0.0.1:` prefix) is forwarded by the kernel with the sender's own address kept, so a device on your network, which sends `Host: localhost` by hand (the Host check only stops browsers), is accepted with every scope and no key. We reasoned this from Docker's published networking behaviour and could not test it from other machines. So: **publish the port on `127.0.0.1` only** (`127.0.0.1:8080:8080`, as `docker-compose.yml` does), never `-p 8080:8080`; if the port must be reachable from other machines, use `AUTH_MODE=apikey` or `proxy`. The service logs a `PROTECTION OFF: AUTH_MODE=local is bound to HOST=0.0.0.0` line at startup whenever it is in local mode on a non-loopback address, which is every container; in Compose that line is expected.
 
 ## On your home network (`AUTH_MODE=lan`)
 

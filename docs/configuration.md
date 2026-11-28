@@ -13,20 +13,21 @@ Every setting is optional except what the mode you choose needs: a key, a gate's
 - **Names that are not in the schema are ignored without a warning.** A misspelled variable (`TRACE_TTL_MINS`) silently leaves the default in place. Check the name against this page, and check what the service actually runs with at `GET /v1/status` (`config`, with secrets left out).
 - **`.env` file.** The service entry points load `.env` from the working directory first; a variable already in the environment wins. Docker Compose reads `.env` through `env_file`.
 - **Secrets from files.** `API_KEYS`, `BEDROCK_API_KEY` and `ANTHROPIC_API_KEY` each have a `_FILE` twin that names a mounted file. The plain variable wins when both are set (the file is then not opened). An unreadable or empty file stops startup with a message that names the setting, never the path or the contents.
-- **`ENVIRONMENT=production`** is what "production" means below. The Docker image and the Compose file set it. It also adds the `Strict-Transport-Security` header to responses.
+- **`ENVIRONMENT=production`** is what "production" means below. The Docker image, the Compose file and the EKS Deployment set it. It also adds the `Strict-Transport-Security` header to responses. If `ENVIRONMENT` is not set and `HOST` is not a loopback address, the service refuses to start (see the `ENVIRONMENT` row).
+- **At startup** the service logs the host the AI model client talks to (when `AI_PROVIDER` is not `off`) and, once each, every protection this configuration switches off, as lines that start with `PROTECTION OFF:` (sign-in disabled, the Host check skipped, `local` or `lan` mode on a reachable address, an ALB pin left unset, a test switch, `ENVIRONMENT=development` on a reachable address).
 
 ## Service
 
 | Setting | Default | Allowed | What it does | Production |
 |---|---|---|---|---|
 | `PORT` | `8080` | 1 to 65535 | TCP port to listen on. | No |
-| `HOST` | `127.0.0.1` | an address or host name | Address to bind. The image sets `0.0.0.0`. With `AUTH_MODE=disabled`, a `HOST` that is not loopback is refused unless `ALLOW_INSECURE=true`. | No |
-| `ENVIRONMENT` | `development` | `development`, `production` | Switches on the production refusals in this table and the HSTS header. | The switch itself |
+| `HOST` | `127.0.0.1` | an address or host name | Address to bind. The image sets `0.0.0.0`. With `AUTH_MODE=disabled`, a `HOST` that is not loopback is refused unless `ALLOW_INSECURE=true`. With any other mode, a `HOST` that is not loopback needs `ENVIRONMENT` to be set. | No |
+| `ENVIRONMENT` | unset, which means `development` on a loopback `HOST` only | `development`, `production` | Switches on the production refusals in this table and the HSTS header. **Unset with a `HOST` that is not loopback is refused at startup**: say `production` on a server, or `development` to run without these protections on purpose (the service then logs a `PROTECTION OFF` warning). | The switch itself |
 | `LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace`, `silent` (lower case) | Level of the JSON service log on standard output. Audit records go through this log at `info` when `AUDIT_LOG` is not set, so `warn` or `silent` then drops them. | No |
 | `TRUST_PROXY` | `false` | boolean | Trust `X-Forwarded-For` and `X-Forwarded-Host` from a reverse proxy, so rate limits see the client's address. Set it only behind a proxy you run. Refused with `AUTH_MODE=local` and `lan`, in any environment. | Refused with `local` and `lan` |
 | `PUBLIC_URL` | none | an origin: `https://host[:port]`, no path, query or user; `http://` only for a loopback host | The address people open. Adds the `Canonical` line to `/.well-known/security.txt`. | No |
 | `CORS_ORIGINS` | none | exact origins, no wildcard, no path. With `local`: localhost only. With `lan`: localhost or `LAN_HOSTS` only | Browser origins allowed to call the API from another site. Off unless listed. | `http://` origins are refused unless the host is loopback |
-| `ALLOW_INSECURE` | `false` | boolean | The override for three refusals: `AUTH_MODE=disabled` in production, `AUTH_MODE=disabled` on a non-loopback `HOST`, and `AGENT_ALLOW_NON_AWS=true` in production. It also skips the Host-name check in `disabled` mode. For an isolated test deployment only. | Accepted: it is the override. Never set it in real service |
+| `ALLOW_INSECURE` | `false` | boolean | The override for two refusals: `AUTH_MODE=disabled` in production, and `AUTH_MODE=disabled` on a non-loopback `HOST`. It also skips the Host-name check in `disabled` mode. It does nothing else: it no longer unlocks `AGENT_ALLOW_NON_AWS` or any model endpoint, so no one switch both turns sign-in off and loosens the AI endpoint. The service logs `PROTECTION OFF` lines for it at startup. For an isolated test deployment only. | Accepted: it is the override. Never set it in real service |
 
 ## Signing in and keys
 
@@ -51,17 +52,20 @@ These are read only with `AUTH_MODE=proxy`. Elsewhere they are ignored.
 | `AUTH_ALLOWED_EMAILS` | none | email addresses | The same check by address. An account is allowed if its address or its domain is listed. | No |
 | `AUTH_USER_SCOPES` | `read+locate+ask` | scopes joined by `+` | Scopes given to signed-in people. API keys keep their own. `read+locate` takes the AI away from signed-in users. | No |
 | `AUTH_ALB_ARN` | none | an ALB ARN `arn:aws:...:loadbalancer/app/<name>/<id>` | `alb` only, required: the token must be signed by this load balancer. The China partition is refused. | No |
-| `AUTH_ALB_ISSUER` | none | comma separated https issuer URLs | `alb` only: accept only these identity providers. Entra `common`, `organizations` and `consumers` are refused. Including Google requires `AUTH_ALLOWED_DOMAINS`. | No |
+| `AUTH_ALB_ISSUER` | none | comma separated https issuer URLs | `alb` only: accept only these identity providers. Entra `common`, `organizations` and `consumers` are refused. Including Google requires `AUTH_ALLOWED_DOMAINS` or `AUTH_ALLOWED_EMAILS`. | Required with `alb` |
+| `AUTH_ALB_CLIENT_ID` | none | comma separated OIDC client IDs | `alb` only: the client ID of the listener rule's OIDC settings (EKS: the `clientID` in `oidc.env`, which `deploy.sh` copies here). The signed token's `client` value must be one of them. | Required with `alb` |
 | `AUTH_CF_TEAM` | none | a Zero Trust team name or `<team>.cloudflareaccess.com` | `cloudflare` only, required. | No |
 | `AUTH_CF_AUD` | none | the Access application's AUD tag, 16 to 128 letters and digits | `cloudflare` only, required. | No |
 | `AUTH_IAP_AUDIENCE` | none | `/projects/<number>/global/backendServices/<id>`, `/projects/<number>/apps/<id>` or `/projects/<number>/locations/<region>/services/<name>` | `iap` only, required. | No |
 | `AUTH_ENTRA_TENANT_ID` | none | a GUID | `oidc`: your Entra tenant. Needs `AUTH_ENTRA_CLIENT_ID`. | No |
 | `AUTH_ENTRA_CLIENT_ID` | none | a GUID | `oidc`: the app registration's Application (client) ID. | No |
 | `AUTH_GOOGLE_CLIENT_ID` | none | `<number>-<id>.apps.googleusercontent.com` | `oidc`: Google sign-in. Needs `AUTH_ALLOWED_DOMAINS`. With `oidc`, set the Entra pair, this, or both. | No |
-| `AUTH_ALLOW_TEST_ENDPOINTS` | `false` | boolean | **Test only.** Permits `AUTH_KEYS_URL`. By itself it changes nothing. | Accepted, but does nothing alone; `AUTH_KEYS_URL` is what production refuses |
-| `AUTH_KEYS_URL` | none | `https://` URL, or `http://` on a loopback address | **Test only.** Replaces every vendor key address the gate would fetch signing keys from with this one URL, for a test double. Needs `AUTH_ALLOW_TEST_ENDPOINTS=true`. Never point it at a server you do not fully control: whoever serves the keys can sign in as anyone. | Refused, even with `ALLOW_INSECURE=true` |
+| `AUTH_ALLOW_TEST_ENDPOINTS` | `false` | boolean | **Test only.** Permits `AUTH_KEYS_URL`. By itself it changes nothing. | Refused in every `AUTH_MODE`, even with `ALLOW_INSECURE=true` |
+| `AUTH_KEYS_URL` | none | `https://` URL, or `http://` on a loopback address | **Test only.** Replaces every vendor key address the gate would fetch signing keys from with this one URL, for a test double. Needs `AUTH_ALLOW_TEST_ENDPOINTS=true`. Never point it at a server you do not fully control: whoever serves the keys can sign in as anyone. | Refused in every `AUTH_MODE`, even with `ALLOW_INSECURE=true` |
 
-`AUTH_ALLOW_TEST_ENDPOINTS` and `AUTH_KEYS_URL` exist for the test suite. They are not in `.env.example` and have no use in a real deployment.
+`AUTH_ALLOW_TEST_ENDPOINTS` and `AUTH_KEYS_URL` exist for the test suite. They are not in `.env.example` and have no use in a real deployment. Both are refused in production whatever `AUTH_MODE` is (before, only `AUTH_KEYS_URL` was, and only with `proxy`).
+
+How many signing-key lookups an unsigned request can cause behind an ALB is fixed in code, not a setting: at most 8 key fetches per minute in total, at most 32 cached keys and 32 remembered unknown key ids. A token with a key ID the key server does not know is a failed sign-in (`401`, counted by the failed sign-in throttle), not a `503`.
 
 ## Uploads, traces and storage
 
@@ -101,14 +105,15 @@ Off by default. With `AI_PROVIDER=off`, `/v1/ask` answers from code alone. The m
 | Setting | Default | Allowed | What it does | Production |
 |---|---|---|---|---|
 | `AI_PROVIDER` | `off` | `off`, `bedrock_mantle`, `anthropic` | Which provider runs the agent. | No |
-| `BEDROCK_MANTLE_BASE_URL` | `https://bedrock-mantle.us-east-1.api.aws/v1` | `https://bedrock-mantle.<region>.api.aws/v1` (the `/openai/v1` form is also accepted) | Amazon Bedrock Mantle endpoint. Checked at startup **even when `AI_PROVIDER` is not `bedrock_mantle`**. Any other URL is refused unless `AGENT_ALLOW_NON_AWS=true`. | Non-AWS URLs need `AGENT_ALLOW_NON_AWS`, which production refuses |
+| `BEDROCK_MANTLE_BASE_URL` | `https://bedrock-mantle.us-east-1.api.aws/v1` | `https://bedrock-mantle.<region>.api.aws/v1` (the `/openai/v1` form is also accepted) | Amazon Bedrock Mantle endpoint. Checked at startup **even when `AI_PROVIDER` is not `bedrock_mantle`**. Any other URL is refused unless its host is named in `AI_ALLOWED_HOSTS` (https only) or, outside production, `AGENT_ALLOW_NON_AWS=true`. | Only the AWS address, or an https host named in `AI_ALLOWED_HOSTS` |
 | `BEDROCK_API_KEY` | none | the key | Required with `bedrock_mantle` (or `BEDROCK_API_KEY_FILE`). Never logged or returned. | No |
 | `BEDROCK_API_KEY_FILE` | none | a file path | The key from a mounted file. | No |
 | `BEDROCK_MODEL` | `openai.gpt-oss-20b` | 1 to 128 of letters, digits and `. _ : - /` | Model for `bedrock_mantle`. | No |
 | `AGENT_API` | `chat` | `chat`, `responses` | Bedrock Mantle only: Chat Completions, or Responses (stateless, `store: false`). | No |
 | `ANTHROPIC_API_KEY` | none | the key, no whitespace | Required with `anthropic` (or `ANTHROPIC_API_KEY_FILE`). Never logged or returned; `/v1/status` says only whether it is set. | No |
 | `ANTHROPIC_API_KEY_FILE` | none | a file path | The key from a mounted file. | No |
-| `ANTHROPIC_BASE_URL` | `https://api.anthropic.com` | `https://` URL without credentials; `http://` only on a loopback address together with `AGENT_ALLOW_NON_AWS=true` | Anthropic API address. | The `http://` test form is refused |
+| `ANTHROPIC_BASE_URL` | `https://api.anthropic.com` | `https://` URL without credentials; `http://` only on a loopback address together with `AGENT_ALLOW_NON_AWS=true` | Anthropic API address. The API key and file text go to this host. | With `AI_PROVIDER=anthropic` the host must be `api.anthropic.com` or named in `AI_ALLOWED_HOSTS`; the `http://` test form is refused |
+| `AI_ALLOWED_HOSTS` | none | comma separated host names, or `host:port` (no scheme, path, user or wildcard) | The only hosts besides the provider's own (`bedrock-mantle.<region>.api.aws`, `api.anthropic.com`) the model client may reach, always over https. Name a gateway here before pointing `ANTHROPIC_BASE_URL` or `BEDROCK_MANTLE_BASE_URL` at it in production. A host name alone means the default https port; name `host:8443` for another. The service logs the endpoint's host at startup. | The way to reach a gateway; plain http is never allowed |
 | `ANTHROPIC_MODEL` | `claude-sonnet-5-5` | 1 to 128 of letters, digits and `. _ : - /` | Model for fault finding (`/v1/ask`). | No |
 | `AGENT_MAX_STEPS` | `8` | 2 to 30 | Most model turns in one ask. | No |
 | `AGENT_TIMEOUT_MS` | `30000` | 1000 to 600000 | Time allowed for one model call. | No |
@@ -116,7 +121,7 @@ Off by default. With `AI_PROVIDER=off`, `/v1/ask` answers from code alone. The m
 | `AGENT_DEADLINE_MS` | `90000` | 5000 to 900000 | Total time for one ask, retries included. When it passes, the deterministic answer is returned with `fallback: true`. | No |
 | `AGENT_REASONING_EFFORT` | `low` | `low`, `medium`, `high` | How hard the model thinks (Anthropic: `output_config.effort`). | No |
 | `AGENT_MAX_OUTPUT_TOKENS` | `4096` | 256 to 65536 | Output budget per model call, thinking included. A truncated turn is retried once at twice the budget. | No |
-| `AGENT_ALLOW_NON_AWS` | `false` | boolean | **Test doubles only.** Lets the model clients talk to a local stand-in server instead of the real provider. | Refused unless `ALLOW_INSECURE=true` |
+| `AGENT_ALLOW_NON_AWS` | `false` | boolean | **Test doubles only.** Lets the model clients talk to a local stand-in server, over plain http, instead of the real provider. Logged as `PROTECTION OFF` at startup. | Always refused, `ALLOW_INSECURE=true` or not |
 
 ## AI second opinion
 
