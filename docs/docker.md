@@ -69,3 +69,13 @@ docker build --secret id=build_ca,src=/path/to/corp-ca.pem -t backscatter-api:lo
 - a `runs-on` label for it. Do not put that on the label other jobs use.
 
 What it costs: a mounted Docker socket gives every job on that runner root on the runner's VM. Give the runner a label of its own for this job, keep it away from repositories you do not trust, and run `docker builder prune` on the VM now and then, because build cache stays on the host.
+
+## The base image and its licenses
+
+The image is built on the official `node:22-alpine` image, pinned by digest in the [Dockerfile](../Dockerfile). A Docker image hands over everything in it, so the image carries more than this repository's code and the npm packages.
+
+- **Covered:** the npm packages the service runs on and the IBM Plex fonts. `/app/THIRD-PARTY-NOTICES.txt` carries their license texts, and `/app/sbom.cdx.json` lists the packages. `npm run check:licenses` checks in CI that every runtime package and font has its license text and that none is AGPL, SSPL or a GPL variant.
+- **Not covered:** the base image's own layers. The bill of materials and the notices do not list or reproduce the Alpine Linux packages (the C library, BusyBox and the rest of the Alpine base) or the Node.js runtime and the libraries built into it. Each has its own licenses, some of them copyleft.
+- **Where those projects publish their sources:** the Alpine Linux project publishes the build files for its packages, and the Node.js project publishes the Node.js source code, each on its own public project site. The official image's own build files are public too. Find them through the project sites, and use the digest in the Dockerfile to know which image to look up. This repository does not copy them.
+
+This note says what is and is not covered. It does not claim to satisfy any license. What a customer must be given when an image is handed over is a question for a lawyer ([vendor-checklist.md](vendor-checklist.md)).
