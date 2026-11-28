@@ -101,6 +101,21 @@ AUTH_ALLOWED_DOMAINS=yourcompany.com
 
 ID tokens last about an hour; when the gate lets one expire, the page shows "Signed out: reload".
 
+### Who a signed-in person is
+
+Every preset reads the same few things from the signed token, and nothing from any other header. A person is the token's issuer plus their id at that issuer, never an email: the same email at Entra and at Google is two people, and an email given to a new hire is a new person. Their traces stay under the id the service has always given the account, so nothing moves. The organization claim and the Entra app roles are read for the organization and role mapping that comes with the database; today, with one organization, nothing is decided by them.
+
+| Preset | Issuer | Id at the issuer | Organization claim | Roles from the token |
+|---|---|---|---|---|
+| `alb` with Entra | the `iss` the load balancer signed (pinned) | `sub` (pairwise per app) | the tenant in that issuer | none |
+| `alb` with Google | `https://accounts.google.com` | `sub` | `hd`, with a verified email | none |
+| `cloudflare` | your team, `https://<team>.cloudflareaccess.com` | `sub` (`common_name` for a service token) | the email's domain only (weak) | none |
+| `iap` | `https://cloud.google.com/iap` | `sub` | `hd` | none |
+| `oidc` with Entra | `https://login.microsoftonline.com/<tenant>/v2.0` (a v1 token counts as the same) | `oid` | `tid` | `roles` (app roles); `groups` are ignored |
+| `oidc` with Google | `https://accounts.google.com` | `sub` | `hd` (required) | none |
+
+An Entra token whose `idp` names another identity provider is a guest from elsewhere; that is recorded too. Recreating the Entra app registration changes every pairwise `sub` an ALB sees, so every person would start again with no traces.
+
 ## Troubleshooting
 
 `/v1/status` answers `401 signin_required` with the reason in the message (for example "token is for another Access application", "sign-in expired", "token was not signed by this load balancer"), and the service logs the same reason at warn level (never the token). `403 account_not_allowed`: signed in, but not in `AUTH_ALLOWED_DOMAINS` / `AUTH_ALLOWED_EMAILS` (for Google and IAP, by the `hd` claim). `503 auth_unavailable`: the vendor's key endpoint could not be reached and no key is cached yet. `403 cross_site`: a page on another site tried to post to the service.

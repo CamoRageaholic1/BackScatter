@@ -119,8 +119,8 @@ describe('TraceRepo contract (memory driver)', () => {
 
   it('the memory driver holds one organization: a principal of another is refused, not served from the same owners', async () => {
     const { repo, id } = await rig();
-    await assert.rejects(repo.get(principalFor('test', 'acme'), id), /one organization/);
-    await assert.rejects(repo.listRows(principalFor('test', 'acme'), 10), /one organization/);
+    await assert.rejects(repo.get(principalFor('test', { orgId: 'acme' }), id), /one organization/);
+    await assert.rejects(repo.listRows(principalFor('test', { orgId: 'acme' }), 10), /one organization/);
   });
 
   it('two uploads in the same millisecond list in one fixed order, call after call', async () => {

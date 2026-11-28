@@ -55,12 +55,41 @@ export interface GateSettings {
   skewS: number;
 }
 
+/**
+ * Where a signed-in account belongs, read from the signed token only: the input for mapping it to an organization
+ * (the backbone plan, section C). Nothing here is acted on yet; with one organization every account maps to it.
+ *  - entra_tenant: the Entra tenant id, from `tid` (oidc) or the pinned issuer the ALB signed (alb with Entra);
+ *  - google_domain: the Google Workspace domain `hd`, only with a verified email (alb with Google, iap, oidc Google);
+ *  - email_domain: the domain of the email the gate states (Cloudflare Access, an ALB with another identity provider):
+ *    weak, the service cannot tell who vouches for it;
+ *  - none: the token says nothing usable (iap without hd).
+ */
+export type GateOrg = { kind: 'entra_tenant' | 'google_domain' | 'email_domain'; id: string } | { kind: 'none' };
+
 export interface GateUser {
-  /** Stable, non-reversible id for this account (owner of its traces, rate limit bucket). */
+  /**
+   * Stable, non-reversible id for this account (owner of its traces, rate limit bucket). Unchanged by the fields below:
+   * it names the PERSIST_DIR folder, so it must stay the same for an account that is already signed in.
+   */
   id: string;
   /** The account's email or sign-in name as the signed token states it, for display and the audit log. */
   email: string | null;
   name: string | null;
+  /**
+   * With `subject`, the key for a person: who vouches for the account (the token's issuer, as the gate checked it, with
+   * one spelling per identity provider: Google's two spellings are one, an Entra v1 issuer is written as the tenant's v2
+   * one). Never an email: the same email at Entra and at Google is two people, and an email given to a new hire is a new
+   * person. alb: the issuer in the header the load balancer signed (empty only outside production, when no issuer is
+   * pinned and the load balancer sent none).
+   */
+  issuer: string;
+  /** The account's id at that issuer: `oid` for an Entra ID token (oidc), else `sub` (Cloudflare: `common_name` without `sub`). */
+  subject: string;
+  org: GateOrg;
+  /** Entra app roles from an Entra ID token (oidc): plain strings only, at most 50. Empty for every other gate (roles come from configuration). */
+  roles: string[];
+  /** Entra ID token (oidc): `idp` names another identity provider than the issuer, so the account is a guest from elsewhere. Recorded, not acted on yet. */
+  guest: boolean;
 }
 
 export type GateResult =
@@ -332,6 +361,26 @@ class AlbKeySource {
 }
 
 const idOf = (...parts: string[]) => 'u' + createHash('sha256').update('backscatter-user:' + parts.join('|'), 'utf8').digest('hex').slice(0, 15);
+const GUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const ENTRA_ISSUER_RE = new RegExp(`^https://login\\.microsoftonline\\.com/(${GUID})/v2\\.0$`, 'i');
+const ENTRA_ISSUER_V1_RE = new RegExp(`^https://sts\\.windows\\.net/(${GUID})/$`, 'i');
+/** The Entra tenant an issuer names, in its v2 or v1 form (lower case), or null for any other issuer. */
+export function entraTenantOf(iss: string): string | null {
+  const m = ENTRA_ISSUER_RE.exec(iss) ?? ENTRA_ISSUER_V1_RE.exec(iss);
+  return m ? m[1].toLowerCase() : null;
+}
+const GOOGLE_ISSUER = 'https://accounts.google.com';
+const ROLE_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+/** Entra app roles as the signed token lists them: strings of a plain shape, each once, at most 50; anything else is dropped. */
+function rolesOf(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  return [...new Set(v.filter((r): r is string => typeof r === 'string' && ROLE_RE.test(r)))].slice(0, 50);
+}
+/** The organization claim of an account whose domain the service cannot verify: its email's domain, or none. */
+const emailOrg = (email: string | null): GateOrg => {
+  const d = domainOf(email);
+  return d ? { kind: 'email_domain', id: d } : { kind: 'none' };
+};
 const lc = (s: string | null) => (s ? s.toLowerCase() : null);
 const domainOf = (email: string | null) => (email && email.includes('@') ? email.slice(email.lastIndexOf('@') + 1).toLowerCase() : null);
 
@@ -467,14 +516,19 @@ export class Gate {
         if (payload.email_verified !== true && payload.email_verified !== 'true') throw new Reject('Google account email is not verified');
         hd = lc(str(payload.hd));
       }
-      user = { id: idOf('alb', iss ?? '', sub), email: lc(str(payload.email)), name: str(payload.name) };
+      const email = lc(str(payload.email));
+      const tenant = iss ? entraTenantOf(iss) : null;
+      // The issuer is in the header the load balancer signed, and pinned in production.
+      const org: GateOrg = google ? (hd ? { kind: 'google_domain', id: hd } : { kind: 'none' }) : tenant ? { kind: 'entra_tenant', id: tenant } : emailOrg(email);
+      user = { id: idOf('alb', iss ?? '', sub), email, name: str(payload.name), issuer: google ? GOOGLE_ISSUER : tenant ? ENTRA_ISSUER(tenant) : (iss ?? ''), subject: sub, org, roles: [], guest: false };
     } else if (s.preset === 'cloudflare') {
       const c = s.cloudflare!;
       if (payload.iss !== c.issuer) throw new Reject('token is from another Cloudflare team');
       if (!auds.includes(c.aud)) throw new Reject('token is for another Access application');
       const sub = str(payload.sub) ?? str(payload.common_name);
       if (!sub) throw new Reject('token has no subject');
-      user = { id: idOf('cf', c.issuer, sub), email: lc(str(payload.email)), name: str(payload.common_name) };
+      const email = lc(str(payload.email));
+      user = { id: idOf('cf', c.issuer, sub), email, name: str(payload.common_name), issuer: c.issuer, subject: sub, org: emailOrg(email), roles: [], guest: false };
     } else if (s.preset === 'iap') {
       const g = s.iap!;
       if (payload.iss !== IAP_ISSUER) throw new Reject('token is not from IAP');
@@ -482,7 +536,7 @@ export class Gate {
       const sub = str(payload.sub);
       if (!sub) throw new Reject('token has no subject');
       hd = lc(str(payload.hd));
-      user = { id: idOf('iap', sub), email: lc(str(payload.email)), name: null };
+      user = { id: idOf('iap', sub), email: lc(str(payload.email)), name: null, issuer: IAP_ISSUER, subject: sub, org: hd ? { kind: 'google_domain', id: hd } : { kind: 'none' }, roles: [], guest: false };
     } else if (google) {
       const g = s.google!;
       if (!auds.includes(g.clientId)) throw new Reject('token is for another Google client');
@@ -491,14 +545,18 @@ export class Gate {
       if (!sub) throw new Reject('token has no subject');
       hd = lc(str(payload.hd));
       if (!hd) throw new Reject('not a Google Workspace account');
-      user = { id: idOf('google', sub), email: lc(str(payload.email)), name: str(payload.name) };
+      user = { id: idOf('google', sub), email: lc(str(payload.email)), name: str(payload.name), issuer: GOOGLE_ISSUER, subject: sub, org: { kind: 'google_domain', id: hd }, roles: [], guest: false };
     } else {
       const e = s.entra!;
       if (!auds.includes(e.clientId)) throw new Reject('token is for another Entra app');
       if (payload.tid !== e.tenant) throw new Reject('token is from another Entra tenant');
       const oid = str(payload.oid);
       if (!oid) throw new Reject('token has no object id (oid)');
-      user = { id: idOf('entra', e.tenant, oid), email: lc(str(payload.preferred_username) ?? str(payload.email) ?? str(payload.upn)), name: str(payload.name) };
+      // idp is present only when another identity provider signed the person in (a guest); for a member it is absent or the issuer.
+      const idp = str(payload.idp);
+      const guest = idp !== null && idp !== str(payload.iss);
+      // groups are ignored: a token can leave them out (the overage claim), so they cannot decide anything.
+      user = { id: idOf('entra', e.tenant, oid), email: lc(str(payload.preferred_username) ?? str(payload.email) ?? str(payload.upn)), name: str(payload.name), issuer: ENTRA_ISSUER(e.tenant), subject: oid, org: { kind: 'entra_tenant', id: e.tenant }, roles: rolesOf(payload.roles), guest };
     }
 
     // Optional (Google: required) allowlist on top of the gate's own policy.
