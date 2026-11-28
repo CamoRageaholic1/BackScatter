@@ -18,9 +18,9 @@ Layout and ownership (do not edit files you do not own):
 
 Conventions:
 - TypeScript, ESM (`"type": "module"`), NodeNext resolution: relative imports end in `.js` (e.g. `import { parseSor } from '../sor/parse.js'`).
-- Tests: `node:test` + `node:assert/strict`, run with `node --import tsx --test test/<yours>*.test.ts`. The full suite is `npm test`.
+- Tests: `node:test` + `node:assert/strict`, run with `node --import tsx --test test/<yours>*.test.ts`. The full suite is `npm test`. `npm run lint` (ESLint with typescript-eslint, `eslint.config.js`: unused code, unawaited promises and unsafe patterns, no style rules) and `npm run typecheck` must pass too; `npm run coverage` prints Node's built-in coverage for `src/` (no threshold is enforced). The same checks run in `.forgejo/workflows/ci.yml`.
 - Types come from `src/contract.ts`. Add optional fields only; report additions.
-- No new npm dependencies without need. Installed: fastify 5, @fastify/multipart 9, @modelcontextprotocol/sdk 1.30, zod 4, openai 7, tsx, typescript 5.9.
+- No new npm dependencies without need. Installed: fastify 5, @fastify/multipart 9, @modelcontextprotocol/sdk 1.30, zod 4, openai 7, tsx, typescript 5.9; for lint: eslint 10, @eslint/js, typescript-eslint, globals (dev only).
 - The Backscatter engine is `import { BSEngine, BSRoute, BS_SCENARIOS } from '../engine.js'` (CommonJS globals, typed any).
 - - No em dashes (U+2014) in any user-facing text. No real customer data anywhere in the repo.
 

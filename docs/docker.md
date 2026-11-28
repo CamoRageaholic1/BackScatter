@@ -59,3 +59,4 @@ docker build --secret id=build_ca,src=/path/to/corp-ca.pem -t backscatter-api:lo
   them out of git.
 - The image carries no customer data. Traces live in memory and are dropped after `TRACE_TTL_MIN` unless you set `PERSIST_DIR` to a volume.
 - The image carries `/app/LICENSE` and `/app/THIRD-PARTY-NOTICES.txt`, written during the build from the packages it ships.
+- The image carries `/app/sbom.cdx.json`, a CycloneDX software bill of materials of the npm packages it ships, written during the build by `npm sbom --omit=dev`. Read it with `docker run --rm --entrypoint cat backscatter-api /app/sbom.cdx.json`. It does not list the Alpine and Node layers; those come from the base image, which the Dockerfile pins by digest (`node:22-alpine@sha256:...`). To move the pin, look the tag up again and change both `FROM` lines (the Dockerfile header has the command).

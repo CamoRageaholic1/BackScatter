@@ -2,7 +2,7 @@
 
 How to run BackScatteR day to day: check it is alive, read its logs and audit records, size it, rotate keys, upgrade and roll back, renew the security contact, and find out what an error means. It is written for the person on call.
 
-The short version of what is **not** here yet, so you do not look for it: there is no metrics endpoint, no readiness endpoint, no CI pipeline in the repository, no SBOM, and no support for more than one instance. Health is one liveness URL. Everything else below is what exists today.
+The short version of what is **not** here yet, so you do not look for it: there is no metrics endpoint, no readiness endpoint, no image signing, and no support for more than one instance. A Forgejo Actions workflow in the repository checks every push (see [architecture.md](architecture.md#what-is-not-here-yet)); it is not a release pipeline. Health is one liveness URL. Everything else below is what exists today.
 
 Configuration names are explained in [configuration.md](configuration.md). The design is in [architecture.md](architecture.md).
 
@@ -226,7 +226,7 @@ The service does not renew it. The reminders are:
 - the service logs a warning at startup when `Expires` is under 30 days away or past;
 - `npm test` fails (`test/security-txt.test.ts`) from 30 days before, and also fails if the date is more than a year away (RFC 9116 asks for less than a year).
 
-Because there is no CI, nothing runs that test for you. Put a yearly reminder in a calendar about a month before the date.
+The CI workflow runs that test on every push, but only while someone is pushing: a quiet repository gets no run. Put a yearly reminder in a calendar about a month before the date.
 
 To renew: edit `SECURITY_TXT_EXPIRES` to a date less than a year ahead, run `npm test`, then build and deploy the new version. If the contact address changes, change `SECURITY_CONTACT` in the same file and the matching text in the page's Legal dialog (`test/security-txt.test.ts` checks they agree).
 

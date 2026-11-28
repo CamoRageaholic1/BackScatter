@@ -151,6 +151,7 @@ Behind a sign-in gate each record also carries the account's email. Never file t
 
 - Multi-stage build; the runtime image has production dependencies only and runs as the user `bsapi` (uid and gid 10001, numeric so Kubernetes can check `runAsNonRoot`). Code and assets are root-owned, so the service user cannot modify them. `npm`, `npx`, `corepack` and `yarn` are removed from the runtime image (the service never calls them), which also drops their bundled packages from what a scanner sees.
 - Works with `--read-only` and a small `/tmp` tmpfs; the compose file also drops all capabilities, sets `no-new-privileges`, and limits pids and memory.
+- The base image is pinned by digest (`node:22-alpine@sha256:...`), and the build writes a CycloneDX SBOM of the npm packages to `/app/sbom.cdx.json`. The Forgejo Actions workflow (`.forgejo/workflows/ci.yml`) runs `npm audit` on the runtime dependencies on every push. Nothing in the repository scans the built image or the source for secrets, and images are not signed; on EKS the ECR repository scans each pushed image (`deploy/eks/deploy.sh`).
 - A corporate CA for `npm ci` can be passed as a BuildKit secret (`--secret id=build_ca,...`); it is not stored in any layer.
 - Terminate TLS in front of the service (reverse proxy or load balancer). Set `TRUST_PROXY` to the number of proxies in front (or their address range) only when that proxy is yours; `true` lets the client choose its own address.
 

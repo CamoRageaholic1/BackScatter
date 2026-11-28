@@ -6,7 +6,12 @@
 # Behind a TLS-inspecting proxy, pass its CA as a build secret (used for npm ci only, never stored in a layer):
 #   docker build --secret id=build_ca,src=/path/to/corp-ca.pem -t backscatter-api .
 
-FROM node:22-alpine AS build
+# Base image pinned by digest (the multi-arch index of node:22-alpine, read from the Docker Hub registry on 2026-11-27).
+# The tag stays for people; the digest is what the build uses. To move it, look the tag up again and change both stages:
+#   curl -fsSI -H "Authorization: Bearer $(curl -fsS 'https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/node:pull' | jq -r .token)" \
+#     -H 'Accept: application/vnd.oci.image.index.v1+json' https://registry-1.docker.io/v2/library/node/manifests/22-alpine | grep -i docker-content-digest
+# (or `docker buildx imagetools inspect node:22-alpine`).
+FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN --mount=type=secret,id=build_ca \
@@ -17,11 +22,15 @@ COPY src ./src
 COPY vendor ./vendor
 COPY scripts/third-party-notices.ts ./scripts/
 # The notices are written after the prune, so they list exactly the packages the image ships.
+# The SBOM (CycloneDX JSON, the same command as `npm run sbom`) is written before the prune, because `npm sbom` refuses a
+# tree that lacks the dev dependencies package.json names; --omit=dev leaves them out of the SBOM, so it lists the same
+# packages the prune keeps. It covers the npm packages; the Alpine and Node layers come from the pinned base digest above.
 RUN npx tsc -p tsconfig.json \
+ && npm sbom --omit=dev --sbom-format=cyclonedx --sbom-type=application > /app/sbom.cdx.json \
  && npm prune --omit=dev --no-audit --no-fund \
  && node dist/scripts/third-party-notices.js --out /app/THIRD-PARTY-NOTICES.txt
 
-FROM node:22-alpine AS runtime
+FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS runtime
 LABEL org.opencontainers.image.title="backscatter-api" \
       org.opencontainers.image.description="OTDR .sor in, the fault along the fiber out. Deterministic trace analysis with an optional AI agent (Bedrock Mantle or the Anthropic API)."
 ENV NODE_ENV=production \
@@ -33,6 +42,7 @@ COPY --from=build --chown=root:root /app/package.json ./package.json
 COPY --from=build --chown=root:root /app/node_modules ./node_modules
 COPY --from=build --chown=root:root /app/dist ./dist
 COPY --from=build --chown=root:root /app/THIRD-PARTY-NOTICES.txt ./THIRD-PARTY-NOTICES.txt
+COPY --from=build --chown=root:root /app/sbom.cdx.json ./sbom.cdx.json
 COPY --chown=root:root LICENSE ./LICENSE
 # Runtime assets next to the compiled modules that load them:
 #   dist/src/engine.js requires ../vendor/*.cjs, the page loads dist/src/web/static.
