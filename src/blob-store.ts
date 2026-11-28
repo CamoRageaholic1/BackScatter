@@ -27,7 +27,10 @@ import { lstat, mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promi
 import { isAbsolute, join, resolve, sep } from 'node:path';
 
 export interface BlobStore {
-  /** Store these bytes for the organization: always written whole to a temporary name, then renamed. Returns their SHA-256. */
+  /**
+   * Store these bytes for the organization: nothing is written when an intact copy is there (a plain file whose bytes hash
+   * to the digest); otherwise they are written whole to a temporary name, synced and renamed. Returns their SHA-256.
+   */
   put(orgId: string, bytes: Uint8Array): Promise<string>;
   /** The bytes stored under this digest, checked against it; null when there are none or they are damaged. */
   get(orgId: string, sha256: string): Promise<Uint8Array | null>;
@@ -92,6 +95,8 @@ export class FolderBlobStore implements BlobStore {
   private readonly root: string;
   private readonly maxBytes: number;
   private readonly warned = new Set<string>();
+  /** How many times put wrote a file (the tests count them). */
+  writes = 0;
 
   constructor(opts: FolderBlobOptions) {
     if (!isAbsolute(opts.root)) throw new Error('blob store: the root must be an absolute path');
@@ -146,9 +151,25 @@ export class FolderBlobStore implements BlobStore {
     const sha256 = sha256Of(bytes);
     const p = this.pathOf(orgId, sha256);
     await this.folders(p, true);
+    // Read and hashed, not only measured: a damaged file of the right size would otherwise never be rewritten, since the
+    // next upload of those bytes would skip it. Skipping the write when the copy is intact is what keeps uploads of bytes
+    // already stored cheap (no write, sync and rename each time, which also queued every other file call behind them).
+    if (await this.intact(p.file, sha256, bytes.byteLength)) return sha256;
     await writeAtomic(p.file, bytes);
+    this.writes++;
     this.warned.delete(p.file);
     return sha256;
+  }
+
+  /** A plain file of this size whose bytes hash to the digest. */
+  private async intact(file: string, sha256: string, size: number): Promise<boolean> {
+    const st = await lstatOrNull(file);
+    if (!st || !st.isFile() || st.size !== size) return false;
+    try {
+      return sha256Of(new Uint8Array(await readFile(file))) === sha256;
+    } catch {
+      return false;
+    }
   }
 
   async get(orgId: string, sha256: string): Promise<Uint8Array | null> {

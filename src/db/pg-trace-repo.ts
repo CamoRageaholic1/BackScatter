@@ -30,8 +30,9 @@
  * not on every read: the ask's tool calls read their trace many times a second, and a write per read would take a row
  * lock and a WAL record for each. That write does not change the version.
  *
- * The blob rule: a committed row always has its bytes. An upload hashes and writes the bytes before its transaction,
- * holding no connection and no lock (a temporary name, synced, renamed to the digest). Inside its transaction, after it
+ * The blob rule: a committed row always has its bytes. Before its transaction, holding no connection and no lock, an
+ * upload makes sure an intact copy is there: it reads and hashes a file already under the digest, and writes the bytes
+ * (a temporary name, synced, renamed) only when there is none or it is damaged. Inside its transaction, after it
  * counts its reference (BLOB_REF), it takes the blob's advisory lock, which it holds until it commits, and checks the file
  * is there with a cheap check (a plain file of the right size; no second hash). Only when it is not, the rare race with a
  * delete's release that ran between the write and the lock, it writes the bytes again under the lock. A delete that
@@ -298,7 +299,8 @@ export class PgTraceRepo implements TraceRepo {
     const launchM = opts.launchM;
     const mine = adopt(analysis, sha256, bytes);
     const header = JSON.stringify(headerOf({ trace: mine.trace } as StoredTrace));
-    // The bytes first, outside any transaction and lock (the blob rule in the header).
+    // The bytes first, outside any transaction and lock (the blob rule in the header): written only when no intact copy
+    // is there, and intact means hashed, so a damaged file of the right size is rewritten here.
     await this.blobs.put(w.org, bytes);
     let stored: { row: Row; dropped: string | null } | null = null;
     try {
@@ -323,6 +325,8 @@ export class PgTraceRepo implements TraceRepo {
           let dropped: string | null = null;
           if (!now || now.sha256 !== sha256) await tx.query(SQL.BLOB_REF, [w.org, sha256, bytes.byteLength]);
           // Until this commits, a release of these bytes waits; one that ran before the lock shows here as a missing file.
+          // Size only, no hash: this check is not about damage (the write above hashed the copy a moment ago), only the
+          // repair for a release that removed the file since, and it runs holding a connection and the lock.
           await tx.query(SQL.BLOB_LOCK, [w.org, sha256]);
           if (!(await this.blobs.has(w.org, sha256, bytes.byteLength))) await this.blobs.put(w.org, bytes);
           if (now && now.sha256 !== sha256) dropped = (await this.unref(tx, w.org, now.sha256)) ? now.sha256 : null;
