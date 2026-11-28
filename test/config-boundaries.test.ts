@@ -199,7 +199,7 @@ describe('startup notices', () => {
   });
 
   it('say nothing about protections on a normal configuration, and name the host with the AI off', () => {
-    // A normal production configuration names an admin key; without one the only line is the no-admin warning (below).
+    // A normal production configuration names an admin key; without one the only line is the no-admin info line (below).
     const withAdmin = { ...prod, API_KEYS: `${KEY},${KEY}-admin:admin` };
     const adminLine = { level: 'info', msg: `API keys with the admin scope: ${keyIdOf(`${KEY}-admin`)}` };
     assert.deepEqual(startupNotices(loadConfig({ ...withAdmin })), [adminLine]);
@@ -207,10 +207,10 @@ describe('startup notices', () => {
     assert.deepEqual(n, [{ level: 'info', msg: 'AI endpoint: bedrock_mantle at bedrock-mantle.us-east-1.api.aws' }, adminLine]);
   });
 
-  it('name the admin keys by key id only, and warn in production when nobody is an admin', () => {
+  it('name the admin keys by key id only, and say in production when nobody is an admin (info until admin routes exist)', () => {
     const msgs = startupNotices(loadConfig({ ...prod, API_KEYS: `${KEY}:read+admin` })).map((x) => x.msg).join('\n');
     assert.ok(msgs.includes(keyIdOf(KEY)) && !msgs.includes(KEY), 'the key id, never the key');
-    assert.deepEqual(startupNotices(loadConfig({ ...prod })), [{ level: 'warn', msg: 'No admin is configured: nobody can use /v1/admin. Give an API key :admin in API_KEYS (docs/auth.md, Roles)' }]);
+    assert.deepEqual(startupNotices(loadConfig({ ...prod })), [{ level: 'info', msg: 'No admin is configured: nobody can use /v1/admin. Give an API key :admin in API_KEYS (docs/auth.md, Roles)' }]);
     assert.deepEqual(startupNotices(loadConfig({ ...dev })), [], 'not outside production');
   });
 

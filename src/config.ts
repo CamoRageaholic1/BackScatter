@@ -65,6 +65,8 @@ export interface Config {
     keyIds: string[];
     /** scopes per key, same order as keyHashes (a key without ":scopes" gets all of them) */
     keyScopes: Scope[][];
+    /** Role settings given outside AUTH_MODE=proxy, where they do nothing: named in a startup warning (src/http/startup.ts). */
+    ignoredRoleSettings: string[];
   };
   /** feet or meters for server-written text when a request does not say (DEFAULT_UNITS) */
   defaultUnits: Units;
@@ -451,10 +453,12 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       if (k.startsWith('eyJ')) issues.push(`API_KEYS entry ${i + 1} looks like a JWT; use a random key (openssl rand -hex 24)`);
     }
   }
-  // The role settings are read only behind a gate: anywhere else they could never take effect, so they are refused.
+  // The role settings are read only behind a gate. Anywhere else they change nothing (a .env shared with a gated setup, say),
+  // so they are not refused: they are named in a startup warning that says they are ignored in this mode.
+  const ignoredRoleSettings: string[] = [];
   if (!opts.local && e.AUTH_MODE !== 'proxy') {
     for (const [name, set] of [['AUTH_ADMINS', e.AUTH_ADMINS.length > 0], ['AUTH_ADMIN_ROLE', !!e.AUTH_ADMIN_ROLE], ['AUTH_DEFAULT_ROLE', !!e.AUTH_DEFAULT_ROLE]] as const) {
-      if (set) issues.push(`${name} is read only with AUTH_MODE=proxy (people signed in through a gate); with AUTH_MODE=${e.AUTH_MODE} it would never take effect. Remove it; an API key gets the admin scope with :admin in API_KEYS`);
+      if (set) ignoredRoleSettings.push(name);
     }
   }
   const gate = e.AUTH_MODE === 'proxy' && !opts.local ? gateSettings(e, prod, issues) : null;
@@ -568,6 +572,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       keyIds: withKeys ? keys.map((k) => keyIdOf(k.key)) : [],
       keyScopes: withKeys ? keys.map((k) => k.scopes) : [],
       lanHosts: e.AUTH_MODE === 'lan' ? [...new Set(e.LAN_HOSTS.map((h) => h.toLowerCase()))] : [],
+      ignoredRoleSettings,
     },
     defaultUnits: e.DEFAULT_UNITS,
     maxUploadMb: e.MAX_UPLOAD_MB,
@@ -789,7 +794,10 @@ function isPlainEmail(v: string): boolean {
 function personIssuer(iss: string): string {
   if (isGoogleIssuer(iss)) return 'https://accounts.google.com';
   const tenant = entraTenantOf(iss);
-  return tenant ? ENTRA_ISSUER(tenant) : iss;
+  if (tenant) return ENTRA_ISSUER(tenant);
+  // A Cloudflare Access team issuer as the gate writes it (src/config.ts lowers the team name): any case names the same team.
+  const cf = /^https:\/\/([A-Za-z0-9-]{1,63}\.cloudflareaccess\.com)$/i.exec(iss);
+  return cf ? cloudflareIssuer(cf[1].toLowerCase()) : iss;
 }
 
 /**
