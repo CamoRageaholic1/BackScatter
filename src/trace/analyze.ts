@@ -1090,16 +1090,23 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
   // reflection itself.
   const tableEndPast = !!sorEnd && !!engEnd && sorEnd.xM > engEnd.xM + Math.max(4 * W, 50);
   let tailFloorM: number | null = null;
-  if (engEnd && tailRead && tailRead.lightToM !== null && tableEndPast && tailRead.lightToM > engEnd.xM + Math.max(4 * W, 50)) {
+  // (or the backscatter proof, which goes on across a reflection only where proven fiber resumes at or under
+  // its level before, runs on well past it: proven fiber ends what the tail reading could not read, review 11)
+  const provenOn = !!engEnd && !!tailRead && tableEndPast && provenTo !== null && provenTo > engEnd.xM + Math.max(4 * W, 50);
+  if (engEnd && tailRead && ((tailRead.lightToM !== null && tableEndPast && tailRead.lightToM > engEnd.xM + Math.max(4 * W, 50)) || provenOn)) {
     // fiber-like light goes on past the tail: the reflection is a connector, the light ends further on
-    const x = tailRead.lightToM;
+    const x = tailRead.lightToM !== null && tailRead.lightToM > engEnd.xM + Math.max(4 * W, 50) ? tailRead.lightToM
+      // (the proof shows light at its last window's start, not its end: continuity.ts lastProofAtOrBefore)
+      : provenTo! - proofWindowM(W, dx);
     const ev: TraceEvent = { id: `eng-${eEv.length + 1}`, source: 'engine', index: eEv.length + 1, xM: x, type: 'end', lossDb: null, reflDb: null, saturated: false, attBeforeDbPerKm: null, flags: ['engine-only', 'end-after-tail'] };
     eEv.push(ev);
     merged0.push(ev);
     merged0.sort((p, q) => p.xM - q.xM || (p.source === 'sor' ? -1 : 1));
     if (engEnd.type === 'end') { engEnd.type = engEnd.reflDb !== null || engEnd.saturated ? 'reflective' : 'unknown'; addFlag(engEnd, 'light-continues'); }
     for (const e of merged0) if (e.xM <= x + tol) e.flags = e.flags.filter((f) => f !== 'beyond-end');
-    warn(`The reflection at ${fm(engEnd.xM)} is not the end of the light: past its receiver tail (to ${fm(tailRead.tailEndM)}) the backscatter goes on along a fiber-like slope to ${fm(x)}.`);
+    warn(tailRead.tailEndM < x
+      ? `The reflection at ${fm(engEnd.xM)} is not the end of the light: past its receiver tail (to ${fm(tailRead.tailEndM)}) the backscatter goes on along a fiber-like slope to ${fm(x)}.`
+      : `The reflection at ${fm(engEnd.xM)} is not the end of the light: past it the backscatter goes on along a fiber-like slope to ${fm(x)}.`);
     engEnd = ev;
   } else if (engEnd && tailRead && tailRead.tailEndM > engEnd.xM + Math.max(W, dx)) {
     // (a stronger reflection merged up to topSpan after the end, with no dip between: the end can be anywhere
