@@ -142,7 +142,7 @@ No key. The service answers only when all of these hold:
 - the connection comes from a loopback or private-range address (10.x, 172.16-31.x, 192.168.x, link-local, IPv6 unique-local). A public address gets `403 not_local`. **This is a test of the address range, not of "this machine"**: see the next paragraph;
 - it is not a state-changing request from another site's page (`Sec-Fetch-Site` / `Origin`); scripts and the CLI, which send neither, are fine.
 
-It cannot be combined with `TRUST_PROXY=true` or non-localhost `CORS_ORIGINS`. Programs running as you on the same computer can use it, as they could read `.env` anyway.
+It cannot be combined with `TRUST_PROXY` in any form (`true`, a hop count or a list of ranges) or non-localhost `CORS_ORIGINS`. Programs running as you on the same computer can use it, as they could read `.env` anyway.
 
 **What keeps other machines out is where the port is published, not the peer test.** The check accepts any private address because a container does not see the real client: with Docker Desktop (macOS, Windows) every connection to a published port reaches the container through the VM's forwarder, from a private address such as `192.168.65.1` or `172.17.0.1`, whoever the client is; on Linux a connection from the host to `127.0.0.1:8080` arrives from the bridge gateway (`172.17.0.1` or the Compose network's gateway). From the container, those cannot be told apart from a laptop on `192.168.1.x`. On Linux, a connection from another machine to a port published on all interfaces (`docker run -p 8080:8080`, or Compose without the `127.0.0.1:` prefix) is forwarded by the kernel with the sender's own address kept, so a device on your network, which sends `Host: localhost` by hand (the Host check only stops browsers), is accepted with every scope and no key. We reasoned this from Docker's published networking behaviour and could not test it from other machines. So: **publish the port on `127.0.0.1` only** (`127.0.0.1:8080:8080`, as `docker-compose.yml` does), never `-p 8080:8080`; if the port must be reachable from other machines, use `AUTH_MODE=apikey` or `proxy`. The service logs one info line at startup whenever it is in local mode on a non-loopback address, which is every container, reminding you to check how the port is published; in Compose that line is expected and is the same on the safe and the unsafe setup, so it is the check that matters, not the line.
 
@@ -160,7 +160,7 @@ these hold:
 - it is not a state-changing request from another site's page (`Sec-Fetch-Site` / `Origin`); scripts and the
   CLI on the network, which send neither, are fine.
 
-It cannot be combined with `TRUST_PROXY=true`, and `CORS_ORIGINS` may only name localhost or `LAN_HOSTS`
+It cannot be combined with `TRUST_PROXY` in any form (`true`, a hop count or a list of ranges), and `CORS_ORIGINS` may only name localhost or `LAN_HOSTS`
 (https in production). Rate limits count per device address. **Anyone on the network can use it, including the
 AI features on your provider account**: never publish its port to the internet, put it behind a tunnel, or run
 it on a network guests share unless that is what you want.
