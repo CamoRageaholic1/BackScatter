@@ -528,7 +528,9 @@ export function refinePick(deps: Pick<Deps, 'pickFaultEvent'>, t: AnalyzedTrace,
     return { fault: asPick(top, `Largest loss on a fiber that ${short ? 'is not seen as far as' : 'reaches'} its far end: ${loss.toFixed(2)} dB at ${pastLaunchText(t, top.xM)}.`), notes, lowSignal: !strong };
   }
   notes.push(`${reachWords} and no event reaches 0.15 dB: no clear fault on this trace. Check the far-end equipment, the other wavelength, and the connectors at both ends.`);
-  return { fault, notes, lowSignal: true };
+  // (on a fiber that reaches, nothing to point at is the answer, not a doubt about it: the confidence follows
+  // the answer; where the light is not seen as far as the far end it stays low)
+  return { fault, notes, lowSignal: short };
 }
 
 /** First reflective connector-like event where a launch cable end would be (100 m to 5 km), if the analysis did not call one. */
