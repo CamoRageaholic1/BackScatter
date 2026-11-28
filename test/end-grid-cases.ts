@@ -293,7 +293,7 @@ export function pulseGrid(): GridCase[] {
  *  - healthy fibers: a lossy reflective connector (3 to 12 dB, -14.7 to -35 dB) at 3 km, then 0.5 to 20
  *    pulse widths of fiber to a far end of -14.7 to -60 dB, the table's end and the expected length at the
  *    far end: never a break; cannot tell only where the tail hides the far end.
- * The full families are 1,184 and 1,080 cells (END_FAMILY_FULL=1); the suite runs every eighth.
+ * The full families are 1,184 and 1,080 cells (`npm run test:end-full`, CI's end-grid job); the suite runs every eighth.
  */
 export function tailFamily(stride = 1, offset = 0): GridCase[] {
   const out: GridCase[] = [];
@@ -329,8 +329,99 @@ export function connectorFamily(stride = 1, offset = 0): GridCase[] {
   return out;
 }
 
+/** A strong break the table marks k pulse widths further on, the expected length at the mark: never reaches past the records allowance, never PASS. */
+function markedBreak(name: string, elements: any[], B: number, pulseNs: number, k: number, refl: number, seed = 11, listed: Ev[] = []): GridCase {
+  const W = wOf(pulseNs), M = B + k * W, records = Math.max(0.02 * M, 50);
+  return {
+    name,
+    bytes: () => sim(elements, pulseNs, 20000, (d) => [front, ...listed.map((e) => ({ ...e, xM: d(e.xM) })), endAt(d(M), refl)], seed),
+    expectedEndM: M, must: 'break', atM: B, tolM: Math.max(1.5 * W, 50), honestRange: true, hiddenCannotOk: true,
+    ...(M - B <= Math.max(records, W) + W / 8 ? { recordsReachOk: true } : {}), // (W / 8: the end is read to about a sample)
+  };
+}
+
+const EVENTS_BEFORE: Record<string, object> = {
+  'a 0.3 dB splice': { t: 'splice', loss: 0.3 },
+  'a 1 dB bend': { t: 'bend', loss: 1 },
+  'a 0.5 dB -45 dB connector': { t: 'connector', loss: 0.5, refl: -45 },
+  'a 1:2 splitter': { t: 'splitter', ratio: 2 },
+};
+
+/**
+ * Where the fiber before a strong break cannot be measured, the tail is still read (review 7, round 8):
+ *  - an ordinary event (splice, bend, connector, splitter) 0.5 to 8 pulse widths before a -14.7 or -30 dB
+ *    break at 3 km, 100 ns to 1 us, the table's end 4.5 to 24 pulse widths past the break and the expected
+ *    length there: 1,344 cells;
+ *  - a break 2 to 8 pulse widths from the OTDR port, the same pulses and table ends: 432 cells.
+ * Every cell: never reaches (past the records allowance), never PASS; a break inside its stated range;
+ * cannot tell only where the tail hides the expected end. The suite runs every sixth and every third; all of
+ * them run with `npm run test:end-full`.
+ */
+export function eventBeforeFamily(stride = 1, offset = 0): GridCase[] {
+  const out: GridCase[] = [];
+  const B = 3000;
+  let n = 0;
+  for (const [what, el] of Object.entries(EVENTS_BEFORE)) for (const refl of [-14.7, -30]) for (const pulseNs of [100, 300, 1000]) for (const dW of [0.5, 1, 2, 3, 4, 6, 8]) for (const k of [4.5, 6, 8, 10, 12, 16, 20, 24]) {
+    if (n++ % stride !== offset) continue;
+    const W = wOf(pulseNs), at = B - dW * W;
+    out.push(markedBreak(`event before: ${what} ${dW} W before a ${refl} dB break at ${B} m, ${pulseNs} ns, table end ${k} W past`,
+      [{ t: 'fiber', len: at }, el, { t: 'fiber', len: B - at }, { t: 'break', refl }], B, pulseNs, k, refl));
+  }
+  return out;
+}
+
+export function nearPortFamily(stride = 1, offset = 0): GridCase[] {
+  const out: GridCase[] = [];
+  let n = 0;
+  for (const refl of [-14.7, -20, -30]) for (const pulseNs of [100, 300, 1000]) for (const j of [2, 3, 4, 5, 6, 8]) for (const k of [4.5, 6, 8, 10, 12, 16, 20, 24]) {
+    if (n++ % stride !== offset) continue;
+    const B = j * wOf(pulseNs);
+    out.push(markedBreak(`near the port: a ${refl} dB break ${j} W (${Math.round(B)} m) from the port, ${pulseNs} ns, table end ${k} W past`,
+      [{ t: 'fiber', len: B }, { t: 'break', refl }], B, pulseNs, k, refl));
+  }
+  return out;
+}
+
+/** The review-7 inputs exactly as reported (seeds 11, 4 and 7 for the splice, the splice listed or not). */
+export function reviewSevenCases(): GridCase[] {
+  const out: GridCase[] = [];
+  const splice = [{ t: 'fiber', len: 2969 }, { t: 'splice', loss: 0.3 }, { t: 'fiber', len: 31 }, { t: 'break', refl: -14.7 }];
+  const k = (3081.7 - 3000) / wOf(100);
+  for (const seed of [11, 4, 7]) {
+    out.push(markedBreak(`review 7: 0.3 dB splice 31 m before a -14.7 dB break at 3000 m, 100 ns, marker 3081.7 m, seed ${seed}`, splice, 3000, 100, k, -14.7, seed));
+    out.push(markedBreak(`review 7: the same with the splice listed, seed ${seed}`, splice, 3000, 100, k, -14.7, seed, [{ xM: 2969, type: 'nonreflective', lossDb: 0.3, reflDb: null }]));
+  }
+  const W = wOf(100);
+  out.push(markedBreak('review 7: 1:2 splitter 2 W before a -14.7 dB break at 3000 m, 100 ns, marker 8 W past',
+    [{ t: 'fiber', len: 3000 - 2 * W }, { t: 'splitter', ratio: 2 }, { t: 'fiber', len: 2 * W }, { t: 'break', refl: -14.7 }], 3000, 100, 8, -14.7));
+  out.push(markedBreak('review 7: 0.5 dB -45 dB connector 3 W before a -14.7 dB break at 3000 m, 100 ns, marker 6 W past',
+    [{ t: 'fiber', len: 3000 - 3 * W }, { t: 'connector', loss: 0.5, refl: -45 }, { t: 'fiber', len: 3 * W }, { t: 'break', refl: -14.7 }], 3000, 100, 6, -14.7));
+  out.push(markedBreak('review 7: a -14.7 dB break 31 m from the port, 100 ns, marker at 113 m', [{ t: 'fiber', len: 31 }, { t: 'break', refl: -14.7 }], 31, 100, (113 - 31) / W, -14.7));
+  return out;
+}
+
+/**
+ * One cell per gate term of the tail reading that the default strides would not reach, so weakening the
+ * term fails the default suite (review 7, round 8): each names the term it holds.
+ */
+export function gateCells(): GridCase[] {
+  const brk = [{ t: 'fiber', len: 3000 }, { t: 'break', refl: -14.7 }];
+  return [
+    // lightReaches looks for light at the marker only past an echo bump on the way (echoEndIn)
+    markedBreak('gate (echo bump on the way): -14.7 dB break at 3000 m, 3000 ns, table end 13.5 W past, the double bounce falling before it', brk, 3000, 3000, 13.5, -14.7),
+    // a table end under the tail is set aside (under-reflection-tail), not taken as light reaching it
+    markedBreak('gate (table end under the tail): -14.7 dB break at 3000 m, 100 ns, table end 12.5 W past', brk, 3000, 100, 12.5, -14.7),
+    // the front of a 20 us shot rises over kilometres: with no backscatter before it to confirm a reflection, a
+    // top must fall the end step within 1.5 pulse widths, or the walk back takes the front's rise for the end
+    ...sweepCases(150, 7).filter((c) => /^sweep (114|145):/.test(c.name)).map((c) => ({ ...c, name: 'gate (front of a long pulse): ' + c.name })),
+  ];
+}
+
 const FULL = !!process.env.END_FAMILY_FULL;
-export const allGridCases = (): GridCase[] => [...breakGrid(), ...healthyGrid(), ...pulseGrid(), ...tailFamily(FULL ? 1 : 8), ...connectorFamily(FULL ? 1 : 8), ...namedCases()];
+export const allGridCases = (): GridCase[] => [
+  ...breakGrid(), ...healthyGrid(), ...pulseGrid(), ...tailFamily(FULL ? 1 : 8), ...connectorFamily(FULL ? 1 : 8),
+  ...eventBeforeFamily(FULL ? 1 : 6), ...nearPortFamily(FULL ? 1 : 3), ...reviewSevenCases(), ...gateCells(), ...namedCases(),
+];
 
 // ── a generated sweep off the grid (the reviewers' method): random variants per family, judged only on
 // the answers that are never right. A broken fiber never reads as reaching (or PASS) and points at the

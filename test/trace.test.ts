@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { parseSor, SorParseError } from '../src/sor/parse.js';
 import { analyzeTrace, pickFaultEvent, traceToSor, type Agreement } from '../src/trace/analyze.js';
+import { continuityOf } from '../src/trace/continuity.js';
 import { BSEngine, BSRoute, BS_SCENARIOS } from '../src/engine.js';
 import type { AnalyzedTrace, TraceEvent } from '../src/contract.js';
 
@@ -115,6 +116,18 @@ test('FastReporter re-save is flagged; the instrument original reads consistentl
   const o = analyzed('example1-noyes-ofl280.sor');
   assert.ok(!o.warnings.some((w) => /re-saved/.test(w)));
   assert.ok(o.launch.detected && o.launch.xM === 0);
+});
+
+test('a real end reflection whose tail the slope reading cannot read hides the trace to the first noise floor (review 7)', () => {
+  // The NOYES end reflection stays over the end step for more than three pulse widths, so tailAfter gives no
+  // reading; the receiver's slow tail then sits several dB over the noise for about 400 m. Without the
+  // fallback that stretch would be ordinary noise and an expected end inside it would read as a break.
+  const t = analyzed('example1-noyes-ofl280.sor');
+  assert.ok(t.endTail, 'endTail');
+  assert.ok(Math.abs(t.endTail!.reflectionM - t.endM!) < 2 * W(t), `the tail is read from the end reflection: ${t.endTail!.reflectionM} vs ${t.endM}`);
+  assert.ok(t.endTail!.tailEndM - t.endTail!.reflectionM > 300, `hidden to the noise floor: ${t.endTail!.tailEndM}`);
+  const inside = (t.endTail!.reflectionM + t.endTail!.tailEndM) / 2;
+  assert.equal(continuityOf(t, inside), 'cannot_tell');
 });
 
 test('launch detection', () => {

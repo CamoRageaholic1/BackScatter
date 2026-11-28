@@ -36,27 +36,30 @@ const breakLink = (connM: number, breakM: number, connReflDb: number) => ({
 
 describe('a break at a ghost position is still the break', () => {
   // 2 x 2,500 m - 0 m = 5,000 m: the front and a -35 dB connector put a ghost position right on the break
-  const shots: Array<{ name: string; connM: number; breakM: number; refl: number; pulseNs: number; seed: number }> = [];
+  const shots: Array<{ name: string; connM: number; breakM: number; refl: number; pulseNs: number; seed: number; expectedM?: number; rangeM?: number }> = [];
   for (const seed of [5, 9, 3]) shots.push({ name: `break at 2 x connector, 100 ns, seed ${seed}`, connM: 2500, breakM: 5000, refl: -35, pulseNs: 100, seed });
-  for (const pulseNs of [1000, 10000]) shots.push({ name: `break at 2 x connector, ${pulseNs} ns (tolerance about ${pulseNs / 5} m)`, connM: 2500, breakM: 5000, refl: -35, pulseNs, seed: 5 });
+  // (at 10 us the break's own receiver tail hides the trace to about 14.4 km, so an expected length of 10 km
+  // under it is cannot tell, not a break: the expected length there is past the tail)
+  for (const pulseNs of [1000, 10000]) shots.push({ name: `break at 2 x connector, ${pulseNs} ns (tolerance about ${pulseNs / 5} m)`, connM: 2500, breakM: 5000, refl: -35, pulseNs, seed: 5, ...(pulseNs === 10000 ? { expectedM: 25000, rangeM: 40000 } : {}) });
   shots.push({ name: 'control: break off the ghost position', connM: 2500, breakM: 5300, refl: -35, pulseNs: 100, seed: 5 });
   shots.push({ name: 'control: a weak connector makes no ghost source', connM: 2500, breakM: 5000, refl: -55, pulseNs: 100, seed: 5 });
 
   for (const s of shots) {
     it(s.name + ': Break, FAIL, the end is not a ghost', async () => {
-      const shot = simShot(breakLink(s.connM, s.breakM, s.refl), { lambda: 1550, pulseNs: s.pulseNs, seed: s.seed, rangeM: 20000 });
+      const shot = simShot(breakLink(s.connM, s.breakM, s.refl), { lambda: 1550, pulseNs: s.pulseNs, seed: s.seed, rangeM: s.rangeM ?? 20000 });
+      const expectedLengthM = s.expectedM ?? 10000;
       const W = BSEngine.pulseWidthM(s.pulseNs, shot.trace.meta.ior);
       const end = shot.trace.events.find((e) => e.type === 'end')!;
       assert.ok(end && Math.abs(end.xM - s.breakM) <= Math.max(W, 10), `end at ${end?.xM}`);
       assert.ok(!end.flags.includes('possible-ghost'), 'where the light ends is never flagged a ghost: ' + end.flags.join(','));
       const c = ctx();
       const id = await load(c, shot.bytes);
-      const f = await findFault(c, { traceId: id, expectedLengthM: 10000 });
+      const f = await findFault(c, { traceId: id, expectedLengthM });
       assert.equal(f.outcome, 'break');
       assert.equal(f.point.event.type, 'end');
       assert.ok(Math.abs(f.point.displayM - s.breakM) <= Math.max(W, 10), `picked ${f.point.displayM}`);
       assert.equal(f.grade?.pass, false, 'a broken fiber never grades PASS');
-      const a = await deterministicAsk(c, { traceId: id, expectedLengthM: 10000 });
+      const a = await deterministicAsk(c, { traceId: id, expectedLengthM });
       assert.match(a.answer, /^Break: the light ends/);
       assert.doesNotMatch(a.answer, /not a break/);
     });
