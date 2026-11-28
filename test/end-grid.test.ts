@@ -96,9 +96,9 @@ export const hiddenCannot: Array<{ name: string; offsetW: number }> = [];
 /** Cells that read cannot tell in the pulse band instead of their strict class (for the report). */
 export const bandCannot: string[] = [];
 const hiddenSummary = (label: string) => {
-  const healthy = hiddenCannot.filter((h) => /connector|healthy/.test(h.name));
+  const healthy = hiddenCannot.filter((h) => /^connector:|healthy/.test(h.name));
   const offs = healthy.map((h) => h.offsetW).sort((a, b) => a - b);
-  const bandHealthy = bandCannot.filter((n) => /connector|healthy/.test(n)).length;
+  const bandHealthy = bandCannot.filter((n) => /^connector:|healthy/.test(n)).length;
   const out = `${label}: ${hiddenCannot.length} cannot tell in a tail's hidden stretch (${healthy.length} healthy, at ${offs.length ? offs[0].toFixed(1) + ' to ' + offs[offs.length - 1].toFixed(1) : '-'} pulse widths past the reflection); ${bandCannot.length} in the pulse band (${bandHealthy} healthy)`;
   hiddenCannot.length = 0;
   bandCannot.length = 0;
@@ -117,7 +117,9 @@ const widenedSummary = (label: string) => {
 
 describe('end-of-fiber grid', () => {
   it('every cell gives the outcome class it must', async () => {
-    const cases = allGridCases();
+    // (GRID_ONLY=<regex> runs only the cells whose names match, to work on one family)
+    const only = process.env.GRID_ONLY ? new RegExp(process.env.GRID_ONLY) : null;
+    const cases = allGridCases().filter((c) => !only || only.test(c.name));
     const lines: string[] = [];
     const bad: string[] = [];
     for (const c of cases) {
@@ -126,7 +128,7 @@ describe('end-of-fiber grid', () => {
       if (!r.ok) bad.push(r.line);
     }
     if (process.env.GRID_PRINT) console.log(lines.join('\n') + `\n${cases.length - bad.length} / ${cases.length} cells pass\n` + widenedSummary('grid') + `\narithmetic read on ${arithmeticRead.n} answers\n` + hiddenSummary('grid'));
-    assert.ok(arithmeticRead.n > 50, 'the arithmetic check read the answers: ' + arithmeticRead.n);
+    if (!only) assert.ok(arithmeticRead.n > 50, 'the arithmetic check read the answers: ' + arithmeticRead.n);
     widened.length = 0;
     assert.deepEqual(bad, [], `${bad.length} of ${cases.length} cells give the wrong answer`);
   });
