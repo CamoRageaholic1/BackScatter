@@ -27,7 +27,7 @@ import { cleanList, cleanText, round } from './sanitize.js';
 import { allEvents, findEvent, getStored, launchOf, refinePick, resolutionM, ServiceError, undetectedLaunchCandidate } from './service.js';
 import type { ServiceCtx } from './types.js';
 import { fmtDist, reunitText } from '../units.js';
-import { continuityOf, continuityOfEnd, endAllowance, endUnconfirmed, lightEndOf, notSeenOnTrace, seenToM, traceEndOf, unresolvedShortfall, type Continuity } from '../trace/continuity.js';
+import { continuityOf, continuityOfEnd, endAllowance, endUnconfirmed, hiddenShortfall, lightEndOf, notSeenOnTrace, seenToM, traceEndOf, unresolvedShortfall, type Continuity } from '../trace/continuity.js';
 import { gradeTrace, traceQuality } from './workbench.js';
 import { DIG_SAFE_LINE } from '../report/text.js';
 
@@ -441,7 +441,7 @@ export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<Faul
   const warnings = cleanList([...(gainers.length ? [gainerWarning(t, gainers)] : []), ...endWarnings(t, fault.event, expectedEndM), ...(ww ? [ww] : []), ...(ghost ? [ghostWarning(t, ghost, true)] : []), ...pick.notes, ...(lw ? [lw] : [])], 8, 600);
   let confidence: FaultFinding['confidence'] = 'high';
   if (warnings.length - (ww ? 1 : 0) > 0 || (expectedLengthM === null && fault.event.type === 'end' && fault.event.role !== 'fault')) confidence = 'medium';
-  if (pick.lowSignal || quality?.severity === 'fail' || gainers.length || unconfirmedShort(t, expectedEndM) || unresolvedShortfall(t, expectedEndM)) confidence = 'low';
+  if (pick.lowSignal || quality?.severity === 'fail' || gainers.length || unconfirmedShort(t, expectedEndM) || unresolvedShortfall(t, expectedEndM) || hiddenShortfall(t, expectedEndM)) confidence = 'low';
   // the named place and the trace's end disagree by more than the shot's +/-: one step less sure
   if (ww) confidence = lower(confidence);
   const alts = (fault.alternatives ?? []).filter((x) => x.event.id !== fault.event.id).slice(0, 3);
@@ -453,7 +453,7 @@ export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<Faul
   const end = lightEnd(t);
   return {
     stored, outcome, concern, fiberEndPastLaunchM: end ? (continuityAt(t, expectedEndM) === 'cannot_tell' ? seenTo(t, end) : end.xM) - launchM : null, reachesExpected: reaches(t, expectedEndM), continuity: continuityAt(t, expectedEndM), how: 'find_fault', fault, point, alternatives, grade, quality,
-    nextSteps: nextStepsFor(base, pick.lowSignal, gainers.length > 0, !!unresolvedShortfall(t, expectedEndM)), warnings, confidence, expectedLengthM, labeled: labelsNote(t),
+    nextSteps: nextStepsFor(base, pick.lowSignal, gainers.length > 0, !!(unresolvedShortfall(t, expectedEndM) || hiddenShortfall(t, expectedEndM))), warnings, confidence, expectedLengthM, labeled: labelsNote(t),
   };
 }
 
@@ -490,7 +490,7 @@ export async function describeEvent(ctx: ServiceCtx, a: { traceId: string; event
   const ghostNamed = event.flags.includes('possible-ghost') && !event.flags.includes('ignored') && event.role !== 'ghost';
   const ww = widenedWarning(t, point);
   const warnings = cleanList([...(gainers.length ? [gainerWarning(t, gainers)] : []), ...endWarnings(t, event, expectedEndM), ...(ww ? [ww] : []), ...(ghostNamed ? [ghostWarning(t, event, false)] : []), ...(lw ? [lw] : [])], 8, 600);
-  let confidence: FaultFinding['confidence'] = gainers.length || unconfirmedShort(t, expectedEndM) || unresolvedShortfall(t, expectedEndM) ? 'low' : 'medium';
+  let confidence: FaultFinding['confidence'] = gainers.length || unconfirmedShort(t, expectedEndM) || unresolvedShortfall(t, expectedEndM) || hiddenShortfall(t, expectedEndM) ? 'low' : 'medium';
   if (ww) confidence = lower(confidence);
   const g0 = gainers.find((g) => g.event.id !== event.id);
   const alternatives = g0
@@ -500,6 +500,6 @@ export async function describeEvent(ctx: ServiceCtx, a: { traceId: string; event
   const end = lightEnd(t);
   return {
     stored, outcome, concern, fiberEndPastLaunchM: end ? (continuityAt(t, expectedEndM) === 'cannot_tell' ? seenTo(t, end) : end.xM) - launchM : null, reachesExpected: reaches(t, expectedEndM), continuity: continuityAt(t, expectedEndM), how: 'describe_event', fault, point, alternatives, grade, quality,
-    nextSteps: nextStepsFor(base, false, gainers.length > 0, !!unresolvedShortfall(t, expectedEndM)), warnings, confidence, expectedLengthM, labeled: labelsNote(t),
+    nextSteps: nextStepsFor(base, false, gainers.length > 0, !!(unresolvedShortfall(t, expectedEndM) || hiddenShortfall(t, expectedEndM))), warnings, confidence, expectedLengthM, labeled: labelsNote(t),
   };
 }

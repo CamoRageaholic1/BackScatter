@@ -7,7 +7,7 @@ import type { StoredTrace } from '../store.js';
 import type { FaultFinding } from './finding.js';
 import { fmtDist, reunitText } from '../units.js';
 import { cleanList, cleanText, round, untrustedBlock } from './sanitize.js';
-import { endAllowance, lightEndOf, notSeenOnTrace, seenToM, unresolvedShortfall } from '../trace/continuity.js';
+import { endAllowance, hiddenShortfall, lightEndOf, notSeenOnTrace, seenToM, unresolvedShortfall } from '../trace/continuity.js';
 
 export const MAX_EVENTS = 24;
 
@@ -131,6 +131,12 @@ export function compactFinding(f: FaultFinding): { summary: string; data: Record
   const le = lightEndOf(t);
   // cannot tell because the shortfall is inside what the pulse cannot resolve: the numbers for the words
   const band = f.continuity === 'cannot_tell' && f.expectedLengthM !== null ? unresolvedShortfall(t, f.point.launchM + f.expectedLengthM) : null;
+  const hidden = f.continuity === 'cannot_tell' && f.expectedLengthM !== null ? hiddenShortfall(t, f.point.launchM + f.expectedLengthM) : null;
+  if (hidden) {
+    data.hidden_from_past_launch_m = round(hidden.fromM - f.point.launchM, 1);
+    data.hidden_length_m = round(hidden.toM - hidden.fromM, 1);
+    data.pulse_ns = t.meta.pulseNs;
+  }
   if (band) {
     data.unresolved_shortfall_m = round(band.shortM, 1);
     data.unresolved_last_m = round(band.pulseM, 1);

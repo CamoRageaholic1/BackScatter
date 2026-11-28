@@ -11,7 +11,7 @@ import { cleanFileName, cleanList, cleanText } from './sanitize.js';
 import type { AuditEvent, Deps, ServiceCtx } from './types.js';
 import { fmtDist, reunitText, withUnits } from '../units.js';
 import { applyLabels, EVENT_ID_RE, EVENT_ROLES, isRole, ROLE_LABEL, validateLabels, type Labels } from '../trace/labels.js';
-import { lightEndOf, seenToM, unresolvedShortfall } from '../trace/continuity.js';
+import { hiddenShortfall, lightEndOf, seenToM, unresolvedShortfall } from '../trace/continuity.js';
 
 export class ServiceError extends Error {
   readonly status: number;
@@ -451,14 +451,20 @@ export function refinePick(deps: Pick<Deps, 'pickFaultEvent'>, t: AnalyzedTrace,
   // but inside what the pulse cannot resolve (src/trace/continuity.ts): cannot tell. The note says so in
   // numbers; an end pick becomes that end, and a loss pick keeps its loss but not a "reaches" claim.
   const band = unresolvedShortfall(t, expectedEndM);
-  const bandEnd = band ? lightEndOf(t) : null;
-  if (band && bandEnd) {
+  const hidden = hiddenShortfall(t, expectedEndM);
+  const bandEnd = band || hidden ? lightEndOf(t) : null;
+  if ((band || hidden) && bandEnd) {
     const pulse = t.meta.pulseNs >= 1000 ? `${+(t.meta.pulseNs / 1000).toFixed(1)} us` : `${t.meta.pulseNs} ns`;
-    notes.push(`The light ends ${fmtDist(band.shortM)} short of the expected far end (about ${pastLaunchText(t, expectedEndM)}). A ${pulse} pulse cannot resolve the last ${fmtDist(band.pulseM)}: this is not proof of a break, and the fiber is not shown reaching its length either. Shoot a shorter pulse, or from the far end.`);
+    notes.push(hidden
+      ? `The reflection at ${pastLaunchText(t, hidden.fromM)} hides the next ${fmtDist(hidden.toM - hidden.fromM)} of fiber at ${pulse} (its receiver tail runs to ${pastLaunchText(t, hidden.toM)}): this trace cannot show whether the fiber goes on to the expected far end (about ${pastLaunchText(t, expectedEndM)}) or breaks at the reflection. Shoot a shorter pulse, or from the far end.`
+      : `The light ends ${fmtDist(band!.shortM)} short of the expected far end (about ${pastLaunchText(t, expectedEndM)}). A ${pulse} pulse cannot resolve the last ${fmtDist(band!.pulseM)}: this is not proof of a break, and the fiber is not shown reaching its length either. Shoot a shorter pulse, or from the far end.`);
     const why = fault.why.replace(/^The fiber reaches its expected end \([^)]*\), so the fault is a loss, not a break\. /, '');
     if (fault.event.type !== 'end') return { fault: { ...fault, why }, notes, lowSignal: false };
     const alts = fault.event !== bandEnd ? [{ event: fault.event, why }, ...(fault.alternatives ?? [])] : fault.alternatives ?? [];
-    return { fault: { event: bandEnd, why: `The light ends at ${pastLaunchText(t, seenToM(t, bandEnd))}, ${fmtDist(band.shortM)} short of the expected far end, inside what this pulse cannot resolve.`, alternatives: alts.slice(0, 4) }, notes, lowSignal: false };
+    const whyEnd = hidden
+      ? `The light ends at the reflection at ${pastLaunchText(t, hidden.fromM)}; its receiver tail hides the next ${fmtDist(hidden.toM - hidden.fromM)}, so the far end is not confirmed.`
+      : `The light ends at ${pastLaunchText(t, seenToM(t, bandEnd))}, ${fmtDist(band!.shortM)} short of the expected far end, inside what this pulse cannot resolve.`;
+    return { fault: { event: bandEnd, why: whyEnd, alternatives: alts.slice(0, 4) }, notes, lowSignal: false };
   }
   // A break short of the far end is the answer, unless the "end" is only the trace fading into the
   // noise (out of dynamic range): then the fiber may well continue and the fault is a loss.

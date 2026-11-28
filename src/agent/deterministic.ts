@@ -56,7 +56,7 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
     ? `${dist(f.past_launch_m, true)} past the end of the launch cable (the OTDR reads ${dist(f.display_m, true)}, +/- ${dist(f.plus_minus_m)})`
     : `${dist(f.display_m, true)} (+/- ${dist(f.plus_minus_m)})`;
   const exp = typeof d.expected_length_m === 'number' ? d.expected_length_m : null;
-  const reached = exp !== null && d.reaches_expected_length === true ? `No break found: the fiber reaches its expected length (${dist(exp, true)}). ` : '';
+  const reached0 = exp !== null && d.reaches_expected_length === true ? `No break found: the fiber reaches its expected length (${dist(exp, true)}). ` : '';
   // cannot tell (src/trace/continuity.ts): the end of the light was found, the far end is not confirmed
   const cannot = exp !== null && d.continuity === 'cannot_tell';
   const fe = typeof d.fiber_end_past_launch_m === 'number' ? `${dist(d.fiber_end_past_launch_m, true)}${launch ? ' past the end of the launch cable' : ''}` : null;
@@ -75,7 +75,15 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
   // a fiber that reaches only by the allowance for records that are a little off says so, in numbers
   const byRecords = typeof d.short_of_expected_m === 'number' && typeof d.records_allowance_m === 'number'
     ? `, ${dist(d.short_of_expected_m, true)} short of it: inside the ${dist(d.records_allowance_m, true)} allowed for records that are a little off (2 % of the expected length, at least ${dist(50)})` : '';
-  const notConfirmed = unresolved && fe ? `The light ends at ${seenAt}${named}, ${unresolved} `
+  // cannot tell because a strong reflection's receiver tail hides the fiber after it (src/trace/continuity.ts)
+  const hiddenTail = cannot && typeof d.hidden_from_past_launch_m === 'number' && typeof d.hidden_length_m === 'number'
+    ? `hides the next ${dist(d.hidden_length_m, true)} of fiber under its receiver tail at ${pulse === 'this' ? 'this pulse width' : pulse + ' pulse'}, so this trace cannot show whether the fiber goes on to its expected length (${dist(exp, true)}) or breaks there. Shoot a shorter pulse or from the far end.`
+    : null;
+  const hiddenText = hiddenTail ? `the reflection at ${dist(d.hidden_from_past_launch_m as number, true)}${launch ? ' past the end of the launch cable' : ''} ${hiddenTail}` : null;
+  // (a fiber that reaches only by the records allowance says so whatever the picked event is)
+  const reached = reached0 && byRecords && seenM !== null ? `No break found: the fiber reaches its expected length (${dist(exp, true)}); the light ends at ${seenAt}${named}${byRecords}. ` : reached0;
+  const notConfirmed = hiddenText ? `The far end is not confirmed: ${hiddenText} `
+    : unresolved && fe ? `The light ends at ${seenAt}${named}, ${unresolved} `
     : cannot && fe ? `The far end is not confirmed: this trace shows no light past ${fe}, short of the expected length (${dist(exp, true)}), and that is not proof of a break either. ` : '';
   switch (outcomeFrom(d)) {
     case 'break': {
@@ -85,6 +93,8 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
     case 'end_of_fiber':
       return exp === null
         ? `Far end of the light at ${at}, event ${id}. This is not proof of a break; enter the expected length to check for one.`
+        : hiddenText
+          ? `The light ends at a reflection at ${at}, event ${id}, which ${hiddenTail}`
         : unresolved
           ? `The light ends at ${seenAt}, event ${id}${named}, ${unresolved}`
         : d.far_end_not_confirmed === true
