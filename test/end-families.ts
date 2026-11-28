@@ -278,9 +278,51 @@ export function* noiseExpected(): Generator<FamilyCase> {
 }
 
 /** Every family, by name (the order the full gate runs them). */
+/**
+ * The reflection proof's shape conditions (round eleven, each the gate for one): a broken fiber (300 ns, a
+ * non-reflective break at 3,000 m), the table's end listed at 5,000 m and the expected length there, and a bump
+ * written into the samples at it, added in linear power to the noise: one that rises too slowly to be the pulse
+ * (over three pulse widths), one that does not fall (a twelve-pulse-width top), and a reflection-shaped one 7 to
+ * 10 dB over a noise whose pulse-width means spread 2 or 3 dB (it stands over the floor's mean by the proof's
+ * margin, not over the noise's own peaks). None of them is light at 5,000 m: never reaches.
+ */
+export function* proofConditions(): Generator<FamilyCase> {
+  const K = Math.LN10 / 5, pulseNs = 300, W = wOf(pulseNs), B = 3000, E = 5000;
+  const rise = (u: number, up: number, hold: number) => (u < 0 ? 0 : u < up ? u / up : u < hold ? 1 : Math.exp(-(u - hold) / (0.3 * W)));
+  const shapes: Array<[string, (u: number, dB: number) => number, number[], number]> = [
+    // (rising evenly in dB over two pulse widths: its power grows by the same factor per metre)
+    ['a bump rising evenly over 2 W', (u, dB) => (u >= 0 && u < 2 * W ? (Math.exp(K * dB * (u / (2 * W))) - 1) / (Math.exp(K * dB) - 1) : rise(u, 0, 2.5 * W)), [16, 20, 24], 0],
+    ['a top 12 W long', (u) => rise(u, 0.25 * W, 12 * W), [8, 12, 20], 0],
+    // (at 9 dB over a 2 dB spread it stands over the noise's peaks too: that is a reflection the samples show)
+    ['a reflection over noise spread 2 dB', (u) => rise(u, 0.25 * W, W), [7, 8], 2],
+    ['a reflection over noise spread 3 dB', (u) => rise(u, 0.25 * W, W), [7, 8, 9, 10], 3],
+  ];
+  const bd = shot([{ t: 'fiber', len: B }, { t: 'break' }], pulseNs, 20000).d(B);
+  for (const [sname, g, dBs, spread] of shapes) for (const dB of dBs) {
+    const name = `300 ns, a non-reflective break at 3000 m, the table's end at 5000 m: ${sname}, ${dB} dB over the floor`;
+    yield { family: 'proof conditions', name, expectedEndM: E, breakM: bd, W, strict: true, bytes: () => {
+      const { res, d } = shot([{ t: 'fiber', len: B }, { t: 'break' }], pulseNs, 20000);
+      const tr = res.trace as Float32Array, x0 = res.x0M ?? 0, dx = res.dx as number;
+      if (spread > 0) {
+        let a = 12345, gdb = 0;
+        const rnd = () => { a = (a * 1103515245 + 12345) % 2147483648; return a / 2147483648; };
+        const blk = Math.max(1, Math.round((1.25 * W) / dx));
+        for (let i = Math.round((d(B) + 6 * W - x0) / dx); i < tr.length; i++) {
+          if (i % blk === 0) gdb = spread * Math.sqrt(-2 * Math.log(rnd() || 1e-9)) * Math.cos(2 * Math.PI * rnd());
+          tr[i] += gdb;
+        }
+      }
+      const i0 = Math.round((d(B) + 20 * W - x0) / dx), noise = Array.from(tr.slice(i0, i0 + 2000));
+      const fl = Math.log(noise.reduce((acc, v) => acc + Math.exp(K * v), 0) / noise.length) / K, amp = Math.exp(K * dB) - 1;
+      for (let i = 0; i < tr.length; i++) { const v = g(x0 + i * dx - E, dB); if (v > 0) tr[i] = Math.log(Math.exp(K * tr[i]) + Math.exp(K * fl) * amp * v) / K; }
+      return sorOf(res, [FRONT, { xM: E, type: 'end', reflDb: -30 }]);
+    } };
+  }
+}
+
 export const FAMILIES: Record<string, () => Generator<FamilyCase>> = {
   'probe A': probeA, 'probe B': probeB, 'connector before the break': connectorBeforeBreak, 'two or three events before the break': eventsBeforeBreak,
-  '10 and 30 ns, 3, 10 and 20 us': pulseEnds, unbroken, 'echo on the expected end': echoOnExpected, noise: noiseExpected,
+  '10 and 30 ns, 3, 10 and 20 us': pulseEnds, unbroken, 'echo on the expected end': echoOnExpected, noise: noiseExpected, 'proof conditions': proofConditions,
 };
 
 /**
@@ -299,5 +341,10 @@ export const FAMILY_GATES: Array<{ term: string; family: string; name: string }>
   // a reflection proves light at its rise, half a pulse width before its half-height edge and never past the
   // listed position: at the listed position a broken fiber reads reaches
   { term: 'rise at the edge', family: 'two or three events before the break', name: '100 ns, two 0.3 dB -35 dB connectors 4 W and 1.5 W before a -30 dB break, table end 6.5 W (66 m) past' },
+  // the reflection proof's conditions (proofConditions): the margin over the noise's own peaks, the top that does
+  // not climb on (a rise too slow to be the pulse), the fall within four pulse widths
+  { term: 'peak margin', family: 'proof conditions', name: "300 ns, a non-reflective break at 3000 m, the table's end at 5000 m: a reflection over noise spread 2 dB, 8 dB over the floor" },
+  { term: 'rise speed', family: 'proof conditions', name: "300 ns, a non-reflective break at 3000 m, the table's end at 5000 m: a bump rising evenly over 2 W, 20 dB over the floor" },
+  { term: 'pulse fall', family: 'proof conditions', name: "300 ns, a non-reflective break at 3000 m, the table's end at 5000 m: a top 12 W long, 12 dB over the floor" },
 ];
 
