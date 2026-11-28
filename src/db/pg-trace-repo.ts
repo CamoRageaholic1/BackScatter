@@ -164,8 +164,9 @@ export class PgTraceRepo implements TraceRepo {
   /**
    * The database's ids for this principal, or null when it has none (a read never creates one). A person is found by
    * the token's issuer and subject, so one person reaches the same traces under either owner id the gate may give them
-   * (the plan's section K: the v1 and v2 ALB issuer spellings); a key or the no-key modes by the owner id. A row in
-   * another organization, or of another kind, is not this principal.
+   * (the plan's section K: the v1 and v2 ALB issuer spellings); a key or the no-key modes by the owner id. Both lookups
+   * are within the principal's organization, so the same key id or person in another organization is another row. A row
+   * of another kind (a person whose owner id is this key's) is not this principal.
    */
   private async who(p: Principal, create: boolean): Promise<Who | null> {
     const org = await this.orgOf(p.orgId);
@@ -180,10 +181,10 @@ export class PgTraceRepo implements TraceRepo {
     const known = this.ownerIds.get(key);
     if (known) return { org, owner: known };
     const find = async () => {
-      const { rows } = p.kind === 'person' ? await this.db.query<{ id: string; org_id: string; kind: string }>(SQL.PRINCIPAL_BY_PERSON, [p.person!.issuer, p.person!.subject]) : await this.db.query<{ id: string; org_id: string; kind: string }>(SQL.PRINCIPAL_BY_OWNER_KEY, [p.ownerKey]);
+      const { rows } = p.kind === 'person' ? await this.db.query<{ id: string; kind: string }>(SQL.PRINCIPAL_BY_PERSON, [org, p.person!.issuer, p.person!.subject]) : await this.db.query<{ id: string; kind: string }>(SQL.PRINCIPAL_BY_OWNER_KEY, [org, p.ownerKey]);
       const r = rows[0];
       if (!r) return undefined;
-      return r.org_id === org && r.kind === p.kind ? r.id : null;
+      return r.kind === p.kind ? r.id : null;
     };
     let id = await find();
     if (id === undefined && create) {
@@ -191,7 +192,7 @@ export class PgTraceRepo implements TraceRepo {
       id = await find();
     }
     if (!id) {
-      if (create) throw new Error('trace store: this principal cannot be recorded (its owner id or identity belongs to another)');
+      if (create) throw new Error('trace store: this principal cannot be recorded (its owner id or identity belongs to another principal of the organization)');
       return null;
     }
     if (this.ownerIds.size >= 10_000) this.ownerIds.clear();

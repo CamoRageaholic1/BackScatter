@@ -58,6 +58,14 @@ describe('the SQL (src/db/sql.ts)', () => {
     }
   });
 
+  it('the version sequence keeps CACHE 1, which CHECK (version >= gen) rests on', () => {
+    const sql = readFileSync(join(import.meta.dirname, '..', 'migrations', '0001_init.sql'), 'utf8').replace(/--.*$/gm, '');
+    const seq = /CREATE SEQUENCE trace_version_seq[^;]*;/.exec(sql);
+    assert.ok(seq, 'the sequence is created in 0001');
+    assert.ok(!/\bCACHE\b/i.test(sql), seq[0]);
+    assert.ok(!/ALTER SEQUENCE/i.test(sql));
+  });
+
   it('nothing past the PostgreSQL 15 baseline', () => {
     const later = /\bMERGE\b|\bJSON_TABLE\b|\bJSON_EXISTS\b|\bJSON_QUERY\b|\bJSON_VALUE\b|\buuidv7\b|\bANY_VALUE\b|RETURNING[^;]*\b(old|new)\./i;
     for (const [name, sql] of statements) assert.ok(!later.test(sql), name);

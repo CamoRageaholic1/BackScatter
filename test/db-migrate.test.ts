@@ -155,6 +155,10 @@ describe('the first schema', () => {
     await assert.rejects(person('u0000000003', { subject: null }), refusedWith(SQLSTATE.checkViolation));
     await assert.rejects(person('u0000000004', { subject: 'sub-4', terms_version: '2026-11-27' }), refusedWith(SQLSTATE.checkViolation));
     await assert.rejects(person('u0000000005', { subject: 'sub-5', role: 'owner' }), refusedWith(SQLSTATE.checkViolation));
+    // Unique within an organization: the same person, and the same owner id, in another one is another row.
+    await person('u0000000001', { org_id: ORG2 });
+    await assert.rejects(person('u0000000001', { org_id: ORG2, subject: 'sub-6' }), refusedWith(SQLSTATE.uniqueViolation), 'one owner id per organization');
+    await db.query(`INSERT INTO principals (org_id, kind, owner_key) VALUES ($1, 'key', 'k0000000001')`, [ORG2]);
   });
 
   it('daily statistics have one row per set of dimensions, nulls included (NULLS NOT DISTINCT, Postgres 15)', async () => {
@@ -162,6 +166,12 @@ describe('the first schema', () => {
     await row();
     await assert.rejects(row(), refusedWith(SQLSTATE.uniqueViolation));
     await assert.rejects(db.query(`INSERT INTO usage_events (org_id, action, ok) VALUES ($1, 'read_file_text', true)`, [ORG]), refusedWith(SQLSTATE.checkViolation), 'actions are an enumerated set');
+  });
+
+  it("a statistics row names a principal of its own organization only, or none", async () => {
+    await db.query(`INSERT INTO usage_events (org_id, principal_id, action, ok) VALUES ($1, $2, 'upload', true), ($1, NULL, 'ask', true)`, [ORG, P1]);
+    await assert.rejects(db.query(`INSERT INTO usage_events (org_id, principal_id, action, ok) VALUES ($1, $2, 'upload', true)`, [ORG, P2]), refusedWith(SQLSTATE.foreignKeyViolation));
+    await assert.rejects(db.query(`INSERT INTO usage_daily (org_id, principal_id, day, action, ok, n, ok_n, ms_sum) VALUES ($1, $2, '2026-11-28', 'ask', true, 1, 1, 5)`, [ORG, P2]), refusedWith(SQLSTATE.foreignKeyViolation));
   });
 
   it('a database error carries its SQLSTATE and nothing of the statement or the row', async () => {

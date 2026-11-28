@@ -32,15 +32,21 @@ export const ORG_BY_SLUG = `SELECT id FROM orgs WHERE slug = $1`;
 /** Create the organization when it is not there; its id either way. */
 export const ORG_ENSURE = `INSERT INTO orgs (slug) VALUES ($1) ON CONFLICT (slug) DO UPDATE SET slug = EXCLUDED.slug RETURNING id`;
 
-export const PRINCIPAL_BY_OWNER_KEY = `SELECT id, org_id, kind FROM principals WHERE owner_key = $1`;
+/** A key's or the no-key modes' principal in this organization ($1), by its owner id. */
+export const PRINCIPAL_BY_OWNER_KEY = `SELECT id, kind FROM principals WHERE org_id = $1 AND owner_key = $2`;
 
-export const PRINCIPAL_BY_PERSON = `SELECT id, org_id, kind FROM principals WHERE issuer = $1 AND subject = $2`;
+/** A person in this organization ($1), by the token's issuer and subject. */
+export const PRINCIPAL_BY_PERSON = `SELECT id, kind FROM principals WHERE org_id = $1 AND issuer = $2 AND subject = $3`;
 
-/** A first write by a principal the database has not seen: recorded once, whoever wins a race (either unique key). */
+/** A first write by a principal the organization has not seen: recorded once, whoever wins a race (either unique key). */
 export const PRINCIPAL_INSERT = `INSERT INTO principals (org_id, kind, issuer, subject, owner_key) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`;
 
-/** One principal's uploads one at a time (the quota count and the insert it allows). */
-export const PRINCIPAL_LOCK = `SELECT id FROM principals WHERE id = $1 FOR UPDATE`;
+/**
+ * One principal's uploads one at a time (the quota count and the insert it allows). FOR NO KEY UPDATE, not FOR UPDATE: it
+ * still makes a second upload by the same principal wait, but not an insert of a row that names the principal by a
+ * foreign key (a statistics row, the terms update), which takes FOR KEY SHARE.
+ */
+export const PRINCIPAL_LOCK = `SELECT id FROM principals WHERE id = $1 FOR NO KEY UPDATE`;
 
 // ── traces (src/db/pg-trace-repo.ts) ──
 // Every statement on traces names the organization and the owner ($2, $3): "absent" and "another owner's" are the same
