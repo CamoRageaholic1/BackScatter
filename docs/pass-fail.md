@@ -157,7 +157,7 @@ Each check is `{ name, value, limit, unit, pass, why }` (plus `eventId`, `xM`, `
 | `patch`, `launch`, and the launch-end / receive-start connectors | connector (reference-grade end connection with `referenceGradeCords`) | connector (or reference-grade) |
 | `splice` | splice; a reflective one is a mechanical splice | splice (mechanical splice limit only if the profile separates it) |
 | `bend` | bend | the splice limit: over it, the fiber fails as a bend; under it, it passes with a note that a bend is not planned plant |
-| `ghost` (or flagged `possible-ghost`) | not graded (the span already leaves it out) | none |
+| `ghost` (or flagged `possible-ghost`) | not graded (the span already leaves it out) | none. The analysis never flags the end of the light `possible-ghost` |
 | `splitter` (label or the analysis) | splitter | the profile's splitter loss; without one, not graded |
 | `fault` | fails: a person marked it the fault | its loss is shown against the limit of what it measured as |
 | `end` | not graded (the far end) | none |
