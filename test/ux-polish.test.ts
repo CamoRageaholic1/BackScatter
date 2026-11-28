@@ -177,6 +177,23 @@ describe('page: the answer comes first', () => {
     assert.doesNotMatch(a, /modelNote/, 'never the model\'s words');
   });
 
+  it('the focus order is the visual order at every width: no CSS order, the document order is the reading order', () => {
+    assert.doesNotMatch(pageCss, /(^|[;{\s])order:/m, 'no CSS order anywhere');
+    assert.doesNotMatch(pageCss, /display: contents/);
+    const at = (s: string) => { const i = pageHtml.indexOf(s); assert.ok(i >= 0, s); return i; };
+    const seq = ['id="result"', 'id="cable-card"', 'class="panel scope"', '<aside class="side"', 'class="panel traces"', 'id="tools"', 'class="panel events"', 'id="downloads"'].map(at);
+    assert.deepEqual(seq, [...seq].sort((a, b) => a - b), 'result, cable, trace, then the aside, then events and export');
+    assert.match(pageCss, /\.workspace > \.side \{ grid-column: 2; grid-row: 1 \/ -1;/);
+  });
+
+  it('on a phone the header is one row: units and theme behind a Settings disclosure, the status as one word', () => {
+    assert.match(pageHtml, /<button type="button" class="btn prefs-btn" id="prefs-btn" aria-expanded="false" aria-controls="prefs">Settings/);
+    assert.match(pageHtml, /<div class="prefs" id="prefs" role="group" aria-label="Units and theme">/);
+    assert.ok(pageHtml.indexOf('id="prefs-btn"') < pageHtml.indexOf('id="prefs"') && pageHtml.indexOf('id="prefs"') < pageHtml.indexOf('id="status"'));
+    assert.match(fnSrc('setPrefs'), /aria-expanded/);
+    assert.match(pageCss, /\.screen \{ height: clamp\(280px, 42vh, 360px\); \}/, 'a phone chart tall enough to read');
+  });
+
   it('the verdict word is small beside the headline: the distance is the largest type in the result area', () => {
     assert.match(pageCss, /\.ans-num \{ font: 500 clamp\(34px/);
     assert.match(pageCss, /\.verdict-word \{[^}]*font: 600 var\(--fs-3\)/);
