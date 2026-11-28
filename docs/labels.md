@@ -54,7 +54,7 @@ A person, through the REST API: an API key with the `locate` scope, or a signed-
 
 Not the AI. No MCP or agent tool sets, clears, adds or removes them. The MCP workbench tools (`grade_trace`, `trace_quality`, `measure_trace`, `compare_traces`, `cable_summary`) only read what is stored; `measure_trace` with `tool: "event"` shows what an added event would measure, and stores nothing. The agent surface has none of these tools.
 
-Labels and hand-added events belong to the trace, and the trace belongs to the key (or signed-in account) that uploaded it. Another key sees `404 trace_not_found`. They expire with the trace (`TRACE_TTL_MIN`) and go with `DELETE /v1/traces/:id`. Uploading the same bytes again with the same key and the same `launch_m` keeps them; with another `launch_m` the file is analyzed again and they are dropped.
+Labels and hand-added events belong to the trace, and the trace belongs to the key (or signed-in account) that uploaded it. Another key sees `404 trace_not_found`. They expire with the trace (`TRACE_TTL_MIN`) and go with `DELETE /v1/traces/:id`. Uploading the same bytes again with the same key and the same `launch_m` keeps them. With another `launch_m` the file is analyzed again and every label and hand-added event that is still valid on the new analysis comes along (a label is kept when it passes the same checks as setting it by hand, with the labels already kept). If some cannot be kept, the upload is refused with `409 labels_would_be_lost`, naming them, and nothing is changed: the MCP `analyze_trace` tool and a `/v1/ask` upload can never remove a label.
 
 ## Audit
 

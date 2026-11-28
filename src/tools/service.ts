@@ -5,12 +5,12 @@
  */
 import type { AnalyzedTrace, EventRole, FaultPick, TraceEvent } from '../contract.js';
 import { createHash } from 'node:crypto';
-import type { AnalyzeFn, StoredTrace } from '../store.js';
+import type { Analysis, AnalyzeFn, PutOptions, StoredTrace } from '../store.js';
 import { isTraceId } from '../store.js';
 import { cleanFileName, cleanList, cleanText } from './sanitize.js';
 import type { Deps, ServiceCtx } from './types.js';
 import { fmtDist, reunitText, withUnits } from '../units.js';
-import { applyLabels, EVENT_ID_RE, EVENT_ROLES, isRole, labelsNote, validateLabels, type Labels } from '../trace/labels.js';
+import { applyLabels, EVENT_ID_RE, EVENT_ROLES, isRole, labelsNote, ROLE_LABEL, validateLabels, type Labels } from '../trace/labels.js';
 
 export class ServiceError extends Error {
   readonly status: number;
@@ -56,7 +56,55 @@ export function looksLikeSor(bytes: Uint8Array): boolean {
   return rev >= 100 && rev <= 299;
 }
 
-export async function analyzeBytes(ctx: ServiceCtx, bytes: Uint8Array, fileName: string, opts: { launchM?: number } = {}): Promise<{ stored: StoredTrace; fault: FaultPick | null; reused: boolean }> {
+/** What a replace of the same file kept from the earlier entry, and what it could not (ids and roles only, no file text). */
+export interface CarriedReport {
+  labels_kept: Array<{ event_id: string; role: EventRole }>;
+  labels_dropped: Array<{ event_id: string; role: EventRole; reason: string }>;
+  /** Hand-added events (man-N) kept. They are measured from the samples, and the same bytes have the same samples, so none is dropped. */
+  events_kept: string[];
+}
+
+/**
+ * Which of the earlier entry's labels and hand-added events the new analysis of the same bytes can hold. A label is
+ * kept when it is still valid against the new analysis together with the labels already kept (validateLabels, the same
+ * rules as setting one by hand); the one-of roles (launch, end, fault) go last so a plain label is never lost to them.
+ * Nothing is set here: this only decides what of a person's earlier work still applies.
+ */
+export function carryOver(prev: StoredTrace, analysis: Analysis): { labels: Labels; added: NonNullable<StoredTrace['added']>; report: CarriedReport } {
+  const added = prev.added ?? [];
+  const merged = withManual({ ...prev, trace: analysis.trace, added });
+  const single = (r: EventRole) => r === 'launch' || r === 'end' || r === 'fault';
+  const entries = Object.entries(prev.labels ?? {}).sort((x, y) => Number(single(x[1])) - Number(single(y[1])));
+  const kept: Labels = {};
+  const report: CarriedReport = { labels_kept: [], labels_dropped: [], events_kept: added.map((r) => r.id) };
+  for (const [id, role] of entries) {
+    const trial: Labels = { ...kept, [id]: role };
+    const problems = validateLabels(merged, trial);
+    if (problems.length) report.labels_dropped.push({ event_id: id, role, reason: problems.join(' ') });
+    else {
+      kept[id] = role;
+      report.labels_kept.push({ event_id: id, role });
+    }
+  }
+  return { labels: kept, added, report };
+}
+
+function droppedText(r: CarriedReport): string {
+  return r.labels_dropped.map((d) => `${d.event_id} (${ROLE_LABEL[d.role] ?? d.role}): ${d.reason}`).join(' ');
+}
+
+export interface AnalyzeOptions {
+  launchM?: number;
+  /**
+   * Storing the same file again with another launch length replaces its analysis. The labels and hand-added events
+   * that are still valid always come along. When some cannot, the replace is refused (409 labels_would_be_lost, nothing
+   * changed) unless the caller passes this, which only a person's own upload route should: the dropped ones are then
+   * returned in `carried` and written into the returned trace's warnings. The MCP tools and /v1/ask never pass it.
+   */
+  allowLabelLoss?: boolean;
+}
+
+export async function analyzeBytes(ctx: ServiceCtx, bytes: Uint8Array, fileName: string, opts: AnalyzeOptions = {}): Promise<{ stored: StoredTrace; fault: FaultPick | null; reused: boolean; carried?: CarriedReport }> {
   if (bytes.byteLength === 0) throw new ServiceError(400, 'empty_file', 'The upload is empty.');
   if (bytes.byteLength > ctx.config.maxUploadBytes) throw new ServiceError(413, 'payload_too_large', `The file is over the ${ctx.config.maxUploadMb} MB limit.`);
   if (!looksLikeSor(bytes)) throw new ServiceError(415, 'not_sor', 'This does not look like an OTDR trace file (.sor). Choose a file saved by the OTDR.');
@@ -71,14 +119,35 @@ export async function analyzeBytes(ctx: ServiceCtx, bytes: Uint8Array, fileName:
     const again = viewOf(found);
     return { stored: again, fault: safePick(ctx.deps, again.trace), reused: true };
   }
+  // A replace keeps what a person said about this file. The store calls this with the entry being replaced, after the
+  // new analysis exists and before anything is written, so a label set meanwhile is not missed and a refusal changes nothing.
+  let carried: CarriedReport | undefined;
+  const putOpts: PutOptions = { launchM: opts.launchM };
+  putOpts.inherit = (prev, analysis) => {
+    const c = carryOver(prev, analysis);
+    if (c.report.labels_dropped.length && !opts.allowLabelLoss) {
+      throw new ServiceError(
+        409,
+        'labels_would_be_lost',
+        `This file is already stored with labels, and analyzing it again with this launch length would remove some: ${droppedText(c.report)} Nothing was changed. Change those labels first, then upload again.`,
+      );
+    }
+    carried = c.report;
+    return { labels: c.labels, added: c.added };
+  };
   let stored: StoredTrace;
   if (ctx.deps.analyzeAsync) {
     const analysis = await ctx.deps.analyzeAsync(bytes, { fileName: name, sha256, launchM: opts.launchM, owner: ctx.owner });
-    stored = ctx.store.putAnalyzed(ctx.owner, bytes, name, sha256, analysis, opts);
+    stored = ctx.store.putAnalyzed(ctx.owner, bytes, name, sha256, analysis, putOpts);
   } else {
-    stored = ctx.store.put(ctx.owner, bytes, name, opts);
+    stored = ctx.store.put(ctx.owner, bytes, name, putOpts);
   }
-  return { stored, fault: safePick(ctx.deps, stored.trace), reused: false };
+  let view = viewOf(stored);
+  if (carried?.labels_dropped.length) {
+    const note = `Labels from the earlier upload of this file that could not be kept: ${droppedText(carried)}`;
+    view = { ...view, trace: { ...view.trace, warnings: [...(view.trace.warnings ?? []), note] } };
+  }
+  return { stored: view, fault: safePick(ctx.deps, view.trace), reused: false, ...(carried ? { carried } : {}) };
 }
 
 /** The engine's analysis plus the events a person added at a cursor (source 'manual'), before labels. */
