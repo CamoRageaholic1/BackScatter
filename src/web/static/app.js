@@ -1635,14 +1635,16 @@
   }
   // A tab seen again (shown, or focused) reads the open trace once more, so a length another tab set is shown before anything is
   // done here. One read at a time; nothing when no trace is open; held back like every request until the terms are agreed.
-  var rereading = false;
+  // At most one read at a time, and none sooner than REREAD_GAP_MS (3 s) after the last one finished: a burst of focus and
+  // visibility events (a window manager, a tab flicked back and forth) costs one rate token, not one per event.
+  var REREAD_GAP_MS = 3000, rereading = false, rereadDone = 0;
   function rereadOpen() {
     var id = state.traceId;
-    if (!id || rereading) return;
+    if (!id || rereading || Date.now() - rereadDone < REREAD_GAP_MS) return;
     rereading = true;
     api('/v1/traces/' + id).then(function (r) {
       if (id === state.traceId) adoptExpected(id, typeof r.expected_length_m === 'number' ? r.expected_length_m : null, true);
-    }, function (err) { needKey(err); }).then(function () { rereading = false; });
+    }, function (err) { needKey(err); }).then(function () { rereading = false; rereadDone = Date.now(); });
   }
   document.addEventListener('visibilitychange', function () { if (document.visibilityState !== 'hidden') rereadOpen(); });
   window.addEventListener('focus', rereadOpen);
@@ -1685,7 +1687,18 @@
   function setUnsent(id, m) {
     if (m === undefined) { if (!(id in state.expUnsent)) return; delete state.expUnsent[id]; }
     else state.expUnsent[id] = m;
+    leaveGuard(Object.keys(state.expUnsent).length > 0);
     renderSession();
+  }
+  // While a length is not saved, the browser asks before the page is left or reloaded (the length lives only in this page: it
+  // is kept in no browser storage, which the Legal dialog lists key by key). The handler is there only while it is needed.
+  function askBeforeLeaving(e) { e.preventDefault(); e.returnValue = ''; return ''; }
+  var leaveGuarded = false;
+  function leaveGuard(on) {
+    if (on === leaveGuarded) return;
+    leaveGuarded = on;
+    if (on) window.addEventListener('beforeunload', askBeforeLeaving);
+    else window.removeEventListener('beforeunload', askBeforeLeaving);
   }
   function fileOf(id) { var ent = sessionEntry(id); return ent && ent.fileName ? ent.fileName : 'trace ' + id; }
   // Before an action that reads several traces (the cable summary and its files): every unsent edit of those traces is sent
