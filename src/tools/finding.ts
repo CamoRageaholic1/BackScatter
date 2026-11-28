@@ -115,7 +115,9 @@ function pointOf(stored: StoredTrace, e: TraceEvent): FindingPoint {
   const p: FindingPoint = { event: e, displayM: e.xM, launchM, pastLaunchM: e.xM - launchM, plusMinusM: narrow };
   // (a marker the samples show light reaching is where the trace shows the light, too)
   if (e.type !== 'end' || e.flags.includes('light-reaches-marker')) return p;
-  const traceEnd = traceEndOf(t);
+  // (a stronger reflection merged just after the end: the end can be anywhere up to its rise)
+  const merged = t.endTail?.lastReflectionM;
+  const traceEnd = merged !== undefined && Math.abs(t.endTail!.reflectionM - e.xM) < 1 ? merged : traceEndOf(t);
   if (traceEnd === null) return p;
   p.traceEndM = traceEnd;
   // (from half the shot's +/- on: the trace's own end is itself only good to about half a pulse width)
