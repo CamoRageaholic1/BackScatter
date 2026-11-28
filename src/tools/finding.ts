@@ -380,7 +380,8 @@ export function nextStepsFor(f: Pick<FaultFinding, 'point' | 'fault' | 'quality'
 export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<FaultFinding> {
   const stored = getStored(ctx, a.traceId);
   const t = stored.trace;
-  const expectedLengthM = checkExpected(a.expectedLengthM);
+  // The caller's length, else the one a person last gave for this trace (src/store.ts expectedM).
+  const expectedLengthM = checkExpected(a.expectedLengthM ?? stored.expectedM);
   const launchM = launchOf(t);
   const expectedEndM = expectedLengthM !== null ? launchM + expectedLengthM : null;
   const pick = refinePick(ctx.deps, t, expectedEndM);
@@ -416,7 +417,7 @@ export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<Faul
 export async function describeEvent(ctx: ServiceCtx, a: { traceId: string; eventId: string; expectedLengthM?: number }): Promise<FaultFinding> {
   const stored = getStored(ctx, a.traceId);
   const t = stored.trace;
-  const expectedLengthM = checkExpected(a.expectedLengthM);
+  const expectedLengthM = checkExpected(a.expectedLengthM ?? stored.expectedM);
   let event: TraceEvent | null;
   if (a.eventId.trim().toLowerCase() === 'end') {
     if (t.endM === null || !Number.isFinite(t.endM)) throw new ServiceError(422, 'no_end', 'The trace has no fiber end or break estimate.');

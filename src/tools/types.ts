@@ -29,7 +29,7 @@ export interface ServiceCtx {
 }
 
 export interface AuditEvent {
-  action: 'upload' | 'ask' | 'review' | 'delete' | 'mcp_tool' | 'label' | 'event_add' | 'event_remove' | 'export' | 'compare' | 'cable' | 'refused' | 'audit_recovered';
+  action: 'upload' | 'ask' | 'review' | 'delete' | 'mcp_tool' | 'label' | 'event_add' | 'event_remove' | 'expected_length' | 'export' | 'compare' | 'cable' | 'refused' | 'audit_recovered';
   key_id?: string;
   /** AUTH_MODE=proxy: the signed-in account (email or sign-in name from the gate's signed token) */
   user?: string;
@@ -37,7 +37,7 @@ export interface AuditEvent {
   request_id?: string;
   /** the id the client sent in X-Request-Id, when it matches the id pattern; kept apart so it cannot stand in for request_id */
   client_request_id?: string;
-  /** the client's address (TRUST_PROXY decides which hop): on a refusal and on a write (upload, delete, label, event_add, event_remove) */
+  /** the client's address (TRUST_PROXY decides which hop): on a refusal and on a write (upload, delete, label, event_add, event_remove, expected_length) */
   ip?: string;
   trace_id?: string;
   trace_sha?: string;
@@ -52,6 +52,8 @@ export interface AuditEvent {
   /** label / event_add / event_remove / ask: the event, and the role set (or cleared) */
   event_id?: string;
   role?: string;
+  /** expected_length: the expected length past the launch cable (m) a person set for the trace, or null when cleared */
+  expected_length_m?: number | null;
   /** export: pdf, csv, sor, cable-pdf, cable-csv, plot-overview, plot-ends */
   format?: string;
   /** review: how many observations, their kinds and the status (no model text) */

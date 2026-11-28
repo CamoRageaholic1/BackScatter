@@ -49,8 +49,13 @@ export interface StoredTrace {
   labels?: Labels;
   /** Events a person added at a cursor (ids man-1, man-2, ...), measured from the samples. */
   added?: ManualEventRecord[];
-  /** The last pass / fail answer for this trace (memory only; cleared when labels or hand-added events change). */
+  /** The last pass / fail answer for this trace (memory only; cleared when labels, hand-added events or the expected length change). */
   graded?: boolean;
+  /**
+   * The expected fiber length past the launch cable (m) a person last gave for this trace, through a REST route that takes
+   * expected_length_m (ask, grade, the cable batch). Every verdict uses it when a request carries none. Never set by a tool.
+   */
+  expectedM?: number;
 }
 
 /** A hand-added event as stored (and persisted): the measured values, never recomputed on reload. */
@@ -80,6 +85,8 @@ export interface TraceRow extends RowHeader {
   id: string;
   file_name: string;
   graded: { pass: boolean } | null;
+  /** The expected length past the launch cable (m) a person gave for this trace, null when none (optional addition). */
+  expected_length_m: number | null;
   last_used_at: string;
   expires_at: string;
 }
@@ -99,6 +106,11 @@ export function headerOf(e: StoredTrace): RowHeader {
     end_m: endM,
     length_m: endM === null ? null : Math.max(0, endM - launchM),
   };
+}
+
+/** An expected length as stored: 1 to 400000 m past the launch cable (the routes' range), else undefined. */
+function cleanExpected(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 1 && v <= 400000 ? v : undefined;
 }
 
 function headerFromMeta(h: unknown): RowHeader {
@@ -296,6 +308,8 @@ export class TraceStore {
       expiresAt: now + this.opts.ttlMs,
     };
     const prev = this.previousEntry(owner, id, !!opts.inherit);
+    // The same file stored again keeps the expected length a person gave for it.
+    if (prev && prev.sha256 === sha256 && prev.expectedM !== undefined) entry.expectedM = prev.expectedM;
     if (prev && opts.inherit && prev.sha256 === sha256 && ((prev.labels && Object.keys(prev.labels).length) || prev.added?.length)) {
       const keep = opts.inherit(prev, analysis);
       if (keep.labels && Object.keys(keep.labels).length) entry.labels = { ...keep.labels };
@@ -439,6 +453,23 @@ export class TraceStore {
     return true;
   }
 
+  /**
+   * Keep (a number, meters past the launch cable) or forget (null) the expected length a person gave for this trace. A change
+   * clears the recorded pass / fail, which was computed with the old length. Returns whether it changed; null when the trace is gone.
+   */
+  setExpected(owner: string, id: string, m: number | null): boolean | null {
+    const e = this.get(owner, id);
+    if (!e) return null;
+    const next = m === null ? undefined : cleanExpected(m);
+    if (m !== null && next === undefined) throw new Error('invalid expected length');
+    if (next === e.expectedM) return false;
+    if (next === undefined) delete e.expectedM;
+    else e.expectedM = next;
+    delete e.graded;
+    if (this.opts.persistDir) this.persist(e);
+    return true;
+  }
+
   /** Forget the last pass / fail answer (a newer grade gave none). False when the trace is gone. */
   clearGraded(owner: string, id: string): boolean {
     const e = this.get(owner, id);
@@ -475,6 +506,7 @@ export class TraceStore {
           file_name: cleanFileName(e.trace.fileName),
           ...headerOf(e),
           graded: typeof e.graded === 'boolean' ? { pass: e.graded } : null,
+          expected_length_m: e.expectedM ?? null,
           last_used_at: new Date(e.lastAccess).toISOString(),
           expires_at: new Date(e.expiresAt).toISOString(),
         },
@@ -521,6 +553,7 @@ export class TraceStore {
               file_name: cleanFileName(typeof meta.fileName === 'string' ? meta.fileName : 'upload.sor'),
               ...headerFromMeta(meta.header),
               graded: null,
+              expected_length_m: cleanExpected(meta.expectedM) ?? null,
               last_used_at: new Date(createdAt || now).toISOString(),
               expires_at: new Date(meta.expiresAt).toISOString(),
             },
@@ -708,7 +741,7 @@ export class TraceStore {
     writeAtomic(this.filePath(e.owner, e.id, 'sor'), e.bytes);
     writeAtomic(
       this.filePath(e.owner, e.id, 'json'),
-      JSON.stringify({ id: e.id, sha256: e.sha256, fileName: e.fileName, size: e.size, launchM: e.launchM ?? null, createdAt: e.createdAt, expiresAt: e.expiresAt, header: headerOf(e), ...(e.labels ? { labels: e.labels } : {}), ...(e.added ? { added: e.added } : {}) }),
+      JSON.stringify({ id: e.id, sha256: e.sha256, fileName: e.fileName, size: e.size, launchM: e.launchM ?? null, createdAt: e.createdAt, expiresAt: e.expiresAt, header: headerOf(e), ...(e.labels ? { labels: e.labels } : {}), ...(e.added ? { added: e.added } : {}), ...(e.expectedM !== undefined ? { expectedM: e.expectedM } : {}) }),
     );
   }
 
@@ -795,6 +828,8 @@ export class TraceStore {
       if (Object.keys(labels).length) e.labels = labels;
       const added = cleanManual(meta.added);
       if (added.length) e.added = added;
+      const expectedM = cleanExpected(meta.expectedM);
+      if (expectedM !== undefined) e.expectedM = expectedM;
       this.insert(e);
       return e;
     } catch {

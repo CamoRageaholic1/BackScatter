@@ -21,7 +21,7 @@ export const AskJsonBody = z
   .object({
     trace_id: z.string().regex(/^[a-f0-9]{16}$/),
     note: z.string().max(4000).optional().default(''),
-    expected_length_m: z.number().min(1).max(400000).optional().describe('Expected length of the fiber past the launch cable (m)'),
+    expected_length_m: z.number().min(1).max(400000).nullable().optional().describe('Expected length of the fiber past the launch cable (m). A number replaces the length kept for the trace, null clears it, and without the field the kept one is used.'),
     units: UnitsField.optional(),
     deterministic_only: z.boolean().optional().describe('Skip the AI: return only the deterministic answer (for re-reading it in another unit). Costs no model call.'),
   })
@@ -93,7 +93,7 @@ export const GradeBody = z
     reference_grade_cords: z.boolean().optional(),
     budget_counts: z.object({ connectors: z.number().int().min(0).max(1000).optional(), splices: z.number().int().min(0).max(5000).optional(), splitters: z.number().int().min(0).max(50).optional() }).strict().optional(),
     group_index: z.number().min(1.3).max(1.7).optional().describe('True group index of the cable at this wavelength, from its spec sheet'),
-    expected_length_m: z.number().min(1).max(400000).optional().describe('Expected length past the launch cable (records): the grade then also answers continuity, and a fiber the trace does not show reaching it is never a PASS'),
+    expected_length_m: z.number().min(1).max(400000).nullable().optional().describe('Expected length past the launch cable (records): the grade then also answers continuity, and a fiber the trace does not show reaching it is never a PASS. A number replaces the length kept for the trace, null clears it, and without the field the kept one is used.'),
     units: UnitsField.optional(),
   })
   .strict();
@@ -120,7 +120,7 @@ export const CompareBody = z
 export const CableBody = z
   .object({
     trace_ids: z.array(TraceIdStr).min(2).max(432),
-    expected_length_m: z.number().min(1).max(400000).optional(),
+    expected_length_m: z.number().min(1).max(400000).nullable().optional().describe('Expected length past the launch cable for every fiber of the batch (m). A number replaces the length kept for each fiber, null clears it, and without the field each fiber is graded at its own kept length.'),
     profile: ProfileIn.optional(),
     units: UnitsField.optional(),
   })

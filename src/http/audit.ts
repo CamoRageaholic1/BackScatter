@@ -85,7 +85,7 @@ export interface AuditOptions {
   errorEveryMs?: number;
 }
 
-const ACTIONS = new Set(['upload', 'ask', 'review', 'delete', 'mcp_tool', 'label', 'event_add', 'event_remove', 'export', 'compare', 'cable', 'refused', 'audit_recovered']);
+const ACTIONS = new Set(['upload', 'ask', 'review', 'delete', 'mcp_tool', 'label', 'event_add', 'event_remove', 'expected_length', 'export', 'compare', 'cable', 'refused', 'audit_recovered']);
 const SOURCES = new Set(['deterministic', 'model']);
 const TOKEN = /^[a-z_]{1,32}$/;
 const KEY_ID = /^[A-Za-z0-9_-]{1,32}$/;
@@ -126,6 +126,9 @@ function clean(e: AuditEvent): Record<string, unknown> {
   put('event_id', str(e.event_id, EVENT_ID_RE));
   put('role', typeof e.role === 'string' && (isRole(e.role) || ROLE_EXTRA.has(e.role)) ? e.role : undefined);
   put('format', str(e.format, FORMAT));
+  // The expected length a person set for a trace (m), or null when it was cleared.
+  if (e.expected_length_m === null) out.expected_length_m = null;
+  else if (typeof e.expected_length_m === 'number' && Number.isFinite(e.expected_length_m)) out.expected_length_m = e.expected_length_m;
   // Review fields: kept only when they have the expected plain shape (no model or file text can ride along).
   if (typeof e.count === 'number' && Number.isFinite(e.count)) out.count = e.count;
   if (Array.isArray(e.kinds) && e.kinds.length <= 10 && e.kinds.every((x) => typeof x === 'string' && TOKEN.test(x))) out.kinds = e.kinds;
