@@ -97,10 +97,28 @@ export function unresolvedShortfall(t: AnalyzedTrace, expectedEndM: number | nul
   return most > Math.max(a.recordsM, a.plusMinusM) && short <= a.toleranceM ? { shortM: short, pulseM: a.toleranceM } : null;
 }
 
-/** The earliest the end can be: where the trace shows it, or back to the rise of a reflection merged into it (AnalyzedTrace.endFrom). */
+/**
+ * The furthest place at or before display x where the samples prove light: the end of the backscatter proof
+ * (lightProvenToM), or a reflection's rise (lightRisesM). Null when there is none.
+ */
+export function lastProofAtOrBefore(t: AnalyzedTrace, x: number): number | null {
+  let p = t.lightProvenToM !== undefined && t.lightProvenToM <= x ? t.lightProvenToM : null;
+  for (const r of t.lightRisesM ?? []) if (r <= x && (p === null || r > p)) p = r;
+  return p;
+}
+
+/**
+ * The earliest the end can be: where the trace shows it, or back to the rise of a reflection merged into it
+ * (AnalyzedTrace.endFrom), or back to the last place the samples prove light when that is inside what the pulse
+ * cannot resolve before it (4 pulse widths: the end is then the foot of that reflection or its tail, and the
+ * break can be anywhere from the proof on).
+ */
 export function earliestEndM(t: AnalyzedTrace, end: TraceEvent): number {
   const seen = seenToM(t, end);
-  return t.endFrom && Math.abs(t.endFrom.endM - seen) < 1 ? Math.min(seen, t.endFrom.fromM) : seen;
+  let from = t.endFrom && Math.abs(t.endFrom.endM - seen) < 1 ? Math.min(seen, t.endFrom.fromM) : seen;
+  const proof = lastProofAtOrBefore(t, seen);
+  if (proof !== null && seen - proof <= Math.max(4 * pulseWidthOf(t), 2 * (t.meta.spacingM || 0))) from = Math.min(from, proof);
+  return from;
 }
 
 /**
@@ -124,6 +142,29 @@ export function hiddenShortfall(t: AnalyzedTrace, expectedEndM: number | null): 
 
 /** Continuity of one end event against an expected far end (display m). */
 export function continuityOfEnd(t: AnalyzedTrace, end: TraceEvent | null, expectedEndM: number): Continuity {
+  const c = continuityOfEnd0(t, end, expectedEndM);
+  // "Reaches" is a positive proof: fiber-like backscatter seen without a gap to within the allowance of the
+  // expected end (AnalyzedTrace.lightProvenToM). Without it the answer is never reaches, only cannot tell.
+  if (c === 'reaches' && t.lightProvenToM !== undefined) {
+    const a = endAllowance(t, expectedEndM);
+    if (expectedEndM - proofOfLightM(t) > Math.max(a.recordsM, a.plusMinusM)) return 'cannot_tell';
+  }
+  return c;
+}
+
+/** How far the samples prove light: fiber-like backscatter without a gap, or a reflection standing out of the floor (AnalyzedTrace). */
+export function proofOfLightM(t: AnalyzedTrace): number {
+  return Math.max(t.lightProvenToM ?? -Infinity, t.lightReflectedAtM ?? -Infinity);
+}
+
+/** Reaching rests on a reflection alone: the backscatter proof stops more than the allowance short of the expected end. */
+export function reachesByReflectionAlone(t: AnalyzedTrace, expectedEndM: number | null): boolean {
+  if (expectedEndM === null || t.lightReflectedAtM === undefined) return false;
+  const a = endAllowance(t, expectedEndM);
+  return expectedEndM - (t.lightProvenToM ?? -Infinity) > Math.max(a.recordsM, a.plusMinusM) && continuityOf(t, expectedEndM) === 'reaches';
+}
+
+function continuityOfEnd0(t: AnalyzedTrace, end: TraceEvent | null, expectedEndM: number): Continuity {
   if (!end) return 'reaches';
   const a = endAllowance(t, expectedEndM);
   // The end is a strong reflection whose tail hides the fiber after it: reaching needs the expected end at
@@ -140,6 +181,18 @@ export function continuityOfEnd(t: AnalyzedTrace, end: TraceEvent | null, expect
   const short = expectedEndM - seenToM(t, end);
   if (short <= a.toleranceM) return 'cannot_tell';
   return endUnconfirmed(end) ? 'cannot_tell' : 'break';
+}
+
+/**
+ * The end of the light as an interval (display m): fromM the earliest it can be (where the trace shows it, or
+ * back to the rise of a reflection merged just before), toM the latest (the end of a reflection's tail that
+ * hides the fiber after it, or a stronger reflection merged just after).
+ */
+export function endInterval(t: AnalyzedTrace, end: TraceEvent): { fromM: number; toM: number } {
+  const seen = seenToM(t, end);
+  const h = hiddenAfter(t, end);
+  const merged = t.endTail && Math.abs(t.endTail.reflectionM - end.xM) < Math.max(4 * pulseWidthOf(t), 50) ? t.endTail.lastReflectionM : undefined;
+  return { fromM: Math.min(earliestEndM(t, end), seen), toM: Math.max(seen, h ? h.toM : -Infinity, merged ?? -Infinity) };
 }
 
 /** Continuity against an expected far end (display m); null without one. */

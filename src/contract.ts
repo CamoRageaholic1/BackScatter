@@ -139,6 +139,23 @@ export interface AnalyzedTrace {
    * reflection's rising edge, fromM, display m) to the end at endM, and the trace cannot place it closer.
    */
   endFrom?: { endM: number; fromM: number };
+  /**
+   * How far fiber-like backscatter is seen without a gap from the front (display m): over the floor, falling as
+   * fiber does, across events only where it resumes at or under its level before them. The positive proof
+   * "reaches" needs (src/trace/continuity.ts); a table's end marker, a reflection's tail and any level inside a
+   * hidden stretch are never part of it.
+   */
+  lightProvenToM?: number;
+  /**
+   * The furthest reflection the samples show standing out of the floor and of the noise's peaks, pulse-shaped,
+   * outside any hidden stretch and off every echo position (src/trace/analyze.ts reflectionProof), display m at
+   * its rise: light cannot be reflected from a place it did
+   * not reach, so it is proof of light there too (a PON's far ends, past the backscatter). Never the table's
+   * marker or reflectance on their own.
+   */
+  lightReflectedAtM?: number;
+  /** Every such reflection's rise, in order (display m; the last is lightReflectedAtM). */
+  lightRisesM?: number[];
   /** Backscatter engine Result shape (trace Float32Array, dx, n, settings...), for plotting and measure.* tools. Not serialized to clients by default. */
   result?: unknown;
 }
