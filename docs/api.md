@@ -149,7 +149,7 @@ With `AI_PROVIDER=bedrock_mantle` or `anthropic` the agent runs (tools, then `re
     "reaches_expected": false, "concern": null, "explanation": "...", "source": "deterministic"
   },
   "fault": { "event_id": "sor-3", "display_m": 7387.8, "past_launch_m": 6387.8, "report_finding_args": { "trace_id": "baed132e5bc79f30", "event_id": "sor-3" } },
-  "nextSteps": [ "Look for a break about 20,957 ft (3.97 mi) past the end of the launch cable ...", "Shoot the fiber from the far end too: ..." ],
+  "nextSteps": [ "Look for the break at 20,959 ft (3.97 mi) past the end of the launch cable; if the fiber is whole there, on to 21,032 ft (3.98 mi) ...", "Shoot the fiber from the far end too: ..." ],
   "grade": { "pass": false, "profile": "TIA-568.3-E, outside plant (OS2) single-mode and multimode", "summary": "FAIL: ..." },
   "toolTrace": [ { "step": 1, "tool": "find_fault", "args": "{...}", "ok": true, "ms": 9, "summary": "..." } ],
   "model": null, "api": null, "usage": null,
