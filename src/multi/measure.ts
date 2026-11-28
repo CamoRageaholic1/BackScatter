@@ -55,13 +55,23 @@ export interface TraceDifference {
   steps: Step[];
   /** samples per block when the window was too long to use as it is (DIFFERENCE_LIMITS); absent otherwise */
   blockSamples?: number;
-  /** the window in samples (or in blocks), the unit of the work: never more than DIFFERENCE_LIMITS.maxWindowSamples */
+  /** the window in samples of the trace (4 W / spacing) */
   windowSamples?: number;
+  /** the window in the elements the work ran on (samples, or blocks when `blockSamples` is set): never more than DIFFERENCE_LIMITS.maxWindowSamples */
+  workWindow?: number;
 }
 
-/** Rearrange a[lo..hi] in place so that a[k] is the k-th smallest (quickselect, median-of-three pivot, expected linear). */
-function selectK(a: Float64Array, k: number, lo: number, hi: number): void {
+/**
+ * Rearrange a[lo..hi] in place so that a[k] is the k-th smallest (quickselect, median-of-three pivot,
+ * expected linear). An adversarial order can make every partition peel off a few elements, so after
+ * 2 log2(n) + 8 partitions the rest is sorted instead (worst case n log n, never quadratic). Returns the
+ * number of partitions made (for tests). NaN is not expected: traceDifference only keeps finite samples.
+ */
+export function selectK(a: Float64Array, k: number, lo: number, hi: number): number {
+  let left = 2 * Math.ceil(Math.log2(hi - lo + 2)) + 8, made = 0;
   while (hi > lo) {
+    if (left-- <= 0) { a.subarray(lo, hi + 1).sort(); return made; }
+    made++;
     const mid = (lo + hi) >> 1;
     if (a[mid] < a[lo]) { const t = a[mid]; a[mid] = a[lo]; a[lo] = t; }
     if (a[hi] < a[lo]) { const t = a[hi]; a[hi] = a[lo]; a[lo] = t; }
@@ -75,11 +85,12 @@ function selectK(a: Float64Array, k: number, lo: number, hi: number): void {
     }
     if (k <= j) hi = j;
     else if (k >= i) lo = i;
-    else return;
+    else return made;
   }
+  return made;
 }
 /** Median of buf[0..n) (the buffer is reordered). The same value as sorting a copy, in linear time. */
-function medianOf(buf: Float64Array, n: number): number {
+export function medianOf(buf: Float64Array, n: number): number {
   const m = n >> 1;
   selectK(buf, m, 0, n - 1);
   if (n % 2) return buf[m];
@@ -90,16 +101,21 @@ function medianOf(buf: Float64Array, n: number): number {
 
 /**
  * Work limit of traceDifference, in samples. The step statistic compares the medians of two windows of
- * wS = 4 W / spacing samples at every refinement position, so the work grows with wS squared. A window
- * of at most `maxWindowSamples` samples is used as it is (exact, no change); a longer one (more than
- * 2,048 samples per pulse width) is first reduced to block medians of `ceil(wS / maxWindowSamples)`
- * samples, so the window is at most 8,192 blocks. Cost of the reduction: the step is located to one
- * block (4 W / 8,192 = W / 2,048 of fiber at most, far below the pulse width the step is smeared over
- * anyway) and a single sample's noise is averaged away within its block (a block median of a few
- * samples is a little less robust to one outlier sample than the median of the window, which still
- * rejects blocks of outliers). Ordinary shots (up to about 1,000 samples per pulse width) never get here.
- * The work is then at most about 2 x (wS / 4) x 2 medians of wS samples = wS squared / 1, with wS <= 8,192
- * whatever the spacing (the median is a linear-time selection, not a sort).
+ * wS = 4 W / spacing samples at every refinement position, so the work grows with wS squared (about
+ * wS^2 / 2 sample reads per median pass, the median being a linear-time selection). A window of at most
+ * `maxWindowSamples` (8,192) samples, up to 2,048 samples per pulse width, is used as it is: the result is
+ * identical to the sort-based version it replaced (checked on 1,043 pairs). A longer one is first reduced
+ * to the median of each block of `ceil(wS / 8,192)` samples, so the work is that of 8,192 blocks whatever
+ * the spacing (two 0.5 MB files at 10,000 samples per pulse width took 43 s, now 0.1 s).
+ *
+ * Where the reduction applies: 20 us at 0.5 m is 4,084 samples per pulse width, so a real long-range
+ * shot can reach it (block factor 1 up to 2,048, then 2 up to 4,096, 3 up to 6,144, and so on).
+ * What it costs (measured, reviewer and here): the size of the step is identical; the reported
+ * position can move, 0.3 to 0.5 m at a block factor of 2 and 18 m at 3 on the test files. The statistic is
+ * flat while the step is inside the gap or the outer half of a window (about 3 pulse widths either way),
+ * so the position is the highest point of a plateau, which noise decides; the blocks change which point
+ * that is. A block median of a few samples is also a little less robust to one outlier sample than the
+ * median of the whole window, which still rejects blocks of outliers.
  */
 export const DIFFERENCE_LIMITS = Object.freeze({ maxWindowSamples: 8192 });
 
@@ -132,7 +148,9 @@ export function traceDifference(baseline: SorFile, current: SorFile, map: Linear
     const yb = rb.trace[j] + (u - j) * (rb.trace[j + 1] - rb.trace[j]);
     if (!(yb > floorB)) continue;
     const yc = Math.max(rc.trace[k0 + i], floorC);
-    d[i] = yc - yb;
+    const di = yc - yb;
+    if (!Number.isFinite(di)) continue; // the medians below assume finite values (the file's samples always are)
+    d[i] = di;
     ok[i] = 1;
   }
   const win = Math.max(4 * W, 16 * dx), gap = W + 2 * dx;
@@ -187,8 +205,8 @@ export function traceDifference(baseline: SorFile, current: SorFile, map: Linear
   const xOf = (i: number) => rc.x0M + (k0 + i * f + (f - 1) / 2) * dx;
   const largestStep = best ? { xM: xOf(best.i), stepDb: best.s } : null;
   const largestDeviation = dev ? { xM: xOf(dev.i), diffDb: dev.v } : null;
-  if (f > 1) addStep(steps, 'Samples per block', f, 'samples', `the window would be ${wFull} samples (${f2(W / dx)} samples per pulse width): above ${DIFFERENCE_LIMITS.maxWindowSamples}, so the difference is reduced to the median of each ${f} samples before the windows are compared; the step is located to within ${fm(f * dx)}`);
+  if (f > 1) addStep(steps, 'Samples per block', f, 'samples', `the window is ${wFull} samples (${f2(W / dx)} samples per pulse width), above ${DIFFERENCE_LIMITS.maxWindowSamples}: the difference is reduced to the median of each ${f} samples (${fm(f * dx)}) before the windows are compared, to bound the work. The size of the step is not affected; its position is found on blocks, within the flat top of the statistic (about 3 pulse widths either way) as before.`);
   if (largestStep) addStep(steps, 'Largest step in the difference', largestStep.stepDb, 'dB', `at ${fm(largestStep.xM)}: median(current - baseline) over ${fm(win)} before it minus the same after it (skipping ${fm(gap)} either side); positive = the current shot loses that much more light there`);
   if (largestDeviation) addStep(steps, 'Largest deviation from the start level', largestDeviation.diffDb, 'dB', `at ${fm(largestDeviation.xM)} (current - baseline - ${f2(level0)} dB)`);
-  return { fromM: from, toM: to, windowM: win, gapM: gap, levelOffsetDb: level0, largestStep, largestDeviation, steps, ...(f > 1 ? { blockSamples: f } : {}), windowSamples: wS };
+  return { fromM: from, toM: to, windowM: win, gapM: gap, levelOffsetDb: level0, largestStep, largestDeviation, steps, ...(f > 1 ? { blockSamples: f } : {}), windowSamples: wFull, workWindow: wS };
 }
