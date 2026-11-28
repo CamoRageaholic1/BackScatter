@@ -92,9 +92,13 @@ render() {
   need_file secrets.env
   need_file oidc.env
   grep -Eq '^clientID=.+' oidc.env && grep -Eq '^clientSecret=.+' oidc.env || die "oidc.env needs clientID= and clientSecret= (the app registration)"
-  if grep -Eq '^(AUTH_MODE|AUTH_PROXY|AUTH_ALB_ARN|AUTH_ALB_ISSUER|TRUST_PROXY|ENVIRONMENT|PERSIST_DIR)=' config.env; then
-    die "config.env must not set AUTH_MODE, AUTH_PROXY, AUTH_ALB_ARN, AUTH_ALB_ISSUER, TRUST_PROXY, ENVIRONMENT or PERSIST_DIR (deploy.sh and the Deployment set them)"
+  if grep -Eq '^(AUTH_MODE|AUTH_PROXY|AUTH_ALB_ARN|AUTH_ALB_ISSUER|AUTH_ALB_CLIENT_ID|TRUST_PROXY|ENVIRONMENT|PERSIST_DIR|ALLOW_INSECURE|AGENT_ALLOW_NON_AWS|AUTH_ALLOW_TEST_ENDPOINTS|AUTH_KEYS_URL)=' config.env; then
+    die "config.env must not set AUTH_MODE, AUTH_PROXY, AUTH_ALB_ARN, AUTH_ALB_ISSUER, AUTH_ALB_CLIENT_ID, TRUST_PROXY, ENVIRONMENT or PERSIST_DIR (deploy.sh and the Deployment set them), or the test-only switches ALLOW_INSECURE, AGENT_ALLOW_NON_AWS, AUTH_ALLOW_TEST_ENDPOINTS and AUTH_KEYS_URL"
   fi
+  # The ALB writes its OIDC client ID into every signed header; the service checks it against this (AUTH_ALB_CLIENT_ID).
+  ALB_CLIENT_ID=$(sed -n 's/^clientID=//p' oidc.env | head -n 1 | tr -d '\r')
+  printf '%s' "$ALB_CLIENT_ID" | grep -Eq '^[!-~]{1,256}$' || die "oidc.env clientID must be 1 to 256 printable characters with no spaces"
+  printf '%s' "$ALB_CLIENT_ID" | grep -q ',' && die "oidc.env clientID must not contain a comma"
 
   local replicas=1
   if [ -z "${ALB_ARN:-}" ]; then
@@ -170,6 +174,7 @@ render() {
   {
     echo "AUTH_ALB_ARN=${ALB_ARN:-}"
     echo "AUTH_ALB_ISSUER=$ISSUER"
+    echo "AUTH_ALB_CLIENT_ID=$ALB_CLIENT_ID"
     if [ -n "$EXTRA_DOMAINS" ] && ! grep -Eq '^AUTH_ALLOWED_DOMAINS=.+' config.env; then echo "AUTH_ALLOWED_DOMAINS=$EXTRA_DOMAINS"; fi
   } > .build/gate.env
   cp config.env .build/config.env
