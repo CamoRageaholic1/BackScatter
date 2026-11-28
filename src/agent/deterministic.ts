@@ -125,7 +125,7 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
         : unresolved
           ? `The light ends at ${seenAt}, event ${id}${named}, ${unresolved}`
         : d.far_end_not_confirmed === true
-          ? `The far end is not confirmed: this trace shows no light past ${at}, event ${id}, short of the expected length (${dist(exp, true)}). This is not proof of a break.`
+          ? `The far end is not confirmed: this trace shows no light past ${at}, event ${id}, short of the expected length (${dist(exp, true)}). This is not proof of a break.${rangeText}`
           : `The light fades into the noise at ${at}, event ${id}, short of the expected length (${dist(exp, true)}). This is not proof of a break: the shot may not reach that far.`;
     case 'reaches_expected':
       return type === 'end'
