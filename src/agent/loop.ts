@@ -20,14 +20,15 @@
  * from tool output; the model's own words are returned separately as modelNote.
  * The model chooses the tool arguments, so a tool result it reports is never the answer as it stands: when
  * its pick agrees, the answer, verdict, next steps and warnings are the deterministic find_fault's (the
- * caller's expected length); its pick as an alternative, or when there is no cross-check, is rebuilt with
- * describe_event at the caller's expected length. Leaving out or changing expected_length_m cannot weaken
+ * caller's expected length); its pick as an alternative is rebuilt with describe_event at the caller's
+ * expected length. When the deterministic find_fault is not available, the model's pick is not an answer: no
+ * finding, marked as a fallback. Leaving out or changing expected_length_m cannot weaken
  * the verdict.
  */
 import Anthropic from '@anthropic-ai/sdk';
 import type OpenAI from 'openai';
 import { compactFinding } from '../tools/compact.js';
-import { callTool, jsonSchemaFor, ReportFindingSchema, toolResultText, toolsFor, type ReportFinding } from '../tools/defs.js';
+import { callTool, getTool, jsonSchemaFor, ReportFindingSchema, toolResultText, toolsFor, type ReportFinding } from '../tools/defs.js';
 import { describeEvent } from '../tools/finding.js';
 import { brief, cleanList, cleanText } from '../tools/sanitize.js';
 import { getStored, ServiceError } from '../tools/service.js';
@@ -35,7 +36,7 @@ import type { ServiceCtx } from '../tools/types.js';
 import { fmtDist, withDefaultUnits } from '../units.js';
 import { AnthropicDriver, createAnthropicClient } from './anthropic.js';
 import { createModelClient, withRetry } from './client.js';
-import { askFindingOf, deterministicAsk, gradeOf, headlineFromCompact, NO_CROSS_CHECK_STEPS, outcomeFrom, positionOnly, templateFromCompact } from './deterministic.js';
+import { askFindingOf, deterministicAsk, positionOnly } from './deterministic.js';
 import { TruncatedError, withBudget, type Driver, type DriverOpts, type ModelCall, type ModelTurn, type ToolSpec } from './driver.js';
 import { buildUserMessage, NUDGE_MESSAGE, SYSTEM_PROMPT } from './prompt.js';
 import type { AskFinding, AskResult, AskUsage, ToolTraceEntry } from './types.js';
@@ -55,13 +56,29 @@ function traceArgs(raw: string): string {
     if (!v || typeof v !== 'object' || Array.isArray(v)) return '(not a JSON object)';
     const o: Record<string, unknown> = {};
     for (const k of TRACE_ARG_KEYS) if (k in v && (typeof v[k] === 'string' || typeof v[k] === 'number')) o[k] = typeof v[k] === 'string' ? cleanText(v[k], 60) : v[k];
+    // Argument names the model made up are text it chose: only how many were left out is kept.
     const dropped = Object.keys(v).filter((k) => !TRACE_ARG_KEYS.includes(k));
-    if (dropped.length) o._omitted = dropped.slice(0, 8).map((k) => cleanText(k, 20));
+    if (dropped.length) o._omitted_keys = dropped.length;
     return brief(o, 300);
   } catch {
     return '(not JSON)';
   }
 }
+/**
+ * What toolTrace says about a failed call: the registry's tool name and one of these codes (or a ServiceError
+ * code from the tool), never the message, the arguments or the name the model wrote. Validation messages quote
+ * the model's own keys, so the model could put text of its choosing in front of the tech through them.
+ */
+const TRACE_ERR = {
+  tooMany: 'too_many_calls',
+  notObject: 'arguments_not_object',
+  duplicateReport: 'duplicate_report',
+  noFinding: 'report_before_finding',
+  unmatched: 'report_unmatched',
+  repeated: 'repeated_call',
+} as const;
+const ERR_CODE_RE = /^[a-z][a-z0-9_]{0,39}$/;
+const traceErrorCode = (code: string): string => (ERR_CODE_RE.test(code) ? code : 'tool_error');
 const MAX_REJECTED_REPORTS = 2;
 const FINDING_TOOLS = new Set(['find_fault', 'describe_event']);
 
@@ -298,7 +315,7 @@ async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: strin
     const results: Array<{ id: string; name: string; output: string }> = [];
     for (const [i, call] of turn.calls.entries()) {
       const t1 = Date.now();
-      const entry: ToolTraceEntry = { step: steps, tool: cleanText(call.name, 40), args: traceArgs(call.arguments), ok: false, ms: 0, summary: '' };
+      const entry: ToolTraceEntry = { step: steps, tool: getTool(call.name) ? call.name : 'unknown_tool', args: traceArgs(call.arguments), ok: false, ms: 0, summary: '' };
       let output: string;
       let args: unknown;
       try {
@@ -309,28 +326,28 @@ async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: strin
       }
       if (i >= MAX_CALLS_PER_TURN) {
         output = JSON.stringify({ ok: false, error: 'Too many tool calls in one turn. Call one tool at a time.' });
-        entry.error = 'too many calls in one turn';
+        entry.error = TRACE_ERR.tooMany;
       } else if (args === undefined) {
         invalid++;
         output = JSON.stringify({ ok: false, error: 'Tool arguments must be a JSON object.' });
-        entry.error = 'arguments were not a JSON object';
+        entry.error = TRACE_ERR.notObject;
       } else if (call.name === 'report_finding') {
         if (report) {
           output = JSON.stringify({ ok: false, error: 'report_finding was already accepted. You are done.' });
-          entry.error = 'duplicate report';
+          entry.error = TRACE_ERR.duplicateReport;
         } else {
           const r = await callTool('report_finding', args, ctx, 'agent');
           if (!r.ok) {
             if (r.invalidArgs) invalid++;
             output = toolResultText(r);
-            entry.error = r.error;
+            entry.error = traceErrorCode(r.code);
           } else {
             const parsed = ReportFindingSchema.parse(r.args);
             const hit = findings.find((l) => reportMatches(parsed, l.args)) ?? null;
             if (!findings.length) {
               rejected++;
               output = JSON.stringify({ ok: false, error: 'No finding yet. Call find_fault with the trace_id first, then copy its report_finding_args.' });
-              entry.error = 'report before any finding';
+              entry.error = TRACE_ERR.noFinding;
             } else if (!hit) {
               rejected++;
               output = JSON.stringify({
@@ -338,7 +355,7 @@ async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: strin
                 error: 'This is not the report_finding_args of any find_fault or describe_event result from this session. Copy one exactly.',
                 report_finding_args: findings[findings.length - 1].args,
               });
-              entry.error = 'report did not match any tool result';
+              entry.error = TRACE_ERR.unmatched;
               warnings.push('The model reported a finding that no tool produced; it was rejected.');
             } else {
               report = { ...parsed, matched: hit };
@@ -354,7 +371,7 @@ async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: strin
         seen.set(key, n);
         if (n > 2) {
           output = JSON.stringify({ ok: false, error: 'You already called this tool with these arguments. Use the earlier result, then call report_finding.' });
-          entry.error = 'repeated call';
+          entry.error = TRACE_ERR.repeated;
         } else {
           const r = await callTool(call.name, args, ctx, 'agent');
           output = toolResultText(r);
@@ -366,11 +383,16 @@ async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: strin
             if (FINDING_TOOLS.has(call.name) && ra) findings.push({ args: ra, confidence: typeof d.confidence === 'string' ? d.confidence : undefined, data: d });
           } else {
             if (r.invalidArgs) invalid++;
-            entry.error = r.error;
+            entry.error = traceErrorCode(r.code);
           }
         }
       }
       entry.ms = Date.now() - t1;
+      if (!entry.ok) {
+        // Nothing the model chose goes back to the caller for a call that failed.
+        entry.args = '';
+        entry.summary = '';
+      }
       toolTrace.push(entry);
       results.push({ id: call.id, name: call.name, output });
       opts.onEvent?.({ type: 'tool', step: steps, detail: `${entry.tool} ${entry.ok ? 'ok' : 'error'}` });
@@ -429,61 +451,55 @@ async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: strin
       };
     }
 
-    // The model's pick, rebuilt at the caller's expected length. When that fails, only the position of the
-    // event is taken from the model's own tool call: its verdict, grade, next steps and confidence depend on
-    // the arguments the model chose, so they are dropped (the answer is then "could not cross-check").
+    // The deterministic finding is not available (it failed after the model reported, for example the trace
+    // was evicted): there is nothing to check the model's pick against, so the pick is not an answer. No
+    // finding, marked as a fallback; the model's pick and its words are dropped (non-negotiable 1).
+    if (!det || !d) {
+      const why = cleanText(detError, 300);
+      return {
+        ...base,
+        answer: `No finding: ${why}`,
+        outcome: null,
+        headline: `No finding: ${why}`,
+        finding: null,
+        fault: null,
+        nextSteps: [],
+        grade: null,
+        disagreement: false,
+        alternative: null,
+        fallback: true,
+        fallbackReason: "the deterministic finding was not available to check the model's pick",
+        latencyMs: Date.now() - t0,
+        warnings: cleanList([`The model's pick was not used: the deterministic finding failed (${cleanText(detError, 160)}), so it could not be checked. Ask again.`, ...warnings], 8, 300),
+        ...(rejected > 0 ? { modelNoteWithheld: true } : {}),
+      };
+    }
+
+    // Disagreement: the deterministic answer comes first; the model's pick, rebuilt at the caller's expected
+    // length, is only an alternative. When the rebuild fails, only the position of the event is taken from
+    // the model's own tool call: its verdict, grade, next steps and confidence depend on the arguments the
+    // model chose, so they are dropped.
     const rebuilt = await asCallerAsked(ctx, hit.args, input.expectedLengthM);
     const mine = rebuilt ?? positionOnly(hit.data);
     const mineConfidence = rebuilt && typeof rebuilt.confidence === 'string' ? rebuilt.confidence : 'low';
     const modelFinding: AskFinding = askFindingOf(mine, 'model', minConfidence(report.confidence, mineConfidence));
-
-    if (det && d) {
-      // Disagreement: the deterministic answer comes first; the model's pick is only an alternative.
-      const at = (f: AskFinding) => `${f.type} event ${f.event_id} at ${f.display_m === null ? '?' : fmtDist(f.display_m, true)} (${f.past_launch_m === null ? '?' : fmtDist(f.past_launch_m, true)} past the launch)`;
-      return {
-        ...base,
-        answer: det.answer,
-        outcome: det.outcome,
-        headline: det.headline,
-        finding: { ...d, confidence: 'low' },
-        fault: det.fault,
-        nextSteps: det.nextSteps,
-        grade: det.grade,
-        modelNoteWithheld: true,
-        disagreement: true,
-        alternative: modelFinding,
-        fallback: true,
-        fallbackReason: "the model's pick disagreed with the deterministic answer",
-        latencyMs: Date.now() - t0,
-        warnings: cleanList([WITHHELD, `The model picked ${at(modelFinding)}; the deterministic answer is ${at(d)}. Shown first; confirm before sending a crew.`, ...warnings, ...det.warnings], 8, 600),
-      };
-    }
-
-    // No cross-check (the deterministic finding failed): the model's pick as the caller asked, low confidence.
-    // When the pick could not be rebuilt at the caller's expected length either, there is no verdict and no
-    // grade, and the next steps are fixed text from the code.
-    warnings.push(`Could not cross-check against the deterministic finding (${cleanText(detError, 160)}). Confirm before sending a crew.`);
-    const body = templateFromCompact(mine);
-    const answer = rebuilt ? body : `Could not cross-check this finding, so it has no verdict. ${body}`;
-    const withhold = rejected > 0;
-    if (withhold) warnings.push(WITHHELD);
-    if (!rebuilt) warnings.push("Could not rebuild the pick at the expected length either: no verdict is given and the next steps are generic.");
-    const head = headlineFromCompact(mine);
+    const at = (f: AskFinding) => `${f.type} event ${f.event_id} at ${f.display_m === null ? '?' : fmtDist(f.display_m, true)} (${f.past_launch_m === null ? '?' : fmtDist(f.past_launch_m, true)} past the launch)`;
     return {
       ...base,
-      answer,
-      outcome: rebuilt ? outcomeFrom(rebuilt) : null,
-      headline: rebuilt ? head : `Could not cross-check this finding, so it has no verdict. ${head}`,
-      finding: { ...modelFinding, explanation: answer, confidence: 'low' },
-      fault: { ...((mine.finding ?? {}) as Record<string, unknown>), report_finding_args: hit.args },
-      nextSteps: rebuilt ? cleanList(rebuilt.next_steps, 5, 300) : [...NO_CROSS_CHECK_STEPS],
-      grade: rebuilt ? gradeOf(rebuilt) : null,
-      ...(withhold ? { modelNoteWithheld: true } : { modelNote }),
-      disagreement: false,
-      alternative: null,
-      fallback: false,
+      answer: det.answer,
+      outcome: det.outcome,
+      headline: det.headline,
+      finding: { ...d, confidence: 'low' },
+      fault: det.fault,
+      nextSteps: det.nextSteps,
+      grade: det.grade,
+      modelNoteWithheld: true,
+      disagreement: true,
+      alternative: modelFinding,
+      fallback: true,
+      fallbackReason: "the model's pick disagreed with the deterministic answer",
       latencyMs: Date.now() - t0,
-      warnings: cleanList([...warnings, ...(rebuilt ? ((rebuilt.warnings as string[] | undefined) ?? []) : [])], 8, 600),
+      warnings: cleanList([WITHHELD, `The model picked ${at(modelFinding)}; the deterministic answer is ${at(d)}. Shown first; confirm before sending a crew.`, ...warnings, ...det.warnings], 8, 600),
     };
   }
 
