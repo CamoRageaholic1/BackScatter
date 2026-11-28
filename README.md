@@ -318,8 +318,10 @@ src/report           PDFs, CSVs, the .sor export, the PNG trace pictures
   its own); the page keeps four keys in local storage (`bs-terms`, `bs-notice`, `bs-units`, `bs-theme`), each
   listed in the Legal dialog's Cookies and browser storage section with a **Reset saved choices** button.
   Adding analytics, ads, third-party content, a cookie or another key would change that, and the notice with it.
-- Every fault answer and verdict on the page, and the fiber and cable PDFs, say that BackScatteR does not locate
-  buried utilities and does not replace calling 811 before you dig.
+- Every fault answer and verdict on the page, the fiber and cable PDFs, and the last of the deterministic next
+  steps (so `/v1/ask`, the MCP tools and the CLI) say that BackScatteR does not locate buried utilities and does
+  not replace calling 811 before you dig. Until the terms are agreed the page sends nothing but the status, the
+  limit profiles and the agreement: no upload, ask or export, however a file or a request is started.
 - The code is proprietary: [LICENSE](LICENSE) (all rights reserved; `package.json` says `UNLICENSED`).
 - [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) lists every runtime package with its license text, plus the
   IBM Plex fonts (SIL Open Font License 1.1). After a dependency change run `npm run notices`;

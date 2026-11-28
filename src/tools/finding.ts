@@ -29,6 +29,7 @@ import type { ServiceCtx } from './types.js';
 import { fmtDist, reunitText } from '../units.js';
 import { continuityOf, endUnconfirmed, lightEndOf, notSeenOnTrace, seenToM, type Continuity } from '../trace/continuity.js';
 import { gradeTrace, traceQuality } from './workbench.js';
+import { DIG_SAFE_LINE } from '../report/text.js';
 
 export interface FindingPoint {
   event: TraceEvent;
@@ -338,7 +339,11 @@ function launchWarning(stored: StoredTrace): string | null {
   return `No launch cable was detected. If the reflective event at ${fmtDist(c.xM)} is the end of a launch cable, load the trace again with launch_m ${round(c.xM, 1)} so distances are measured past it; if there was no launch cable, ignore this.`;
 }
 
-/** Plain next steps for the tech, from the outcome, the event type and the checks. No model text. */
+/**
+ * Plain next steps for the tech, from the outcome, the event type and the checks. No model text. The last step is always the
+ * 811 line (fixed text, after the cap, so no step pushes it out): every answer gives a place along the fiber, and the duty to
+ * call before digging is the excavator's, so it travels with the answer to /v1/ask, the MCP tools, the CLI and the page.
+ */
 export function nextStepsFor(f: Pick<FaultFinding, 'point' | 'fault' | 'quality' | 'expectedLengthM' | 'confidence' | 'outcome'>, lowSignal = false, gainer = false): string[] {
   const e = f.point.event;
   const past = fmtDist(f.point.pastLaunchM, true);
@@ -373,7 +378,7 @@ export function nextStepsFor(f: Pick<FaultFinding, 'point' | 'fault' | 'quality'
   if (gainer && !steps.includes(GAINER_STEP)) steps.splice(e.role === 'fault' ? 1 : 0, 0, GAINER_STEP);
   else if (!gainer && (lowSignal || f.confidence === 'low')) steps.push('Low confidence: confirm from the other end or at another wavelength.');
   if (f.quality && f.quality.suggestion) steps.push(`Shot quality (${f.quality.code}): ${f.quality.suggestion}`);
-  return cleanList(steps, 5, 300);
+  return [...cleanList(steps, 5, 300), DIG_SAFE_LINE];
 }
 
 /** The one-shot answer: the deterministic fault pick, along the fiber. */

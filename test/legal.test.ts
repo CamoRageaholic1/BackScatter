@@ -41,7 +41,7 @@ describe('Legal dialog', () => {
 
   it('carries the disclaimer, the verify-first rule and the copyright', async () => {
     const d = dialogOf(await pageWith());
-    assert.match(d, /<p class="legal-conspicuous"><strong>NO WARRANTY\. BackScatteR is provided "as is" and "as available", without warranties of any kind, express or implied\./);
+    assert.match(d, /<p class="legal-conspicuous"><strong>NO WARRANTY\. To the extent the law allows, BackScatteR is provided "as is" and "as available", without warranties of any kind, express or implied\./);
     assert.match(d, /<p class="legal-conspicuous"><strong>LIMIT OF LIABILITY\. To the fullest extent the law allows, David Osisek is not liable/);
     assert.match(d, /Verify before you dig, cut or dispatch\./);
     assert.match(d, /&copy; 2026 David Osisek\. All rights reserved\./);

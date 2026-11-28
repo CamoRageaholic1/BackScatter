@@ -591,6 +591,7 @@ dialog.terms-gate::backdrop { background: rgba(10, 16, 24, .72); }
 .store-note-act { display: flex; gap: var(--sp-2); }
 .dig-note { margin: 0; font-size: var(--fs-2); color: var(--ink-2); font-weight: 500; }
 #ai-out + .dig-note { margin-top: var(--sp-2); }
+#ai-out:has(ol.steps) + .dig-note { display: none; } /* an answer's next steps end with the same line */
 .cable-card .dig-wrap { padding-top: 0; }
 
 /* AI second opinion: advisory, set apart by a dashed border, neutral badges (no pass / fail colors, no status dots) */

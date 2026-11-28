@@ -14,16 +14,18 @@ import { fillLegal, legalFacts } from '../src/web/legal.js';
 import { TERMS_VERSION } from '../src/web/terms.js';
 import { DIG_SAFE_LINE } from '../src/report/text.js';
 import { cableReportPdf, fiberReportPdf } from '../src/report/index.js';
-import { fakeDeps, KEY, testConfig } from './service-doubles.js';
+import { fakeDeps, fakeSor, KEY, testConfig } from './service-doubles.js';
 import { loadPage } from './page-dom.js';
 
 /**
- * The terms text a person agrees to, per version: the Terms of use section of the Legal dialog and the summary in the terms
- * dialog, as written in the page template. Change either and this table fails until TERMS_VERSION (src/web/terms.ts) moves
+ * The terms text a person agrees to, per version: the Terms of use and the Privacy sections of the Legal dialog (the terms point
+ * to the privacy text) and the whole terms dialog, as written in the page template. Change any of them and this table fails until TERMS_VERSION (src/web/terms.ts) moves
  * to a new version with its own entry here, so a wording change always asks every browser again. Never edit a past entry.
  */
 const PINNED_TERMS: Record<string, string> = {
-  '2026-11-27': 'ff52a9546992d27ee7854fe07df38ffca380656f16d0b4ff51e605526b2f6495',
+  // re-pinned before any release: the pinned text now also covers the Privacy section and the whole dialog, and the warranty
+  // clause gained "To the extent the law allows" (nothing was released under the earlier pin, so the version stays)
+  '2026-11-27': '24f5e4b3be2d38bb4e8f1439bfd910bb0cb2bc449bfcedf88a64a5506696d8bb',
 };
 
 const GATE = { AUTH_MODE: 'proxy', AUTH_PROXY: 'cloudflare', AUTH_CF_TEAM: 'team-test', AUTH_CF_AUD: 'a'.repeat(64) };
@@ -50,7 +52,11 @@ const between = (html: string, from: string, to: string) => {
 const legalOf = (html: string) => between(html, '<dialog class="legal"', '</dialog>');
 const gateOf = (html: string) => between(html, '<dialog class="terms-gate"', '</dialog>');
 function termsText(html: string): string {
-  return between(html, '<section aria-labelledby="legal-terms">', '</section>') + '\n' + between(html, '<div id="tg-sum">', '</div>');
+  return [
+    between(html, '<section aria-labelledby="legal-terms">', '</section>'),
+    between(html, '<section aria-labelledby="legal-privacy">', '</section>'),
+    between(html, '<dialog class="terms-gate"', '</dialog>'),
+  ].join('\n');
 }
 const sha256 = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
 
@@ -104,6 +110,7 @@ describe('terms of use: a click to accept', () => {
     const d = legalOf(await pageWith());
     const w = /<p class="legal-conspicuous"><strong>(NO WARRANTY\.[^<]*)<\/strong><\/p>/.exec(d)?.[1] ?? '';
     const l = /<p class="legal-conspicuous"><strong>(LIMIT OF LIABILITY\.[^<]*)<\/strong><\/p>/.exec(d)?.[1] ?? '';
+    assert.ok(w.startsWith('NO WARRANTY. To the extent the law allows, BackScatteR is provided "as is"'), 'claims no more than the law permits');
     for (const p of ['"as is" and "as available"', 'express or implied', 'All warranties are disclaimed', 'implied warranty of merchantability', 'implied warranty of fitness for a particular purpose', 'warranty of accuracy or of non-infringement']) assert.ok(w.includes(p), p);
     for (const p of [
       'To the fullest extent the law allows, David Osisek is not liable', 'indirect, incidental, special, consequential or punitive damages',
@@ -219,6 +226,60 @@ describe('terms of use: a click to accept', () => {
   });
 });
 
+describe('nothing leaves the page before I agree', () => {
+  const sor = new File([new Uint8Array(2048)], 'dropped.sor', { type: 'application/octet-stream' });
+  const uploads = (rs: string[]) => rs.filter((r) => r === 'POST /v1/traces');
+
+  it('a file dropped on the terms dialog, or chosen in the file box, is not uploaded; after I agree it is', async () => {
+    const app = await buildApp({ config: testConfig(), deps: fakeDeps(), logger: false });
+    try {
+      // a first visit: nothing stored, the dialog up
+      const page = loadPage(app, KEY, { storage: {}, before: (byId) => { byId('tg-ver').textContent = TERMS_VERSION; } });
+      await page.settle();
+      assert.equal(page.byId('terms-gate').open, true);
+      // a drag over the page shows no drop cursor and no drop highlight while the dialog is up
+      const dt = { files: [sor], dropEffect: 'copy' };
+      page.dispatchDoc('dragover', { target: page.byId('terms-gate'), dataTransfer: dt });
+      assert.equal(dt.dropEffect, 'none');
+      assert.ok(!page.byId('drop').className.includes('over'));
+      // a drop that lands on the dialog bubbles to the document; the file box's change event is the other way in
+      page.dispatchDoc('drop', { target: page.byId('terms-gate'), dataTransfer: { files: [sor] } });
+      page.byId('file').dispatch('change', { target: { files: [sor], value: 'dropped.sor' } });
+      await page.settle();
+      assert.deepEqual(uploads(page.requests), [], 'no upload before the agreement');
+      assert.deepEqual([...new Set(page.requests)].sort(), ['GET /v1/profiles', 'GET /v1/status'], 'only the reads that draw the page; not even the trace list');
+      assert.equal(page.byId('tg-msg').textContent, 'Agree to the terms first, then add your files.');
+      assert.equal(page.storage['bs-terms'], undefined);
+
+      // the same drop after I agree is uploaded (so the check above can see an upload when there is one)
+      page.byId('tg-form').dispatch('submit');
+      await page.settle();
+      assert.equal(page.storage['bs-terms'], TERMS_VERSION);
+      assert.ok(page.requests.includes('POST /v1/terms/accept'));
+      assert.ok(page.requests.includes('GET /v1/traces'), 'the trace list is read once the terms are agreed');
+      page.dispatchDoc('drop', { dataTransfer: { files: [sor] } });
+      await page.settle();
+      assert.deepEqual(uploads(page.requests), ['POST /v1/traces']);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('every request goes through the two senders, and both check the agreement first', () => {
+    const js = readFileSync(join(process.cwd(), 'src/web/static/app.js'), 'utf8');
+    const code = js.split('\n').filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l)).join('\n'); // the code lines, not the comment lines
+    assert.equal((code.match(/\bfetch\(/g) ?? []).length, 1, 'one fetch call, in send()');
+    assert.equal((code.match(/new XMLHttpRequest\(/g) ?? []).length, 1, 'one XMLHttpRequest, in postFile()');
+    assert.ok(!/sendBeacon|EventSource|WebSocket|\.submit\(\)|location\.href\s*=|window\.open\(/.test(code), 'no other way to send');
+    const send = between(js, '  function send(path, opts) {', 'return fetch(');
+    assert.match(send, /if \(termsHold\(method, path\)\) return Promise\.reject\(termsError\(\)\);/);
+    const post = between(js, '  function postFile(file, ctx) {', 'new XMLHttpRequest()');
+    assert.match(post, /if \(termsHold\('POST', '\/v1\/traces'\)\) \{ reject\(termsError\(\)\); return; \}/);
+    const hold = between(js, '  function termsHold(method, path) {', '\n  }');
+    assert.match(hold, /\{ 'GET \/v1\/status': 1, 'GET \/v1\/profiles': 1, 'POST \/v1\/terms\/accept': 1 \}/, 'before the agreement: the status, the profiles and the agreement, nothing else');
+  });
+});
+
 describe('cookies and the storage notice, by auth mode', () => {
   const cookiesOf = (html: string) => between(legalOf(html), '<h3 id="legal-storage">', '<ul class="legal-keys">');
   const noticeOf = (html: string) => /<p class="store-note-text">([^<]*)<\/p>/.exec(html)?.[1] ?? '';
@@ -287,6 +348,25 @@ describe('the 811 line', () => {
     assert.ok(fault.indexOf('id="ai-out"') < fault.indexOf(DIG_SAFE_LINE), 'under the fault card, outside what the page redraws');
     assert.ok(between(legalOf(html), '<section aria-labelledby="legal-terms">', '</section>').includes(DIG_SAFE_LINE), 'in the terms');
     assert.equal(DIG_SAFE_LINE, 'BackScatteR does not locate buried utilities and does not replace calling 811 before you dig.');
+  });
+
+  it('closes the deterministic next steps of every answer: /v1/ask, with and without an expected length', async () => {
+    const app = await buildApp({ config: testConfig(), deps: fakeDeps(), logger: false });
+    try {
+      const auth = { authorization: `Bearer ${KEY}` };
+      const up = await app.inject({ method: 'POST', url: '/v1/traces', headers: { ...auth, 'content-type': 'application/octet-stream' }, payload: Buffer.from(fakeSor()) });
+      assert.equal(up.statusCode, 201, up.body);
+      const id = (JSON.parse(up.body) as { id: string }).id;
+      for (const body of [{ trace_id: id }, { trace_id: id, expected_length_m: 300 }, { trace_id: id, expected_length_m: 5000 }]) {
+        const r = await app.inject({ method: 'POST', url: '/v1/ask', headers: { ...auth, 'content-type': 'application/json' }, payload: JSON.stringify(body) });
+        assert.equal(r.statusCode, 200, r.body);
+        const steps = (JSON.parse(r.body) as { nextSteps: string[] }).nextSteps;
+        assert.equal(steps.at(-1), DIG_SAFE_LINE, JSON.stringify(body));
+        assert.equal(steps.filter((s) => s === DIG_SAFE_LINE).length, 1);
+      }
+    } finally {
+      await app.close();
+    }
   });
 
   it('is printed on the fiber and the cable PDF reports', () => {

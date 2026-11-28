@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { checkPng } from '../src/report/png.js';
+import { DIG_SAFE_LINE } from '../src/report/text.js';
 import { existsSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { join, resolve } from 'node:path';
@@ -65,6 +66,7 @@ describe('MCP over Streamable HTTP (/mcp)', () => {
       const ld = payload(l);
       assert.equal(ld.finding.event_id, 'sor-3');
       assert.equal(ld.finding.past_launch_m, 400);
+      assert.equal(ld.next_steps.at(-1), DIG_SAFE_LINE, 'the 811 line closes the next steps, written by code');
       assert.ok(l.structuredContent, 'structured content too');
       const bad = await c.callTool({ name: 'find_fault', arguments: { trace_id: 'ffffffffffffffff' } });
       assert.equal(bad.isError, true);
