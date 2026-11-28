@@ -57,6 +57,14 @@ export function seenToM(t: AnalyzedTrace, e: TraceEvent): number {
   return e.xM;
 }
 
+/**
+ * The records allowance: records a little off, RECORDS_FRACTION of the expected distance and at least
+ * RECORDS_FLOOR_M. An owner's decision (review 8 item 4a: the table of broken and healthy cells under 50 m,
+ * 10 m and two pulse widths for the floor); change it here only.
+ */
+export const RECORDS_FRACTION = 0.02;
+export const RECORDS_FLOOR_M = 50;
+
 /** The allowances on the expected far end (display m). */
 export interface EndAllowance {
   /** records a little off: 2 % of the expected distance, at least 50 m */
@@ -71,7 +79,7 @@ export interface EndAllowance {
 
 export function endAllowance(t: AnalyzedTrace, expectedEndM: number): EndAllowance {
   const W = pulseWidthOf(t), dx = t.meta.spacingM || 0;
-  const recordsM = Math.max(0.02 * expectedEndM, 50);
+  const recordsM = Math.max(RECORDS_FRACTION * expectedEndM, RECORDS_FLOOR_M);
   const pulseM = Math.max(4 * W, 2 * dx);
   return { recordsM, plusMinusM: Math.max(W, dx, 1), pulseM, toleranceM: Math.max(recordsM, pulseM) };
 }
@@ -83,7 +91,16 @@ export function unresolvedShortfall(t: AnalyzedTrace, expectedEndM: number | nul
   if (!end || hiddenAfter(t, end)) return null;
   const a = endAllowance(t, expectedEndM);
   const short = expectedEndM - seenToM(t, end);
-  return short > Math.max(a.recordsM, a.plusMinusM) && short <= a.toleranceM ? { shortM: short, pulseM: a.toleranceM } : null;
+  // (where the trace cannot place the end closer than back to a reflection's rise, the shortfall can be as
+  // large as from that rise)
+  const most = expectedEndM - earliestEndM(t, end);
+  return most > Math.max(a.recordsM, a.plusMinusM) && short <= a.toleranceM ? { shortM: short, pulseM: a.toleranceM } : null;
+}
+
+/** The earliest the end can be: where the trace shows it, or back to the rise of a reflection merged into it (AnalyzedTrace.endFrom). */
+export function earliestEndM(t: AnalyzedTrace, end: TraceEvent): number {
+  const seen = seenToM(t, end);
+  return t.endFrom && Math.abs(t.endFrom.endM - seen) < 1 ? Math.min(seen, t.endFrom.fromM) : seen;
 }
 
 /**
@@ -118,8 +135,9 @@ export function continuityOfEnd(t: AnalyzedTrace, end: TraceEvent | null, expect
     if (expectedEndM > hidden.toM + a.toleranceM) return endUnconfirmed(end) ? 'cannot_tell' : 'break';
     return 'cannot_tell';
   }
+  // (an end the trace cannot place closer than back to a reflection's rise reaches only from that rise)
+  if (expectedEndM - earliestEndM(t, end) <= Math.max(a.recordsM, a.plusMinusM)) return 'reaches';
   const short = expectedEndM - seenToM(t, end);
-  if (short <= Math.max(a.recordsM, a.plusMinusM)) return 'reaches';
   if (short <= a.toleranceM) return 'cannot_tell';
   return endUnconfirmed(end) ? 'cannot_tell' : 'break';
 }
