@@ -180,6 +180,10 @@ describe('Legal dialog', () => {
     const review = dialogOf(await pageWith({ ...ANTHROPIC, REVIEW_ENABLED: 'true' }));
     assert.match(review, /<b>Find the fault<\/b> or <b>Get a second opinion<\/b>/);
     assert.match(review, /two pictures of the trace/);
+    // Find the fault can send file text; the second opinion always does, and the dialog says which is which.
+    assert.match(review, /with <b>Find the fault<\/b> this can include cable and fiber IDs, .*the OTDR maker and the test date;<\/li>/);
+    assert.match(review, /<b>Get a second opinion<\/b> always sends the text it finds in the file \(the file name, cable and fiber IDs, the A and B locations, the operator name, comments and the event comments stored in the file\)/);
+    assert.ok(!claude.includes('always sends'), 'the second-opinion bullet is only there when the second opinion is');
 
     const aws = dialogOf(await pageWith(BEDROCK));
     assert.match(aws, /Amazon Bedrock, a service of Amazon Web Services \(AWS\)/);

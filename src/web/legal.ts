@@ -95,8 +95,10 @@ function ai(f: LegalFacts): string {
     '<ul>' +
     '<li>the note you typed and the expected length you entered;</li>' +
     '<li>the events and measurements the code found;</li>' +
-    '<li>what the AI receives can include the text stored in the file: cable and fiber IDs, the A and B locations, the operator name, comments, the OTDR maker and the test date.</li>' +
-    (f.review ? '<li>For a second opinion, also the file name, the event comments stored in the file, and two pictures of the trace.</li>' : '') +
+    (f.review
+      ? '<li>text stored in the file: with <b>Find the fault</b> this can include cable and fiber IDs, the A and B locations, the operator name, comments, the OTDR maker and the test date;</li>' +
+        '<li><b>Get a second opinion</b> always sends the text it finds in the file (the file name, cable and fiber IDs, the A and B locations, the operator name, comments and the event comments stored in the file) and two pictures of the trace.</li>'
+      : '<li>text stored in the file, which can include cable and fiber IDs, the A and B locations, the operator name, comments, the OTDR maker and the test date.</li>') +
     '</ul>' +
     `<p>${who.name} handles that data under its own ${who.terms} and ${who.privacy}. ` +
     'Changing the distance unit, measuring, grading and the reports never call the AI.</p>'
