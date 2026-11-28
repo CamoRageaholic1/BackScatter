@@ -14,7 +14,7 @@ export function defaultDeps(config: Config): Deps {
   const pool = new AnalyzerPool({ size: config.analyze.workers, timeoutMs: config.analyze.timeoutMs, queue: config.analyze.queue, perOwner: config.analyze.perKey });
   // So do the cursor measurements, in a pool of their own (uploads and measurements cannot hold each other back).
   const m = config.measure;
-  const measures = new MeasurePool({ size: m.workers, timeoutMs: m.timeoutMs, queue: m.queue, perOwner: m.perKey, runningPerOwner: m.runningPerKey, work: m.work });
+  const measures = new MeasurePool({ size: m.workers, timeoutMs: m.timeoutMs, queue: m.queue, perOwner: m.perKey ?? undefined, runningPerOwner: m.runningPerKey, fairBy: m.fairBy, work: m.work });
   return {
     analyzeAsync: (bytes, info) => pool.run(bytes, info),
     sampleJob: (sor, sha256, job, info) => measures.run(sor, sha256, job, info),

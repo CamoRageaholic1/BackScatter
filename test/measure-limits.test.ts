@@ -157,7 +157,7 @@ test('cursor tools: one measure call on 1,048,576 samples at 0.05 mm finishes in
   // so the counted work is asserted too, on the same call in process: on a slow machine the clock may fail, the count not.
   const real = { parseSor, analyzeTrace, pickFaultEvent };
   const config = loadConfig({ AUTH_MODE: 'apikey', API_KEYS: 'limits-key-0123456789abcdef0123', LOG_LEVEL: 'silent' });
-  const pool = new MeasurePool({ size: config.measure.workers, timeoutMs: config.measure.timeoutMs, queue: config.measure.queue, perOwner: config.measure.perKey });
+  const pool = new MeasurePool({ size: config.measure.workers, timeoutMs: config.measure.timeoutMs, queue: config.measure.queue, perOwner: config.measure.perKey ?? undefined });
   try {
     const [name, o] = HARD[0];
     assert.match(name, /0\.05 mm/);
