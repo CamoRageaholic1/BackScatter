@@ -554,6 +554,14 @@ export function gateCells(): GridCase[] {
       'a 0.3 dB -20 dB connector 4 W before a -14.7 dB break at 3000 m, 100 ns, table end 8 W past',
       // one saturated top over both: the range reaches the break
       'a 0.3 dB -20 dB connector 1 W before a -14.7 dB break at 3000 m, 300 ns, table end 16 W past',
+      // round ten: an end at the foot of a fall from an unlisted reflection is placed no closer than its rise
+      // (endFrom), found on the plateau too; reaching is measured from that rise
+      'a 0.3 dB -30 dB connector 3 W before a -30 dB break at 3000 m, 30 ns, table end 24 W past',
+      'a 0.3 dB -30 dB connector 1 W before a -30 dB break at 3000 m, 100 ns, table end 12 W past',
+      'a 3 dB -30 dB connector 6 W before a -45 dB break at 3000 m, 3000 ns, table end 8 W past',
+      // the last reflection in one long top is an echo source: its double bounce is not the end
+      'a 0.3 dB -20 dB connector 1 W before a -14.7 dB break at 3000 m, 3000 ns, table end 8 W past',
+      'a 0.3 dB -20 dB connector 1 W before a -14.7 dB break at 3000 m, 3000 ns, table end 16 W past',
     ].some((n) => c.name === 'reflective before: ' + n)).map((c) => ({ ...c, name: 'gate (' + c.name + ')' })),
     // the connector-before cells that read wrong with six of round nine's terms taken out together; the two
     // kept (the chain out of fiber-like light, no walk back from a stronger end) each fail some of them
