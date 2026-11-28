@@ -11,15 +11,17 @@ CREATE TABLE orgs (
 );
 
 -- Who owns traces: a person signed in through the gate (issuer and subject from the signed token, never an email), an API
--- key, or the no-key modes. owner_key is the owner id the service has always used (src/principal.ts). A row is never
--- deleted: an erase nulls the email and name and sets status 'erased', so the statistics keep an anonymous id.
+-- key, or the no-key modes. owner_key is the owner id the service has always used (src/principal.ts). Both identities are
+-- unique within an organization only: the same API key id ('anon' in the no-key modes) or the same person can be a
+-- principal in two organizations, as two rows. A row is never deleted: an erase nulls the email and name and sets status
+-- 'erased', so the statistics keep an anonymous id.
 CREATE TABLE principals (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   org_id uuid NOT NULL REFERENCES orgs (id),
   kind text NOT NULL CHECK (kind IN ('person', 'key', 'local')),
   issuer text CHECK (issuer IS NULL OR length(issuer) BETWEEN 1 AND 512),
   subject text CHECK (subject IS NULL OR length(subject) BETWEEN 1 AND 512),
-  owner_key text NOT NULL UNIQUE CHECK (owner_key ~ '^[a-z0-9_-]{1,40}$'),
+  owner_key text NOT NULL CHECK (owner_key ~ '^[a-z0-9_-]{1,40}$'),
   email text CHECK (email IS NULL OR length(email) <= 320),
   display_name text CHECK (display_name IS NULL OR length(display_name) <= 200),
   role text NOT NULL DEFAULT 'member' CHECK (role IN ('admin', 'member', 'viewer')),
@@ -30,8 +32,10 @@ CREATE TABLE principals (
   terms_version text CHECK (terms_version IS NULL OR terms_version ~ '^[A-Za-z0-9._-]{1,40}$'),
   terms_accepted_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (issuer, subject),
-  -- (org_id, id) is what a trace's owner points at, so a trace and its owner are always in one organization
+  UNIQUE (org_id, owner_key),
+  UNIQUE (org_id, issuer, subject),
+  -- (org_id, id) is what a trace's owner and a statistics row point at, so they and their principal are always in one
+  -- organization
   UNIQUE (org_id, id),
   CHECK ((kind = 'person') = (issuer IS NOT NULL AND subject IS NOT NULL)),
   CHECK ((terms_version IS NULL) = (terms_accepted_at IS NULL))
@@ -49,7 +53,9 @@ CREATE TABLE blobs (
 );
 
 -- Every stored trace version and every stored-trace identity comes from this one sequence, so two instances of the service
--- never hand out the same number (src/db/pg-trace-repo.ts).
+-- never hand out the same number (src/db/pg-trace-repo.ts). It must keep the default CACHE 1: with a cache, each session
+-- takes numbers from its own block, so a later UPDATE on one connection can draw a smaller number than an earlier INSERT
+-- on another, and traces' CHECK (version >= gen) would refuse it. test/db-sql.test.ts fails on a CACHE here.
 CREATE SEQUENCE trace_version_seq AS bigint;
 
 -- One person's (or key's) stored trace. The owner is in the primary key and in every lookup: "absent" and "another
@@ -96,7 +102,7 @@ CREATE INDEX traces_expires ON traces (expires_at);
 CREATE TABLE usage_events (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   org_id uuid NOT NULL REFERENCES orgs (id),
-  principal_id uuid REFERENCES principals (id),
+  principal_id uuid,
   ts timestamptz NOT NULL DEFAULT now(),
   action text NOT NULL CHECK (action IN ('upload', 'ask', 'review', 'delete', 'mcp_tool', 'label', 'event_add', 'event_remove', 'expected_length', 'export', 'compare', 'cable', 'grade', 'terms_accept', 'refused')),
   surface text CHECK (surface IS NULL OR surface ~ '^[a-z_]{1,20}$'),
@@ -108,13 +114,14 @@ CREATE TABLE usage_events (
   wavelength_nm integer CHECK (wavelength_nm IS NULL OR wavelength_nm BETWEEN 600 AND 1700),
   pulse_ns integer CHECK (pulse_ns IS NULL OR pulse_ns BETWEEN 1 AND 100000),
   ai_model text CHECK (ai_model IS NULL OR ai_model ~ '^[A-Za-z0-9._:/-]{1,128}$'),
-  duration_ms integer CHECK (duration_ms IS NULL OR duration_ms >= 0)
+  duration_ms integer CHECK (duration_ms IS NULL OR duration_ms >= 0),
+  FOREIGN KEY (org_id, principal_id) REFERENCES principals (org_id, id)
 );
 CREATE INDEX usage_events_org_ts ON usage_events (org_id, ts);
 
 CREATE TABLE usage_daily (
   org_id uuid NOT NULL REFERENCES orgs (id),
-  principal_id uuid REFERENCES principals (id),
+  principal_id uuid,
   day date NOT NULL,
   action text NOT NULL,
   surface text,
@@ -129,5 +136,6 @@ CREATE TABLE usage_daily (
   n bigint NOT NULL CHECK (n >= 0),
   ok_n bigint NOT NULL CHECK (ok_n >= 0 AND ok_n <= n),
   ms_sum bigint NOT NULL CHECK (ms_sum >= 0),
+  FOREIGN KEY (org_id, principal_id) REFERENCES principals (org_id, id),
   CONSTRAINT usage_daily_dims UNIQUE NULLS NOT DISTINCT (org_id, principal_id, day, action, surface, ok, status, source, fallback, outcome, wavelength_nm, pulse_ns, ai_model)
 );

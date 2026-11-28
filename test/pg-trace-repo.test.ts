@@ -224,7 +224,7 @@ describe(`the database driver (${tdb.kind})`, () => {
     assert.equal(blobFiles(k.root).length, 1);
   });
 
-  it("another organization's principal reaches nothing of this one's, on every method, and cannot take over its owner ids", async () => {
+  it("another organization's principal reaches nothing of this one's, on every method, even under the same owner id", async () => {
     const k = await open();
     const acmeId = await ensureOrg(k.db, 'acme');
     const { stored } = await analyzeBytes(k.ctx, fakeSor({ comment: 'org isolation' }), 'org.sor');
@@ -241,8 +241,6 @@ describe(`the database driver (${tdb.kind})`, () => {
       assert.deepEqual(await k.repo.listRows(p, 100), []);
       assert.equal(await k.repo.heldBy(p), 0);
     }
-    // The owner id `test` is this organization's principal: a principal of acme cannot store under it.
-    await assert.rejects(analyzeBytes(k.ctxOf(k.repo, acmeTest), fakeSor({ comment: 'org isolation' }), 'x.sor'), /cannot be recorded/);
     await assert.rejects(analyzeBytes(k.ctxOf(k.repo, unknownOrg), fakeSor({ comment: 'org isolation' }), 'x.sor'), /organization is not in the database/);
     // acme's own upload of the same bytes is its own trace and its own blob, in its own folder.
     const theirs = (await analyzeBytes(k.ctxOf(k.repo, acme), fakeSor({ comment: 'org isolation' }), 'acme.sor')).stored;
@@ -252,6 +250,30 @@ describe(`the database driver (${tdb.kind})`, () => {
     assert.equal(files.length, 2);
     assert.ok(files.some((f) => f.startsWith(acmeId + '/')), files.join(' '));
     assert.equal(await k.repo.heldBy(me), 1);
+  });
+
+  it('the same key id and the same person in two organizations are two principals: each uploads, each sees only its own', async () => {
+    const k = await open();
+    await ensureOrg(k.db, 'acme');
+    const person = (orgId: string): Principal => Object.freeze({ orgId, ownerKey: 'u00000same1', kind: 'person' as const, person: Object.freeze({ issuer: 'https://accounts.google.com', subject: 'g-123', email: null, org: { kind: 'none' as const }, roles: [], guest: false }) });
+    const bytes = fakeSor({ comment: 'two orgs' });
+    for (const [a, b] of [
+      [principalFor('anon'), principalFor('anon', { orgId: 'acme' })],
+      [principalFor('k0000000key', { kind: 'key' }), principalFor('k0000000key', { kind: 'key', orgId: 'acme' })],
+      [person('default'), person('acme')],
+    ] as const) {
+      const ta = (await analyzeBytes(k.ctxOf(k.repo, a), bytes, 'here.sor')).stored;
+      await setEventLabel(k.ctxOf(k.repo, a), ta.id, 'sor-2', 'splice');
+      const tb = (await analyzeBytes(k.ctxOf(k.repo, b), bytes, 'there.sor')).stored;
+      assert.equal(tb.id, ta.id);
+      assert.equal(tb.labels, undefined, `${a.kind}: nothing of the first organization's trace`);
+      assert.equal((await k.repo.get(b, ta.id))!.trace.fileName, 'there.sor');
+      assert.deepEqual((await k.repo.get(a, ta.id))!.labels, { 'sor-2': 'splice' });
+      assert.equal(await k.repo.delete(b, tb.id), true);
+      assert.ok(await k.repo.get(a, ta.id), `${a.kind}: the other organization's delete left this one's trace`);
+    }
+    const rows = (await k.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM principals`)).rows[0].n;
+    assert.equal(rows, 6, 'three identities, each once per organization');
   });
 
   it('a person is one issuer and subject: under either owner id the gate gives them, they reach the same traces', async () => {
