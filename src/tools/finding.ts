@@ -383,7 +383,7 @@ export function nextStepsFor(f: Pick<FaultFinding, 'point' | 'fault' | 'quality'
 
 /** The one-shot answer: the deterministic fault pick, along the fiber. */
 export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<FaultFinding> {
-  const stored = getStored(ctx, a.traceId);
+  const stored = await getStored(ctx, a.traceId);
   const t = stored.trace;
   // The caller's length, else the one a person last gave for this trace (src/store.ts expectedM).
   const expectedLengthM = checkExpected(a.expectedLengthM ?? stored.expectedM);
@@ -420,7 +420,7 @@ export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<Faul
 
 /** The same view of one event the caller names: an event id from analyze_trace, or "end". */
 export async function describeEvent(ctx: ServiceCtx, a: { traceId: string; eventId: string; expectedLengthM?: number }): Promise<FaultFinding> {
-  const stored = getStored(ctx, a.traceId);
+  const stored = await getStored(ctx, a.traceId);
   const t = stored.trace;
   const expectedLengthM = checkExpected(a.expectedLengthM ?? stored.expectedM);
   let event: TraceEvent | null;

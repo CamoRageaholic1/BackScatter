@@ -243,7 +243,7 @@ export function runAgent(ctx: ServiceCtx, input: { traceId: string; note: string
 
 async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: string; expectedLengthM?: number }, opts: RunAgentOptions): Promise<AskResult> {
   const t0 = Date.now();
-  getStored(ctx, input.traceId); // 404 early if the trace is gone
+  await getStored(ctx, input.traceId); // 404 early if the trace is gone
   const cfg = ctx.config.ai;
   const model = opts.model ?? cfg.model;
   // The provider: the client given (tests, eval), else AI_PROVIDER.

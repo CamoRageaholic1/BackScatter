@@ -12,7 +12,7 @@ import { callTool, jsonSchemaFor, toolResultText, toolsFor } from '../src/tools/
 import { readSorConfined } from '../src/tools/files.js';
 import { cleanText, untrustedBlock } from '../src/tools/sanitize.js';
 import { analyzeBytes, decimate, makeAnalyzer } from '../src/tools/service.js';
-import { fakeDeps, fakeSor, KEY, KEY2, multipart, testConfig, testCtx } from './service-doubles.js';
+import { ctxOver, fakeDeps, fakeSor, KEY, KEY2, multipart, testConfig, testCtx } from './service-doubles.js';
 
 const base = { AUTH_MODE: 'apikey', API_KEYS: KEY };
 
@@ -639,7 +639,7 @@ describe('review fixes', () => {
     assert.equal(store.get('alice', ids[0]), null, "alice's oldest went");
     assert.ok(store.get('alice', ids[2]));
     assert.ok(store.get('bob', other.id), "bob's trace is untouched");
-    const ctx = { config: testConfig(), store, deps: counting, owner: 'alice' };
+    const ctx = ctxOver(testConfig(), store, counting, 'alice');
     analyses = 0;
     const first = await analyzeBytes(ctx, fakeSor({ comment: 'dup' }), 'd.sor');
     const second = await analyzeBytes(ctx, fakeSor({ comment: 'dup' }), 'd.sor');
@@ -695,7 +695,7 @@ describe('review fixes', () => {
       const gated = { ...deps, analyzeAsync: (bytes: Uint8Array, info: { fileName: string; sha256: string; owner?: string }) => pool.run(bytes, info).then(() => makeAnalyzer(deps)(bytes, { ...info, id: info.sha256.slice(0, 16) })) };
       const cfg = testConfig();
       const store = new TraceStore({ ttlMs: 60000, maxEntries: 100, maxBytes: 1 << 30, analyze: makeAnalyzer(deps), sweepIntervalMs: 0 });
-      const as = (owner: string) => ({ config: cfg, store, deps: gated, owner });
+      const as = (owner: string) => ctxOver(cfg, store, gated, owner);
       const floods = Array.from({ length: 24 }, (_, i) => analyzeBytes(as('flooder'), fakeSor({ comment: 'f' + i }), 'f.sor').then(() => 'ok', (e) => e.code));
       const other = await analyzeBytes(as('other'), fakeSor({ comment: 'other' }), 'o.sor');
       assert.ok(other.stored.id, "the other key's upload goes through");

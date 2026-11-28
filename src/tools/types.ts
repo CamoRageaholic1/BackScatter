@@ -4,7 +4,9 @@
  */
 import type { AnalyzedTrace, FaultPick, SorFile } from '../contract.js';
 import type { Config } from '../config.js';
-import type { Analysis, TraceStore } from '../store.js';
+import type { Principal } from '../principal.js';
+import type { Analysis } from '../store.js';
+import type { TraceRepo } from '../trace-repo.js';
 
 export interface Deps {
   parseSor(buf: Uint8Array): SorFile;
@@ -16,12 +18,13 @@ export interface Deps {
   close?(): Promise<void>;
 }
 
-/** Everything a tool handler or HTTP route needs. `owner` scopes stored traces to one API key. */
+/** Everything a tool handler or HTTP route needs. `principal` scopes stored traces to one API key or signed-in account. */
 export interface ServiceCtx {
   config: Config;
-  store: TraceStore;
+  /** The stored traces, always through the async seam (src/trace-repo.ts), never the TraceStore itself. */
+  repo: TraceRepo;
   deps: Deps;
-  owner: string;
+  principal: Principal;
   /** true only for MCP over stdio with MCP_FILE_ROOT set: offers analyze_trace.file_path */
   fileAccess?: boolean;
   /** append-only audit sink (no file text) */

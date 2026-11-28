@@ -208,10 +208,10 @@ describe('AI second opinion: the model call', () => {
     const id = await upload(ctx);
     const strip = (v: unknown) => JSON.stringify(v, (k, x) => (k === 'latencyMs' || k === 'ms' ? 0 : x)); // timings only
     const before = strip(await deterministicAsk(ctx, { traceId: id, expectedLengthM: 400 }));
-    const viewBefore = JSON.stringify(getStored(ctx, id).trace, (k, x) => (k === 'result' ? undefined : x));
+    const viewBefore = JSON.stringify((await getStored(ctx, id)).trace, (k, x) => (k === 'result' ? undefined : x));
     for (const m of ['review-good', 'review-injection', 'review-flood', 'review-verdict']) await reviewTrace(ctx, { traceId: id }, { model: m });
     assert.equal(strip(await deterministicAsk(ctx, { traceId: id, expectedLengthM: 400 })), before);
-    assert.equal(JSON.stringify(getStored(ctx, id).trace, (k, x) => (k === 'result' ? undefined : x)), viewBefore);
+    assert.equal(JSON.stringify((await getStored(ctx, id)).trace, (k, x) => (k === 'result' ? undefined : x)), viewBefore);
   });
 });
 
@@ -236,7 +236,7 @@ describe('AI second opinion: validation helpers', () => {
   it('checkObservations: range, snapping, merging and the cap', async () => {
     const ctx = testCtx();
     const id = await upload(ctx);
-    const sn = snapperOf(getStored(ctx, id), 1);
+    const sn = snapperOf(await getStored(ctx, id), 1);
     const o = (x: number, extra: Record<string, unknown> = {}) => ({ kind: 'other' as const, x_m: x, from_m: null, to_m: null, near_event_id: null, severity: 'info' as const, confidence: 'low' as const, check_next: 'Look again.', rationale: 'Something here.', ...extra });
     const r = checkObservations([o(-1), o(1e7), o(NaN), o(1302), o(1305, { severity: 'likely' }), o(500), o(500.4), ...Array.from({ length: 12 }, (_, i) => o(1600 + i * 100))], sn);
     assert.equal(r.dropped.reasons.out_of_range, 3);

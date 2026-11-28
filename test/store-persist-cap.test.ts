@@ -7,7 +7,7 @@ import { inflateSync } from 'node:zlib';
 import { describe, it } from 'node:test';
 import { TraceStore } from '../src/store.js';
 import { makeAnalyzer } from '../src/tools/service.js';
-import { fakeDeps, fakeSor, testCtx } from './service-doubles.js';
+import { fakeDeps, fakeSor, storeOf, testCtx } from './service-doubles.js';
 import { fiberFile } from '../src/tools/workbench.js';
 
 const deps = fakeDeps();
@@ -144,7 +144,7 @@ describe('persisted trace cap and listing', () => {
 describe('exports with an expected length and no fault', () => {
   it('report.pdf and events.csv still export, with a plain note, not a 422', async () => {
     const ctx = testCtx({}, { ...fakeDeps(), pickFaultEvent: () => { throw new Error('no events'); } });
-    const e = ctx.store.put('test', fakeSor(), 'x.sor');
+    const e = storeOf(ctx).put('test', fakeSor(), 'x.sor');
     const csv = await fiberFile(ctx, e.id, 'csv', { expected_length_m: 1000 });
     assert.equal(csv.contentType.startsWith('text/csv'), true);
     const pdf = await fiberFile(ctx, e.id, 'pdf', { expected_length_m: 1000 });

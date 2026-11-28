@@ -92,7 +92,7 @@ export function renderPlotCached(s: StoredTrace, input: PlotInput, view: PlotVie
 
 /** One picture of a stored trace the caller owns (404 for another key's trace). */
 export async function tracePlot(ctx: ServiceCtx, traceId: string, view: PlotView = 'overview', expectedLengthM?: number): Promise<{ stored: StoredTrace; image: PlotImage }> {
-  const stored = getStored(ctx, traceId);
+  const stored = await getStored(ctx, traceId);
   const faultId = await deterministicFaultId(ctx, traceId, expectedLengthM);
   return { stored, image: await renderPlotCached(stored, plotInputOf(stored, faultId), view) };
 }
