@@ -60,6 +60,8 @@ export interface StoredTrace {
    * Which version of this entry this is (memory only, never persisted or returned): a new number, from one counter per
    * store, whenever the entry is stored or its labels, hand-added events or expected length change. A grade is recorded
    * only against the version it read (setGraded, clearGraded), so a change made while it was computed is not overwritten.
+   * One counter per process is enough only because this store is one process; a database keeps a version per row,
+   * bumped in each UPDATE and compared per row (src/trace-repo.ts).
    */
   rev: number;
 }
@@ -224,6 +226,22 @@ function writeAtomic(path: string, data: string | Uint8Array): void {
   }
 }
 
+/**
+ * Freeze every plain object and array under `v`, once each. Typed arrays and other array buffer views are left as they are:
+ * the language cannot freeze one that has elements.
+ */
+function deepFreeze(v: unknown): void {
+  const todo: unknown[] = [v];
+  const seen = new Set<object>();
+  while (todo.length) {
+    const x = todo.pop();
+    if (!x || typeof x !== 'object' || seen.has(x) || ArrayBuffer.isView(x) || x instanceof ArrayBuffer) continue;
+    seen.add(x);
+    for (const k of Object.keys(x)) todo.push((x as Record<string, unknown>)[k]);
+    Object.freeze(x);
+  }
+}
+
 export function traceIdOf(sha256hex: string): string {
   return sha256hex.slice(0, 16);
 }
@@ -297,9 +315,9 @@ export class TraceStore {
     this.checkOwner(owner);
     this.sweep();
     const id = traceIdOf(sha256);
-    const { trace, sor } = analysis;
-    trace.id = id;
-    trace.sha256 = sha256;
+    // A copy with the id: the analysis handed in is not written to (it is frozen once stored, see insert).
+    const trace: AnalyzedTrace = { ...analysis.trace, id, sha256 };
+    const sor = analysis.sor;
     const now = this.opts.now();
     const entry: StoredTrace = {
       id,
@@ -320,7 +338,7 @@ export class TraceStore {
     // The same file stored again keeps the expected length a person gave for it.
     if (prev && prev.sha256 === sha256 && prev.expectedM !== undefined) entry.expectedM = prev.expectedM;
     if (prev && opts.inherit && prev.sha256 === sha256 && ((prev.labels && Object.keys(prev.labels).length) || prev.added?.length)) {
-      const keep = opts.inherit(prev, analysis);
+      const keep = opts.inherit(prev, { trace, sor });
       if (keep.labels && Object.keys(keep.labels).length) entry.labels = { ...keep.labels };
       if (keep.added?.length) entry.added = keep.added.map((r) => ({ ...r, flags: [...r.flags] }));
     }
@@ -363,6 +381,12 @@ export class TraceStore {
   }
 
   private insert(entry: StoredTrace): void {
+    // The analysis is read-only once stored: every reader shares it (TraceRepo snapshots copy only labels and hand-added
+    // events), so a write through any of them would change the stored trace for everyone. Frozen here, the one place an
+    // entry comes in; a write then throws. The typed arrays (the file's bytes, the samples) cannot be frozen and stay
+    // read-only by rule.
+    deepFreeze(entry.trace);
+    deepFreeze(entry.sor);
     const k = this.key(entry.owner, entry.id);
     const old = this.map.get(k);
     if (old) {

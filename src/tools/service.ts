@@ -149,7 +149,7 @@ export async function analyzeBytes(ctx: ServiceCtx, bytes: Uint8Array, fileName:
     return { stored: again, fault: safePick(ctx.deps, again.trace), reused: true };
   }
   // A replace keeps what a person said about this file. The store calls this with the entry being replaced, after the
-  // new analysis exists and before anything is written, under the same lock as the write (src/trace-repo.ts), so a label
+  // new analysis exists and before anything is written, against the entry the write then replaces (src/trace-repo.ts), so a label
   // set meanwhile is not missed and a refusal changes nothing.
   let carried: CarriedReport | undefined;
   const putOpts: PutOptions = { launchM: opts.launchM };

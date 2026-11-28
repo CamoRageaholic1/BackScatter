@@ -83,6 +83,27 @@ describe('TraceRepo contract (memory driver)', () => {
     assert.ok(!again.added![0].flags.includes('changed'));
   });
 
+  it('the analysis a read shares with the store is frozen: a write through it throws and changes nothing', async () => {
+    const { repo, id } = await rig();
+    const r = (await repo.get(me, id))!;
+    const type = r.trace.events[0].type;
+    assert.throws(() => {
+      (r.trace.events[0] as { type: string }).type = 'end';
+    }, TypeError);
+    assert.throws(() => r.trace.warnings.push('injected'), TypeError);
+    assert.throws(() => {
+      (r.sor.general as { cableId: string }).cableId = 'other';
+    }, TypeError);
+    assert.throws(() => {
+      (r.trace as { endM: number }).endM = 1;
+    }, TypeError);
+    const back = (await repo.get(me, id))!;
+    assert.equal(back.trace.events[0].type, type);
+    assert.deepEqual(back.trace.warnings, r.trace.warnings);
+    // Typed arrays cannot be frozen: the bytes and the samples are shared and read-only by rule (src/trace-repo.ts).
+    assert.ok(!Object.isFrozen(back.bytes) && ArrayBuffer.isView(back.sor.data.samplesDb));
+  });
+
   it('mutate writes nothing when its function throws, and the entry version stays the same', async () => {
     const { repo, id } = await rig();
     const rev = (await repo.get(me, id))!.rev;
