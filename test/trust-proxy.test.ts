@@ -83,6 +83,34 @@ describe('TRUST_PROXY and the client address', () => {
     }
   });
 
+  it('with a hop count, a peer on a public address that connects directly cannot choose its client address', async () => {
+    const app = await appWith({ TRUST_PROXY: '1' });
+    try {
+      // Not a proxy: it sends its own X-Forwarded-For, a new one on every request. Every failure counts against the peer.
+      const codes: number[] = [];
+      for (let i = 0; i < 14; i++) {
+        const r = await app.inject({ method: 'GET', url: '/v1/status', remoteAddress: '198.51.100.7', headers: { ...BAD_KEY, 'x-forwarded-for': `6.6.${i}.${i + 1}` } });
+        codes.push(r.statusCode);
+      }
+      assert.equal(codes.slice(0, 10).every((c) => c === 401), true, codes.join(' '));
+      assert.equal(throttled(codes), 4, codes.join(' '));
+      assert.equal(throttled(await forged(app, '198.51.100.8')), 4, 'a forged chain behind a public peer is ignored too');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('with a hop count, loopback and private peers are still read as proxies (the ALB, a sidecar, a node)', async () => {
+    for (const peer of ['127.0.0.1', '172.20.0.9', '::ffff:10.1.2.3']) {
+      const app = await appWith({ TRUST_PROXY: '1' });
+      try {
+        assert.equal(throttled(await forged(app, peer)), 4, peer);
+      } finally {
+        await app.close();
+      }
+    }
+  });
+
   it('with a hop count of 1, a different client behind the same proxy has its own count', async () => {
     const app = await appWith({ TRUST_PROXY: '1' });
     try {
@@ -132,6 +160,28 @@ describe('TRUST_PROXY and the client address', () => {
     } finally {
       await app.close();
     }
+  });
+});
+
+describe('the trust setting is logged at startup', () => {
+  const line = async (extra: Record<string, string>) => {
+    const lines: string[] = [];
+    const app = await appWith({ LOG_LEVEL: 'info', ...extra }, { write: (s: string) => void lines.push(s) });
+    try {
+      await app.ready();
+    } finally {
+      await app.close();
+    }
+    const found = lines.filter((l) => l.includes('client address from X-Forwarded-For'));
+    assert.equal(found.length, 1, lines.join(''));
+    return found[0];
+  };
+  it('says off, all hops, n hops, or the ranges', async () => {
+    assert.match(await line({}), /off \(X-Forwarded-For is not read\)/);
+    assert.match(await line({ TRUST_PROXY: 'true' }), /all hops/);
+    assert.match(await line({ TRUST_PROXY: '1' }), /1 proxy hop, from a private or loopback peer/);
+    assert.match(await line({ TRUST_PROXY: '2' }), /2 proxy hops/);
+    assert.match(await line({ TRUST_PROXY: '10.0.0.0/8,fd00::/8' }), /proxies in 10\.0\.0\.0\/8, fd00::\/8/);
   });
 });
 

@@ -24,6 +24,14 @@ export type Scope = (typeof SCOPES)[number];
  */
 export type TrustProxy = boolean | number | string[];
 
+/** The TRUST_PROXY setting in words, for the startup log line. */
+export function describeTrustProxy(t: TrustProxy): string {
+  if (t === false) return 'off (X-Forwarded-For is not read)';
+  if (t === true) return 'all hops (the left-most X-Forwarded-For entry, which the client chooses)';
+  if (typeof t === 'number') return `${t} proxy hop${t === 1 ? '' : 's'}, from a private or loopback peer`;
+  return `proxies in ${t.join(', ')}`;
+}
+
 export interface Config {
   version: string;
   port: number;
@@ -211,7 +219,7 @@ const EnvSchema = z.object({
   API_KEYS_FILE: optStr,
   MAX_UPLOAD_MB: intStr(20, 1, 200),
   // All of one request must arrive within REQUEST_TIMEOUT_MS (a 20 MB file needs about 0.6 Mbit/s at the default).
-  // An idle socket is closed after CONNECTION_TIMEOUT_MS; unset or 0 is the longest model deadline plus 30 s, at least 120 s.
+  // An idle socket is closed after CONNECTION_TIMEOUT_MS; unset or 0 is the longest model deadline plus the analysis queue and time plus 30 s, at least 120 s.
   REQUEST_TIMEOUT_MS: intStr(300000, 1000, 3600000),
   CONNECTION_TIMEOUT_MS: intStr(0, 0, 3600000),
   DEFAULT_UNITS: z.string().trim().optional().transform((v) => (v ? v.toLowerCase() : 'ft')).pipe(z.enum(['ft', 'm'])),
@@ -340,7 +348,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   } else if (e.AUTH_MODE === 'local') {
     // No key: requests must name localhost in Host, come from this machine (loopback or the container
     // runtime's private address) and not be cross-site. For Docker published on 127.0.0.1 only.
-    if (e.TRUST_PROXY) issues.push('AUTH_MODE=local cannot be used with TRUST_PROXY=true: a reverse proxy in front means this is not a local service; use AUTH_MODE=proxy or apikey');
+    if (e.TRUST_PROXY) issues.push('AUTH_MODE=local cannot be used with TRUST_PROXY (in any form: true, a hop count or a list of ranges): a reverse proxy in front means this is not a local service; use AUTH_MODE=proxy or apikey');
     for (const o of e.CORS_ORIGINS) {
       try {
         if (!isLoopbackHost(new URL(o).hostname.replace(/^\[|\]$/g, ''))) issues.push(`AUTH_MODE=local allows only localhost CORS_ORIGINS, not "${o}"`);
@@ -357,7 +365,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       const ok = h.length <= 253 && h.split('.').every((l) => /^[a-z0-9-]{1,63}$/i.test(l) && !l.startsWith('-') && !l.endsWith('-'));
       if (!ok) issues.push(`LAN_HOSTS entry "${h}" must be a host name or IPv4 address (no scheme, port, path or wildcard)`);
     }
-    if (e.TRUST_PROXY) issues.push('AUTH_MODE=lan cannot be used with TRUST_PROXY=true: a reverse proxy in front hides who is asking; use AUTH_MODE=proxy or apikey');
+    if (e.TRUST_PROXY) issues.push('AUTH_MODE=lan cannot be used with TRUST_PROXY (in any form: true, a hop count or a list of ranges): a reverse proxy in front hides who is asking; use AUTH_MODE=proxy or apikey');
     const lanHosts = new Set(e.LAN_HOSTS.map((h) => h.toLowerCase()));
     for (const o of e.CORS_ORIGINS) {
       try {
@@ -468,10 +476,12 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const auditLog = absOrNull(e.AUDIT_LOG);
 
 
-  // A socket with nothing on it while the server waits for the model must outlive the longest model call.
-  const longestCallMs = Math.max(e.AGENT_DEADLINE_MS, e.REVIEW_DEADLINE_MS);
+  // A socket with nothing on it while the server waits must outlive the longest thing the server can do on
+  // one request: a multipart ask waits in the analysis queue, is analyzed, then runs the agent to its deadline.
+  const analysisMs = e.ANALYZE_TIMEOUT_MS * (Math.ceil(e.ANALYZE_QUEUE / e.ANALYZE_WORKERS) + 1);
+  const longestCallMs = Math.max(e.AGENT_DEADLINE_MS, e.REVIEW_DEADLINE_MS) + analysisMs;
   if (e.CONNECTION_TIMEOUT_MS !== 0 && e.CONNECTION_TIMEOUT_MS < longestCallMs + 5000) {
-    issues.push(`CONNECTION_TIMEOUT_MS=${e.CONNECTION_TIMEOUT_MS} would close the connection of a running ask or review (AGENT_DEADLINE_MS=${e.AGENT_DEADLINE_MS}, REVIEW_DEADLINE_MS=${e.REVIEW_DEADLINE_MS}); set it above ${longestCallMs + 5000} or leave it unset`);
+    issues.push(`CONNECTION_TIMEOUT_MS=${e.CONNECTION_TIMEOUT_MS} would close the connection of a running ask or review (the longest AI deadline plus the analysis queue and time is ${longestCallMs} ms: AGENT_DEADLINE_MS=${e.AGENT_DEADLINE_MS}, REVIEW_DEADLINE_MS=${e.REVIEW_DEADLINE_MS}, ANALYZE_TIMEOUT_MS=${e.ANALYZE_TIMEOUT_MS}, ANALYZE_QUEUE=${e.ANALYZE_QUEUE}, ANALYZE_WORKERS=${e.ANALYZE_WORKERS}); set it above ${longestCallMs + 5000} or leave it unset`);
   }
   const connectionTimeoutMs = e.CONNECTION_TIMEOUT_MS || Math.max(120000, longestCallMs + 30000);
 

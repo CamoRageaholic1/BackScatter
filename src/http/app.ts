@@ -15,7 +15,7 @@ import { ask } from '../agent/index.js';
 import { deterministicAsk } from '../agent/deterministic.js';
 import { reviewTrace } from '../agent/review.js';
 import type { Config, Scope } from '../config.js';
-import { agentApi, RATE_COST, redactedConfig, reviewAvailable, verifyApiKey } from '../config.js';
+import { agentApi, describeTrustProxy, RATE_COST, redactedConfig, reviewAvailable, verifyApiKey } from '../config.js';
 import { createMcpServer } from '../mcp/server.js';
 import { TraceStore } from '../store.js';
 import { cleanFileName, cleanText } from '../tools/sanitize.js';
@@ -101,9 +101,11 @@ function costFor(method: string, path: string): number {
 /**
  * TRUST_PROXY=<n>: trust the n proxies in front of this server, so the client address is the X-Forwarded-For
  * entry n hops from here (the one the nearest proxy added), never an entry the client wrote further left.
- * Fastify's own number option trusts nothing, so the count is spelled out as a function.
+ * Fastify's own number option trusts nothing (it cannot tell a proxy from a client that connects directly), so
+ * the count is spelled out as a function, and the socket peer itself (hop 0) counts as a proxy only when its
+ * address is loopback or private: a public peer that connects directly cannot choose its own client address.
  */
-const trustHops = (n: number) => (_address: string, hop: number) => hop < n;
+const trustHops = (n: number) => (address: string, hop: number) => hop < n && (hop > 0 || peerIsLocal(address));
 
 const PUBLIC = new Set(['GET /healthz', 'HEAD /healthz', 'GET /', 'HEAD /', 'GET /favicon.svg', 'HEAD /favicon.svg', `GET ${SECURITY_TXT_PATH}`, `HEAD ${SECURITY_TXT_PATH}`, ...PUBLIC_ASSET_ROUTES]);
 
@@ -178,6 +180,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     },
   });
 
+  app.log.info({ trust_proxy: describeTrustProxy(config.trustProxy) }, 'client address from X-Forwarded-For: ' + describeTrustProxy(config.trustProxy));
   // true trusts every hop, so the client address is whatever the client puts left-most in X-Forwarded-For.
   if (config.trustProxy === true && config.environment === 'production') {
     app.log.warn('TRUST_PROXY=true reads the client address from the left-most X-Forwarded-For entry, which the client chooses, so rate limits and the failed sign-in throttle can be dodged; set TRUST_PROXY to the number of proxies in front (1 behind one load balancer) or to their address range');
@@ -560,7 +563,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
    * (ASK_MAX_CONCURRENT, else 503 busy). /v1/ask and the review share the counters. The signal aborts when
    * the client goes away.
    */
-  async function withAskSlot<T>(req: FastifyRequest, reply: FastifyReply, fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  function checkAskSlot(req: FastifyRequest, reply: FastifyReply): number {
     const mine = asksByKey.get(req.keyId) ?? 0;
     if (mine >= config.ask.maxPerKey) {
       reply.header('retry-after', '5');
@@ -570,6 +573,11 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       reply.header('retry-after', '5');
       throw new ServiceError(503, 'busy', 'Too many asks are running right now. Retry in a few seconds.');
     }
+    return mine;
+  }
+
+  async function withAskSlot<T>(req: FastifyRequest, reply: FastifyReply, fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const mine = checkAskSlot(req, reply);
     asksByKey.set(req.keyId, mine + 1);
     asksTotal++;
     const ac = new AbortController();
@@ -608,6 +616,16 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     }
     // Read the upload before taking a slot: a slow or stalled upload must not hold one of the few AI slots
     // (a JSON body has already arrived by the time this handler runs).
+    // When no slot is free, say so before the upload is read, and close the connection so it is not sent.
+    // (The slot itself is taken below, after the upload; the check is repeated there.)
+    if (req.isMultipart()) {
+      try {
+        checkAskSlot(req, reply);
+      } catch (err) {
+        reply.header('connection', 'close');
+        throw err;
+      }
+    }
     const upload = req.isMultipart() ? await readUpload(req, ['note', 'expected_length_m', 'launch_m', 'units']) : null;
     // Concurrency: per key and in total (asks hold model calls open for up to AGENT_DEADLINE_MS).
     return withAskSlot(req, reply, async (signal) => {
