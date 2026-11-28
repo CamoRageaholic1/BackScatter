@@ -366,11 +366,19 @@ export function pointRange(p: FindingPoint): { fromM: number; toM: number } | nu
  * pointRange for the end of the light of a stored trace against an expected far end (display m), with the same
  * stretch in the round-eleven words (rangeWords); null when the range is the plain +/-.
  */
-export function endRange(stored: StoredTrace, expectedEndM: number | null): { fromM: number; toM: number; words: string } | null {
+export function endRange(stored: StoredTrace, expectedEndM: number | null, farOnly = false): { fromM: number; toM: number; words: string } | null {
   const end = lightEnd(stored.trace);
   if (!end) return null;
   const p = pointOf(stored, end, expectedEndM), r = pointRange(p);
-  return r ? { ...r, words: rangeWords(p, p.launchM > 0 ? ' past the end of the launch cable' : '').trim() } : null;
+  return r ? { ...r, words: farOnly ? farRangeWords(p) : rangeWords(p, p.launchM > 0 ? ' past the end of the launch cable' : '').trim() } : null;
+}
+
+/**
+ * The far side of a point's range in the same words as a break's, without the near side: for a cannot-tell answer,
+ * where the light is not shown to end and there is no break to place "as near as". Empty when the range has no far side.
+ */
+export function farRangeWords(p: FindingPoint): string {
+  return rangeWords({ ...p, rangeNearM: undefined }, p.launchM > 0 ? ' past the end of the launch cable' : '').trim();
 }
 
 /**
