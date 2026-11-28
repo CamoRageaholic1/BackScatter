@@ -373,7 +373,6 @@
     var st = $('status-text');
     st.className = 'state' + (level ? ' t-' + level : '');
     st.textContent = label;
-    $('status-sum').setAttribute('aria-label', 'Status: ' + label.toLowerCase());
   }
   function closeStatus(refocus) {
     var d = $('status');

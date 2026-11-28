@@ -250,6 +250,14 @@ describe('page: the answer comes first', () => {
     for (const [name, text] of [['app.js', pageJs], ['index.html', pageHtml], ['app.css', pageCss]]) assert.ok(!text.includes('—'), `no em dash in ${name}`);
   });
 
+  it('small fixes: a tech note box tall enough with a placeholder that fits, unit suffixes centred, no right-aligned mono placeholder', () => {
+    assert.match(pageHtml, /<textarea id="note" maxlength="4000" rows="4" placeholder="Ticket, strand, where you shot from"><\/textarea>/);
+    assert.match(pageCss, /textarea \{ resize: vertical; min-height: 7\.5em;/);
+    assert.match(pageCss, /\.unit-input \.unit-suffix \{ display: flex; align-items: center;/);
+    assert.doesNotMatch(pageHtml, /placeholder="optional"/);
+    assert.match(pageHtml, /<summary id="status-sum"><span class="st-k">Status: <\/span>/, 'the status button is named by its visible words (no aria-label that differs from them)');
+  });
+
   it('the verdict word is small beside the headline: the distance is the largest type in the result area', () => {
     assert.match(pageCss, /\.ans-num \{ font: 500 clamp\(34px/);
     assert.match(pageCss, /\.verdict-word \{[^}]*font: 600 var\(--fs-3\)/);

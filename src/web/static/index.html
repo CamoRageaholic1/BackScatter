@@ -49,7 +49,7 @@
       </div>
       </div>
       <details class="status" id="status">
-        <summary id="status-sum" aria-label="Status: checking"><span class="st-k">Status: </span><span class="state" id="status-text">Checking</span>
+        <summary id="status-sum"><span class="st-k">Status: </span><span class="state" id="status-text">Checking</span>
           <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 3.5 5 7l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
         </summary>
         <div class="status-panel" id="status-panel" role="group" aria-label="Service status"><p class="note-line">Checking the server...</p></div>
@@ -232,12 +232,12 @@
 
       <div class="panel-body" role="tabpanel" id="pane-fault" aria-labelledby="tab-fault" tabindex="0">
         <div class="field">
-          <label for="note">Tech note</label>
-          <textarea id="note" maxlength="4000" placeholder="What you know: ticket, strand, where you shot from. e.g. Customers down on Rt 186 past Prospect Harbor, shot strand 1 from the Gouldsboro hut."></textarea>
+          <label for="note">Tech note <span class="opt">(optional)</span></label>
+          <textarea id="note" maxlength="4000" rows="4" placeholder="Ticket, strand, where you shot from"></textarea>
         </div>
         <div class="field">
           <label for="expected">Expected fiber length</label>
-          <div class="unit-input"><input id="expected" type="number" inputmode="decimal" min="0" step="any" placeholder="optional" aria-describedby="exp-help"><span class="unit-suffix" aria-hidden="true">ft</span></div>
+          <div class="unit-input"><input id="expected" type="number" inputmode="decimal" min="0" step="any" aria-describedby="exp-help"><span class="unit-suffix" aria-hidden="true">ft</span></div>
           <span class="hint" id="exp-help">Past the launch cable, from the records. With it, a fiber that ends short is called a break and the verdict checks the length. Without it, the page can only say where the light stops.</span>
         </div>
         <p class="hint" id="ask-note" hidden>The AI reads your note and picks among the trace analysis's findings. Every distance comes from the trace analysis, never the AI.</p>
