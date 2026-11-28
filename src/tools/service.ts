@@ -211,8 +211,14 @@ export function setEventLabel(ctx: ServiceCtx, traceId: string, eventId: string,
     if (role === 'launch' || role === 'end' || role === 'fault') for (const [k, v] of Object.entries(next)) if (v === role) delete next[k];
     next[id] = role;
   }
-  const problems = validateLabels(withManual(raw), next);
-  if (problems.length) throw new ServiceError(400, 'invalid_label', problems.join(' '));
+  // Clearing a label always works. Setting one is refused only for a problem the change itself adds: a label saved earlier
+  // that a rule now objects to (a fault inside the launch cable, say) must not block every other change.
+  if (role !== null) {
+    const view = withManual(raw);
+    const had = new Set(validateLabels(view, raw.labels ?? {}));
+    const added = validateLabels(view, next).filter((p) => !had.has(p));
+    if (added.length) throw new ServiceError(400, 'invalid_label', added.join(' '));
+  }
   ctx.store.setLabels(ctx.owner, raw.id, next);
   return viewOf({ ...raw, labels: next });
 }

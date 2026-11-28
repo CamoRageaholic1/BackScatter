@@ -86,8 +86,11 @@ export function validateLabels(t: AnalyzedTrace, labels: Labels): string[] {
     const engineLaunch = [...byId.values()].find((e) => e.type === 'launch' && Math.abs(e.xM - lx) < 1);
     const relabeled = engineLaunch ? labels[engineLaunch.id] : undefined;
     if (!(relabeled && relabeled !== 'launch')) {
-      if (fault && !(fault.xM > lx)) problems.push(`The fault (${fault.id}) is inside the launch cable: it must be past the end of it.`);
-      if (end && !(end.xM > lx)) problems.push(`The far end (${end.id}) is inside the launch cable: it must be past the end of it.`);
+      const inside = (what: string, e: TraceEvent) =>
+        `The ${what} (${e.id}) is at ${fmtDist(e.xM)}, inside the launch cable: this trace is taken to start at ${fmtDist(lx)}. ` +
+        `If the event there is not the end of a launch cable, label it as what it is (a patch, for example) first, then label the ${what}.`;
+      if (fault && !(fault.xM > lx)) problems.push(inside('fault', fault));
+      if (end && !(end.xM > lx)) problems.push(inside('far end', end));
     }
   }
   if (launch && end && !(launch.xM < end.xM)) problems.push(`The launch cable end (${launch.id}) must come before the far end (${end.id}).`);
