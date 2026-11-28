@@ -7,7 +7,7 @@
  * transaction. Fake SOR doubles (test/service-doubles.ts) only.
  */
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { sha256Of } from '../src/blob-store.js';
@@ -420,6 +420,25 @@ describe(`the database driver (${tdb.kind})`, () => {
     assert.deepEqual(errors, []);
     assert.deepEqual(said.filter((m) => /missing/.test(m)), [], 'no read found a row without its file');
     assert.deepEqual(await invariants(k), { refMismatch: 0, rowWithoutFile: 0, fileWithoutRow: 0, traceWithoutBlob: 0 });
+  });
+
+  it('an upload of bytes already stored intact writes nothing; a damaged copy of the right size is rewritten by the next upload', async () => {
+    const k = await open();
+    const bob = principalFor('k0000000bob', { kind: 'key' });
+    const bytes = fakeSor({ comment: 'write once' });
+    await analyzeBytes(k.ctx, bytes, 'mine.sor');
+    assert.equal(k.blobs.writes, 1);
+    await analyzeBytes(k.ctxOf(k.repo, bob), bytes, 'his.sor');
+    await analyzeBytes(k.ctx, bytes, 'mine.sor', { launchM: 900 });
+    assert.equal(k.blobs.writes, 1, 'two more uploads of the same bytes, no write');
+    const [file] = blobFiles(k.root);
+    const damaged = new Uint8Array(bytes);
+    damaged[damaged.length - 1] ^= 0xff;
+    writeFileSync(join(k.root, file), damaged);
+    await analyzeBytes(k.ctxOf(k.repo, principalFor('k0000000eve', { kind: 'key' })), bytes, 'eve.sor');
+    assert.equal(k.blobs.writes, 2, 'the damaged copy of the same size was rewritten');
+    assert.deepEqual(new Uint8Array(readFileSync(join(k.root, file))), bytes);
+    assert.ok(await k.another().get(bob, sha256Of(bytes).slice(0, 16)), 'and reads back on a cold instance');
   });
 
   it('hostile file names stay text in the row: the bytes are stored by digest only', async () => {

@@ -151,6 +151,8 @@ export interface DatabaseKitRepo extends KitRepo<PgTraceRepo> {
   db: Db;
   /** The blob folder. */
   root: string;
+  /** The folder blob store every instance of this kit shares. */
+  blobs: FolderBlobStore;
   /** Another instance of the service on the same database and blob folder (its own analysis cache). */
   another(over?: Partial<PgTraceRepoOptions>): PgTraceRepo;
 }
@@ -189,7 +191,7 @@ export function databaseKit(tdb: TestDb, over: Partial<PgTraceRepoOptions> = {})
           await other.put(p, bytes, name, opts);
         },
       };
-      return { repo, side, db, root, another, close: async () => rmSync(root, { recursive: true, force: true }) };
+      return { repo, side, db, root, blobs, another, close: async () => rmSync(root, { recursive: true, force: true }) };
     },
   };
   // It is a RepoKit, so the shared suites take it as is.

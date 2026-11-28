@@ -53,9 +53,11 @@ describe('the folder blob store', () => {
     assert.equal(await blobs.has(ORG, sha, b.byteLength + 1), false, 'another size is not this blob');
     assert.equal(await blobs.has(ORG2, sha, b.byteLength), false);
     const ino = statSync(join(root, ORG, sha.slice(0, 2), sha)).ino;
+    assert.equal(blobs.writes, 1);
     assert.equal(await blobs.put(ORG, b), sha);
-    assert.notEqual(statSync(join(root, ORG, sha.slice(0, 2), sha)).ino, ino, 'put writes the bytes whole again, never trusting what is there');
-    assert.deepEqual(tree(root).length, 3, 'and leaves no temporary file');
+    assert.equal(blobs.writes, 1, 'an intact copy is not written again');
+    assert.equal(statSync(join(root, ORG, sha.slice(0, 2), sha)).ino, ino);
+    assert.deepEqual(tree(root).length, 3, 'and no temporary file is left');
     assert.equal(await blobs.delete(ORG, sha), true);
     assert.equal(await blobs.delete(ORG, sha), false);
     assert.equal(await blobs.get(ORG, sha), null);
@@ -83,6 +85,22 @@ describe('the folder blob store', () => {
     await blobs.put(ORG, b);
     assert.deepEqual(await blobs.get(ORG, sha), b);
     assert.deepEqual(readFileSync(file), Buffer.from(b));
+  });
+
+  it('a damaged file of the right size is rewritten by the next put of those bytes: intact means hashed, not measured', async () => {
+    const { root, blobs } = fresh();
+    const b = bytes('sixteen bytes ok');
+    const sha = await blobs.put(ORG, b);
+    const file = join(root, ORG, sha.slice(0, 2), sha);
+    writeFileSync(file, 'sixteen bytes NO');
+    assert.equal(statSync(file).size, b.byteLength, 'the same size');
+    assert.equal(await blobs.has(ORG, sha, b.byteLength), true, 'which the size-only check cannot see');
+    const before = blobs.writes;
+    await blobs.put(ORG, b);
+    assert.equal(blobs.writes, before + 1, 'rewritten');
+    assert.deepEqual(readFileSync(file), Buffer.from(b));
+    await blobs.put(ORG, b);
+    assert.equal(blobs.writes, before + 1, 'and not again once intact');
   });
 
   it('a file over the size bound is not read', async () => {
