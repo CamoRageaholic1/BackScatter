@@ -133,6 +133,12 @@ export interface AnalyzedTrace {
    * seen after the tail, so the fiber ends somewhere from reflectionM to tailEndM (src/trace/continuity.ts).
    */
   endTail?: { reflectionM: number; tailEndM: number; lastReflectionM?: number };
+  /**
+   * An end with no reflection of its own at the foot of a fall from a reflection's top (a weak break, or one
+   * merged with a connector, that the analysis did not list): the break can be anywhere from this point (the
+   * reflection's rising edge, fromM, display m) to the end at endM, and the trace cannot place it closer.
+   */
+  endFrom?: { endM: number; fromM: number };
   /** Backscatter engine Result shape (trace Float32Array, dx, n, settings...), for plotting and measure.* tools. Not serialized to clients by default. */
   result?: unknown;
 }
