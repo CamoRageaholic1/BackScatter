@@ -114,7 +114,9 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
       return exp === null
         ? `Far end of the light at ${at}, event ${id}. This is not proof of a break; enter the expected length to check for one.`
         : hiddenText
-          ? `The light ends at a reflection at ${at}, event ${id}, which ${hiddenTail}`
+          // (where the event named is the table's end and the trace shows the light ending elsewhere, the light's
+          // end and the table's are both given: the marker is no proof of light, review 10)
+          ? `The light ends at a reflection at ${named ? seenAt + named : at}, event ${id}, which ${hiddenTail}`
         : unresolved
           ? `The light ends at ${seenAt}, event ${id}${named}, ${unresolved}`
         : d.far_end_not_confirmed === true
