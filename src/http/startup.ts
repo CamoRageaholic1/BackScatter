@@ -56,9 +56,15 @@ export function startupNotices(config: Config): StartupNotice[] {
   if (adminKeys.length) out.push({ level: 'info', msg: `API keys with the admin scope: ${adminKeys.join(', ')}` });
   const roles = config.auth.gate?.roles;
   const adminPeople = !!roles && (roles.admins.length > 0 || !!roles.adminAppRole);
+  // An info line, not a warning, while no admin route exists: then nobody needs an admin, and a warning on every production
+  // start (the EKS default included) would be learned and ignored. Step I8 of the backbone plan, which adds the admin routes,
+  // turns it back into a warning.
   if (config.environment === 'production' && (mode === 'apikey' || mode === 'proxy') && !adminKeys.length && !adminPeople) {
     const how = mode === 'proxy' ? 'Name one in AUTH_ADMINS or AUTH_ADMIN_ROLE, or give an API key :admin in API_KEYS' : 'Give an API key :admin in API_KEYS';
-    out.push({ level: 'warn', msg: `No admin is configured: nobody can use /v1/admin. ${how} (docs/auth.md, Roles)` });
+    out.push({ level: 'info', msg: `No admin is configured: nobody can use /v1/admin. ${how} (docs/auth.md, Roles)` });
+  }
+  for (const name of config.auth.ignoredRoleSettings) {
+    out.push({ level: 'warn', msg: `${name} is ignored with AUTH_MODE=${mode}: roles apply only to people signed in through a gate (AUTH_MODE=proxy). An API key gets the admin scope with :admin in API_KEYS` });
   }
 
   if (config.ai.allowNonAws) out.push(off('AGENT_ALLOW_NON_AWS=true: the model client may talk to any host, including over plain http (test doubles only)'));

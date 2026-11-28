@@ -12,6 +12,7 @@ import { buildApp, scopeFor } from '../src/http/app.js';
 import { ADMIN_SCOPE, DEFAULT_ROLE_SETTINGS, roleOf, scopesForRole } from '../src/roles.js';
 import { personIdentity } from '../src/principal.js';
 import { Gate } from '../src/http/gate.js';
+import { startupNotices } from '../src/http/startup.js';
 import { albTok, cfTok, ENTRA_V1, ENTRA_V2, entraTok, fetchText, GATE_ENV, googleTok, iapTok } from './gate-tokens.js';
 import { fakeDeps, testConfig } from './service-doubles.js';
 
@@ -160,10 +161,22 @@ describe('the admin scope is never a default', () => {
     for (const r of ['backscatter.admin', 'BACKSCATTER.ADMIN', 'BackScatteR.Admin ', 'BackScatteR.Admins']) assert.equal(await who([r]), 'member', JSON.stringify(r));
   });
 
-  it('a role setting that can never take effect is refused at startup, by name', () => {
-    refused({ AUTH_MODE: 'apikey', API_KEYS, AUTH_ADMINS: `${ENTRA_V2}|oid-1` }, /AUTH_ADMINS is read only with AUTH_MODE=proxy/);
-    refused({ AUTH_MODE: 'local', AUTH_ADMIN_ROLE: 'BackScatteR.Admin' }, /AUTH_ADMIN_ROLE is read only with AUTH_MODE=proxy/);
-    refused({ AUTH_MODE: 'lan', LAN_HOSTS: 'otdr.lan', AUTH_DEFAULT_ROLE: 'viewer' }, /AUTH_DEFAULT_ROLE is read only with AUTH_MODE=proxy/);
+  it('outside AUTH_MODE=proxy a role setting changes nothing: it starts, with a warning that names it as ignored', () => {
+    for (const [env, name] of [
+      [{ AUTH_MODE: 'apikey', API_KEYS, AUTH_ADMINS: `${ENTRA_V2}|oid-1` }, 'AUTH_ADMINS'],
+      [{ AUTH_MODE: 'local', AUTH_ADMIN_ROLE: 'BackScatteR.Admin' }, 'AUTH_ADMIN_ROLE'],
+      [{ AUTH_MODE: 'lan', LAN_HOSTS: 'otdr.lan', AUTH_DEFAULT_ROLE: 'member' }, 'AUTH_DEFAULT_ROLE'],
+    ] as const) {
+      const c = config(env);
+      assert.deepEqual(c.auth.ignoredRoleSettings, [name]);
+      assert.equal(c.auth.gate, null);
+      const warn = startupNotices(c).filter((n) => n.level === 'warn' && n.msg.startsWith(`${name} is ignored with AUTH_MODE=${env.AUTH_MODE}`));
+      assert.equal(warn.length, 1, name);
+    }
+    assert.deepEqual(config(GATE_ENV.oidc).auth.ignoredRoleSettings, [], 'behind a gate they are read');
+  });
+
+  it('inside AUTH_MODE=proxy an admin entry that can never match is refused at startup, by name', () => {
     // an entry for another Entra tenant, or an issuer this gate never signs anyone in with
     refused({ ...GATE_ENV.oidc, AUTH_ADMINS: 'https://login.microsoftonline.com/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee/v2.0|oid-1' }, /another Entra tenant \(aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\)/);
     refused({ ...GATE_ENV.alb, AUTH_ADMINS: 'https://login.microsoftonline.com/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee/v2.0|sub-1' }, /another Entra tenant/);
@@ -178,6 +191,8 @@ describe('the admin scope is never a default', () => {
     assert.equal(config({ ...GATE_ENV.iap, AUTH_ADMINS: 'google:boss@example.net,https://cloud.google.com/iap|accounts.google.com:1' }).auth.gate!.roles.admins.length, 2);
     assert.equal(config({ ...GATE_ENV.albAny, AUTH_ADMINS: 'google:boss@example.net,https://idp.example.org|okta-7' }).auth.gate!.roles.admins.length, 2);
     assert.equal(config({ ...GATE_ENV.albGoogle, AUTH_ADMINS: 'google:boss@example.net' }).auth.gate!.roles.admins.length, 1);
+    // a Cloudflare team name in any case names the same team, written as the gate writes it
+    assert.deepEqual(config({ ...GATE_ENV.cloudflare, AUTH_ADMINS: 'https://GWI-Test.CloudflareAccess.com|cf-sub' }).auth.gate!.roles.admins, [{ kind: 'person', issuer: 'https://gwi-test.cloudflareaccess.com', subject: 'cf-sub' }]);
   });
 
   it('roles give scopes from the member scopes: viewer read only, admin member plus admin, never twice', () => {
