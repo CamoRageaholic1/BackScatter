@@ -150,7 +150,7 @@
   function toDisp(m) { return toDisplay(m, state.unit); }
   function fromDisp(v) { return fromDisplay(v, state.unit); }
   function unitWord() { return state.unit === 'ft' ? 'feet' : 'meters'; }
-  var kmOrM = D, mText = D;
+  var mText = D;
   // A pass / fail / not graded badge.
   function pfBadge(pass, wordNg) { return h('span', { class: 'badge ' + (pass === null ? 'b-neutral' : pass ? 'b-ok' : 'b-bad'), text: pass === null ? (wordNg || 'Not graded') : pass ? 'Pass' : 'Fail' }); }
   function plural(n, one, many) { return n + ' ' + (n === 1 ? one : (many || one + 's')); }
@@ -2089,7 +2089,10 @@
   // Where the samples sit on the OTDR scale. GET /v1/traces/:id/samples gives offset_m, the distance of sample 0 (negative when the
   // record starts before the port, as on some units); a response without it starts at 0. Sample k is at offset_m + k * spacing_m.
   function sampleOffset(s) { return s && typeof s.offset_m === 'number' && isFinite(s.offset_m) ? s.offset_m : 0; }
+  // The page itself does not call these two; test/web-samples.test.ts loads and checks them (the sample position rules).
+  // eslint-disable-next-line no-unused-vars
   function sampleX(s, k) { return sampleOffset(s) + k * s.spacing_m; }
+  // eslint-disable-next-line no-unused-vars
   function sampleIndexAt(s, x) { return Math.round((x - sampleOffset(s)) / s.spacing_m); }
   function binIndexAt(s, x) { return Math.floor((x - sampleOffset(s)) / s.bin_m); }
   function samplesMinX(s) { return Math.min(0, sampleOffset(s)); }

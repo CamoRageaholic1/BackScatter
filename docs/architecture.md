@@ -148,9 +148,13 @@ Readers from larger operations often look for these. They do not exist at this v
 
 - a metrics endpoint (nothing in Prometheus or OpenTelemetry form);
 - a readiness endpoint (`GET /healthz` is a liveness check that always answers `{"ok":true}`);
-- signed images, a published scan report, or a vulnerability scan of the image (the ECR repository the EKS script creates scans on push; the pipeline below runs `npm audit` on the runtime dependencies only);
+- signed images or a published scan report (the scan is a script you run, see below);
 - a shared trace store, and so more than one instance.
 
 What exists for day-to-day running is in [operations.md](operations.md).
 
-What the repository does have for checking and building: a Forgejo Actions workflow (`.forgejo/workflows/ci.yml`) that runs on every push and pull request on Node 22, the version the image ships: type check, lint (`npm run lint`), the tests, the build, the accuracy gate on the 44 baseline cases, `npm audit` on the runtime dependencies, and a Docker build that is then checked for its SBOM. It pushes nothing, tags nothing and uses no secret. The Docker base image is pinned by digest, and the build writes a CycloneDX SBOM of the npm packages to `/app/sbom.cdx.json` in the image ([docker.md](docker.md)).
+What the repository does have for checking and building:
+
+- A Forgejo Actions workflow, `.forgejo/workflows/ci.yml`. **It is in the repository but nothing runs it yet:** Actions is switched off for this repository, and the workflow starts running when the owner switches it on (repository Settings, Units, Actions). It then runs on pull requests and on pushes to `master`, on Node 22 (the version the image ships): type check, lint, the tests (the three wall-clock files in their own step), the build and the accuracy gate on the 44 baseline cases; `npm audit` on the runtime dependencies and a check that the SBOM matches the installed packages; and a Trivy scan of the repository. It pushes nothing, tags nothing and uses no secret; it needs two repository variables (`TRIVY_SHA256`, and `CI_IMAGE_JOB` for the optional image job, [docker.md](docker.md#ci-image-job)).
+- `npm run scan` (`scripts/scan.sh`): Trivy on the repository and, given an image name, on the image. The release checklist in [operations.md](operations.md#before-a-release) runs it.
+- The Docker base image is pinned by digest, and the build writes a CycloneDX SBOM of the npm packages to `/app/sbom.cdx.json` in the image ([docker.md](docker.md)).

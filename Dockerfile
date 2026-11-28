@@ -6,7 +6,8 @@
 # Behind a TLS-inspecting proxy, pass its CA as a build secret (used for npm ci only, never stored in a layer):
 #   docker build --secret id=build_ca,src=/path/to/corp-ca.pem -t backscatter-api .
 
-# Base image pinned by digest (the multi-arch index of node:22-alpine, read from the Docker Hub registry on 2026-11-27).
+# Base image pinned by digest (the multi-arch index of node:22-alpine, read from the Docker Hub registry on 2026-11-27;
+# a real `docker build` the same day resolved the tag to this same digest).
 # The tag stays for people; the digest is what the build uses. To move it, look the tag up again and change both stages:
 #   curl -fsSI -H "Authorization: Bearer $(curl -fsS 'https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/node:pull' | jq -r .token)" \
 #     -H 'Accept: application/vnd.oci.image.index.v1+json' https://registry-1.docker.io/v2/library/node/manifests/22-alpine | grep -i docker-content-digest
@@ -21,13 +22,16 @@ COPY tsconfig.json ./
 COPY src ./src
 COPY vendor ./vendor
 COPY scripts/third-party-notices.ts ./scripts/
-# The notices are written after the prune, so they list exactly the packages the image ships.
-# The SBOM (CycloneDX JSON, the same command as `npm run sbom`) is written before the prune, because `npm sbom` refuses a
-# tree that lacks the dev dependencies package.json names; --omit=dev leaves them out of the SBOM, so it lists the same
-# packages the prune keeps. It covers the npm packages; the Alpine and Node layers come from the pinned base digest above.
+# Prune first, then write the notices and the SBOM from what is left, so both list exactly the packages the image ships.
+# The SBOM (CycloneDX JSON) is made by `npm sbom` on the pruned tree with devDependencies taken out of package.json: on a
+# tree that still names dev packages `npm sbom` refuses (ESBOMPROBLEMS), and `npm sbom --omit=dev` on the full tree leaves
+# out runtime packages that dev tools also use (semver, debug, cross-spawn: 10 of 167 at 2.3.2). The same package.json goes
+# into the image; the runtime never reads devDependencies. scripts/check-sbom.mjs (run by CI) compares the SBOM with
+# /app/node_modules. It covers the npm packages; the Alpine and Node layers come from the pinned base digest above.
 RUN npx tsc -p tsconfig.json \
- && npm sbom --omit=dev --sbom-format=cyclonedx --sbom-type=application > /app/sbom.cdx.json \
  && npm prune --omit=dev --no-audit --no-fund \
+ && node -e 'const f=require("fs");const p=JSON.parse(f.readFileSync("package.json","utf8"));delete p.devDependencies;f.writeFileSync("package.json",JSON.stringify(p,null,2)+"\n")' \
+ && npm sbom --sbom-format=cyclonedx --sbom-type=application > /app/sbom.cdx.json \
  && node dist/scripts/third-party-notices.js --out /app/THIRD-PARTY-NOTICES.txt
 
 FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS runtime
