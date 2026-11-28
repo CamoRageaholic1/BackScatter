@@ -22,7 +22,7 @@ Code: `src/trace/labels.ts` (roles, `validateLabels`, `applyLabels`, `labelsNote
 | `bend` | a real loss that is not a splice or connector | Held to the splice limit (0.3 dB). Stays a fault candidate. Grading: over the limit the fiber fails "as a bend"; under it, it passes with a note that a bend is not planned plant. |
 | `fault` | the fault | `find_fault` answers with this event (outcome `marked_fault`); the automatic pick becomes the first alternative, and the refinements (far-end equipment, launch connector) do not move it. Grading fails it. |
 | `end` | the far end of the fiber | `endM` moves to it; events past it are flagged `beyond-end` and are not fault candidates. The span ends here unless a receive cable start or length is given. The `.sor` export writes it as the end of fibre. |
-| `ghost` | not a real event | Flagged `possible-ghost` and `ignored`: left out of the fault pick, the span, grading and the `.sor` export. The `ghosts` shot-quality finding drops to `info` once every ghost is labeled. |
+| `ghost` | not a real event | Flagged `possible-ghost` and `ignored`: left out of the fault pick, the span, grading and the `.sor` export. The `ghosts` shot-quality finding drops to `info` once every ghost is labeled. This label is the only thing that takes the end of the light out of the fault pick: the analysis' own `possible-ghost` flag never does (a break at a ghost position is still the break). |
 
 Rules, checked on every change (`validateLabels`; a failure is `400 invalid_label` with the reason):
 
