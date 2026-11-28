@@ -36,6 +36,8 @@ describe('the past-splitter warning', () => {
     assert.equal(f.continuity, 'reaches');
     assert.equal(reachesByReflectionAlone(t, exp), true);
     assert.equal(f.warnings.filter((w) => w === PAST_SPLITTER_WARNING).length, 1);
+    // (R9: reaching on the reflection alone is no surer than a864fd0 made it, low)
+    assert.equal(f.confidence, 'low');
   });
 
   it('no warning without a splitter, or on an answer that does not reach', async () => {
