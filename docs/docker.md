@@ -20,6 +20,8 @@ open http://127.0.0.1:8080      # no key: Compose runs AUTH_MODE=local, which an
 `AUTH_MODE=apikey` and `API_KEYS=...` in `.env`. Online, behind Entra ID or Google sign-in, use
 `AUTH_MODE=proxy`: see [auth.md](auth.md).
 
+**Keep the port on `127.0.0.1`.** In `local` mode the check on the connection is only "a private or loopback address", because a container cannot see who really connected: Docker Desktop forwards every connection from a private address, and on Linux a device on your network that reaches a port published on all interfaces keeps its own `192.168.x.x` address, then sends `Host: localhost` and is let in with no key. What keeps other machines out is the `127.0.0.1:` in `ports: ["127.0.0.1:8080:8080"]`. Do not remove it, and do not start the image with `docker run -p 8080:8080` in `local` mode; to serve other machines use `AUTH_MODE=apikey` (with `API_KEYS`) or `proxy`. The service prints `PROTECTION OFF: AUTH_MODE=local is bound to HOST=0.0.0.0 ...` at startup in a container; that is expected with Compose and is the reminder. Details and what we could not test: [auth.md](auth.md#on-your-computer-auth_modelocal).
+
 `docker compose ps` should show the service healthy. Logs: `docker compose logs -f`. Stop: `docker compose down`.
 
 ## The CLI in the container
@@ -50,7 +52,7 @@ docker build --secret id=build_ca,src=/path/to/corp-ca.pem -t backscatter-api:lo
 
 ## Notes
 
-- The container runs with `ENVIRONMENT=production`: API keys are required and test-only settings are refused.
+- The container runs with `ENVIRONMENT=production`: API keys are required (except in `local`) and test-only settings are refused. The AI client reaches only `api.anthropic.com` or Bedrock Mantle, or a host you name in `AI_ALLOWED_HOSTS`.
 - `secrets/` and `.env` stay on your machine; `.dockerignore` keeps them out of the image and `.gitignore` keeps
   them out of git.
 - The image carries no customer data. Traces live in memory and are dropped after `TRACE_TTL_MIN` unless you set `PERSIST_DIR` to a volume.

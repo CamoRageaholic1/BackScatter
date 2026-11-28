@@ -187,7 +187,7 @@ BEDROCK_MODEL=openai.gpt-oss-20b
 AGENT_API=chat            # or responses (store:false, transcript re-sent each turn)
 ```
 
-The base URL must be `https://bedrock-mantle.<region>.api.aws/v1`; anything else is refused unless `AGENT_ALLOW_NON_AWS=true` (local test doubles only, refused in production). With `AI_PROVIDER=off` (the default) `/v1/ask` answers deterministically. Why a 20B model is enough, and what it costs per call: [docs/models.md](docs/models.md). The second opinion does not work with Bedrock Mantle.
+The base URL must be `https://bedrock-mantle.<region>.api.aws/v1`; anything else is refused unless an https host is named in `AI_ALLOWED_HOSTS`, or, outside production, `AGENT_ALLOW_NON_AWS=true` (local test doubles only). With `AI_PROVIDER=off` (the default) `/v1/ask` answers deterministically. Why a 20B model is enough, and what it costs per call: [docs/models.md](docs/models.md). The second opinion does not work with Bedrock Mantle.
 
 ## AI on the Anthropic API (optional)
 
