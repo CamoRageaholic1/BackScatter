@@ -47,6 +47,8 @@ export interface CableRow {
   /** a short fiber's break the trace cannot place closer than a stretch: display m, the shot's +/- at each side (set by src/tools/workbench.ts cable) */
   rangeFromM?: number;
   rangeToM?: number;
+  /** where the expected length ends on this trace's own scale (display m: its launch cable end plus the length, converted to this trace's IOR); the one end the status and the range are both judged at */
+  expectedEndM?: number;
   /** filled by the pass/fail module */
   passFail: null;
   flags: string[];
@@ -170,7 +172,8 @@ export function cableSummary(traces: AnalyzedTrace[], opts: CableOptions = {}): 
     // fiber start (the launch cable end /v1/ask measures from) plus the expected length.
     const t = traces[i];
     const launchM = t.launch?.detected && Number.isFinite(t.launch.xM) && (t.launch.xM as number) > 0 ? (t.launch.xM as number) : 0;
-    if (r.status !== 'long' && continuityOf(t, launchM + exp / scaleOf(infos[i])) === 'cannot_tell') {
+    r.expectedEndM = launchM + exp / scaleOf(infos[i]);
+    if (r.status !== 'long' && continuityOf(t, r.expectedEndM) === 'cannot_tell') {
       r.status = 'unknown';
       if (!r.flags.includes('far-end-not-confirmed')) r.flags.push('far-end-not-confirmed');
     }
