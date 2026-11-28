@@ -297,7 +297,30 @@ const GHOST_SOURCES = 12;
  * both sides past the end); the end of the light has backscatter before it and noise after it, which
  * no echo can make. A real break that happens to sit at a ghost position is still the break.
  */
-function flagGhosts(events: TraceEvent[], frontX: number, tol: number, lightEnds: ReadonlySet<TraceEvent>): void {
+function flagGhosts(events: TraceEvent[], echoes: EchoTable, lightEnds: ReadonlySet<TraceEvent>): void {
+  for (const g of events) {
+    if (g.type === 'front' || g.type === 'launch' || !isRefl(g) || lightEnds.has(g)) continue;
+    const past = g.flags.includes('beyond-end');
+    if (g.lossDb !== null && Math.abs(g.lossDb) > 0.15 && !past) continue;
+    const hit = past ? echoes.all(g.xM) : echoes.strong(g.xM);
+    if (hit) { addFlag(g, 'possible-ghost'); addFlag(g, 'ghost-at ' + hit); }
+  }
+}
+
+/** Where an echo can fall on one trace (echoTable). */
+export interface EchoTable {
+  /** the label of an echo of the strong reflections (front, saturated, >= -45 dB) at display x, or null */
+  strong(x: number): string | null;
+  /** the same over every reflection (for the noise past the end) */
+  all(x: number): string | null;
+}
+
+/**
+ * The echo positions of one trace: z_a + z_b - z_c over the reflections (c before a and b; 2 z_j - z_i
+ * when a = b; 2 z_j off the front), the GHOST_SOURCES strongest of each list plus the front, within tol.
+ * The one implementation of where an echo falls: flagGhosts and the reflection proof both read it.
+ */
+export function echoTable(events: TraceEvent[], frontX: number, tol: number): EchoTable {
   const strength = (e: TraceEvent) => (e.type === 'front' ? 100 : e.saturated ? 50 : e.reflDb ?? -99);
   const sources = (list: TraceEvent[]) => {
     const top = list.slice().sort((p, q) => strength(q) - strength(p)).slice(0, GHOST_SOURCES).map((e) => e.xM).concat([frontX]).sort((p, q) => p - q);
@@ -312,21 +335,15 @@ function flagGhosts(events: TraceEvent[], frontX: number, tol: number, lightEnds
     }
     return g.sort((p, q) => p.z - q.z);
   };
-  const strong = table(sources(events.filter((e) => e.type === 'front' || e.saturated || (e.reflDb !== null && e.reflDb >= -45))));
-  const all = table(sources(events.filter((e) => isRefl(e))));
   const find = (g: Array<{ z: number; last: number; label: string }>, x: number): string | null => {
     let lo = 0, hi = g.length;
     while (lo < hi) { const mid = (lo + hi) >> 1; if (g[mid].z < x - tol) lo = mid + 1; else hi = mid; }
     for (let i = lo; i < g.length && g[i].z <= x + tol; i++) if (g[i].last < x - tol) return g[i].label;
     return null;
   };
-  for (const g of events) {
-    if (g.type === 'front' || g.type === 'launch' || !isRefl(g) || lightEnds.has(g)) continue;
-    const past = g.flags.includes('beyond-end');
-    if (g.lossDb !== null && Math.abs(g.lossDb) > 0.15 && !past) continue;
-    const hit = find(past ? all : strong, g.xM);
-    if (hit) { addFlag(g, 'possible-ghost'); addFlag(g, 'ghost-at ' + hit); }
-  }
+  const strong = table(sources(events.filter((e) => e.type === 'front' || e.saturated || (e.reflDb !== null && e.reflDb >= -45))));
+  const all = table(sources(events.filter((e) => isRefl(e))));
+  return { strong: (x) => find(strong, x), all: (x) => find(all, x) };
 }
 
 const K5 = Math.LN10 / 5;
@@ -570,6 +587,131 @@ function tailAfter(res: SorEngineResult, x: number, fiber: FiberSlope, reflectiv
 }
 
 /**
+ * How far fiber-like backscatter is seen without a gap from the front: the positive proof that the light reaches
+ * a place (src/trace/continuity.ts). Walking in windows of half a pulse width, a stretch of two pulse widths
+ * that stands twice the end step over the floor and falls as fiber does (the nominal slope, as tailAfter) is
+ * proven fiber. Across an event the proof goes on only where proven fiber resumes within 40 pulse widths at or
+ * under the level of the fiber before it (plus 1 dB, for a gainer): a reflection's tail stands over that level,
+ * a double bounce lasts under two pulse widths, and the noise is under the floor gate, so none of them is
+ * proof. Null when no fiber is seen at all.
+ */
+function lightProvenTo(res: SorEngineResult, fiber: FiberSlope): number | null {
+  const W = res.pulseWidthM, dx = res.dx, Lw = Math.max(0.5 * W, 6 * dx), step = Lw / 2;
+  if (!Number.isFinite(res.floorDb)) return null;
+  const recEnd = res.x0M + (res.n - res.levels.padSamples) * dx;
+  const gate = res.floorDb + 2 * END_STEP_DB, slopeTol = fiber.maxDbKm / 3, span = Math.max(2 * W, 4 * Lw);
+  /** a proven fiber stretch starting at a: its level at a, or null */
+  const fiberAt = (a: number): number | null => {
+    // (five windows a quarter of the stretch apart, each pair falling as fiber does: a reflection's tail with a
+    // double bounce's bump on it can match fiber at three points, not at five)
+    const w: Array<{ level: number; se: number }> = [];
+    for (let i = 0; i <= 4; i++) {
+      const v = levelAndError(res, a + (i * span) / 4, a + (i * span) / 4 + Lw);
+      if (!v || v.level <= gate) return null;
+      w.push(v);
+    }
+    const d = span / 4;
+    const ok = (u: { level: number; se: number }, v: { level: number; se: number }) =>
+      Math.abs(((u.level - v.level) / d) * 1000 - fiber.nominalDbKm) <= slopeTol + ((3 * Math.hypot(u.se, v.se)) / d) * 1000;
+    for (let i = 0; i < 4; i++) if (!ok(w[i], w[i + 1])) return null;
+    return w[0].level;
+  };
+  let s = res.x0M + 2 * W, proven: number | null = null, level = Infinity;
+  // the first proven stretch past the front's dead zone
+  for (; s + span + Lw <= recEnd && proven === null; s += step) { const l = fiberAt(s); if (l !== null) { proven = s + span + Lw; level = l; } }
+  if (proven === null) return null;
+  for (s = proven - span - Lw + step; s + span + Lw <= recEnd; s += step) {
+    const l = fiberAt(s);
+    if (l !== null && l <= level + 1) { proven = Math.max(proven, s + span + Lw); level = Math.min(level, l); continue; }
+    if (l !== null) continue;
+    // past the proof's end: proven fiber must resume within 40 pulse widths, at or under its level before
+    if (s > proven) {
+      let resumed = false;
+      for (let u = s; u <= proven + 40 * W && u + span + Lw <= recEnd; u += step) {
+        const l2 = fiberAt(u);
+        if (l2 !== null && l2 <= level + 1) { s = u - step; resumed = true; break; }
+      }
+      if (!resumed) break;
+    }
+  }
+  return proven;
+}
+
+/**
+ * How far a reflection must stand over the mean of the noise floor for its rise to be proof that the light got
+ * there (the PON case: far ends that show as reflections after the backscatter is under the noise). Twice the
+ * end step: the margin the end rule already asks of a strong clean end.
+ */
+export const REFLECTION_PROOF_DB = 2 * END_STEP_DB;
+/** And how far over the noise's own peaks (the highest a pulse width's mean of the noise is expected to read). */
+export const REFLECTION_PEAK_MARGIN_DB = END_STEP_DB;
+
+/**
+ * The rises (display m, in order) of the reflections measured in the samples: the reflection proof of light
+ * (src/trace/continuity.ts). A candidate (a listed position) is proof only when all of these hold:
+ * - its mean from a quarter pulse width before its rise to a pulse width on stands REFLECTION_PROOF_DB over the
+ *   floor and REFLECTION_PEAK_MARGIN_DB over the noise's own peaks (the median of the pulse-width means of the
+ *   noise past `noiseFromM` plus their spread times sqrt(2 ln N), what the highest of N reads), and the end step
+ *   over the local floor (the lowest tenth of the two pulse widths before it, so a tail it rides on is that floor);
+ * - it is pulse-shaped: it rises from that floor to its top within a pulse width and falls the end step under its
+ *   top within four pulse widths (plus the receiver's recovery), so a step up into backscatter is not one;
+ * - `skip` does not set it aside (a hidden stretch, an echo position, a flagged ghost).
+ * Its position is its rise: the first sample at half the step from the local floor to its top.
+ */
+function reflectionProof(res: SorEngineResult, xs: number[], noiseFromM: number, skip: (x: number) => boolean): number[] {
+  const W = res.pulseWidthM, dx = res.dx, n = res.n - res.levels.padSamples;
+  if (!Number.isFinite(res.floorDb) || n < 8) return [];
+  const k = (x: number) => Math.max(0, Math.min(n - 1, Math.round((x - res.x0M) / dx)));
+  const span = Math.max(2, Math.ceil((1.25 * W) / dx));
+  const meanFrom = (i0: number, len: number): number => {
+    let acc = 0, m = 0;
+    for (let i = Math.max(0, i0); i < Math.min(n, i0 + len); i++) { acc += Math.exp(K5 * res.trace[i]); m++; }
+    return m ? Math.log(acc / m) / K5 : -Infinity;
+  };
+  // the noise's own peaks
+  const wins: number[] = [];
+  for (let i = k(noiseFromM); i + span <= n; i += span) wins.push(meanFrom(i, span));
+  let peak = res.floorDb + REFLECTION_PROOF_DB - REFLECTION_PEAK_MARGIN_DB;
+  if (wins.length >= 16) {
+    const srt = wins.slice().sort((p, q) => p - q), med = srt[srt.length >> 1];
+    const dev = wins.map((v) => Math.abs(v - med)).sort((p, q) => p - q), sigma = 1.4826 * dev[dev.length >> 1];
+    peak = med + sigma * Math.sqrt(2 * Math.log(wins.length));
+  }
+  const need = Math.max(res.floorDb + REFLECTION_PROOF_DB, peak + REFLECTION_PEAK_MARGIN_DB);
+  const near = Math.max(W, 2 * dx), fallBy = Math.ceil((4 * W + 8 * dx + 3 * res.rx.tauRecM) / dx), m = Math.max(1, Math.round(0.25 * W / dx));
+  const rises: number[] = [];
+  for (const x of xs) {
+    if (skip(x)) continue;
+    // (where it rises from: the lowest sample from a quarter pulse width before the listed position to half a
+    // pulse width on, the dip after a stronger reflection's tail when it rides on one; its top: the highest
+    // sample from there to a pulse width on, so that tail is not taken for its top)
+    let id = k(x - Math.max(0.25 * W, dx));
+    for (let i = id; i <= k(x + Math.max(0.5 * W, dx)); i++) if (res.trace[i] < res.trace[id]) id = i;
+    let ip = id;
+    for (let i = id; i <= Math.min(n - 1, id + Math.ceil(near / dx)); i++) if (res.trace[i] > res.trace[ip]) ip = i;
+    const top = res.trace[ip], xTop = res.x0M + ip * dx;
+    // (the local floor: the lowest tenth of the three pulse widths up to its top, the backscatter or noise
+    // before it, or the dip under a tail it rides on)
+    const q = quantileBetween(res, xTop - Math.max(3 * W, 16 * dx), xTop, 0.1), lf = q === null ? null : Math.min(q, res.trace[id]);
+    if (lf === null || top < lf + END_STEP_DB) continue;
+    const half = lf + 0.5 * (top - lf);
+    let ie = ip;
+    while (ie > id && res.trace[ie - 1] >= half) ie--;
+    if ((ip - ie) * dx > W + 4 * dx) continue;
+    const edge = res.x0M + ie * dx;
+    // (never later than the listed position: reaching is judged at the earliest the rise can be)
+    const rise = Math.min(x, edge);
+    const at = meanFrom(k(edge - 0.25 * W), span);
+    if (at < need || at < lf + END_STEP_DB) continue;
+    let falls = false;
+    for (let j = ip + 1; j <= Math.min(n - m, ip + fallBy) && !falls; j++) falls = meanFrom(j, m) <= top - END_STEP_DB;
+    if (!falls) continue;
+    rises.push(rise);
+  }
+  return [...new Set(rises)].sort((p, q) => p - q);
+}
+
+/**
  * How close to the noise floor the trace must come for a tail that cannot be read by slope to end: the hidden
  * stretch runs to the first return within this many dB of the floor. An owner's decision (review 8 item 4b:
  * the table of hidden lengths on the real files, and the tighter bound a cap on a connector's loss would
@@ -651,6 +793,8 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
   }
   const eEv = an ? engineEvents(an, res.x0M) : [];
   let engEnd = eEv.find((e) => e.type === 'end') ?? null;
+  /** where the engine first found the end of the light (the noise's peaks are read past it) */
+  const engEnd0X = engEnd?.xM ?? null;
   // A strong reflection just before the engine's end, with the stretch between already well under the
   // backscatter before it, is where the light ends: the engine's end then sits at the bottom of that
   // reflection's recovery tail (12 pulse widths late at 100 ns, 10 at 1 us on a -15 dB break). The
@@ -723,7 +867,8 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
     if (partner) lightEnds.add(partner[0]);
   }
   if (sorEnd && backscatterBefore(res, sorEnd.xM)) lightEnds.add(sorEnd);
-  flagGhosts(merged0, eEv.length ? eEv[0].xM : res.x0M, tol, lightEnds);
+  const echoes = echoTable(merged0, eEv.length ? eEv[0].xM : res.x0M, tol);
+  flagGhosts(merged0, echoes, lightEnds);
   if (sorEnd && engEnd && engEnd.xM > sorEnd.xM + Math.max(10 * W, 50)) {
     const past = pastRefl().filter((e) => e.xM <= engEnd!.xM + tol);
     if (past.length) {
@@ -773,6 +918,8 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
     maxDbKm: multimode ? (res.settings.lambda < 1000 ? 1.5 * MM850_MAX_ATT_DBKM : 3) : 1.5,
     nominalDbKm: multimode ? (res.settings.lambda < 1000 ? 2.5 : 0.8) : res.settings.lambda < 1400 ? 0.35 : 0.22,
   };
+  // (how far fiber-like backscatter is seen without a gap from the front: the positive proof of light)
+  const provenTo = lightProvenTo(res, fiberSlope);
   let endTail: AnalyzedTrace['endTail'];
   // (echo positions: x_a + x_b - x_c over the front and the reflections 45 dB or stronger, as flagGhosts)
   // (the engine's events too: a marker can sit off the reflection it marks)
@@ -856,7 +1003,9 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
       && (r.tailEndM >= xe - W || (r.toFloor && ((!endIsReflection && (levelBetween(res, r.tailEndM, xe - W, false) ?? -Infinity) <= res.floorDb + END_STEP_DB)
         // (or the end lies on the bump of a double bounce of the tops reached, which starts after the floor)
         || onEchoBump(xe, r.tops))));
-    const cands = [...new Set([...eEv, ...merged0])].filter((e) => e !== engEnd && reflectiveEv(e) && e.xM < xe - Math.max(4 * W, 50) && e.xM >= xe - 200 * W).sort((p, q) => q.xM - p.xM);
+    // (none when fiber-like backscatter is seen without a gap to the end: no tail before it covers it)
+    const provenPast = provenTo !== null && provenTo >= xe - W;
+    const cands = provenPast ? [] : [...new Set([...eEv, ...merged0])].filter((e) => e !== engEnd && reflectiveEv(e) && e.xM < xe - Math.max(4 * W, 50) && e.xM >= xe - 200 * W).sort((p, q) => q.xM - p.xM);
     let under: { ev: TraceEvent | null; read: TailRead } | null = null;
     // (an end in the noise past fiber-like light that falls into the noise first: the light ends where that
     // light does, a pulse width before the follow loses it, and there is no reflection there to read)
@@ -873,7 +1022,7 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
     }
     // An end with no event to walk back to, at the foot of a tail the trace climbs faster than fiber going
     // back from it (an unlisted reflection a few pulse widths before): read the tail from where that climb ends.
-    if (!under) {
+    if (!under && !provenPast) {
       const Lf = Math.max(0.5 * W, 6 * dx), steep = fiberSlope.nominalDbKm + fiberSlope.maxDbKm / 3;
       let u = xe - Lf, last = levelAndError(res, u, u + Lf);
       const first = last;
@@ -1166,6 +1315,17 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
       }
     }
   }
+  // A reflection in the samples is proof of light at its rise (reflectionProof): a listed reflection or a far end
+  // found as a reflection out of the noise, never one the analysis flags as a ghost, on an echo position of the
+  // reflections before it (echoTable, the same positions flagGhosts reads), or inside the end's hidden stretch.
+  const hiddenFrom = endTail ? endTail.reflectionM + Math.max(W, dx) : Infinity, hiddenTo = endTail ? endTail.tailEndM : -Infinity;
+  const proofAt = [...new Set([...merged0, ...eEv])].filter((e) => e.type !== 'front' && !e.flags.includes('possible-ghost') && (isRefl(e) || e.flags.includes('end-at-reflection-in-noise'))).map((e) => e.xM);
+  // (the echo positions over the final list, by the same rule and tolerance as flagGhosts: an end the analysis
+  // placed at a reflection's top carries no reflectance, and counts as a strong reflection)
+  const atTop = (e: TraceEvent) => e.reflDb === null && !e.saturated && (e.flags.includes('end-at-reflection-top') || e.flags.includes('end-at-reflection-in-noise'));
+  const echoesFinal = echoTable([...new Set([...merged0, ...eEv])].map((e) => (atTop(e) ? { ...e, saturated: true } : e)), eEv.length ? eEv[0].xM : res.x0M, tol);
+  const rises = reflectionProof(res, proofAt, Math.max(provenTo ?? res.x0M, engEnd0X ?? res.x0M) + 2 * W,
+    (x) => (x > hiddenFrom && x <= hiddenTo) || echoes.strong(x) !== null || echoesFinal.strong(x) !== null);
   const merged = merged0;
   // mark the launch end on the merged list
   if (launch.detected && launch.xM !== null && launch.xM > 0) {
@@ -1260,6 +1420,8 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
     warnings,
     ...(endTail ? { endTail } : {}),
     ...(endFrom ? { endFrom } : {}),
+    ...(provenTo !== null ? { lightProvenToM: provenTo } : {}),
+    ...(rises.length ? { lightReflectedAtM: rises[rises.length - 1], lightRisesM: rises } : {}),
     agreement: {
       sorEvents: sEv.length, comparable: sorComparable, confirmed: matchedSor,
       engineOnly: eEv.filter((e) => e.flags.includes('engine-only') && !e.flags.includes('not-reproduced')).length,
