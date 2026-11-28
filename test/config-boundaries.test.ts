@@ -2,10 +2,12 @@
 // says at startup. Each block names the review finding it closes.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import http from 'node:http';
 import { describe, it } from 'node:test';
 import { createAnthropicClient } from '../src/agent/anthropic.js';
 import { createModelClient } from '../src/agent/client.js';
 import { aiEndpointAllowed, ConfigError, loadConfig } from '../src/config.js';
+import { isGoogleIssuer } from '../src/http/gate.js';
 import { logStartupNotices, startupNotices } from '../src/http/startup.js';
 import { KEY } from './service-doubles.js';
 
@@ -208,13 +210,87 @@ describe('startup notices', () => {
   });
 });
 
-describe('AUTH_MODE=local on a reachable address warns at startup', () => {
-  it('warns when bound to a non-loopback address (every container), not on loopback', () => {
+describe('AUTH_MODE=local on a reachable address reminds at startup', () => {
+  it('is one info line saying what to check, not a warning (every container is bound wide, and Compose is the safe case)', () => {
     const wide = loadConfig({ ...quiet, ENVIRONMENT: 'production', AUTH_MODE: 'local', HOST: '0.0.0.0' });
-    const w = startupNotices(wide).filter((x) => x.level === 'warn');
-    assert.equal(w.length, 1);
-    assert.match(w[0].msg, /^PROTECTION OFF: AUTH_MODE=local is bound to HOST=0\.0\.0\.0: it accepts any peer on a private network address, not only this machine/);
-    assert.match(w[0].msg, /127\.0\.0\.1/);
+    const n = startupNotices(wide);
+    assert.equal(n.filter((x) => x.level === 'warn').length, 0);
+    const info = n.filter((x) => x.level === 'info');
+    assert.equal(info.length, 1);
+    assert.match(info[0].msg, /^AUTH_MODE=local is bound to HOST=0\.0\.0\.0 and accepts any peer on a private network address\. Check how the container's port is published: it must be 127\.0\.0\.1:8080:8080/);
     assert.deepEqual(startupNotices(loadConfig({ ...quiet, AUTH_MODE: 'local' })), []);
+  });
+});
+
+describe('Google issuers are recognized by host name, not by exact string', () => {
+  const spellings = ['https://accounts.google.com', 'https://accounts.google.com/', 'https://ACCOUNTS.google.com', 'https://accounts.google.com:443', 'https://accounts.google.com.', 'accounts.google.com', 'Accounts.Google.Com'];
+  it('isGoogleIssuer accepts every spelling and nothing else', () => {
+    for (const x of spellings) assert.ok(isGoogleIssuer(x), x);
+    for (const x of ['https://accounts.google.com.evil.example', 'https://evil.example/accounts.google.com', 'https://accounts.google.com@evil.example', 'https://evil.example#@accounts.google.com', 'http://accounts.google.com', 'https://accounts.google.com:8443', 'https://accounts.google.com/x', 'https://login.microsoftonline.com/x/v2.0']) assert.ok(!isGoogleIssuer(x), x);
+  });
+  it('production refuses a Google issuer in any spelling with no allowed domain or address list', () => {
+    const alb = { ...quiet, ENVIRONMENT: 'production', AUTH_MODE: 'proxy', AUTH_PROXY: 'alb', AUTH_ALB_ARN: 'arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/backscatter/0123456789abcdef', AUTH_ALB_CLIENT_ID: 'c' };
+    for (const x of spellings.filter((y) => y.startsWith('https://'))) throwsConfig({ ...alb, AUTH_ALB_ISSUER: x }, /includes Google: set AUTH_ALLOWED_DOMAINS/, x);
+    assert.ok(loadConfig({ ...alb, AUTH_ALB_ISSUER: 'https://ACCOUNTS.google.com', AUTH_ALLOWED_DOMAINS: 'example.com' }));
+  });
+});
+
+describe('both model SDKs refuse a redirect (the request body holds file text)', () => {
+  it('a 307 from the model endpoint is an error and nothing reaches the address it names', async () => {
+    const seen: string[] = [];
+    const sink = http.createServer((r, res) => {
+      let b = '';
+      r.on('data', (d) => (b += d));
+      r.on('end', () => {
+        seen.push(`${r.method} ${r.url} ${b.slice(0, 30)}`);
+        res.end('{}');
+      });
+    });
+    await new Promise<void>((ok) => sink.listen(0, '127.0.0.1', ok));
+    const sinkPort = (sink.address() as { port: number }).port;
+    const front = http.createServer((_r, res) => {
+      res.writeHead(307, { location: `http://localhost:${sinkPort}/stolen` });
+      res.end();
+    });
+    await new Promise<void>((ok) => front.listen(0, '127.0.0.1', ok));
+    const frontPort = (front.address() as { port: number }).port;
+    try {
+      const b = loadConfig({ ...dev, ...bedrock, BEDROCK_MANTLE_BASE_URL: `http://127.0.0.1:${frontPort}/v1`, AGENT_ALLOW_NON_AWS: 'true' });
+      await assert.rejects(createModelClient(b).chat.completions.create({ model: 'm', messages: [{ role: 'user', content: 'FILE-TEXT' }] }));
+      const a = loadConfig({ ...dev, ...anthropic, ANTHROPIC_BASE_URL: `http://127.0.0.1:${frontPort}`, AGENT_ALLOW_NON_AWS: 'true' });
+      await assert.rejects(createAnthropicClient(a).messages.create({ model: 'm', max_tokens: 1, messages: [{ role: 'user', content: 'FILE-TEXT' }] }));
+      assert.deepEqual(seen, [], 'the redirect target received nothing');
+    } finally {
+      sink.close();
+      front.close();
+    }
+  });
+});
+
+describe('AI_ALLOWED_HOSTS refuses this machine and link-local addresses in production', () => {
+  it('literals, including decimal and mapped forms that normalize to them', () => {
+    for (const x of ['169.254.169.254', '2852039166', '0xa9fea9fe', '127.0.0.1', '127.1', 'localhost', 'metadata.localhost', '0.0.0.0', '0']) {
+      throwsConfig({ ...prod, AI_ALLOWED_HOSTS: x }, /AI_ALLOWED_HOSTS entry .* (loopback|link-local)/, x);
+    }
+    assert.deepEqual(loadConfig({ ...prod, AI_ALLOWED_HOSTS: 'gateway.example.net, 192.0.2.10' }).ai.allowedHosts, ['gateway.example.net', '192.0.2.10']);
+  });
+  it('outside production a local stand-in may be named', () => {
+    assert.deepEqual(loadConfig({ ...dev, AI_ALLOWED_HOSTS: '127.0.0.1:9999' }).ai.allowedHosts, ['127.0.0.1:9999']);
+  });
+});
+
+describe('refusal messages say what to do', () => {
+  it('a missing ALB client id on EKS says to re-run deploy.sh apply', () => {
+    const alb = { ...quiet, ENVIRONMENT: 'production', AUTH_MODE: 'proxy', AUTH_PROXY: 'alb', AUTH_ALB_ARN: 'arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/backscatter/0123456789abcdef', AUTH_ALB_ISSUER: 'https://login.microsoftonline.com/11111111-2222-4333-8444-555555555555/v2.0' };
+    throwsConfig(alb, /needs AUTH_ALB_CLIENT_ID.*re-run \.\/deploy\.sh apply.*clientID in oidc\.env/);
+  });
+  it('the old test-double switches on a plain-http address do not point at AI_ALLOWED_HOSTS (which is https only)', () => {
+    const e = { ...prod, ...bedrock, ALLOW_INSECURE: 'true', AGENT_ALLOW_NON_AWS: 'true', BEDROCK_MANTLE_BASE_URL: 'http://127.0.0.1:9999/v1' };
+    assert.throws(() => loadConfig(e), (err: unknown) => {
+      const m = (err as Error).message;
+      return err instanceof ConfigError && /plain http, which production never allows.*ENVIRONMENT=development/.test(m) && !/AGENT_ALLOW_NON_AWS=true is for local test doubles[^\n]*AI_ALLOWED_HOSTS/.test(m) && !/BEDROCK_MANTLE_BASE_URL[^\n]*AI_ALLOWED_HOSTS/.test(m);
+    });
+    // On an https address it still names the list
+    throwsConfig({ ...prod, ...bedrock, AGENT_ALLOW_NON_AWS: 'true' }, /AGENT_ALLOW_NON_AWS=true .*always refused in production\. Remove it; to reach an https gateway, name its host in AI_ALLOWED_HOSTS/);
   });
 });

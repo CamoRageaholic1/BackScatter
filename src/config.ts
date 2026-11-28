@@ -3,7 +3,7 @@
  * Secrets (API_KEYS, BEDROCK_API_KEY, ANTHROPIC_API_KEY; each also from a mounted file via its _FILE twin) are never logged: use redactedConfig() for anything printed.
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { albKeysBase, cloudflareIssuer, cloudflareJwks, ENTRA_JWKS, ENTRA_JWKS_V1, GATE_HEADERS, GOOGLE_ISSUERS, GOOGLE_JWKS, IAP_JWKS, type GatePreset, type GateSettings } from './http/gate.js';
+import { albKeysBase, cloudflareIssuer, cloudflareJwks, ENTRA_JWKS, ENTRA_JWKS_V1, GATE_HEADERS, GOOGLE_JWKS, isGoogleIssuer, IAP_JWKS, type GatePreset, type GateSettings } from './http/gate.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { isAbsolute, resolve } from 'node:path';
@@ -355,7 +355,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   if (!opts.local && prod && e.AUTH_ALLOW_TEST_ENDPOINTS) issues.push('AUTH_ALLOW_TEST_ENDPOINTS=true is for test doubles and is refused in production');
   if (!opts.local && prod && e.AUTH_KEYS_URL) issues.push('AUTH_KEYS_URL is for test doubles and is refused in production');
   // The hosts the model client may reach besides the provider's own.
-  const allowedHosts = aiAllowedHosts(e.AI_ALLOWED_HOSTS, issues);
+  const allowedHosts = aiAllowedHosts(e.AI_ALLOWED_HOSTS, issues, prod);
 
   // Auth
   // API keys: the plain variable is parsed in every network mode (duplicates are reported as before); the
@@ -430,9 +430,15 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   // AI
   // No other switch (ALLOW_INSECURE included) unlocks this one: in production the model client reaches the provider's
   // own host, or a host named in AI_ALLOWED_HOSTS over https, and nothing else.
-  if (e.AGENT_ALLOW_NON_AWS && prod) issues.push('AGENT_ALLOW_NON_AWS=true is for local test doubles and is refused in production (to reach a gateway, name its host in AI_ALLOWED_HOSTS)');
+  if (e.AGENT_ALLOW_NON_AWS && prod) {
+    // Say what to do about the address actually in use: plain http is never allowed in production, so naming its host
+    // in AI_ALLOWED_HOSTS would not help; an https gateway is what that list is for.
+    const inUse = e.AI_PROVIDER === 'anthropic' && e.ANTHROPIC_BASE_URL ? e.ANTHROPIC_BASE_URL : e.BEDROCK_MANTLE_BASE_URL;
+    const plain = /^http:/i.test(inUse);
+    issues.push(`AGENT_ALLOW_NON_AWS=true is for local test doubles and is always refused in production. ${plain ? 'The model address is plain http, which production never allows: use the provider\'s own https address, or run the test double with ENVIRONMENT=development' : 'Remove it; to reach an https gateway, name its host in AI_ALLOWED_HOSTS'}`);
+  }
   if (!e.AGENT_ALLOW_NON_AWS && !BEDROCK_MANTLE_URL_RE.test(e.BEDROCK_MANTLE_BASE_URL) && !allowlistedHttps(e.BEDROCK_MANTLE_BASE_URL, allowedHosts)) {
-    issues.push('BEDROCK_MANTLE_BASE_URL must be https://bedrock-mantle.<region>.api.aws/v1, or an https address on a host named in AI_ALLOWED_HOSTS (AGENT_ALLOW_NON_AWS=true is for a local test double outside production)');
+    issues.push(prod && /^http:/i.test(e.BEDROCK_MANTLE_BASE_URL) ? 'BEDROCK_MANTLE_BASE_URL must be https://bedrock-mantle.<region>.api.aws/v1: plain http is never allowed in production (a test double needs ENVIRONMENT=development and AGENT_ALLOW_NON_AWS=true)' : 'BEDROCK_MANTLE_BASE_URL must be https://bedrock-mantle.<region>.api.aws/v1, or an https address on a host named in AI_ALLOWED_HOSTS (AGENT_ALLOW_NON_AWS=true is for a local test double outside production)');
   }
   if (e.AGENT_ALLOW_NON_AWS) {
     try {
@@ -655,7 +661,7 @@ function anthropicSettings(e: z.infer<typeof EnvSchema>, issues: string[], prod:
  * over https. Entries are lower-cased and a default :443 is dropped, so they compare equal to URL.host.
  * No scheme, path, user or wildcard.
  */
-function aiAllowedHosts(list: string[], issues: string[]): string[] {
+function aiAllowedHosts(list: string[], issues: string[], prod: boolean): string[] {
   const out: string[] = [];
   for (const raw of list) {
     const h = raw.toLowerCase();
@@ -668,9 +674,33 @@ function aiAllowedHosts(list: string[], issues: string[]): string[] {
       }
     }
     if (host === null) issues.push(`AI_ALLOWED_HOSTS entry "${raw}" must be a host name or host:port (no scheme, path, user or wildcard)`);
+    else if (prod && isLocalLiteral(new URL(`https://${host}`).hostname)) issues.push(`AI_ALLOWED_HOSTS entry "${raw}" is a loopback, link-local or unspecified address (${host}); production never sends the API key and file text to this machine or to a metadata address. Use a host name`);
     else if (!out.includes(host)) out.push(host);
   }
   return out;
+}
+
+/**
+ * A host (as URL.hostname gives it: decimal, octal and hex forms already turned into dotted, IPv6 in brackets) that
+ * is this machine or a link-local address, such as the cloud metadata address 169.254.169.254.
+ */
+function isLocalLiteral(hostname: string): boolean {
+  const h = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (h === 'localhost' || h.endsWith('.localhost')) return true;
+  const v = isIP(h);
+  if (v === 4) {
+    const [a, b] = h.split('.').map(Number);
+    return a === 0 || a === 127 || (a === 169 && b === 254);
+  }
+  if (v === 6) {
+    const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h);
+    if (mapped) {
+      const hi = parseInt(mapped[1], 16);
+      return isLocalLiteral(`${hi >> 8}.${hi & 255}.0.0`);
+    }
+    return h === '::' || h === '::1' || /^fe[89ab][0-9a-f]:/.test(h);
+  }
+  return false;
 }
 
 /** True when url is https, has no credentials and sits on one of the allowed hosts. */
@@ -759,10 +789,10 @@ function gateSettings(e: z.infer<typeof EnvSchema>, prod: boolean, issues: strin
       if (/^https:\/\/login\.microsoftonline\.com\/(common|organizations|consumers)\//i.test(i)) issues.push('AUTH_ALB_ISSUER: "common", "organizations" and "consumers" are refused; use https://login.microsoftonline.com/<tenant id>/v2.0');
     }
     for (const c of e.AUTH_ALB_CLIENT_ID) if (!/^[\x21-\x7e]{1,256}$/.test(c)) issues.push('AUTH_ALB_CLIENT_ID must be the OIDC client ID set on the listener rule (printable characters, no spaces)');
-    if (e.AUTH_ALB_ISSUER.some((i) => GOOGLE_ISSUERS.includes(i)) && !allowedDomains.length && !allowedEmails.length) issues.push('AUTH_ALB_ISSUER includes Google: set AUTH_ALLOWED_DOMAINS to your Google Workspace domain(s) (checked against the signed hd claim) or AUTH_ALLOWED_EMAILS, or any Google account could sign in');
+    if (e.AUTH_ALB_ISSUER.some((i) => isGoogleIssuer(i)) && !allowedDomains.length && !allowedEmails.length) issues.push('AUTH_ALB_ISSUER includes Google: set AUTH_ALLOWED_DOMAINS to your Google Workspace domain(s) (checked against the signed hd claim) or AUTH_ALLOWED_EMAILS, or any Google account could sign in');
     // In production the ALB preset does not run on the ARN alone: the identity provider and the OIDC client are pinned too.
     if (prod && !e.AUTH_ALB_ISSUER.length) issues.push('AUTH_PROXY=alb in production needs AUTH_ALB_ISSUER, the identity provider the load balancer signs in with (e.g. https://login.microsoftonline.com/<tenant id>/v2.0)');
-    if (prod && !e.AUTH_ALB_CLIENT_ID.length) issues.push("AUTH_PROXY=alb in production needs AUTH_ALB_CLIENT_ID, the OIDC client ID set on the listener rule (the signed token's client value is checked against it)");
+    if (prod && !e.AUTH_ALB_CLIENT_ID.length) issues.push("AUTH_PROXY=alb in production needs AUTH_ALB_CLIENT_ID, the OIDC client ID set on the listener rule (the signed token's client value is checked against it). On EKS this is new: re-run ./deploy.sh apply with the current deploy.sh, which writes it from clientID in oidc.env; elsewhere set it to that client ID");
     if (m) s.alb = { arn: e.AUTH_ALB_ARN!, region: m[2], issuers: e.AUTH_ALB_ISSUER, clients: e.AUTH_ALB_CLIENT_ID, keysBase: testKeys ?? albKeysBase(m[2]) };
   } else if (preset === 'cloudflare') {
     const team = fromFirstSlashOnLine((e.AUTH_CF_TEAM ?? '').replace(/^https:\/\//, '')).toLowerCase();

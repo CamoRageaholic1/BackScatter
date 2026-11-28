@@ -251,7 +251,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
         auth = a;
         req.via = 'key';
       } else {
-        const g = await gate!.verify(req.headers);
+        const g = await gate!.verify(req.headers, ip);
         if (!g.ok) {
           req.log.warn({ reason: g.reason, present: g.present }, 'gate sign-in rejected');
           if (g.status === 503) return fail(503, 'auth_unavailable', 'Sign-in cannot be checked right now. Try again shortly.');
