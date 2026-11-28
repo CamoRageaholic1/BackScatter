@@ -696,7 +696,10 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
       sorEnd = null;
       endM = lightEnd.xM;
     } else if (sorEnd && (Math.abs(sorEnd.xM - engEnd.xM) <= tolSame || (engEnd.xM > sorEnd.xM && !clean))) readAsEngine(sorEnd);
-    else if (sorEnd && engEnd.xM < sorEnd.xM - tolSame && !lightReaches(sorEnd, engEnd)) {
+    else if (sorEnd && engEnd.xM < sorEnd.xM - tolSame && lightReaches(sorEnd, engEnd)) {
+      // the samples show light at the marker (its reflection, or light arriving): that is where the trace ends too
+      addFlag(sorEnd, 'light-reaches-marker');
+    } else if (sorEnd && engEnd.xM < sorEnd.xM - tolSame) {
       const marker = sorEnd, lightEnd = engEnd;
       const otdrSawPast = !!partner && partner.lossDb !== null && partner.lossDb > 0;
       // (a weak end, under twice the end step, is not placed well enough to call a break short of the table's end)

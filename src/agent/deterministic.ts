@@ -60,7 +60,14 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
   // cannot tell (src/trace/continuity.ts): the end of the light was found, the far end is not confirmed
   const cannot = exp !== null && d.continuity === 'cannot_tell';
   const fe = typeof d.fiber_end_past_launch_m === 'number' ? `${dist(d.fiber_end_past_launch_m, true)}${launch ? ' past the end of the launch cable' : ''}` : null;
-  const notConfirmed = cannot && fe ? `The far end is not confirmed: this trace shows no light past ${fe}, short of the expected length (${dist(exp, true)}), and that is not proof of a break either. ` : '';
+  // cannot tell because the pulse cannot resolve the shortfall (src/trace/continuity.ts)
+  const pulseNs = typeof d.pulse_ns === 'number' ? d.pulse_ns : null;
+  const pulse = pulseNs === null ? 'this' : pulseNs >= 1000 ? `a ${+(pulseNs / 1000).toFixed(1)} us` : `a ${pulseNs} ns`;
+  const unresolved = cannot && typeof d.unresolved_shortfall_m === 'number' && typeof d.unresolved_last_m === 'number'
+    ? `${dist(d.unresolved_shortfall_m, true)} short of the expected length (${dist(exp, true)}). ${pulse === 'this' ? 'This' : pulse.charAt(0).toUpperCase() + pulse.slice(1)} pulse cannot resolve the last ${dist(d.unresolved_last_m, true)}: this is not proof of a break, and the fiber is not shown reaching its length either. Shoot a shorter pulse or from the far end.`
+    : null;
+  const notConfirmed = unresolved && fe ? `The light ends at ${fe}, ${unresolved} `
+    : cannot && fe ? `The far end is not confirmed: this trace shows no light past ${fe}, short of the expected length (${dist(exp, true)}), and that is not proof of a break either. ` : '';
   switch (outcomeFrom(d)) {
     case 'break': {
       const short = exp !== null && typeof f.past_launch_m === 'number' ? `, ${dist(exp - f.past_launch_m, true)} short of the expected length (${dist(exp, true)})` : '';
@@ -69,6 +76,8 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
     case 'end_of_fiber':
       return exp === null
         ? `Far end of the light at ${at}, event ${id}. This is not proof of a break; enter the expected length to check for one.`
+        : unresolved
+          ? `The light ends at ${at}, event ${id}, ${unresolved}`
         : d.far_end_not_confirmed === true
           ? `The far end is not confirmed: this trace shows no light past ${at}, event ${id}, short of the expected length (${dist(exp, true)}). This is not proof of a break.`
           : `The light fades into the noise at ${at}, event ${id}, short of the expected length (${dist(exp, true)}). This is not proof of a break: the shot may not reach that far.`;
