@@ -703,6 +703,9 @@ function reflectionProof(res: SorEngineResult, xs: number[], noiseFromM: number,
     // before it, or the dip under a tail it rides on)
     const q = quantileBetween(res, xTop - Math.max(3 * W, 16 * dx), xTop, 0.1), lf = q === null ? null : Math.min(q, res.trace[id]);
     if (lf === null || top < lf + END_STEP_DB) continue;
+    // (the samples must climb to the top from the dip: a candidate on a reflection's falling side, such as an end
+    // placed at the end of a saturated top, has its dip after the top and no rise of its own)
+    if (top - res.trace[id] < END_STEP_DB) continue;
     const half = lf + 0.5 * (top - lf);
     let ie = ip;
     while (ie > id && res.trace[ie - 1] >= half) ie--;
