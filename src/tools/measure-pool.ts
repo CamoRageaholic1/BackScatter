@@ -16,8 +16,11 @@
  *    modes, where everyone is the one owner anon): each request, so a light request on a home network is served between
  *    the tools of a heavy one, not after them, and nobody is refused for another person's request;
  *  - a work budget per owner (`work`, in the measurements' own work units, about a nanosecond each on a 2024 laptop): a
- *    request reserves the most its tools may count before it is queued, and each tool gives back what it did not count,
- *    so what a key spends follows the work done (429 rate_limited with Retry-After when spent);
+ *    request is let in while the key has work left and each tool pays what it counted, so what a key spends follows the
+ *    work done (429 rate_limited with Retry-After while it is spent);
+ *  - a deadline per request (`deadlineMs`): its tools not started by then leave the queue as measure_busy entries, so no
+ *    request lasts longer than deadlineMs + timeoutMs however many owners take turns between its tools; the tools not
+ *    started of a request whose client has gone (`info.signal`) leave the queue at once;
  *  - a hard timeout per job (`timeoutMs`): the worker is terminated and replaced, the tool gets 422 measure_timeout;
  *  - each worker's heap is capped (MEASURE_WORKER_HEAP) and its sample cache holds at most MEASURE_CACHE.
  * The work budget inside each measurement (src/measure/measure.ts, MEASURE_LIMITS) still applies in the worker: it is what

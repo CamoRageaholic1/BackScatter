@@ -24,8 +24,8 @@
  *   - preStop sleep (the load balancer stops routing)    30 s
  *   = time between SIGTERM and SIGKILL                  240 s
  *   longest request the server allows: AGENT_DEADLINE_MS 90 s + analysis queue and time 90 s
- *     (ANALYZE_TIMEOUT_MS 10 s x (queue 16 / 2 workers + 1)) = 180 s, the same as a measurement's queue and time
- *     (MEASURE_TIMEOUT_MS 20 s x (16 / 2 + 1)); src/config.ts takes the longer of the two
+ *     (ANALYZE_TIMEOUT_MS 10 s x (queue 16 / 2 workers + 1)) = 180 s; a measurement request is at most its deadline and
+ *     one tool (MEASURE_TIMEOUT_MS 7 s x (48 / 2) + 7 s = 175 s); src/config.ts takes the longer of the two
  *   deadline = 180 s + 20 s                             200 s   (a request that began before the target was deregistered finishes on its own)
  *   after the deadline: abort and answer <= 5 s, cut connections <= 2 s, close the pool: about 8 s -> exit by ~208 s
  *   slack before SIGKILL                                >= 30 s

@@ -150,9 +150,10 @@ const D = MEASURE_DEFAULTS;
  *    8 x 1,400 M = 11,200 M units, about 11 s on the machine this was measured on (a 2024 laptop; the
  *    units are nanoseconds there). That is the worst case, reached only by a file whose searches never
  *    settle on every one of 8 heavy tools; one measurement is at most about 1.4 s. The service spends it in
- *    a measure worker thread (src/tools/measure-pool.ts) under a hard timeout (MEASURE_TIMEOUT_MS in
- *    src/config.ts, 20 s, sized from this ceiling), not on the main thread; the meter is per thread, so a
- *    worker counts its own. This layer keeps an honest request under the timeout; the timeout is the backstop.
+ *    a measure worker thread (src/tools/measure-pool.ts), one tool per job under a hard timeout per tool
+ *    (MEASURE_TIMEOUT_MS in src/config.ts, 7 s, sized from the 1.4 s tool ceiling), not on the main thread;
+ *    the meter is per thread, so a worker counts its own. This layer keeps an honest tool under the timeout;
+ *    the timeout is the backstop.
  *  - maxWindowSamples: an LSA window (default or given) is at most this many samples (never fewer than
  *    the 8 samples or one pulse width the tests already need). The default window is max(4 W, 24 samples,
  *    50 m), so the cap applies only when that is more than 32,768 samples: spacing finer than 1.5 mm, or
