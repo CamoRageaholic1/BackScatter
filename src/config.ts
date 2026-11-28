@@ -381,10 +381,21 @@ export const MEASURE_FULL_REQUEST = 8;
 
 /**
  * The measurement work one key (or signed-in account) may spend, in the measurements' work units (src/measure/lsa.ts;
- * about a nanosecond each on the 2024 laptop they were measured on): 40,000 M a minute, two thirds of one measure worker,
- * with up to 120,000 M saved. What a key spends follows the work done, not the number of requests or tools: the page's readout (5 tools) costs a median 332 M and at most 706 M on the slowest vendor sample file (example5, 60 cursor pairs measured), and 3 to 23 M on the others. A request is let in while the key has work left, whatever it may cost, and each tool pays what it counted, so the cheapest readout is never refused for what it might have cost. At the request limit (120 readouts a minute), a non-stop session of the worst example5 readouts lasts about 2.7 minutes before the first 429 and one of median readouts never meets it; the page sends nothing while a cursor is dragged (one readout 150 ms after release) and cancels a readout still on its way when it sends the next, and a measured 2-minute session at that cadence on example5 got no 429. One key flooding the heaviest requests (11,200 M each) gets its saved work and at most 20 tools of overdraft once (152,000 M, about 2.5 minutes of one worker), then 40,000 M a minute, two thirds of a worker.
- * No request or tool count can do this: such a request is one request of 8 tools, the same as an honest batch
- * (docs/configuration.md). Not applied in the no-key modes or a local process, where only the pool's own limits stand.
+ * about a nanosecond each on the 2024 laptop they were measured on): 40,000 M a minute, two thirds of one measure
+ * worker, with up to 120,000 M saved. What a key spends follows the work done, not the number of requests or tools: the
+ * page's readout (5 tools) costs a median 948 M and at most 1,035 M on the slowest vendor sample file (example5; 60
+ * cursor pairs with A over 5 to 55 % of the fiber and B over 60 to 95 %, the trace's events as neighbours; at most
+ * 1,074 M with B at the end), and 3 to 23 M on the other files. A request is let in while the key has work left,
+ * whatever it may cost, and each tool pays what it counted as it ends, so the cheapest readout is never refused for
+ * what it might have cost. Completed readouts on that worst distribution: one every 1.5 s spends about what comes back
+ * (measured over 5 minutes: the bucket stayed at 119 to 120 G; at 1,074 M each it would last 40 minutes), and one every
+ * second drains about 10 G a minute (measured over 5 minutes: 120 G to 70 G, so about 12 minutes; at 1,074 M each,
+ * 4.9). The page sends nothing while a cursor is dragged (one readout 150 ms after release) and cancels a readout still
+ * on its way when it sends the next. One key flooding the heaviest requests (11,200 M each) gets its saved work and at
+ * most 20 tools of overdraft once (152,000 M, about 2.5 minutes of one worker; each tool is charged as it ends, before
+ * its slot frees), then 40,000 M a minute, two thirds of a worker. No request or tool count can do this: such a request
+ * is one request of 8 tools, the same as an honest batch (docs/configuration.md). Not applied in the no-key modes or a
+ * local process, where only the pool's own limits stand.
  */
 export const MEASURE_WORK = Object.freeze({ perMinUnits: 40_000_000_000, burstUnits: 120_000_000_000 });
 

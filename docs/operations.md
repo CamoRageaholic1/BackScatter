@@ -47,7 +47,7 @@ A second `SIGTERM` or `SIGINT` exits at once (status 1), unless it arrives withi
 | `terminationGracePeriodSeconds` (counted from the start of `preStop`) | 270 |
 | minus the `preStop` sleep (the load balancer stops routing here) | 30 |
 | = time between `SIGTERM` and the kubelet's kill | **240** |
-| Longest request the server allows: `AGENT_DEADLINE_MS` 90 + analysis queue and time 90 (`ANALYZE_TIMEOUT_MS` 10 x (`ANALYZE_QUEUE` 16 / `ANALYZE_WORKERS` 2 + 1)), or a measurement's queue and time when that is longer (the measure timeout 20 x (16 / 2 + 1) = 180, the same with the defaults) | 180 |
+| Longest request the server allows: `AGENT_DEADLINE_MS` 90 + analysis queue and time 90 (`ANALYZE_TIMEOUT_MS` 10 x (`ANALYZE_QUEUE` 16 / `ANALYZE_WORKERS` 2 + 1)), or a measurement when that is longer (its deadline, the measure timeout 7 per tool x (queue 48 / 2), plus one tool: 168 + 7 = 175, shorter with the defaults) | 180 |
 | `SHUTDOWN_DEADLINE_MS` default: that plus 20 (computed from the settings above, so it follows them) | **200** |
 | After the deadline: aborted asks answer (up to 5), cut the rest (up to 2), close the pool | about 8 |
 | Slack before the kill | 30 or more |
@@ -304,7 +304,7 @@ Every error is JSON: `{"error": {"code", "message", "request_id"}}`, and validat
 | `review_failed` | 502 | The AI provider failed on a second opinion. | Try later; check the provider and the key. |
 | `auth_unavailable` | 503 | The gate's signing keys cannot be fetched and none are cached. | Check the service's network access to the vendor's key address. |
 | `analyzer_busy` | 503 | The analysis queue (`ANALYZE_QUEUE`) is full. | Wait `Retry-After`; raise `ANALYZE_WORKERS` or `ANALYZE_QUEUE` if it is routine. |
-| `measure_busy` | 503 | The measure queue (`3 x ANALYZE_QUEUE` tools) is full. | Wait `Retry-After`; raise `ANALYZE_WORKERS` if it is routine. |
+| `measure_busy` | 503 | The measure queue (`3 x ANALYZE_QUEUE` tools, at least 8) is full; or, as one tool's entry in a batch, that tool waited past the request's deadline (`7 s x ceil(queue / ANALYZE_WORKERS)`, 168 s by default) or its client closed the connection before it started. | Wait `Retry-After`; raise `ANALYZE_WORKERS` if it is routine. |
 | `busy` | 503 | `ASK_MAX_CONCURRENT` asks are running. | Wait `Retry-After`. |
 | `shutting_down` | 503 | The service is stopping: a new request, or an ask or review ended at the shutdown deadline. | Send it again; another instance takes it. |
 | `audit_unavailable` | 503 | Only with `AUDIT_REQUIRED=true`: the audit file has not taken a write for 30 s, so actions that must be audited are refused. | Check the audit volume (space, mount). The service writes again by itself once the file takes a line. See [the audit log](#the-audit-log). |
