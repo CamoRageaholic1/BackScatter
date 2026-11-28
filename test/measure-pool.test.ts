@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { after, describe, it } from 'node:test';
 import type { SorFile } from '../src/contract.js';
-import { MEASURE_TIMEOUT_MS, MEASURE_WORK } from '../src/config.js';
+import { loadConfig, MEASURE_TIMEOUT_MS, MEASURE_WORK } from '../src/config.js';
 import { buildApp } from '../src/http/app.js';
 import { MEASURE_LIMITS } from '../src/measure/measure.js';
 import { parseSor } from '../src/sor/parse.js';
@@ -435,6 +435,9 @@ describe('measure pool: no-key modes and the work budget, by auth mode', () => {
       const c = testConfig({ ...env, ANALYZE_WORKERS: '2', ANALYZE_QUEUE: '16', ANALYZE_PER_KEY: '4' });
       assert.deepEqual({ perKey: c.measure.perKey, running: c.measure.runningPerKey, fairBy: c.measure.fairBy, work: c.measure.work }, { perKey: null, running: 2, fairBy: 'request', work: null }, env.AUTH_MODE);
     }
+    // a local process (the CLI, the stdio MCP server) is one person too
+    const local = loadConfig({ ANALYZE_WORKERS: '2', LOG_LEVEL: 'silent' }, { local: true });
+    assert.deepEqual({ perKey: local.measure.perKey, running: local.measure.runningPerKey, fairBy: local.measure.fairBy, work: local.measure.work }, { perKey: null, running: 2, fairBy: 'request', work: null });
   });
 
   it('with the no-key caps one owner runs on every worker and queues up to the queue, then gets 503 measure_busy, not 429', async () => {

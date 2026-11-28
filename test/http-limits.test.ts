@@ -57,8 +57,8 @@ describe('request and connection timeouts', () => {
     assert.equal(testConfig({ REVIEW_DEADLINE_MS: '600000' }).http.connectionTimeoutMs, 600000 + 90000 + 30000);
     assert.equal(testConfig({ ANALYZE_TIMEOUT_MS: '30000' }).http.connectionTimeoutMs, 90000 + 30000 * 9 + 30000);
     assert.equal(testConfig({ ANALYZE_QUEUE: '24', ANALYZE_WORKERS: '4' }).http.connectionTimeoutMs, 90000 + 10000 * 7 + 30000);
-    // a long queue on few workers: a measurement (MEASURE_TIMEOUT_MS 20 s x (40 / 4 + 1) = 220 s) waits longer than an ask (200 s)
-    assert.equal(testConfig({ ANALYZE_QUEUE: '40', ANALYZE_WORKERS: '4' }).http.connectionTimeoutMs, 20000 * 11 + 30000);
+    // a long queue on few workers: a measurement (MEASURE_TIMEOUT_MS 7 s a tool x (3 x 40 / 4 + 1) = 217 s) waits longer than an ask (200 s)
+    assert.equal(testConfig({ ANALYZE_QUEUE: '40', ANALYZE_WORKERS: '4' }).http.connectionTimeoutMs, 7000 * 31 + 30000);
     // a smaller explicit value is refused, down to the floor (deadline + analysis + 5 s = 185 s)
     assert.throws(() => testConfig({ CONNECTION_TIMEOUT_MS: '95000' }), /CONNECTION_TIMEOUT_MS=95000 would close the connection of a running ask.*ANALYZE_QUEUE=16/);
     assert.throws(() => testConfig({ CONNECTION_TIMEOUT_MS: '184999' }), /CONNECTION_TIMEOUT_MS/);

@@ -93,7 +93,8 @@ export interface Config {
    * (ANALYZE_WORKERS; no settings of its own), MEASURE_QUEUE_PER x ANALYZE_QUEUE jobs waiting, and the fixed
    * MEASURE_TIMEOUT_MS per tool. Per key (or signed-in account): MEASURE_PER_KEY_PER x ANALYZE_PER_KEY jobs in flight,
    * workers - 1 running (at least 1), turns by key, and the MEASURE_WORK budget. In the no-key modes (local, lan,
-   * disabled) everyone is the one owner `anon`, so there is no person to be fair between: no per-owner cap beyond the
+   * disabled) everyone is the one owner `anon`, and a local process (the CLI, the stdio MCP server) is one person, so
+   * there is no person to be fair between: no per-owner cap beyond the
    * queue, every worker, turns by request (a light request runs between a heavy one's tools) and no work budget.
    */
   measure: { workers: number; timeoutMs: number; queue: number; perKey: number | null; runningPerKey: number; fairBy: 'owner' | 'request'; work: { perMinUnits: number; burstUnits: number } | null };
@@ -638,8 +639,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const measureQueue = MEASURE_QUEUE_PER * e.ANALYZE_QUEUE;
   const measureCallMs = MEASURE_TIMEOUT_MS * (Math.ceil(measureQueue / e.ANALYZE_WORKERS) + 1);
   const longestCallMs = Math.max(aiCallMs, measureCallMs);
-  // The no-key modes have no per-person identity: every request is the owner `anon` (src/principal.ts).
-  const sharedOwner = e.AUTH_MODE === 'local' || e.AUTH_MODE === 'lan' || e.AUTH_MODE === 'disabled';
+  // The no-key modes have no per-person identity: every request is the owner `anon` (src/principal.ts). A local process
+  // (the CLI, the stdio MCP server: one person, the owner `local`) has nobody to be fair between either.
+  const sharedOwner = !!opts.local || e.AUTH_MODE === 'local' || e.AUTH_MODE === 'lan' || e.AUTH_MODE === 'disabled';
   if (e.CONNECTION_TIMEOUT_MS !== 0 && e.CONNECTION_TIMEOUT_MS < longestCallMs + 5000) {
     const measureNote = measureCallMs > aiCallMs ? `; a measurement can wait and run longer, ${measureCallMs} ms (MEASURE_TIMEOUT_MS ${MEASURE_TIMEOUT_MS} a tool, in code, x the measure queue)` : '';
     issues.push(`CONNECTION_TIMEOUT_MS=${e.CONNECTION_TIMEOUT_MS} would close the connection of a running ask or review (the longest AI deadline plus the analysis queue and time is ${aiCallMs} ms: AGENT_DEADLINE_MS=${e.AGENT_DEADLINE_MS}, REVIEW_DEADLINE_MS=${e.REVIEW_DEADLINE_MS}, ANALYZE_TIMEOUT_MS=${e.ANALYZE_TIMEOUT_MS}, ANALYZE_QUEUE=${e.ANALYZE_QUEUE}, ANALYZE_WORKERS=${e.ANALYZE_WORKERS}${measureNote}); set it above ${longestCallMs + 5000} or leave it unset`);
