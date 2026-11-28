@@ -132,6 +132,18 @@
     });
   }
   // </convert>
+  // <ids>
+  // One display ID per event, the same on the chart, its legend, the events table, the result area and the fault card: O3 for the
+  // OTDR's own event sor-3 (its number on the instrument), E2 for the engine's eng-2, M1 for a hand-added man-1. The API id stays in
+  // the data attributes and the requests. Server sentences name events by API id, so idText rewrites those tokens for display.
+  function dispId(id) {
+    var m = /^(sor|eng|man)-(\d+)$/.exec(String(id || ''));
+    return m ? { sor: 'O', eng: 'E', man: 'M' }[m[1]] + m[2] : String(id || '');
+  }
+  function idText(text) {
+    return typeof text === 'string' ? text.replace(/\b(sor|eng|man)-(\d+)\b/g, function (all) { return dispId(all); }) : text;
+  }
+  // </ids>
   function D(m) { return formatDistance(m, state.unit, false); }
   function DM(m) { return formatDistance(m, state.unit, true); }
   // <basis>
@@ -182,7 +194,7 @@
   };
   function termify(text) {
     var out = [];
-    String(text === null || text === undefined ? '' : text).split(/\b(LSA|ORL|FDP)\b/).forEach(function (part, i) {
+    idText(String(text === null || text === undefined ? '' : text)).split(/\b(LSA|ORL|FDP)\b/).forEach(function (part, i) {
       if (i % 2) out.push(h('abbr', { class: 'term', title: TERMS[part], text: part }));
       else if (part) out.push(part);
     });
@@ -1256,7 +1268,7 @@
     var box = clear($('restore-msg'));
     Object.keys(state.dropped).forEach(function (id) {
       box.appendChild(h('div', { class: 'callout warn', role: 'status' },
-        h('p', { text: state.dropped[id] }),
+        h('p', { text: idText(state.dropped[id]) }),
         h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn btn-quiet small', text: 'Dismiss', onclick: function () { delete state.dropped[id]; renderRestored(); } }))));
     });
     Object.keys(state.restored).forEach(function (id) {
@@ -1380,13 +1392,13 @@
     evs.forEach(function (e) {
       var lab = labelOf(e.id), mk = marks[e.id], man = e.source === 'manual';
       var engType = lab ? lab.engineType : e.type;
-      var said = e.id + ', ' + (e.role ? ROLE_WORD[e.role] + ' (labeled by hand; detected as ' + detectedWord(engType).toLowerCase() + ')' : detectedWord(engType)) + ' at ' + D(e.xM) + (e.id === fid ? ', ' + outcomeShort(state.finding).toLowerCase() + ' (the fault finding)' : '') + (mk && mk.pass !== null ? ', result ' + (mk.pass ? 'pass' : 'fail') : '');
+      var said = dispId(e.id) + ', ' + (e.role ? ROLE_WORD[e.role] + ' (labeled by hand; detected as ' + detectedWord(engType).toLowerCase() + ')' : detectedWord(engType)) + ' at ' + D(e.xM) + ' from the OTDR port' + (e.id === fid ? ', ' + outcomeShort(state.finding).toLowerCase() + ' (the fault finding)' : '') + (mk && mk.pass !== null ? ', result ' + (mk.pass ? 'pass' : 'fail') : '');
       var rowTab = e.id === rov ? '0' : '-1';
       var tr = h('tr', { tabindex: rowTab, 'data-id': e.id, 'data-ev': e.id, 'data-k': 'row', class: [e.id === fid && isProblem(state.finding) ? 'is-fault' : '', e.id === state.selEvent ? 'is-sel' : '', e.role === 'ghost' ? 'is-ghost' : '', e.id === state.flashEvent ? 'is-new' : ''].join(' ').trim() || null, 'aria-label': said });
       var cellRole = h('td', { class: 'c-role' });
       if (e.type === 'front' && !lab) cellRole.appendChild(h('span', { class: 'muted', text: 'front panel' }));
       else {
-        var sel = h('select', { class: 'role', name: 'role-' + e.id, 'data-ev': e.id, 'data-k': 'role', tabindex: rowTab, 'aria-label': 'What event ' + e.id + ' at ' + D(e.xM) + ' is' });
+        var sel = h('select', { class: 'role', name: 'role-' + e.id, 'data-ev': e.id, 'data-k': 'role', tabindex: rowTab, 'aria-label': 'What event ' + dispId(e.id) + ' at ' + D(e.xM) + ' is' });
         sel.appendChild(h('option', { value: '', text: e.role ? 'Clear the label (detected: ' + detectedWord(engType).toLowerCase() + ')' : detectedWord(engType) }));
         ROLES.forEach(function (r) { sel.appendChild(h('option', { value: r[0], text: cap(r[1]) })); });
         sel.value = e.role || '';
@@ -1400,13 +1412,13 @@
       else cellGrade.appendChild(h('span', { class: 'muted', text: '-' }));
       var cellAct = h('td', { class: 'c-act' });
       if (man) {
-        cellAct.appendChild(h('button', { type: 'button', class: 'btn small', 'data-ev': e.id, 'data-k': 'rm', tabindex: rowTab, 'aria-label': 'Remove hand-added event ' + e.id, text: 'Remove', onclick: function () { removeEvent(e.id); } }));
+        cellAct.appendChild(h('button', { type: 'button', class: 'btn small', 'data-ev': e.id, 'data-k': 'rm', tabindex: rowTab, 'aria-label': 'Remove hand-added event ' + dispId(e.id), text: 'Remove', onclick: function () { removeEvent(e.id); } }));
       }
       add(tr, [
-        h('td', { class: 'c-id' }, e.id, e.id === fid ? h('span', { class: 'tag' + (isProblem(state.finding) ? '' : ' calm'), text: outcomeShort(state.finding).toUpperCase() }) : null),
+        h('td', { class: 'c-id', title: e.id }, dispId(e.id), e.id === fid ? h('span', { class: 'tag' + (isProblem(state.finding) ? '' : ' calm'), text: outcomeShort(state.finding).toUpperCase() }) : null),
         h('td', { class: 'c-src' }, h('span', { class: 'src ' + e.source, text: e.source === 'sor' ? 'OTDR' : man ? 'added' : 'engine' })),
         cellRole,
-        h('td', { class: 'num c-x', 'data-label': 'at ', text: D(e.xM) }),
+        h('td', { class: 'num c-x', 'data-label': 'from port ', text: D(e.xM) }),
         h('td', { class: 'num c-loss' + (e.lossDb === null ? ' nil' : ''), 'data-label': 'loss ', text: e.lossDb === null ? '-' : fmt(e.lossDb, 2) }),
         h('td', { class: 'num c-refl', 'data-label': 'refl ', text: e.reflDb === null ? (e.saturated ? 'sat' : '-') : fmt(e.reflDb, 1) }),
         cellGrade,
@@ -1479,7 +1491,7 @@
     api('/v1/traces/' + id + '/labels', { json: { event_id: evId, role: role } }).then(function (r) {
       if (id !== state.traceId) return;
       afterEdit(r);
-      evNote(role ? evId + ' is now ' + ROLE_WORD[role] + ' (by hand). The grade and the fault pick use it.' : evId + ': label cleared; the engine reading applies again.');
+      evNote(role ? dispId(evId) + ' is now ' + ROLE_WORD[role] + ' (by hand). The grade and the fault pick use it.' : dispId(evId) + ': label cleared; the engine reading applies again.');
     }).catch(function (err) {
       if (needKey(err) || id !== state.traceId) return;
       evError(err.message, function () { setLabel(evId, role, id); });
@@ -1504,7 +1516,7 @@
       if (id !== state.traceId) return;
       if (state.added && state.added.event && state.added.event.id === evId) state.added = null;
       afterEdit(r);
-      evNote('Removed ' + evId + '.');
+      evNote('Removed ' + dispId(evId) + '.');
     }).catch(function (err) { if (!needKey(err)) evError(err.message, function () { removeEvent(evId); }); });
   }
   // The new trace from a label or event change: redraw, and redo what depends on it.
@@ -1599,7 +1611,6 @@
   function isProblem(f) { return !!f && (f.outcome === 'break' || f.outcome === 'marked_fault' || f.outcome === 'event_of_concern'); }
   // Distances of the finding are past the launch cable everywhere; the OTDR's own reading is shown beside it in the card.
   function basisWord(f) { return f && f.launch_m > 0 ? 'past the launch cable' : 'from the OTDR port'; }
-  function basisShort(f) { return f && f.launch_m > 0 ? 'past launch' : 'from the OTDR'; }
   function findingEvent() {
     var f = state.finding;
     if (!f || !state.trace || f.trace_id !== state.traceId) return null;
@@ -1731,7 +1742,7 @@
       if (r.headline) out.appendChild(h('p', { class: 'answer-text' }, termify(cvd(r.headline))));
       var facts = h('dl', { class: 'facts' });
       var fact = function (k, v) { facts.appendChild(h('dt', { text: k })); facts.appendChild(h('dd', null, v)); };
-      fact('Event', f.event_id + ', ' + (TYPE_WORD[f.type] || f.type));
+      fact('Event', dispId(f.event_id) + ', ' + (TYPE_WORD[f.type] || f.type));
       fact('Confidence', h('span', { class: 'badge ' + (CONF_BADGE[f.confidence] || 'b-neutral'), text: cap(f.confidence) }));
       fact('Source', f.source === 'model' ? 'AI pick, checked' : 'Deterministic');
       fact('OTDR reads', DM(f.display_m) + (f.launch_m > 0 ? ', launch cable ' + D(f.launch_m) : ', no launch cable'));
@@ -1757,7 +1768,7 @@
     }
     if (r.disagreement && r.alternative) {
       var a = r.alternative;
-      out.appendChild(h('div', { class: 'errbox', role: 'note', text: 'The AI picked ' + a.event_id + ' (' + (TYPE_WORD[a.type] || a.type) + ') at ' + D(a.past_launch_m) + ' ' + basisWord(a) + '. That disagrees with the deterministic finding, so the deterministic answer is shown first. Confirm before sending a crew.' }));
+      out.appendChild(h('div', { class: 'errbox', role: 'note', text: 'The AI picked ' + dispId(a.event_id) + ' (' + (TYPE_WORD[a.type] || a.type) + ') at ' + D(a.past_launch_m) + ' ' + basisWord(a) + '. That disagrees with the deterministic finding, so the deterministic answer is shown first. Confirm before sending a crew.' }));
     }
     var others = warns.filter(function (w) { return !isGainerWarning(w); });
     if (others.length) out.appendChild(warnList(others.map(cvd)));
@@ -1766,7 +1777,7 @@
     if (r.modelNoteWithheld) {
       out.appendChild(h('p', { class: 'ai-meta', text: "The AI's own note was withheld: its pick disagreed with the deterministic finding or it reported a finding no tool produced." }));
     } else if (r.modelNote) {
-      out.appendChild(h('details', null, h('summary', { text: "AI's own note (not checked)" }), h('p', { class: 'muted', text: cv(r.modelNote) })));
+      out.appendChild(h('details', null, h('summary', { text: "AI's own note (not checked)" }), h('p', { class: 'muted', text: idText(cv(r.modelNote)) })));
     }
     var meta = r.deterministic ? 'Deterministic answer (AI is off on this server).' :
       'Model ' + r.model + ' via ' + r.api + ', ' + r.steps + ' step' + (r.steps === 1 ? '' : 's') + (r.usage ? ', ' + fmt(r.usage.total_tokens) + ' tokens' : '') + ', ' + fmt(r.latencyMs / 1000, 1) + ' s.';
@@ -1869,7 +1880,7 @@
     sel.appendChild(h('option', { value: 'auto', text: autoText }));
     ((state.trace && state.trace.events) || []).forEach(function (e) {
       if (e.type === 'front') return;
-      sel.appendChild(h('option', { value: e.id, text: e.id + ' at ' + D(e.xM) + (e.role ? ' (' + ROLE_WORD[e.role] + ')' : '') }));
+      sel.appendChild(h('option', { value: e.id, text: dispId(e.id) + ' at ' + D(e.xM) + (e.role ? ' (' + ROLE_WORD[e.role] + ')' : '') }));
     });
     sel.appendChild(h('option', { value: 'm', text: 'At a distance (' + state.unit + ')' }));
     var found = false;
@@ -1978,14 +1989,14 @@
     return c.unit === 'm' ? D(v) : fmt(v, d === undefined ? 2 : d) + ' ' + c.unit;
   }
   function checkLine(c) {
-    var where = c.eventId ? c.eventId + ' at ' + D(c.xM) : c.xM !== undefined && c.xM !== null ? 'at ' + D(c.xM) : 'span';
+    var where = c.eventId ? dispId(c.eventId) + ' at ' + D(c.xM) : c.xM !== undefined && c.xM !== null ? 'at ' + D(c.xM) : 'span';
     var val = checkVal(c.value, c);
     var lim = c.limit === null ? '' : ' (limit ' + checkVal(c.limit, c) + ')';
     return { where: where, val: val, lim: lim };
   }
   // One failing check as a plain sentence, in the display unit.
   function failSentence(c) {
-    if (c.name === 'continuity' && c.value !== null && c.value !== undefined) return 'The fiber ends at ' + D(c.value) + (c.limit !== null && c.limit !== undefined ? ', short of the span end at ' + D(c.limit) : '') + '.';
+    if (c.name === 'continuity' && c.value !== null && c.value !== undefined) return 'The fiber ends at ' + D(c.value) + ' from the OTDR port' + (c.limit !== null && c.limit !== undefined ? ', short of the span end at ' + D(c.limit) : '') + '.';
     var l = checkLine(c);
     return cap(c.name) + ' ' + l.where + ': ' + l.val + l.lim + '.';
   }
@@ -2001,7 +2012,7 @@
       var skipped = list.length - failed.length - passed.length, label = cap(name), val = '';
       if (failed.length) {
         var c0 = failed[0];
-        val = (c0.eventId ? c0.eventId + ' ' : '') + checkVal(c0.value, c0) + (failed.length > 1 ? ', ' + failed.length + ' fail' : '');
+        val = (c0.eventId ? dispId(c0.eventId) + ' ' : '') + checkVal(c0.value, c0) + (failed.length > 1 ? ', ' + failed.length + ' fail' : '');
         return { label: label, status: 'fail', val: val };
       }
       if (passed.length) {
@@ -2115,7 +2126,7 @@
     if (!f) { next.hidden = true; return; }
     $('res-dist').textContent = D(f.past_launch_m);
     $('res-frame').textContent = basisWord(f);
-    $('res-sub').textContent = 'Plus or minus ' + D(f.plus_minus_m) + '. ' + (f.launch_m > 0 ? 'The OTDR reads ' + DM(f.display_m) + ' at event ' + f.event_id + '.' : 'Event ' + f.event_id + '. No launch cable was found, so this is also what the OTDR reads.');
+    $('res-sub').textContent = 'Plus or minus ' + D(f.plus_minus_m) + '. ' + (f.launch_m > 0 ? 'The OTDR reads ' + DM(f.display_m) + ' at event ' + dispId(f.event_id) + '.' : 'Event ' + dispId(f.event_id) + '. No launch cable was found, so this is also what the OTDR reads.');
     function fact(k, val) { facts.appendChild(h('div', null, h('dt', { text: k }), h('dd', null, val))); }
     fact('Confidence', h('span', { class: 'badge ' + (CONF_BADGE[f.confidence] || 'b-neutral'), text: cap(f.confidence) }));
     fact('Length', lengthWord(f));
@@ -2138,7 +2149,7 @@
     if (ask && ask.disagreement && ask.alternative) {
       var a = ask.alternative;
       warn.appendChild(h('div', { class: 'callout warn', role: 'note' }, h('strong', { text: 'The AI picked another event' }),
-        h('span', { text: 'It picked ' + a.event_id + ' at ' + D(a.past_launch_m) + ' ' + basisWord(a) + '. The answer above is the code\'s. Confirm before sending a crew.' })));
+        h('span', { text: 'It picked ' + dispId(a.event_id) + ' at ' + D(a.past_launch_m) + ' ' + basisWord(a) + '. The answer above is the code\'s. Confirm before sending a crew.' })));
     }
   }
   // Fault finding is where the tech note, the expected length and the full answer live.
@@ -2194,8 +2205,8 @@
       var loss = sp.loss || {};
       var dl = h('dl', { class: 'meta' });
       var row = function (k, v) { dl.appendChild(h('dt', { text: k })); dl.appendChild(h('dd', { text: v })); };
-      row('Start, from the OTDR port', D(sp.start.xM) + (sp.start.eventId ? ' (' + sp.start.eventId + ')' : '') + (sp.start.cable ? ', launch cable end' : ', no launch cable'));
-      row('End, from the OTDR port', D(sp.end.xM) + (sp.end.eventId ? ' (' + sp.end.eventId + ')' : '') + (sp.end.cable ? ', receive cable start' : ', far end'));
+      row('Start, from the OTDR port', D(sp.start.xM) + (sp.start.eventId ? ' (' + dispId(sp.start.eventId) + ')' : '') + (sp.start.cable ? ', launch cable end' : ', no launch cable'));
+      row('End, from the OTDR port', D(sp.end.xM) + (sp.end.eventId ? ' (' + dispId(sp.end.eventId) + ')' : '') + (sp.end.cable ? ', receive cable start' : ', far end'));
       row('Length', DM(sp.lengthM) + (sp.fiberLengthM ? ' display, ' + DM(sp.fiberLengthM) + ' fiber' : ' display'));
       row('Loss', (loss.levelDb !== null && loss.levelDb !== undefined ? fmt(loss.levelDb, 3) + ' dB level method' : '-') + (loss.sumDb !== null && loss.sumDb !== undefined ? ', ' + fmt(loss.sumDb, 3) + ' dB sum' : ''));
       out.appendChild(dl);
@@ -2427,7 +2438,7 @@
     if (ad && ad.event) {
       var e = ad.event;
       var box2 = h('div', { class: 'added', role: 'status' },
-        h('p', null, h('strong', { text: 'Added ' + e.id + ' at ' + basisPos(e.xM, launchOffsetM(state.trace)) }), ': ' + (e.lossDb === null ? 'no loss measured' : fmt(e.lossDb, 3) + ' dB') + ', ' + (e.reflDb === null ? 'non-reflective' : 'reflectance ' + fmt(e.reflDb, 1) + ' dB') + '. Say what it is in the event table.'));
+        h('p', null, h('strong', { text: 'Added ' + dispId(e.id) + ' at ' + basisPos(e.xM, launchOffsetM(state.trace)) }), ': ' + (e.lossDb === null ? 'no loss measured' : fmt(e.lossDb, 3) + ' dB') + ', ' + (e.reflDb === null ? 'non-reflective' : 'reflectance ' + fmt(e.reflDb, 1) + ' dB') + '. Say what it is in the event table.'));
       if (ad.warnings && ad.warnings.length) box2.appendChild(warnList(ad.warnings.map(function (w) { return convertText(w, state.addedUnit, state.unit); })));
       if (ad.steps && ad.steps.length) box2.appendChild(h('details', null, h('summary', { text: 'How it was measured' }), stepList(ad.steps)));
       more.appendChild(box2);
@@ -2449,7 +2460,7 @@
       state.added = r;
       state.addedUnit = state.unit;
       renderMeasure();
-      evNote(function () { return 'Added ' + (r.event ? r.event.id : 'an event') + ' at ' + basisPos(r.event ? r.event.xM : x, launchOffsetM(state.trace)) + '. Choose what it is in its row.'; });
+      evNote(function () { return 'Added ' + (r.event ? dispId(r.event.id) : 'an event') + ' at ' + basisPos(r.event ? r.event.xM : x, launchOffsetM(state.trace)) + '. Choose what it is in its row.'; });
     }).catch(function (err) {
       if (needKey(err)) return;
       clear($('cur-more')).appendChild(errBox(err.message, addEventAtA));
@@ -3067,8 +3078,8 @@
   var M = { l: 58, r: 22, t: 24, b: 44 };
   // O1 for OTDR event sor-1, E1 for engine event eng-1, M1 for hand-added man-1; other ids as they are
   function shortId(e) {
-    var m = /^(sor|eng|man)-(\d+)$/.exec(e.id || '');
-    return m ? { sor: 'O', eng: 'E', man: 'M' }[m[1]] + m[2] : String(e.id || '').slice(0, 5);
+    var d = dispId(e.id);
+    return /^[OEM]\d+$/.test(d) ? d : d.slice(0, 5);
   }
 
   // The overlay on the plot: idle (what to do next), busy (spinner), fail (message + Retry), or off (the plot shows).
@@ -3369,8 +3380,9 @@
       vline(e.xM, k === 0 ? fcol : PAL.selected, k === 0 ? (state.findingStale ? [2, 3] : []) : [6, 3]);
       g.lineWidth = 1;
       g.font = FONT.labelBold;
-      // The finding's label says what it is and where, past the launch cable, like the bar and the card.
-      var lx = X(e.xM) + 6, label = k === 0 ? outcomeShort(state.finding) + ' ' + e.id + ' ' + D(state.finding.past_launch_m) + ' ' + basisShort(state.finding) + (state.findingStale ? ' (out of date)' : '') : e.id + ' ' + D(e.xM);
+      // The finding's label says what it is and where, on the axis's own scale (from the OTDR port), with the table's display ID.
+      // The result area gives the same event past the launch cable and says what the OTDR reads, so the two numbers meet there.
+      var lx = X(e.xM) + 6, label = k === 0 ? outcomeShort(state.finding) + ' ' + dispId(e.id) + ' at ' + D(e.xM) + (state.findingStale ? ' (out of date)' : '') : dispId(e.id) + ' at ' + D(e.xM);
       var tw = g.measureText(label).width;
       if (lx + tw > M.l + pw) lx = X(e.xM) - 6 - tw;
       plate(label, lx, M.t + 54 + k * 20, k === 0 ? fcol : PAL.selected, FONT.labelBold, 17);

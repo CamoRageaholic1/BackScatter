@@ -127,3 +127,39 @@ describe('page keyboard and accessibility structure', () => {
     assert.ok(!/MAX_UPLOAD_MB|AUTH_MODE|AUTH_USER_SCOPES/.test(js + html), 'no setting names in the page');
   });
 });
+
+// One display ID per event across the chart, the legend, the table, the result area and the card (O3 for sor-3).
+describe('page event display IDs', () => {
+  type Ids = { dispId: (id: string) => string; idText: (t: string) => string };
+  let I: Ids;
+  before(() => {
+    const m = /\/\/ <ids>([\s\S]*?)\/\/ <\/ids>/.exec(js);
+    assert.ok(m, 'ids markers in app.js');
+    I = new Function(`${m[1]}\nreturn { dispId, idText };`)() as Ids;
+  });
+  it('the OTDR\'s, the engine\'s and the hand-added events', () => {
+    assert.equal(I.dispId('sor-3'), 'O3');
+    assert.equal(I.dispId('eng-12'), 'E12');
+    assert.equal(I.dispId('man-1'), 'M1');
+    assert.equal(I.dispId('other'), 'other');
+  });
+  it('server sentences name the same events the same way; nothing else changes', () => {
+    assert.equal(I.idText('Far end of the light at 20,957 ft, event sor-3. Check eng-2 and man-1.'), 'Far end of the light at 20,957 ft, event O3. Check E2 and M1.');
+    assert.equal(I.idText('pulse-30 sorted engine'), 'pulse-30 sorted engine');
+  });
+  it('the table, the chart, the result area and the card use it; the API id stays for the API', () => {
+    const fn = (name: string) => { const i = js.indexOf(`function ${name}(`); const j = js.indexOf('\n  function ', i + 10); return js.slice(i, j < 0 ? undefined : j); };
+    assert.match(fn('renderEvents'), /h\('td', \{ class: 'c-id', title: e\.id \}, dispId\(e\.id\)/);
+    assert.match(fn('renderEvents'), /'data-ev': e\.id/, 'requests still use the API id');
+    assert.match(fn('shortId'), /dispId\(e\.id\)/);
+    assert.match(fn('renderAnswer'), /dispId\(f\.event_id\)/);
+    assert.match(fn('termify'), /idText\(/, 'every server sentence shown through termify');
+    assert.match(js, /h\('p', \{ text: idText\(state\.dropped\[id\]\) \}\)/, 'the note about labels not kept names events the same way');
+    assert.doesNotMatch(js, /past launch'/, 'the chart labels the finding on its own axis, not past the launch cable');
+  });
+  it('every distance in the events table names its frame, at every width', () => {
+    const page = readFileSync(join(process.cwd(), 'src/web/static/index.html'), 'utf8');
+    assert.match(js, /h\('td', \{ class: 'num c-x', 'data-label': 'from port '/, 'the stacked phone rows too');
+    assert.match(page, /<th scope="col" class="num-h">Distance from the OTDR port<\/th>/);
+  });
+});
