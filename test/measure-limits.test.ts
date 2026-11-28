@@ -7,17 +7,26 @@
  *  - the baseline comparison (src/multi/measure.ts, DIFFERENCE_LIMITS): two 262,144-sample files with a
  *    65,535 ns pulse at 0.67 m spacing took about 43 s.
  * The bounds are asserted directly (window size, counted walk work, block size); the clock checks are
- * generous (5 s: they only tell a bounded run from the 40 s one) because a loaded machine is slow.
+ * generous (5 s: they only tell a bounded run from the 40 s one) because a loaded machine is slow. The HTTP measure
+ * route runs in a measure worker (src/tools/measure-pool.ts): its event-loop delay is checked here too.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import type { SorFile, SorWriteInput } from '../src/contract.js';
 import { loadConfig } from '../src/config.js';
 import { buildApp } from '../src/http/app.js';
+import { principalFor } from '../src/principal.js';
+import { TraceStore } from '../src/store.js';
+import { MemoryTraceRepo } from '../src/trace-repo.js';
 import { defaultDeps } from '../src/tools/deps.js';
+import { MeasurePool } from '../src/tools/measure-pool.js';
+import { analyzeBytes, makeAnalyzer } from '../src/tools/service.js';
+import type { ServiceCtx } from '../src/tools/types.js';
+import { measure } from '../src/tools/workbench.js';
 import { MAX_SAMPLES, parseSor } from '../src/sor/parse.js';
 import { writeSor } from '../src/sor/write.js';
-import { analyzeTrace } from '../src/trace/analyze.js';
+import { analyzeTrace, pickFaultEvent } from '../src/trace/analyze.js';
 import { MEASURE_LIMITS, levelAt, measureEventAt, measureWork, orl, reflectance, sectionAttenuation, spliceLoss, twoPointLoss, type MeasureToolName } from '../src/measure/measure.js';
 import { compareBaseline } from '../src/multi/baseline.js';
 import { DIFFERENCE_LIMITS, medianOf, selectK, traceDifference } from '../src/multi/measure.js';
@@ -102,23 +111,34 @@ for (const [name, o] of [HARD[0], HARD[1], HARD[3], HARD[5], HARD[6]]) {
   }
 }
 
-test('cursor tools: one POST /measure with 8 tools, and one POST /events, on the steep file stay under the request ceiling', async () => {
+test('cursor tools: one POST /measure with 8 tools runs in a measure worker (event-loop delay under 250 ms), and one POST /events, on the steep file stay under the request ceiling', async () => {
   const KEY = 'limits-key-0123456789abcdef0123';
   const config = loadConfig({ AUTH_MODE: 'apikey', API_KEYS: KEY, LOG_LEVEL: 'silent', RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000' });
-  const app = await buildApp({ config, deps: defaultDeps(config), logger: false });
+  const deps = defaultDeps(config);
+  const app = await buildApp({ config, deps, logger: false });
   const auth = { authorization: `Bearer ${KEY}` };
   try {
     const n = 1 << 18, dx = 0.0066, endM = 0.9 * n * dx; // the reviewer's 0.5 MB file (389 s before)
     const up = (await app.inject({ method: 'POST', url: '/v1/traces', headers: { ...auth, 'content-type': 'application/octet-stream' }, payload: Buffer.from(shot({ n, dxM: dx, pulseNs: 1, endM, attDbKm: 5 })) })).json();
     assert.ok(up.id, JSON.stringify(up));
     const tools = Array.from({ length: 8 }, (_, i) => ({ tool: i % 2 ? 'orl' : 'splice', x_m: endM * (0.1 + 0.05 * i), a_m: endM * 0.05 * i, b_m: endM * 0.9 }));
+    // The 8 measurements spend about 11 s in the worker (each its whole budget). The main thread must stay free meanwhile:
+    // 11.7 s of event-loop delay when they ran on it, about 20 ms in the worker; the bar is 250 ms.
+    // (The monitor samples on a timer: a block is recorded when the loop runs that timer again, so it stays on 50 ms past
+    // the answer; a request that held the loop to its end would otherwise go unseen.)
+    const delay = monitorEventLoopDelay({ resolution: 10 });
+    delay.enable();
+    await new Promise((res) => setTimeout(res, 50));
     const t0 = Date.now();
     const r = await app.inject({ method: 'POST', url: `/v1/traces/${up.id}/measure`, headers: auth, payload: { tools } });
     const ms = Date.now() - t0;
+    await new Promise((res) => setTimeout(res, 50));
+    delay.disable();
     assert.equal(r.statusCode, 200, r.body);
+    assert.ok(delay.max / 1e6 < 250, `the event loop was held ${Math.round(delay.max / 1e6)} ms (p99 ${Math.round(delay.percentile(99) / 1e6)} ms) during a ${ms} ms request`);
     // the ceiling is 8 x the heavy budget (11.2 G units, about 11 s here); the old code took 389 s. The clock check is twice the ceiling.
+    // (The counted work of each tool on this shape is asserted in process above: the meter of a worker is its own.)
     assert.ok(ms < 2 * 8 * MEASURE_LIMITS.toolBudget.splice / 1e6, `POST /measure x8 took ${ms} ms`);
-    assert.ok(measureWork.units <= maxUnits('splice'), `the last measurement counted ${measureWork.units} units`);
     assert.equal(r.json().results.length, 8);
     assert.ok(r.json().results.every((x: { error?: unknown }) => !x.error), 'no measurement failed');
     const t1 = Date.now();
@@ -128,6 +148,37 @@ test('cursor tools: one POST /measure with 8 tools, and one POST /events, on the
     assert.ok(measureWork.units <= maxUnits('event'), `counted ${measureWork.units} units`);
   } finally {
     await app.close();
+    await deps.close?.();
+  }
+});
+
+test('cursor tools: one measure call on 1,048,576 samples at 0.05 mm finishes in under 2 s through the pool, and counts no more than its budget', async () => {
+  // The single-call cost (the 38 s case): it passes the clock only because the budget stops the search (about 0.9 s here),
+  // so the counted work is asserted too, on the same call in process: on a slow machine the clock may fail, the count not.
+  const real = { parseSor, analyzeTrace, pickFaultEvent };
+  const config = loadConfig({ AUTH_MODE: 'apikey', API_KEYS: 'limits-key-0123456789abcdef0123', LOG_LEVEL: 'silent' });
+  const pool = new MeasurePool({ size: config.measure.workers, timeoutMs: config.measure.timeoutMs, queue: config.measure.queue, perOwner: config.measure.perKey });
+  try {
+    const [name, o] = HARD[0];
+    assert.match(name, /0\.05 mm/);
+    const store = new TraceStore({ ttlMs: 60_000, maxEntries: 4, maxBytes: 1 << 28, analyze: makeAnalyzer(real), sweepIntervalMs: 0 });
+    const local: ServiceCtx = { config, repo: new MemoryTraceRepo(store), deps: real, principal: principalFor('limits') };
+    const pooled: ServiceCtx = { ...local, deps: { ...real, sampleJob: (sor, sha, job, info) => pool.run(sor, sha, job, info) } };
+    const { stored } = await analyzeBytes(local, shot(o), 'fine.sor');
+    assert.equal(stored.sor.data.n, MAX_SAMPLES);
+    const call = { tool: 'splice' as const, x_m: o.endM * 0.2 };
+    await measure(pooled, stored.id, { tool: 'level', x_m: 1 }); // the worker is started and holds the samples (a page's first click)
+    const t0 = Date.now();
+    const viaPool = await measure(pooled, stored.id, call);
+    const ms = Date.now() - t0;
+    assert.ok(ms < 2000, `one splice measurement took ${ms} ms through the pool`);
+    const inProcess = await measure(local, stored.id, call);
+    assert.ok(measureWork.units <= maxUnits('splice'), `counted ${measureWork.units} units (budget ${MEASURE_LIMITS.toolBudget.splice})`);
+    assert.ok(measureWork.units > MEASURE_LIMITS.toolBudget.splice / 2, 'this is the case the budget stops: it spends most of it');
+    assert.equal(JSON.stringify(viaPool), JSON.stringify(inProcess), 'the same answer in the worker and in process');
+    store.close();
+  } finally {
+    await pool.close();
   }
 });
 
