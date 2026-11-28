@@ -7,11 +7,12 @@
 import { APIConnectionError as AnthropicConnectionError, APIError as AnthropicAPIError, APIUserAbortError as AnthropicUserAbortError } from '@anthropic-ai/sdk';
 import OpenAI, { APIConnectionError, APIError, APIUserAbortError } from 'openai';
 import type { Config } from '../config.js';
-import { BEDROCK_MANTLE_URL_RE } from '../config.js';
+import { aiEndpointAllowed } from '../config.js';
 
 export function createModelClient(config: Config): OpenAI {
   const base = config.ai.baseUrl;
-  if (!config.ai.allowNonAws && !BEDROCK_MANTLE_URL_RE.test(base)) {
+  // The provider's own address, a host in AI_ALLOWED_HOSTS, or (outside production) a test double.
+  if (!aiEndpointAllowed(config.ai)) {
     throw new Error('Refusing to call a non Bedrock Mantle base URL');
   }
   return new OpenAI({
