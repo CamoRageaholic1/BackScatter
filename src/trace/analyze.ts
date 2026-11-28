@@ -325,13 +325,18 @@ export function echoTable(events: TraceEvent[], frontX: number, tol: number): Ec
   const strength = (e: TraceEvent) => (e.type === 'front' ? 100 : e.saturated ? 50 : e.reflDb ?? -99);
   const sources = (list: TraceEvent[]) => {
     const top = list.slice().sort((p, q) => strength(q) - strength(p)).slice(0, GHOST_SOURCES).map((e) => e.xM).concat([frontX]).sort((p, q) => p - q);
+    // (positions under half the tolerance apart, a pulse width, are one reflection: a table event and the engine's
+    // at it; two reflections further apart are two sources, as a connector and a break merged just after it)
     const xs: number[] = [];
-    for (const x of top) if (xs.every((v) => Math.abs(v - x) > tol)) xs.push(x);
+    for (const x of top) if (xs.every((v) => Math.abs(v - x) > tol / 2)) xs.push(x);
     return xs;
   };
   const table = (xs: number[]) => {
     const g: Array<{ z: number; last: number; label: string }> = [];
+    // (a bounce is between two reflections more than the tolerance apart: two sources closer than that are one
+    // reflection's start and its top, or two whose echo falls inside the later one's own tail)
     for (let c = 0; c < xs.length; c++) for (let a = c + 1; a < xs.length; a++) for (let b = a; b < xs.length; b++) {
+      if (xs[a] - xs[c] < tol) continue;
       g.push({ z: xs[a] + xs[b] - xs[c], last: xs[b], label: a === b ? `2 x ${fm(xs[b])} - ${fm(xs[c])}` : `${fm(xs[a])} + ${fm(xs[b])} - ${fm(xs[c])}` });
     }
     return g.sort((p, q) => p.z - q.z);
@@ -470,6 +475,22 @@ interface TailRead {
   tops: number[];
   /** where the first top fell the end step (display m): a pulse width past the last reflection merged into it */
   fallM: number;
+}
+
+/**
+ * The tops of the reflection at display x, as tailAfter reads them: its highest sample within four pulse widths,
+ * and, when that top lasts longer than one reflection's (a pulse width and two receiver recovery lengths before it
+ * falls the end step), the last reflection in it, a pulse width before its fall.
+ */
+function reflectionTops(res: SorEngineResult, x: number): number[] {
+  const W = res.pulseWidthM, dx = res.dx;
+  const i0 = Math.max(0, Math.floor((x - res.x0M) / dx)), i1 = Math.min(res.n - 1, Math.ceil((x + Math.max(4 * W, 8 * dx) - res.x0M) / dx));
+  let ip = i0;
+  for (let i = i0; i <= i1; i++) if (res.trace[i] > res.trace[ip]) ip = i;
+  let it = ip;
+  while (it < res.n - 1 && res.trace[it] >= res.trace[ip] - END_STEP_DB) it++;
+  const topM = res.x0M + ip * dx, fallM = res.x0M + it * dx;
+  return fallM - topM > W + 2 * res.rx.tauRecM ? [topM, fallM - W] : [topM];
 }
 
 /** The fiber slope the tail reading tests against: the most fiber can fall, and the slope to assume when it cannot be measured. */
@@ -1007,7 +1028,15 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
     merged0.sort((p, q) => p.xM - q.xM || (p.source === 'sor' ? -1 : 1));
     return ev;
   };
-  let tailRead = engEnd && !endNotFound ? tailAfter(res, engEnd.xM, fiberSlope, engEnd.saturated || engEnd.reflDb !== null, isEcho) : null;
+  // (every reflection top a tail reading reaches is an echo source for the reflection proof, as it is for the reading
+  // itself: a break the engine merged with a connector before it is in no event list, review 11 finding 3)
+  const tailTops: number[] = [];
+  const readTail = (x: number, reflective: boolean): TailRead | null => {
+    const r = tailAfter(res, x, fiberSlope, reflective, isEcho);
+    if (r) tailTops.push(...r.tops);
+    return r;
+  };
+  let tailRead = engEnd && !endNotFound ? readTail(engEnd.xM, engEnd.saturated || engEnd.reflDb !== null) : null;
   if (engEnd && !endNotFound) {
     // The engine's end under the tail of an earlier reflection (an echo, or the foot of the tail itself) is
     // not where the light is seen to end: the earlier reflection is, and its tail hides what follows. Each
@@ -1037,7 +1066,7 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
     const endStrongerThan = (c: TraceEvent) => !isEcho(xe, xe) && (engEnd!.saturated || (engEnd!.reflDb !== null && (c.saturated ? Infinity : (c.reflDb ?? -Infinity)) <= engEnd!.reflDb));
     for (const c of cands) {
       if (endStrongerThan(c)) continue;
-      const r = tailAfter(res, c.xM, fiberSlope, true, isEcho);
+      const r = readTail(c.xM, true);
       if (r && covers(r)) under = { ev: c, read: r };
       else if (fellAt === null && r && r.lightToM !== null && r.lightToM < xe - W && !endIsReflection
         && (levelBetween(res, r.lightToM, xe - W, false) ?? -Infinity) <= res.floorDb + END_STEP_DB) fellAt = Math.max(r.tailEndM, r.lightToM - W);
@@ -1055,7 +1084,7 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
         last = v;
       }
       if (first && last && last.level >= first.level + END_STEP_DB) {
-        const r = tailAfter(res, u - W, fiberSlope, true, isEcho);
+        const r = readTail(u - W, true);
         if (r && covers(r)) under = { ev: null, read: r };
       }
     }
@@ -1068,7 +1097,7 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
       addFlag(old, 'beyond-end');
       warn(`The analysis' end at ${fm(old.xM)} lies under the receiver tail of the reflection at ${fm(top.xM)}, which hides the trace to ${fm(under.read.tailEndM)}: the light is seen to the reflection, and this pulse cannot show what lies under its tail.`);
       engEnd = top;
-      tailRead = top === under.ev ? under.read : tailAfter(res, top.xM, fiberSlope, true, isEcho);
+      tailRead = top === under.ev ? under.read : readTail(top.xM, true);
     } else if (fellAt !== null) {
       const old = engEnd;
       engEnd = endEventAt(fellAt, 'end-after-tail');
@@ -1082,13 +1111,16 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
       engEnd = endEventAt(edgeOf(tailRead.topM), 'end-at-reflection-top');
       if (old.type === 'end') { old.type = old.reflDb !== null || old.saturated ? 'reflective' : 'unknown'; addFlag(old, 'light-continues'); }
       for (const e of merged0) if (e.xM <= engEnd.xM + tol) e.flags = e.flags.filter((f) => f !== 'beyond-end');
-      tailRead = tailAfter(res, engEnd.xM, fiberSlope, true, isEcho);
+      tailRead = readTail(engEnd.xM, true);
     }
     // No reading at a reflection is never a reason to trust the level after it: its tail is taken to run to
     // where the trace first reaches the noise floor, the longest it can be.
     if (!tailRead && (engEnd.saturated || engEnd.reflDb !== null || engEnd.flags.includes('end-at-reflection-top'))) {
       const f = floorAfter(res, engEnd.xM);
       tailRead = { tailEndM: f.atM, lightToM: null, toFloor: f.toFloor, topM: engEnd.xM, tops: [engEnd.xM], fallM: engEnd.xM };
+      // (its tops are echo sources all the same: a saturated top longer than one reflection's holds a break merged
+      // with the connector before it)
+      tailTops.push(...reflectionTops(res, engEnd.xM));
     }
   }
   // Fiber-like light past the tail moves the end only when the OTDR's table also puts the end past the
@@ -1357,9 +1389,13 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
   const proofAt = [...new Set([...merged0, ...eEv])].filter((e) => e.type !== 'front' && !e.flags.includes('possible-ghost') && (isRefl(e) || atTop(e))).map((e) => e.xM);
   // (the echo positions over the final list, by the same rule and tolerance as flagGhosts: an end the analysis
   // placed at a reflection's top carries no reflectance, and counts as a strong reflection)
-  const echoesFinal = echoTable([...new Set([...merged0, ...eEv])].map((e) => (atTop(e) ? { ...e, saturated: true } : e)), eEv.length ? eEv[0].xM : res.x0M, tol);
+  // (and over every reflection the samples show, not only the strong ones: a double bounce scales with the weak
+  // reflection times the strong one twice, so a -50 dB connector's echo of a -14.7 dB break stands well over the
+  // floor; and over every top a tail reading reached, counted as strong ones)
+  const topEvents: TraceEvent[] = [...new Set(tailTops.map((x) => Math.round(x * 10) / 10))].map((x, i) => ({ id: `top-${i}`, source: 'engine', index: -1, xM: x, type: 'reflective', lossDb: null, reflDb: null, saturated: true, attBeforeDbPerKm: null, flags: [] }));
+  const echoesFinal = echoTable([...new Set([...merged0, ...eEv])].map((e) => (atTop(e) ? { ...e, saturated: true } : e)).concat(topEvents), eEv.length ? eEv[0].xM : res.x0M, tol);
   const rises = reflectionProof(res, proofAt, Math.max(provenTo ?? res.x0M, engEnd0X ?? res.x0M) + 2 * W,
-    (x) => (x > hiddenFrom && x <= hiddenTo) || echoes.strong(x) !== null || echoesFinal.strong(x) !== null);
+    (x) => (x > hiddenFrom && x <= hiddenTo) || echoes.all(x) !== null || echoesFinal.all(x) !== null);
   // An end after a stretch where a reflection stands over the last proven fiber and nothing after it is proven: the
   // reflections' tails hide the fiber there, and the break can be anywhere from the last proof on (endFrom, read by
   // earliestEndM in src/trace/continuity.ts). A fiber fading under the gate before a plain end has no such stretch.
