@@ -269,7 +269,7 @@ Everything is an environment variable, validated at startup (the service refuses
 | `PUBLIC_URL` | the https origin people open, e.g. `https://backscatter.example.com`; adds the Canonical line to `/.well-known/security.txt` (the EKS deploy sets it) |
 | `AUDIT_LOG` | an append-only JSON-lines record of who uploaded, asked, labeled and exported what, and of refused requests (no file text); empty = standard output, marked `"log":"audit"`; reopened on `SIGHUP` |
 | `SHUTDOWN_DEADLINE_MS` | on `SIGTERM`, how long running requests may finish before open asks are aborted and the process exits (default: the longest request plus 20 s, 200000 with the defaults) |
-| `AUDIT_REQUIRED` | `true`: refuse audited requests (503 `audit_unavailable`) after 30 s of audit file failures; default `false`: keep serving, records go to standard output marked `audit_degraded` |
+| `AUDIT_REQUIRED` | `true` (needs `AUDIT_LOG`): refuse audited requests (503 `audit_unavailable`) after 30 s of audit file failures; default `false`: keep serving, records go to standard output marked `audit_degraded` |
 
 ## Layout
 
