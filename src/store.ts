@@ -295,12 +295,7 @@ export class TraceStore {
       lastAccess: now,
       expiresAt: now + this.opts.ttlMs,
     };
-    const prev = this.get(owner, id);
-    if (!prev && this.opts.persistDir && existsSync(this.filePath(owner, id, 'json'))) {
-      // The old metadata could not be read (get() would have returned the entry otherwise), so what it held, labels
-      // included, cannot be carried over. Owner and id only.
-      console.warn(`trace store: replacing unreadable metadata for ${owner}/${id}; any labels or hand-added events in it are lost`);
-    }
+    const prev = this.previousEntry(owner, id, !!opts.inherit);
     if (prev && opts.inherit && prev.sha256 === sha256 && ((prev.labels && Object.keys(prev.labels).length) || prev.added?.length)) {
       const keep = opts.inherit(prev, analysis);
       if (keep.labels && Object.keys(keep.labels).length) entry.labels = { ...keep.labels };
@@ -312,6 +307,36 @@ export class TraceStore {
       this.enforceDiskCap(owner, id);
     }
     return entry;
+  }
+
+  /**
+   * The entry this one replaces, when there is something to carry over from it. A copy held in memory is used as is. A copy
+   * held only on disk is loaded (which re-analyzes it) only when its metadata says it has labels or hand-added events and the
+   * caller wants them; otherwise the lookup stops at reading the metadata. Damaged or incomplete files are said so in the log
+   * (owner and id only), because what they held cannot be carried over.
+   */
+  private previousEntry(owner: string, id: string, wantsCarry: boolean): StoredTrace | null {
+    if (this.map.has(this.key(owner, id))) return this.get(owner, id);
+    if (!this.opts.persistDir) return null;
+    const metaPath = this.filePath(owner, id, 'json');
+    if (!existsSync(metaPath)) return null;
+    let meta: any = null;
+    try {
+      meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+    } catch {
+      /* damaged: handled below */
+    }
+    if (!meta || typeof meta !== 'object' || typeof meta.expiresAt !== 'number' || !Number.isFinite(meta.expiresAt)) {
+      console.warn(`trace store: replacing unreadable metadata for ${owner}/${id}; any labels or hand-added events in it are lost`);
+      return null;
+    }
+    if (!existsSync(this.filePath(owner, id, 'sor'))) {
+      console.warn(`trace store: the metadata for ${owner}/${id} has no trace file beside it; replacing it, any labels or hand-added events in it are lost`);
+      return null;
+    }
+    if (!wantsCarry || meta.expiresAt <= this.opts.now()) return null;
+    if (!Object.keys(cleanLabels(meta.labels)).length && !cleanManual(meta.added).length) return null;
+    return this.get(owner, id);
   }
 
   private insert(entry: StoredTrace): void {
@@ -624,7 +649,7 @@ export class TraceStore {
         else if (expiresAt <= now) this.remove(owner, id);
       }
       // A write that never finished leaves a temporary file behind; a crash between the two renames of a new trace leaves a
-      // .sor without its .json (nothing lists, counts or expires it). Remove both once they are clearly dead.
+      // .sor without its .json (nothing lists, counts or expires it); a .json without its .sor is a cut-short delete. Remove them once they are clearly dead.
       let all: string[] = [];
       try {
         all = readdirSync(dir);
@@ -633,8 +658,10 @@ export class TraceStore {
       }
       const names = new Set(all);
       for (const f of all) {
-        const orphan = f.endsWith('.sor') && isTraceId(f.slice(0, -4)) && !names.has(`${f.slice(0, -4)}.json`);
-        if (!orphan && !TMP_RE.test(f)) continue;
+        const orphanSor = f.endsWith('.sor') && isTraceId(f.slice(0, -4)) && !names.has(`${f.slice(0, -4)}.json`);
+        // The reverse: removeFiles takes the .sor first, so a .json left without one is a delete that was cut short.
+        const orphanJson = f.endsWith('.json') && isTraceId(f.slice(0, -5)) && !names.has(`${f.slice(0, -5)}.sor`);
+        if (!orphanSor && !orphanJson && !TMP_RE.test(f)) continue;
         try {
           if (statSync(join(dir, f)).mtimeMs + TMP_MAX_AGE_MS <= now) rmSync(join(dir, f), { force: true });
         } catch {

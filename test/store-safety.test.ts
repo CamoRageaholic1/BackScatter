@@ -453,3 +453,106 @@ describe('files a crash leaves behind, and damaged metadata', () => {
     }
   });
 });
+
+describe('labels saved before a rule existed do not block other changes', () => {
+  it('a fault label inside the launch cable does not stop labeling or clearing another event, and can itself be cleared', async () => {
+    const ctx = ctxWith(stableDeps());
+    const first = await analyzeBytes(ctx, fakeSor({ comment: 'legacy' }), 'a.sor', { launchM: 4500 });
+    const id = first.stored.id;
+    // As if saved before the launch rule: a fault at 1400 m on a trace whose launch cable now ends at 4500 m.
+    ctx.store.setLabels(ctx.owner, id, { 'sor-3': 'fault', 'eng-1': 'bend' });
+
+    setEventLabel(ctx, id, 'sor-2', 'splice');
+    assert.deepEqual(Object.keys(getStored(ctx, id).labels ?? {}).sort(), ['eng-1', 'sor-2', 'sor-3']);
+    setEventLabel(ctx, id, 'eng-1', null);
+    assert.deepEqual(Object.keys(getStored(ctx, id).labels ?? {}).sort(), ['sor-2', 'sor-3']);
+    // a change that adds a problem is still refused: moving the fault to another event inside the launch cable
+    assert.throws(() => setEventLabel(ctx, id, 'eng-1', 'fault'), (e: unknown) => e instanceof ServiceError && e.code === 'invalid_label' && /eng-1/.test(e.message));
+    assert.equal(getStored(ctx, id).labels?.['sor-3'], 'fault', 'and nothing changed');
+    // the bad one can be cleared
+    setEventLabel(ctx, id, 'sor-3', null);
+    assert.deepEqual(Object.keys(getStored(ctx, id).labels ?? {}), ['sor-2']);
+    ctx.store.close();
+  });
+
+  it('the refusal for an event inside a launch cable the analysis assumed says how to get past it', async () => {
+    const ctx = ctxWith(stableDeps());
+    const first = await analyzeBytes(ctx, fakeSor({ comment: 'inside-msg' }), 'a.sor'); // the first connector, 1000 m, is taken as the launch end
+    const man = addManualEvent(ctx, first.stored.id, 500);
+    assert.throws(
+      () => setEventLabel(ctx, first.stored.id, man.event.id, 'fault'),
+      (e: unknown) => e instanceof ServiceError && e.code === 'invalid_label' && /inside the launch cable/.test(e.message) && /label it as what it is \(a patch, for example\) first, then label the fault/.test(e.message) && /\bft\b|\bm\b/.test(e.message),
+    );
+    // Labeling the connector as a patch first, then the fault, works.
+    setEventLabel(ctx, first.stored.id, 'sor-1', 'patch');
+    setEventLabel(ctx, first.stored.id, man.event.id, 'fault');
+    assert.equal(getStored(ctx, first.stored.id).labels?.[man.event.id], 'fault');
+    ctx.store.close();
+  });
+});
+
+describe('storing again over a copy held only on disk', () => {
+  let analyses = 0;
+  const counting: Deps = { ...fakeDeps(), parseSor: (b) => (analyses++, fakeDeps().parseSor(b)) };
+  const mk = (dir: string) => new TraceStore({ ttlMs: 1e9, maxEntries: 100, maxBytes: 1 << 30, analyze: makeAnalyzer(counting), persistDir: dir, sweepIntervalMs: 0 });
+
+  it('does not re-analyze the old copy when it has nothing to carry, and carries its labels when it has', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bsx-disk-'));
+    try {
+      const bytes = fakeSor({ comment: 'disk' });
+      const s1 = mk(dir);
+      const e = s1.put('k', bytes, 'a.sor');
+      s1.close();
+
+      const s2 = mk(dir); // a restart: only the files remain
+      analyses = 0;
+      s2.put('k', bytes, 'a.sor', { launchM: 300, inherit: () => ({}) });
+      assert.equal(analyses, 1, 'only the new analysis');
+      s2.setLabels('k', e.id, { 'sor-2': 'splice' });
+      s2.close();
+
+      const s3 = mk(dir);
+      analyses = 0;
+      const again = s3.put('k', bytes, 'a.sor', { launchM: 400, inherit: (prev) => ({ labels: prev.labels }) });
+      assert.equal(analyses, 2, 'the old copy is loaded because it has a label to carry');
+      assert.deepEqual(again.labels, { 'sor-2': 'splice' });
+      s3.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a .json whose .sor is gone gets its own warning, and is swept once it is old', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bsx-nosor-'));
+    const warn = console.warn;
+    const warnings: string[] = [];
+    console.warn = (...a: unknown[]) => void warnings.push(a.join(' '));
+    try {
+      const bytes = fakeSor({ comment: 'nosor' });
+      const s1 = mk(dir);
+      const e = s1.put('k', bytes, 'a.sor');
+      s1.close();
+      rmSync(join(dir, 'k', `${e.id}.sor`));
+      const s2 = mk(dir);
+      warnings.length = 0;
+      s2.put('k', bytes, 'a.sor');
+      assert.ok(warnings.some((w) => w.includes(`k/${e.id}`) && /no trace file/.test(w)));
+      assert.ok(!warnings.some((w) => /unreadable/.test(w)));
+
+      // swept: a lone .json, fresh then old
+      const lone = join(dir, 'k', 'bbbbbbbbbbbbbbbb.json');
+      writeFileSync(lone, JSON.stringify({ expiresAt: Date.now() + 1e9 }));
+      s2.sweep();
+      assert.ok(existsSync(lone), 'a fresh one may be a delete in progress');
+      const old = new Date(Date.now() - 3600_000);
+      utimesSync(lone, old, old);
+      s2.sweep();
+      assert.ok(!existsSync(lone));
+      assert.ok(existsSync(join(dir, 'k', `${e.id}.json`)) && existsSync(join(dir, 'k', `${e.id}.sor`)), 'the whole trace stays');
+      s2.close();
+    } finally {
+      console.warn = warn;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
