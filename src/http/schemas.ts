@@ -136,6 +136,13 @@ const JobIn = z
   })
   .strict();
 
+/** PUT /v1/traces/:id/expected-length: keep (a number) or forget (null) the expected length a person gave for a trace. */
+export const ExpectedLengthBody = z
+  .object({
+    expected_length_m: z.number().min(1).max(400000).nullable().describe('Expected length of the fiber past the launch cable (m), or null to forget the kept one'),
+  })
+  .strict();
+
 export const CableReportBody = CableBody.extend({ job: JobIn.optional(), bom: z.boolean().optional() }).strict();
 
 export const ReportQuery = z.object({
