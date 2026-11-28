@@ -54,7 +54,7 @@ A person, through the REST API: an API key with the `locate` scope, or a signed-
 
 Not the AI. No MCP or agent tool sets, clears, adds or removes them. The MCP workbench tools (`grade_trace`, `trace_quality`, `measure_trace`, `compare_traces`, `cable_summary`) only read what is stored; `measure_trace` with `tool: "event"` shows what an added event would measure, and stores nothing. The agent surface has none of these tools.
 
-Labels and hand-added events belong to the trace, and the trace belongs to the key (or signed-in account) that uploaded it. Another key sees `404 trace_not_found`. They expire with the trace (`TRACE_TTL_MIN`) and go with `DELETE /v1/traces/:id`. Uploading the same bytes again with the same key and the same `launch_m` keeps them. With another `launch_m` the file is analyzed again and every label and hand-added event that is still valid on the new analysis comes along (a label is kept when its event is still at the place it was, and it passes the same checks as setting it by hand with the labels already kept: a fault or far end must be past the end of the launch cable, and a launch label must match the `launch_m` given). If some cannot be kept, the upload is refused with `409 labels_would_be_lost`, naming them, and nothing is changed: the MCP `analyze_trace` tool and a `/v1/ask` upload can never remove a label.
+Labels and hand-added events belong to the trace, and the trace belongs to the key (or signed-in account) that uploaded it. Another key sees `404 trace_not_found`. They expire with the trace (`TRACE_TTL_MIN`) and go with `DELETE /v1/traces/:id`. Uploading the same bytes again with the same key and the same `launch_m` keeps them. With another `launch_m` the file is analyzed again and every label and hand-added event that is still valid on the new analysis comes along (a label is kept when its event is still at the place it was, and it passes the same checks as setting it by hand with the labels already kept: a fault or far end must be past the end of the launch cable, and a launch label must match the `launch_m` given). If some cannot be kept, what happens depends on who is uploading. `POST /v1/traces` is a person's own upload: it goes ahead, answers `201` with `carried` (`labels_kept`, `labels_dropped` with event id, role and reason, `events_kept`), and the page shows a short note naming the labels that were dropped. The MCP `analyze_trace` tool and a `/v1/ask` upload are tools, and a tool can never remove a label: they are refused with `409 labels_would_be_lost`, naming the labels, and nothing is changed. Hand-added events are measured from the samples of the same bytes, so none is ever dropped.
 
 ## Audit
 
@@ -66,8 +66,10 @@ Every change writes one audit record (`AUDIT_LOG`), with the key id, the signed-
 | `label` | `role: "cleared-all"` for `DELETE /v1/traces/:id/labels` |
 | `event_add` | the new `event_id` |
 | `event_remove` | the removed `event_id` |
+| `upload` | an upload that replaced a trace with labels or hand-added events: `launch_m` (the length given), `labels_kept` (a count), `events_kept` (hand-added event ids) and `labels_dropped` (each an `event_id` and `role`) |
+| `upload` with `ok: false`, `status: "labels_would_be_lost"` | the same fields, for a replace a tool tried (`/v1/ask` with a file, MCP `analyze_trace`) and was refused; nothing was changed |
 
-Never file text, file names or keys.
+Never file text, file names, keys or the reason text (only ids and role names).
 
 ## Example: an APC connector
 
