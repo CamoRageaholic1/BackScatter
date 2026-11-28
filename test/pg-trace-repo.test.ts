@@ -208,6 +208,13 @@ describe(`the database driver (${tdb.kind})`, () => {
     assert.equal(his.expectedM, undefined);
     assert.equal(his.fileName, 'his.sor', 'each owner keeps their own file name');
     assert.equal((await k.repo.get(me, mine.id))!.fileName, 'mine.sor');
+    // The file name inside the analysis too (what GET /v1/traces/:id shows): the cached analysis is the first uploader's,
+    // and a name can carry a cable id or a place.
+    for (const repo of [k.repo, k.another()]) {
+      assert.equal((await repo.get(me, mine.id))!.trace.fileName, 'mine.sor');
+      assert.equal((await repo.get(bob, his.id))!.trace.fileName, 'his.sor');
+    }
+    assert.equal(his.trace.fileName, 'his.sor');
     const refs = async () => (await k.db.query<{ refs: number }>(`SELECT refs FROM blobs WHERE sha256 = $1`, [sha])).rows.map((r) => Number(r.refs));
     assert.deepEqual(await refs(), [2]);
     assert.equal(blobFiles(k.root).length, 1, 'one copy of the bytes');
@@ -463,6 +470,23 @@ describe(`the database driver (${tdb.kind})`, () => {
     assert.equal(await used(), new Date(T0 + 61_000).toISOString());
     assert.equal(r!.rev, stored.rev);
     assert.equal((await k.repo.get(me, stored.id))!.rev, stored.rev);
+  });
+
+  it('an analysis, and the bytes with it, is kept no longer than the trace TTL in an instance, read or not', async () => {
+    const c = counting();
+    const k = await open({ analyze: c.analyze, ttlMs: 60_000 });
+    const { stored } = await analyzeBytes(k.ctx, fakeSor({ comment: 'cache age' }), 'age.sor');
+    const before = c.calls();
+    await k.repo.get(me, stored.id);
+    assert.equal(c.calls(), before, 'the upload left its analysis in the cache');
+    k.clock.t += 59_000;
+    await k.repo.setExpected(me, stored.id, 1200); // keep the trace alive past its first TTL
+    await analyzeBytes(k.ctx, fakeSor({ comment: 'cache age' }), 'age.sor'); // the same file again: a fresh expiry
+    assert.equal(c.calls(), before, 'still within the age');
+    k.clock.t += 2_000;
+    assert.ok(await k.repo.get(me, stored.id));
+    assert.equal(c.calls(), before + 1, 'past the age the analysis was dropped and worked out again from the stored bytes');
+    assert.equal((await k.repo.stats()).entries, 1);
   });
 
   it('a cold instance analyzes a trace once for many readers at once, and its cache holds what it read', async () => {

@@ -74,6 +74,8 @@ export interface PgTraceRepoOptions {
   maxPerOwner?: number;
   /** The analysis cache's byte budget (default 512 MB). */
   cacheBytes?: number;
+  /** The longest an analysis, and the file's bytes with it, stays in this instance's memory (default: ttlMs). */
+  cacheMaxAgeMs?: number;
   /** A fixed clock (the tests). Unset: the database's own clock, so every instance agrees on what has expired. */
   now?: () => number;
 }
@@ -135,6 +137,7 @@ export class PgTraceRepo implements TraceRepo {
   private readonly maxPerOwner: number;
   private readonly clock?: () => number;
   private readonly cache: AnalysisCache;
+  private sweepTimer: NodeJS.Timeout | null;
   /** Ids that never change once the database has them (an organization's, a principal's): rows of either are never deleted. */
   private readonly orgIds = new Map<string, string>();
   private readonly ownerIds = new Map<string, string>();
@@ -148,7 +151,11 @@ export class PgTraceRepo implements TraceRepo {
     this.ttlMs = o.ttlMs;
     this.maxPerOwner = o.maxPerOwner ?? Number.MAX_SAFE_INTEGER;
     this.clock = o.now;
-    this.cache = new AnalysisCache(o.cacheBytes ?? 512 * 1024 * 1024);
+    const maxAgeMs = o.cacheMaxAgeMs ?? o.ttlMs;
+    this.cache = new AnalysisCache({ maxBytes: o.cacheBytes ?? 512 * 1024 * 1024, maxAgeMs, ...(o.now ? { now: o.now } : {}) });
+    // An instance nobody asks still lets go of old entries; the timer never keeps the process alive.
+    this.sweepTimer = setInterval(() => this.cache.sweep(), Math.min(maxAgeMs, 60_000));
+    this.sweepTimer.unref();
   }
 
   /** The time a statement uses: the test clock, or null for the database's now(). */
@@ -467,6 +474,8 @@ export class PgTraceRepo implements TraceRepo {
   }
 
   async close(): Promise<void> {
+    if (this.sweepTimer) clearInterval(this.sweepTimer);
+    this.sweepTimer = null;
     this.cache.clear();
   }
 
