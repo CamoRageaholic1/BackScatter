@@ -44,7 +44,7 @@ import { TERMS_VERSION } from '../web/terms.js';
 import { SECURITY_TXT_EXPIRES, SECURITY_TXT_PATH, securityTxt, securityTxtNeedsRenewal } from '../web/security-txt.js';
 import { PUBLIC_ASSET_ROUTES, registerAssets } from '../web/assets.js';
 import { buildOpenApi } from './openapi.js';
-import { AskJsonBody, PlotQuery, ReviewBody, CableBody, CableReportBody, CompareBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, QualityQuery, ReportQuery, SamplesQuery, TermsAcceptBody, TraceIdParam, UploadQuery } from './schemas.js';
+import { AskJsonBody, PlotQuery, ReviewBody, CableBody, CableReportBody, ExpectedLengthBody, CompareBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, QualityQuery, ReportQuery, SamplesQuery, TermsAcceptBody, TraceIdParam, UploadQuery } from './schemas.js';
 import { corsHeaders, crossSiteWrite, hostAllowed, JSON_CSP, peerIsLocal, presentedKey, RateLimiter, securityHeaders } from './security.js';
 import { Gate, looksLikeJwt, type FetchText } from './gate.js';
 
@@ -109,7 +109,7 @@ const shutdownError = () => new ServiceError(503, 'shutting_down', 'The service 
 const stoppedByShutdown = (signal: AbortSignal) => signal.aborted && signal.reason === SHUTDOWN_REASON;
 
 /** The requests that write an audit record: refused with 503 audit_unavailable while the audit file cannot be written. */
-const AUDITED_ROUTE = /^(POST \/v1\/(traces|ask|compare|cable|cable\/report\.(pdf|csv)|traces\/:id\/(labels|events|review|grade)|terms\/accept)|DELETE \/v1\/traces\/:id(\/labels|\/events\/:eventId)?|GET \/v1\/traces\/:id\/(report\.pdf|events\.csv|labeled\.sor|plot\.png)|POST \/mcp)$/;
+const AUDITED_ROUTE = /^(POST \/v1\/(traces|ask|compare|cable|cable\/report\.(pdf|csv)|traces\/:id\/(labels|events|review|grade)|terms\/accept)|PUT \/v1\/traces\/:id\/expected-length|DELETE \/v1\/traces\/:id(\/labels|\/events\/:eventId)?|GET \/v1\/traces\/:id\/(report\.pdf|events\.csv|labeled\.sor|plot\.png)|POST \/mcp)$/;
 /** An upload, a deletion or a change to a trace: these records also carry the client's address. */
 const WRITE_ACTIONS = new Set<string>(['upload', 'delete', 'label', 'event_add', 'event_remove', 'expected_length']);
 
@@ -663,12 +663,15 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     }
     return store.get(req.keyId, traceId)?.expectedM;
   };
-  const sendFile = (reply: FastifyReply, f: FileOut) =>
-    reply
+  const sendFile = (reply: FastifyReply, f: FileOut) => {
+    // A fiber file says which expected length it used (meters, or none), so the page can show the same one.
+    if (f.expectedLengthM !== undefined) reply.header('x-expected-length-m', f.expectedLengthM === null ? 'none' : String(f.expectedLengthM));
+    return reply
       .header('content-type', f.contentType)
       .header('content-disposition', `attachment; filename="${f.fileName}"`)
       .header('cache-control', 'no-store')
       .send(Buffer.from(f.bytes));
+  };
 
   app.post('/v1/traces/:id/labels', async (req) => {
     const { id } = parse(TraceIdParam, req.params);
@@ -713,7 +716,15 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     // tell whether the fiber reaches its expected length) clears the one before, so a reloaded page never shows a stale Pass.
     if (!g.grade.notGraded) store.setGraded(req.keyId, g.stored.id, !!g.grade.pass);
     else store.clearGraded(req.keyId, g.stored.id);
-    return { trace_id: g.stored.id, profile: g.grade.profile, span: g.span, grade: g.grade, quality: g.quality };
+    return { trace_id: g.stored.id, profile: g.grade.profile, span: g.span, grade: g.grade, quality: g.quality, expected_length_m: exp ?? null };
+  });
+  // The expected length a person gave for a trace, and nothing else: no grade, no ask, no model, one audit record. The page
+  // sends each change of its length box here when no grade is on screen. REST only: no MCP or agent tool sets it.
+  app.put('/v1/traces/:id/expected-length', async (req) => {
+    const { id } = parse(TraceIdParam, req.params);
+    const b = parse(ExpectedLengthBody, req.body ?? {});
+    getStored(ctxFor(req), id);
+    return { trace_id: id, expected_length_m: takeExpected(req, id, b.expected_length_m) ?? null };
   });
   app.get('/v1/traces/:id/quality', async (req) => {
     const { id } = parse(TraceIdParam, req.params);
@@ -838,7 +849,8 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     if (!req.isMultipart() && (req.body as { deterministic_only?: unknown } | null)?.deterministic_only === true) {
       const b = parse(AskJsonBody, req.body);
       getStored(ctx, b.trace_id);
-      const result = await deterministicAsk(ctx, { traceId: b.trace_id, expectedLengthM: takeExpected(req, b.trace_id, b.expected_length_m) });
+      const used = takeExpected(req, b.trace_id, b.expected_length_m);
+      const result = await deterministicAsk(ctx, { traceId: b.trace_id, expectedLengthM: used });
       const st = store.get(req.keyId, b.trace_id);
       auditFor(req)({
         action: 'ask',
@@ -849,7 +861,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
         source: 'deterministic',
         deterministic_only: true,
       });
-      return result;
+      return { ...result, expected_length_m: used ?? null };
     }
     // Read the upload before taking a slot: a slow or stalled upload must not hold one of the few AI slots
     // (a JSON body has already arrived by the time this handler runs).
@@ -915,7 +927,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
         source: result.finding?.source ?? (result.deterministic ? 'deterministic' : 'model'),
         fallback: result.fallback,
       });
-      return result;
+      return { ...result, expected_length_m: expectedLengthM ?? null };
     });
   });
 

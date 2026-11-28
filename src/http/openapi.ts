@@ -1,10 +1,10 @@
 /** OpenAPI 3.1 document generated from the zod request schemas. */
 import { z } from 'zod';
 import type { Config } from '../config.js';
-import { UnitsQuery, AskJsonBody, PlotQuery, ReviewBody, CableBody, CableReportBody, CompareBody, ErrorBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, QualityQuery, ReportQuery, SamplesQuery, TermsAcceptBody, TraceIdParam, UploadQuery } from './schemas.js';
+import { UnitsQuery, AskJsonBody, PlotQuery, ReviewBody, CableBody, CableReportBody, CompareBody, ErrorBody, ExpectedLengthBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, QualityQuery, ReportQuery, SamplesQuery, TermsAcceptBody, TraceIdParam, UploadQuery } from './schemas.js';
 
 interface Op {
-  method: 'get' | 'post' | 'delete';
+  method: 'get' | 'post' | 'put' | 'delete';
   path: string;
   summary: string;
   auth: boolean;
@@ -22,9 +22,9 @@ const OPS: Op[] = [
   { method: 'get', path: '/', summary: 'Web page (drop a .sor file)', auth: false, ok: { status: 200, description: 'HTML page', contentType: 'text/html' } },
   { method: 'get', path: '/v1/status', summary: 'Service and AI status', auth: true, ok: { status: 200, description: 'Status' } },
   { method: 'post', path: '/v1/terms/accept', summary: 'Record that the person at the web page agreed to the terms of use (the current version only; 409 terms_outdated otherwise). Audited as terms_accept. API and MCP clients are not asked', auth: true, json: TermsAcceptBody, ok: { status: 200, description: '{ accepted: true, version, accepted_at }' } },
-  { method: 'post', path: '/v1/traces', summary: 'Upload and analyze a .sor file (multipart field "file", or application/octet-stream)', auth: true, units: true, query: UploadQuery, upload: 'trace', ok: { status: 201, description: '{ id, trace, fault, expires_at, reused? }' } },
-  { method: 'get', path: '/v1/traces', summary: 'Your own traces that are still held (never another key\'s): id, file name, wavelength, cable and fiber ids, length, last pass / fail answer', auth: true, ok: { status: 200, description: '{ traces: [{ id, file_name, wavelength_nm, cable_id, fiber_id, location_a, location_b, points, end_m, length_m, graded, last_used_at, expires_at }], count }' } },
-  { method: 'get', path: '/v1/traces/{id}', summary: 'An analyzed trace and its fault pick', auth: true, units: true, params: TraceIdParam, ok: { status: 200, description: '{ id, trace, fault, expires_at }' } },
+  { method: 'post', path: '/v1/traces', summary: 'Upload and analyze a .sor file (multipart field "file", or application/octet-stream)', auth: true, units: true, query: UploadQuery, upload: 'trace', ok: { status: 201, description: '{ id, trace, fault, expected_length_m, expires_at, reused? }' } },
+  { method: 'get', path: '/v1/traces', summary: 'Your own traces that are still held (never another key\'s): id, file name, wavelength, cable and fiber ids, length, last pass / fail answer', auth: true, ok: { status: 200, description: '{ traces: [{ id, file_name, wavelength_nm, cable_id, fiber_id, location_a, location_b, points, end_m, length_m, graded, expected_length_m, last_used_at, expires_at }], count }' } },
+  { method: 'get', path: '/v1/traces/{id}', summary: 'An analyzed trace and its fault pick', auth: true, units: true, params: TraceIdParam, ok: { status: 200, description: '{ id, trace, fault, expected_length_m, expires_at }' } },
   { method: 'get', path: '/v1/traces/{id}/samples', summary: 'Min/max-decimated display samples for plotting', auth: true, params: TraceIdParam, query: SamplesQuery, ok: { status: 200, description: '{ id, n, spacing_m, offset_m, bin_samples, bin_m, min[], max[] } (sample k is at offset_m + k * spacing_m, the events\' display scale)' } },
   { method: 'delete', path: '/v1/traces/{id}', summary: 'Delete a trace now (memory and disk)', auth: true, params: TraceIdParam, ok: { status: 204, description: 'Deleted' } },
   { method: 'post', path: '/v1/traces/{id}/labels', summary: 'Say what an event is (launch, patch, splice, splitter, bend, fault, end, ghost) or clear it (role null); the analysis uses it', auth: true, params: TraceIdParam, json: LabelBody, ok: { status: 200, description: '{ id, trace, fault, labels }' } },
@@ -32,7 +32,8 @@ const OPS: Op[] = [
   { method: 'post', path: '/v1/traces/{id}/events', summary: 'Add an event at a cursor, measured from the samples (5-point loss, reflectance, dB/km before it)', auth: true, units: true, params: TraceIdParam, json: EventAddBody, ok: { status: 201, description: '{ id, trace, fault, labels, event, steps, warnings }' } },
   { method: 'delete', path: '/v1/traces/{id}/events/{eventId}', summary: 'Remove a hand-added event (man-N)', auth: true, params: EventParam, ok: { status: 200, description: '{ id, trace, fault, labels }' } },
   { method: 'post', path: '/v1/traces/{id}/measure', summary: 'Cursor measurement: level, two_point, section (LSA dB/km), splice (5-point), reflectance, orl, event', auth: true, units: true, params: TraceIdParam, json: MeasureBody, ok: { status: 200, description: 'The value(s), steps and warnings' } },
-  { method: 'post', path: '/v1/traces/{id}/grade', summary: 'Span (launch / receive cables) and pass / fail against a limit profile, with shot-quality findings', auth: true, units: true, params: TraceIdParam, json: GradeBody, ok: { status: 200, description: '{ profile, span, grade, quality }' } },
+  { method: 'post', path: '/v1/traces/{id}/grade', summary: 'Span (launch / receive cables) and pass / fail against a limit profile, with shot-quality findings', auth: true, units: true, params: TraceIdParam, json: GradeBody, ok: { status: 200, description: '{ trace_id, profile, span, grade, quality, expected_length_m }' } },
+  { method: 'put', path: '/v1/traces/{id}/expected-length', summary: 'Keep (a number, meters past the launch cable) or forget (null) the expected length a person gave for a trace. Nothing else: no grade, no ask. Audited as expected_length', auth: true, params: TraceIdParam, json: ExpectedLengthBody, ok: { status: 200, description: '{ trace_id, expected_length_m }' } },
   { method: 'get', path: '/v1/traces/{id}/quality', summary: 'Shot-quality findings: pulse, launch cable, range, averaging, far-end signal, IOR, wavelength vs fiber type', auth: true, units: true, params: TraceIdParam, query: QualityQuery, ok: { status: 200, description: '{ worst, findings }' } },
   { method: 'get', path: '/v1/profiles', summary: 'The pass / fail limit profiles and their sources', auth: true, ok: { status: 200, description: '{ default, profiles }' } },
   { method: 'post', path: '/v1/compare', summary: 'Two traces of one fiber: bidirectional average, two-wavelength bend check, or baseline comparison', auth: true, units: true, json: CompareBody, ok: { status: 200, description: '{ kind, a, b, result }' } },
