@@ -226,8 +226,14 @@ Run these in order from a clean checkout on Node 22. Each must pass; stop at the
 2. `npm test` (or `npm run test:main` and then `npm run test:timing`: three files check wall-clock budgets, rerun them alone if one fails on a loaded machine).
 3. `npm run build && node dist/src/cli.js eval baseline`: the accuracy gate. Bar: 39/44 or better, every miss flagged "Possible gainer".
 4. `npm audit --omit=dev --audit-level=high`.
-5. `docker build -t backscatter-api:<version> .`, then `docker run --rm --entrypoint cat backscatter-api:<version> /app/sbom.cdx.json > sbom.cdx.json`.
-6. `npm run scan -- backscatter-api:<version>`: Trivy on the repository (HIGH and CRITICAL vulnerabilities, secrets, misconfigurations) and on the image (vulnerabilities, secrets). It fails when Trivy is not installed. Trivy downloads its vulnerability database on first use.
+5. `docker build -t backscatter-api:<version> .`, then record what it carries and keep the three files with the release:
+   - `docker run --rm --entrypoint cat backscatter-api:<version> /app/sbom.cdx.json > sbom.cdx.json` (the npm packages);
+   - `docker run --rm --entrypoint apk backscatter-api:<version> info -v | sort > os-packages.txt` (the OS packages; three of them, OpenSSL and zlib, float to the newest on Alpine 3.24 at build time, so this is where a release says which ones it shipped);
+   - `docker run --rm --entrypoint node backscatter-api:<version> -p "process.versions.node + ' openssl ' + process.versions.openssl + ' zlib ' + process.versions.zlib" > node-bundled.txt` (the OpenSSL and zlib inside Node, which Trivy does not assess).
+6. `npm run scan -- --release backscatter-api:<version>`. It fails when Trivy is not installed and downloads its vulnerability database on first use. What it gates:
+   - the repository: HIGH and CRITICAL vulnerabilities in the lockfile's packages, and any secret or misconfiguration at any severity;
+   - the image: every vulnerability that has a published fix, at any severity (`--ignore-unfixed`), and any secret at any severity.
+   The per-change run (`npm run scan -- <image>`, and CI) gates only HIGH and CRITICAL vulnerabilities in the image, so a medium finding in the base image stays out of unrelated commits and is cleared here.
 7. Move `SECURITY_TXT_EXPIRES` forward if it is under about two months away (see below), and read the [changelog](../CHANGELOG.md).
 
 ## Renewing `security.txt` every year

@@ -2,8 +2,8 @@
  * The migration runner (the backbone plan, section E): forward only, one transaction per file, each file recorded with its
  * sha256 in schema_migrations.
  *
- *  - The files are migrations/NNNN_name.sql, numbered 1, 2, 3 ... with no gap. The folder is found by walking up from this
- *    module, so it works from the source tree and from the build (the image copies it to dist/migrations).
+ *  - The files are migrations/NNNN_name.sql, numbered 1, 2, 3 ... with no gap. The folder is one fixed place two levels up
+ *    from this module (migrationsDir), so it works from the source tree and from the build (the image copies it to dist/migrations).
  *  - Before anything is applied, every migration the database already has is checked against the files: one whose file
  *    changed (another checksum), or one this build has no file for (a database newer than the code), stops the run with a
  *    MigrationError that names the version and the file, never the SQL. Nothing is applied after a refusal.
