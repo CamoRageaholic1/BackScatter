@@ -138,7 +138,7 @@ describe('listing persisted traces never analyzes them', () => {
 describe('audit keeps the review fields', () => {
   it('keeps count, kinds and status; drops a field with other text', () => {
     const got: Array<Record<string, any>> = [];
-    const sink = openAudit(null, (o) => got.push(o.audit as Record<string, any>));
+    const sink = openAudit(null, { stdout: { write: (line) => void got.push(JSON.parse(line)) } });
     sink.write({ action: 'review', trace_id: 'abc', count: 3, kinds: ['reflective_event', 'bend'], status: 'ok' });
     sink.write({ action: 'review', count: Number.NaN, kinds: ['bend', 'Free text, from a file'], status: 'has spaces' });
     assert.equal(got[0].count, 3);

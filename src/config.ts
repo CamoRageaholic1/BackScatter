@@ -75,6 +75,8 @@ export interface Config {
   analyze: { workers: number; timeoutMs: number; queue: number; perKey: number };
   ask: { deadlineMs: number; maxConcurrent: number; maxPerKey: number };
   auditLog: string | null;
+  /** SHUTDOWN_DEADLINE_MS */
+  shutdownDeadlineMs: number;
   ai: {
     provider: 'bedrock_mantle' | 'anthropic' | 'off';
     /** the selected provider's base URL, key and model (Bedrock Mantle's unless AI_PROVIDER=anthropic) */
@@ -245,6 +247,9 @@ const EnvSchema = z.object({
   ASK_MAX_CONCURRENT: intStr(4, 1, 1000),
   ASK_MAX_PER_KEY: intStr(2, 1, 1000),
   AUDIT_LOG: optStr,
+  // After SIGTERM or SIGINT: how long running requests may finish before open asks and reviews are aborted and the process exits.
+  // 200 s = the longest request (AGENT_DEADLINE_MS 90 s + analysis queue and time 90 s = 180 s) + 20 s; the EKS grace period leaves 240 s after SIGTERM (docs/operations.md, Stopping).
+  SHUTDOWN_DEADLINE_MS: intStr(200000, 1000, 600000),
   AI_PROVIDER: z.enum(['bedrock_mantle', 'anthropic', 'off']).optional().default('off'),
   BEDROCK_MANTLE_BASE_URL: z.string().trim().optional().transform((v) => v || DEFAULT_BEDROCK_BASE_URL),
   BEDROCK_API_KEY: optStr,
@@ -548,6 +553,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     analyze: { workers: e.ANALYZE_WORKERS, timeoutMs: e.ANALYZE_TIMEOUT_MS, queue: e.ANALYZE_QUEUE, perKey: e.ANALYZE_PER_KEY },
     ask: { deadlineMs: e.AGENT_DEADLINE_MS, maxConcurrent: e.ASK_MAX_CONCURRENT, maxPerKey: e.ASK_MAX_PER_KEY },
     auditLog,
+    shutdownDeadlineMs: e.SHUTDOWN_DEADLINE_MS,
     ai: {
       provider: e.AI_PROVIDER,
       ...(e.AI_PROVIDER === 'anthropic'

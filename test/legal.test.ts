@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { buildApp } from '../src/http/app.js';
 import { fillLegal, legalFacts, ttlText, type LegalFacts } from '../src/web/legal.js';
 import { runtimePackages } from '../scripts/third-party-notices.js';
-import { fakeDeps, testConfig } from './service-doubles.js';
+import { fakeDeps, fakeSor, KEY, testConfig } from './service-doubles.js';
 
 const ANTHROPIC = { AI_PROVIDER: 'anthropic', ANTHROPIC_API_KEY: 'test-anthropic-key' };
 const BEDROCK = { AI_PROVIDER: 'bedrock_mantle', BEDROCK_API_KEY: 'test-bedrock-key' };
@@ -68,6 +68,29 @@ describe('Legal dialog', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('says what the logs hold: the audit log records the address on writes and refusals, the service log never does', async () => {
+    const d = dialogOf(await pageWith());
+    assert.match(d, /The audit log also records your IP address when you upload a file, delete one or change a label or event, and for each request the server refuses \(a wrong or missing key or sign-in, a missing permission, a request from another site, or too many requests\), so that misuse can be traced\./);
+    assert.match(d, /The server's log holds no IP addresses\. Neither log holds file names, file text, notes or keys\./);
+    assert.ok(!d.includes('Logs never contain IP addresses'), 'the old sentence is gone');
+    // The same claims, checked against the running server: the address is in the audit lines (upload, refusal) and in no service log line.
+    const logs: string[] = [];
+    const audit: string[] = [];
+    const app = await buildApp({ config: testConfig({ LOG_LEVEL: 'info' }), deps: fakeDeps(), logStream: { write: (l) => void logs.push(l) }, auditStream: { write: (l) => void audit.push(l) } });
+    try {
+      const up = await app.inject({ method: 'POST', url: '/v1/traces', headers: { authorization: `Bearer ${KEY}`, 'content-type': 'application/octet-stream' }, payload: Buffer.from(fakeSor()), remoteAddress: '203.0.113.9' });
+      assert.equal(up.statusCode, 201);
+      const bad = await app.inject({ method: 'GET', url: '/v1/status', headers: { authorization: 'Bearer nope' }, remoteAddress: '203.0.113.10' });
+      assert.equal(bad.statusCode, 401);
+    } finally {
+      await app.close();
+    }
+    const recs = audit.map((l) => JSON.parse(l) as Record<string, unknown>);
+    assert.deepEqual(recs.map((r) => [r.action, r.ip]), [['upload', '203.0.113.9'], ['refused', '203.0.113.10']]);
+    assert.ok(logs.length > 0);
+    assert.ok(!logs.join('').includes('203.0.113'), 'no address in the service log');
   });
 
   it('names the AI service that receives data, and only that one', async () => {

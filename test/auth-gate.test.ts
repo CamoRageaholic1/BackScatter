@@ -155,8 +155,17 @@ describe('sign-in gate (AUTH_MODE=proxy)', () => {
       assert.equal(up.statusCode, 201, up.body);
       await app.close();
       const lines = readFileSync(join(dir, 'audit.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-      assert.equal(lines[0].action, 'upload');
-      assert.equal(lines[0].user, 'dave@example.net');
+      // The six refused sign-ins are one bounded record (same address, same reason); the upload follows, with the address.
+      const refused = lines.filter((l) => l.action === 'refused');
+      assert.equal(refused.length, 1, 'one refusal record per address and reason');
+      assert.equal(refused[0].http_status, 401);
+      assert.equal(refused[0].status, 'signin_required');
+      assert.equal(refused[0].ip, '127.0.0.1');
+      assert.equal(refused[0].route, 'GET /v1/status');
+      const upload = lines.find((l) => l.action === 'upload');
+      assert.equal(upload.user, 'dave@example.net');
+      assert.equal(upload.ip, '127.0.0.1');
+      assert.equal(upload.suppressed, undefined);
       assert.ok(!readFileSync(join(dir, 'audit.log'), 'utf8').includes(t.slice(0, 40)));
     } finally {
       await app.close();
