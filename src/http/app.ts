@@ -679,7 +679,10 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   app.post('/v1/traces/:id/grade', async (req) => {
     const { id } = parse(TraceIdParam, req.params);
     const g = await gradeTrace(ctxFor(req), id, parse(GradeBody, req.body ?? {}));
+    // The trace list keeps the latest outcome: a pass or a fail is recorded; a grade with no verdict (not graded, or cannot
+    // tell whether the fiber reaches its expected length) clears the one before, so a reloaded page never shows a stale Pass.
     if (!g.grade.notGraded) store.setGraded(req.keyId, g.stored.id, !!g.grade.pass);
+    else store.clearGraded(req.keyId, g.stored.id);
     return { trace_id: g.stored.id, profile: g.grade.profile, span: g.span, grade: g.grade, quality: g.quality };
   });
   app.get('/v1/traces/:id/quality', async (req) => {

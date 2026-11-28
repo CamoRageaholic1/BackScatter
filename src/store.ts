@@ -439,6 +439,14 @@ export class TraceStore {
     return true;
   }
 
+  /** Forget the last pass / fail answer (a newer grade gave none). False when the trace is gone. */
+  clearGraded(owner: string, id: string): boolean {
+    const e = this.get(owner, id);
+    if (!e) return false;
+    delete e.graded;
+    return true;
+  }
+
   /** This owner's traces that are held now (expired ones left out), oldest upload first. Does not touch the LRU order. */
   list(owner: string): StoredTrace[] {
     if (!OWNER_RE.test(owner)) return [];
