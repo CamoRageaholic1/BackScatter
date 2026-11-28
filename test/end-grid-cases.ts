@@ -30,6 +30,8 @@ export interface GridCase {
   tolM?: number;
   /** a cell whose right answer is a judgment call: listed in the report for the owner */
   unsure?: string;
+  /** either class is right, by whether the trace shows the light there (an angled far end past a splitter) */
+  mustEither?: OutcomeClass[];
 }
 
 const LAMBDA = 1550;
@@ -37,7 +39,7 @@ const N_FIBER = BSEngine.atLambda(BSEngine.FIBER_TYPES.G652D.n, LAMBDA);
 const wOf = (pulseNs: number) => BSEngine.pulseWidthM(pulseNs, N_FIBER);
 
 type Ev = { xM: number; type: TraceEvent['type']; lossDb: number | null; reflDb: number | null };
-function sim(elements: any[], pulseNs: number, rangeM: number, table: (d: (m: number) => number) => Ev[], seed = 3): Uint8Array {
+export function sim(elements: any[], pulseNs: number, rangeM: number, table: (d: (m: number) => number) => Ev[], seed = 3): Uint8Array {
   const res = BSEngine.simulate({ elements }, { lambda: LAMBDA, pulseNs, rangeM, avgSec: 30, seed });
   res.timestamp = 1700000000;
   const d = (m: number) => (m * N_FIBER) / res.settings.ior;
@@ -81,16 +83,15 @@ function breakCase(refl: string, pulseNs: number, marker: Marker, between: 'noth
     if (m !== null) t.push(endAt(m, marker === 'far-past' ? -30 : r));
     return t;
   };
-  const littleBefore = marker === 'little-before';
   return {
     name: `break ${refl}, ${pulseNs} ns, marker ${marker}, ${between}`,
     bytes: () => sim(els, pulseNs, range, table),
     expectedEndM: L,
     must: 'break',
-    atM: littleBefore ? B - Math.max(4 * W, 100) : B,
+    // a marker before the break still points the crew at the break, where the light ends
+    atM: B,
     // (a marker a little past the break, inside the end tolerance, is the same end: the answer may sit at it)
     tolM: Math.max(1.5 * W, 50) + (marker === 'little-past' ? near : 0),
-    ...(littleBefore ? { unsure: 'a marker before the break: the answer is a break at the marker, not where the light ends' } : {}),
   };
 }
 
@@ -100,6 +101,12 @@ export function breakGrid(): GridCase[] {
   for (const refl of Object.keys(BREAK_REFL)) for (const pulseNs of [10, 100, 1000, 10000]) for (const m of MARKERS) out.push(breakCase(refl, pulseNs, m, 'nothing'));
   for (const refl of Object.keys(BREAK_REFL)) for (const pulseNs of [100, 1000]) for (const between of ['splitter-8', 'splitter-128', 'noise-event', 'ghost'] as const) for (const m of ['at', 'far-past'] as const) {
     const c = breakCase(refl, pulseNs, m, between);
+    // At 1 us the backscatter past a 1:128 splitter stands only 3 to 4 dB over the noise: a weak end with no
+    // reflection is not placed well enough to call a break 5 km before the table's end.
+    if (between === 'splitter-128' && pulseNs === 1000 && m === 'far-past' && (refl === 'weak' || refl === 'nonreflective')) {
+      c.must = 'cannot';
+      c.unsure = 'a weak end (3 to 4 dB of backscatter past a 1:128 splitter) with no reflection, the table end 5 km on: cannot tell rather than break';
+    }
     // At 100 ns the backscatter past a 1:128 splitter is under the noise (at 1 us it is not, and the break shows).
     if (between === 'splitter-128' && pulseNs === 100) {
       if (refl === 'weak' || refl === 'nonreflective') { c.must = 'cannot'; c.unsure = 'a break the trace cannot see (past a 1:128 splitter, no visible reflection): cannot tell rather than break'; }
@@ -129,6 +136,15 @@ export function healthyGrid(): GridCase[] {
       (d) => [front, { xM: d(5000), type: 'splitter', lossDb: splitLoss(64), reflDb: null }, endAt(d(L), -60)], pulseNs === 100 ? 'cannot' : 'reaches'));
     const lb = [{ t: 'fiber', len: 1000 }, { t: 'connector', loss: 0.2, refl: -45 }, { t: 'fiber', len: 7000 }, { t: 'end', refl: -14.7 }];
     out.push(healthy(`with a 1 km launch cable, ${pulseNs} ns`, lb, pulseNs, 20000, 7000, (d) => [front, { xM: d(1000), type: 'reflective', lossDb: 0.2, reflDb: -45 }, endAt(d(8000), -14.7)], 'reaches', 1000));
+  }
+  // no end flag in the table, the splitter listed with its loss (review 4): an open far end shows as a
+  // reflection out of the noise, so the fiber reaches; an angled one past a big splitter cannot be seen
+  for (const n of [8, 32, 64, 128]) for (const pulseNs of [10, 30, 100]) for (const endRefl of [-14.7, -60]) {
+    const r = pulseNs <= 30 ? 12000 : 20000;
+    const els = [{ t: 'fiber', len: 5000 }, { t: 'splitter', ratio: n }, { t: 'fiber', len: 4000 }, { t: 'end', refl: endRefl }];
+    const name = `behind a 1:${n} splitter, no end flag, ${endRefl === -60 ? 'angled' : 'open'} far end, ${pulseNs} ns`;
+    // an angled far end is seen only when the backscatter past the splitter is (cells settled by the sim's own levels below)
+    out.push({ ...healthy(name, els, pulseNs, r, 9000, (d) => [front, { xM: d(5000), type: 'splitter', lossDb: splitLoss(n), reflDb: null }], endRefl === -60 ? 'cannot' : 'reaches'), ...(endRefl === -60 ? { mustEither: ['reaches', 'cannot'] as OutcomeClass[] } : {}) });
   }
   for (const len of [30, 300]) {
     out.push(healthy(`short jumper ${len} m, 10 ns`, [{ t: 'fiber', len }, { t: 'end', refl: -14.7 }], 10, 2000, len, (d) => [front, endAt(d(len), -14.7)], 'reaches'));
@@ -198,26 +214,115 @@ export function namedCases(): GridCase[] {
   out.push(brk('review 2: noise clipped flat after the light', () => handSor({ lightEndM: 5000, markerM: 10000, clipDb: -45.5 }), 10000, 5000));
   out.push(brk('review 2: the light with no loss at its end, marker far past (a re-saved file)', () => handSor({ lightEndM: 5000, markerM: 10000, listAtLight: true }), 10000, 5000));
   out.push({ name: 'review 2: a loss listed where the light ends, marker far past', bytes: () => handSor({ lightEndM: 5000, markerM: 10000, listLossAtLight: 18 }), expectedEndM: 10000, must: 'cannot' });
-  out.push(brk('review 2 note: a marker 500 m before the real end of a healthy fiber', () => handSor({ lightEndM: 10000, markerM: 9500 }), 10000, 9500, 1, 'the trace shows light 500 m past the marker; the answer is a break at the marker'));
+  out.push({ name: 'review 2 note: a marker 500 m before the real end of a healthy fiber', bytes: () => handSor({ lightEndM: 10000, markerM: 9500 }), expectedEndM: 10000, must: 'reaches' });
   out.push({ name: 'review 2 note: a trace that fades into the noise at the OTDR\'s marker', bytes: () => handSor({ lightEndM: 0, markerM: 10530, fade: true }), expectedEndM: 20000, must: 'cannot' });
   // round 3
   for (const pulseNs of [10, 30, 300, 3000]) {
     out.push(brk(`review 3: -14.7 dB break at 4 km, table end at 9 km, ${pulseNs} ns`, () => sim([{ t: 'fiber', len: 4000 }, { t: 'break', refl: -14.7 }], pulseNs, pulseNs <= 30 ? 12000 : 20000, (d) => [front, endAt(d(9000), -30)]), 9000, 4000, Math.max(1.5 * wOf(pulseNs), 50)));
   }
-  out.push({
-    name: 'review 3: 60 km at 10 ns, fades at about 32 km, no end flag, last table event at the fade',
-    bytes: () => {
-      // first find where this shot's light fades (the engine's end), then list a table event there
-      const els = [{ t: 'fiber', len: 60000 }, { t: 'end', refl: -14.7 }];
-      const t = analyzeTrace(parseSor(sim(els, 10, 70000, () => [front])));
-      const fadeM = t.engineEvents.find((e) => e.type === 'end')!.xM;
-      return sim(els, 10, 70000, () => [front, plainAt(fadeM, null)]);
-    },
-    expectedEndM: 60000, must: 'cannot',
-  });
+  for (const endRefl of [-14.7, -60]) {
+    out.push({
+      // (an open far end stands 24 dB out of the noise at 60 km: the light is shown to reach it; an angled one is not seen)
+      name: `review 3: 60 km at 10 ns, fades at about 45 km, no end flag, last table event at the fade, ${endRefl === -60 ? 'angled' : 'open'} far end`,
+      bytes: () => {
+        // first find where this shot's light fades (the engine's end), then list a table event there
+        const els = [{ t: 'fiber', len: 60000 }, { t: 'end', refl: endRefl }];
+        const t = analyzeTrace(parseSor(sim(els, 10, 70000, () => [front])));
+        const fadeM = t.engineEvents.find((e) => e.type === 'end')!.xM;
+        return sim(els, 10, 70000, () => [front, plainAt(fadeM, null)]);
+      },
+      expectedEndM: 60000, must: endRefl === -60 ? 'cannot' : 'reaches',
+    });
+  }
   out.push(brk('review 3: no end flag, a break at 500 m taken as the launch cable end', () => sim([{ t: 'fiber', len: 500 }, { t: 'break', refl: -14.7 }], 100, 20000, (d) => [front, plainAt(d(500), -14.7)]), 9000, 500));
   out.push(brk('review 3: the marker within 20 m of the end of the record', () => handSor({ lightEndM: 5000, markerM: 19990 }), 20000, 5000));
   return out;
 }
 
 export const allGridCases = (): GridCase[] => [...breakGrid(), ...healthyGrid(), ...namedCases()];
+
+// ── a generated sweep off the grid (the reviewers' method): random variants per family, judged only on
+// the answers that are never right. A broken fiber never reads as reaching (or PASS) and points at the
+// break; a healthy fiber never reads as a break.
+
+/** A small seeded generator (mulberry32), so the sweep is the same on every run. */
+function prng(seed0: number): () => number {
+  let a = seed0 >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export function sweepCases(count: number, seed0 = 20261127): GridCase[] {
+  const r = prng(seed0);
+  const pick = <T>(xs: readonly T[]): T => xs[Math.floor(r() * xs.length)];
+  const out: GridCase[] = [];
+  for (let i = 0; i < count; i++) {
+    const pulseNs = pick([3, 10, 30, 100, 300, 1000, 3000, 10000, 20000]);
+    const W = wOf(pulseNs);
+    const scale = pulseNs >= 10000 ? 3 : pulseNs >= 3000 ? 1.5 : 1;
+    const seed = 1 + Math.floor(r() * 50);
+    if (r() < 0.6) {
+      // a break, alone or past a splitter or a launch cable
+      // (a break at least 4 pulse widths in, and short of the records by more than 8 pulse widths: the
+      // product's end tolerance is 4 W, and a marker up to 2 W past the break is the same end, so at long
+      // pulses a shortfall inside about 6 W reads as reaching, by design: listed in the report)
+      const B = Math.round(Math.max((2500 + r() * 4000) * scale, 4 * W + 1500)), L = Math.round(Math.max(B * (1.6 + r()), B + 8 * W));
+      const refl = pick([-14.7, -25, -35, -45, -55, null]);
+      const before = pick(['nothing', 'nothing', 'splitter', 'launch'] as const);
+      const ratio = pick([4, 8, 16]);
+      const els: any[] = before === 'splitter' ? [{ t: 'fiber', len: B / 2 }, { t: 'splitter', ratio }, { t: 'fiber', len: B / 2 }]
+        : before === 'launch' ? [{ t: 'fiber', len: 1000 }, { t: 'connector', loss: 0.2, refl: -45 }, { t: 'fiber', len: B - 1000 }]
+        : [{ t: 'fiber', len: B }];
+      els.push({ t: 'break', refl });
+      // (marker offsets in units of max(2 W, 25 m): a little past stays inside the 4 W same-end tolerance)
+      const offset = pick([0, 0.5, 1, 'far', 'absent', 'listed', -1] as const);
+      const markerAt = (d: (m: number) => number) => (offset === 'far' ? d(L) : typeof offset === 'number' ? d(B) + offset * Math.max(2 * W, 25) : null);
+      const table = (d: (m: number) => number): Ev[] => {
+        const t: Ev[] = [front];
+        if (before === 'splitter') t.push({ xM: d(B / 2), type: 'splitter', lossDb: splitLoss(ratio), reflDb: null });
+        if (before === 'launch') t.push({ xM: d(1000), type: 'reflective', lossDb: 0.2, reflDb: -45 });
+        if (offset === 'listed') t.push(plainAt(d(B), refl));
+        const m = markerAt(d);
+        if (m !== null) t.push(endAt(m, offset === 'far' ? -30 : refl));
+        return t;
+      };
+      const near = typeof offset === 'number' && offset > 0 ? offset * Math.max(2 * W, 25) : 0;
+      out.push({
+        name: `sweep ${i}: break ${refl ?? 'non-reflective'} dB at ${B} m, ${pulseNs} ns, ${before}${before === 'splitter' ? ' 1:' + ratio : ''}, marker ${offset}, seed ${seed}`,
+        bytes: () => sim(els, pulseNs, Math.max(2 * L, 4 * B), table, seed),
+        expectedEndM: L, must: 'break', mustEither: ['break', 'cannot'], atM: B, tolM: Math.max(1.5 * W, 50) + near,
+      });
+    } else {
+      // a healthy fiber: plain, past a splitter, with an angled far end, a launch cable, with or without an end flag
+      const L = Math.round((3000 + r() * 9000) * scale);
+      const endRefl = pick([-14.7, -40, -60]);
+      const ratio = pick([0, 0, 8, 32, 64]);
+      const launch = r() < 0.3;
+      const flag = r() < 0.7;
+      const els: any[] = [];
+      if (launch) els.push({ t: 'fiber', len: 1000 }, { t: 'connector', loss: 0.2, refl: -45 });
+      if (ratio) els.push({ t: 'fiber', len: L / 2 }, { t: 'splitter', ratio }, { t: 'fiber', len: L / 2 });
+      else els.push({ t: 'fiber', len: L });
+      els.push({ t: 'end', refl: endRefl });
+      const lm = launch ? 1000 : 0;
+      const table = (d: (m: number) => number): Ev[] => {
+        const t: Ev[] = [front];
+        if (launch) t.push({ xM: d(1000), type: 'reflective', lossDb: 0.2, reflDb: -45 });
+        if (ratio) t.push({ xM: d(lm + L / 2), type: 'splitter', lossDb: splitLoss(ratio), reflDb: null });
+        if (flag) t.push(endAt(d(lm + L), endRefl));
+        return t;
+      };
+      out.push({
+        name: `sweep ${i}: healthy ${L} m, ${pulseNs} ns, ${ratio ? '1:' + ratio + ' splitter, ' : ''}far end ${endRefl} dB, ${launch ? 'launch cable, ' : ''}${flag ? 'end flag' : 'no end flag'}, seed ${seed}`,
+        bytes: () => sim(els, pulseNs, Math.max(1.6 * (L + lm), (L + lm) + 4 * W), table, seed),
+        expectedEndM: L + lm, must: 'reaches', mustEither: ['reaches', 'cannot'],
+      });
+    }
+  }
+  return out;
+}

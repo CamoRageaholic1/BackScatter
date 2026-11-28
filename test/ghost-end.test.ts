@@ -310,12 +310,12 @@ describe('the end of the light the rule still has to find', () => {
 });
 
 describe('deliberate: an OTDR end before the end of the light', () => {
-  it('a marker 500 m before the real end: Break at the marker, with the warning that backscatter continues', async () => {
+  it('a marker 500 m before the real end of a healthy fiber: the light goes on past it, so the fiber reaches, and the warning says why', async () => {
     const { f } = await answer(handSor({ lightEndM: 10000, markerM: 9500 }), 10000);
-    assert.equal(f.outcome, 'break');
-    assert.ok(Math.abs(f.point.displayM - 9500) < 1);
-    assert.ok(f.warnings.some((w) => /Backscatter continues past the OTDR's end marker/.test(w)), f.warnings.join(' | '));
-    assert.notEqual(f.confidence, 'high');
+    assert.notEqual(f.outcome, 'break');
+    assert.equal(f.reachesExpected, true);
+    assert.equal(f.continuity, 'reaches');
+    assert.ok(f.warnings.some((w) => /^The OTDR's end-of-fiber marker at .* is not where the light ends: the backscatter goes on past it/.test(w)), f.warnings.join(' | '));
   });
 
   it('a trace that fades into the noise at the OTDR\'s marker: the end of the light, not proof of a break, no PASS', async () => {
