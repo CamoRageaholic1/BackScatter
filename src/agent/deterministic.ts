@@ -66,7 +66,16 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
   const unresolved = cannot && typeof d.unresolved_shortfall_m === 'number' && typeof d.unresolved_last_m === 'number'
     ? `${dist(d.unresolved_shortfall_m, true)} short of the expected length (${dist(exp, true)}). ${pulse === 'this' ? 'This' : pulse.charAt(0).toUpperCase() + pulse.slice(1)} pulse cannot resolve the last ${dist(d.unresolved_last_m, true)}: this is not proof of a break, and the fiber is not shown reaching its length either. Shoot a shorter pulse or from the far end.`
     : null;
-  const notConfirmed = unresolved && fe ? `The light ends at ${fe}, ${unresolved} `
+  // the end the shortfall is measured from: where the trace shows the light ending, with the answer's +/-
+  const pm = `+/- ${dist(f.plus_minus_m)}`;
+  const seenM = typeof d.light_ends_past_launch_m === 'number' ? d.light_ends_past_launch_m : null;
+  const seenAt = seenM !== null ? `${dist(seenM, true)}${launch ? ' past the end of the launch cable' : ''} (${pm})` : at;
+  const named = seenM !== null && typeof f.past_launch_m === 'number' && typeof f.plus_minus_m === 'number' && Math.abs(f.past_launch_m - seenM) > 0.5 * f.plus_minus_m
+    ? ` (the event table's end is at ${dist(f.past_launch_m, true)}${launch ? ' past the end of the launch cable' : ''})` : '';
+  // a fiber that reaches only by the allowance for records that are a little off says so, in numbers
+  const byRecords = typeof d.short_of_expected_m === 'number' && typeof d.records_allowance_m === 'number'
+    ? `, ${dist(d.short_of_expected_m, true)} short of it: inside the ${dist(d.records_allowance_m, true)} allowed for records that are a little off (2 % of the expected length, at least ${dist(50)})` : '';
+  const notConfirmed = unresolved && fe ? `The light ends at ${seenAt}${named}, ${unresolved} `
     : cannot && fe ? `The far end is not confirmed: this trace shows no light past ${fe}, short of the expected length (${dist(exp, true)}), and that is not proof of a break either. ` : '';
   switch (outcomeFrom(d)) {
     case 'break': {
@@ -77,13 +86,15 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
       return exp === null
         ? `Far end of the light at ${at}, event ${id}. This is not proof of a break; enter the expected length to check for one.`
         : unresolved
-          ? `The light ends at ${at}, event ${id}, ${unresolved}`
+          ? `The light ends at ${seenAt}, event ${id}${named}, ${unresolved}`
         : d.far_end_not_confirmed === true
           ? `The far end is not confirmed: this trace shows no light past ${at}, event ${id}, short of the expected length (${dist(exp, true)}). This is not proof of a break.`
           : `The light fades into the noise at ${at}, event ${id}, short of the expected length (${dist(exp, true)}). This is not proof of a break: the shot may not reach that far.`;
     case 'reaches_expected':
       return type === 'end'
-        ? `No break found: the fiber reaches its expected length (${exp === null ? '?' : dist(exp, true)}); the light ends at ${at}, event ${id}.`
+        ? byRecords
+          ? `No break found: the fiber reaches its expected length (${exp === null ? '?' : dist(exp, true)}); the light ends at ${seenAt}, event ${id}${named}${byRecords}.`
+          : `No break found: the fiber reaches its expected length (${exp === null ? '?' : dist(exp, true)}); the light ends at ${at}, event ${id}.`
         : `${reached || 'No break found. '}The largest event is ${what}, event ${id}, at ${at}, under its limits.`;
     case 'event_of_concern': {
       const c = (d.concern ?? {}) as Record<string, unknown>;

@@ -7,7 +7,7 @@ import type { StoredTrace } from '../store.js';
 import type { FaultFinding } from './finding.js';
 import { fmtDist, reunitText } from '../units.js';
 import { cleanList, cleanText, round, untrustedBlock } from './sanitize.js';
-import { lightEndOf, notSeenOnTrace, unresolvedShortfall } from '../trace/continuity.js';
+import { endAllowance, lightEndOf, notSeenOnTrace, seenToM, unresolvedShortfall } from '../trace/continuity.js';
 
 export const MAX_EVENTS = 24;
 
@@ -135,6 +135,17 @@ export function compactFinding(f: FaultFinding): { summary: string; data: Record
     data.unresolved_shortfall_m = round(band.shortM, 1);
     data.unresolved_last_m = round(band.pulseM, 1);
     data.pulse_ns = t.meta.pulseNs;
+  }
+  // with an expected length: where the trace shows the light ending (the end a shortfall is measured from),
+  // and, for a fiber that reaches only by the allowance for records that are a little off, that allowance
+  if (f.expectedLengthM !== null && le) {
+    const expEnd = f.point.launchM + f.expectedLengthM, seen = seenToM(t, le);
+    data.light_ends_past_launch_m = round(seen - f.point.launchM, 1);
+    const a = endAllowance(t, expEnd);
+    if (f.continuity === 'reaches' && expEnd - seen > a.plusMinusM) {
+      data.short_of_expected_m = round(expEnd - seen, 1);
+      data.records_allowance_m = round(a.recordsM, 1);
+    }
   }
   if (f.continuity === 'cannot_tell' && le && (notSeenOnTrace(le) || le.flags.includes('end-unconfirmed'))) data.far_end_not_confirmed = true;
   if (f.alternatives.length) {
