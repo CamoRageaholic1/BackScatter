@@ -60,7 +60,7 @@
   // Chart colors and fonts live in PAL, in the trace plot section below.
   var ROLES = [
     ['launch', 'launch cable end'], ['patch', 'connector / patch'], ['splice', 'splice'], ['splitter', 'splitter'],
-    ['bend', 'bend'], ['fault', 'break / fault'], ['end', 'far end'], ['ghost', 'not real (ghost)']
+    ['bend', 'bend'], ['fault', 'break / fault'], ['end', 'far end of the fiber'], ['ghost', 'not real (ghost)']
   ];
   var ROLE_WORD = {};
   ROLES.forEach(function (r) { ROLE_WORD[r[0]] = r[1]; });
@@ -336,7 +336,7 @@
   }
   function statusRows(s) {
     var rows = [authRow(s.auth)];
-    if (s.ai.provider === 'off') rows.push({ label: 'AI', value: 'Off', level: '', why: 'Answers are deterministic.' });
+    if (s.ai.provider === 'off') rows.push({ label: 'AI', value: 'Off', level: '', why: 'Answers come from the trace analysis only.' });
     else {
       var model = String(s.ai.model || '').replace(/^openai\./, '');
       var who = s.ai.provider === 'anthropic' ? 'Claude' : s.ai.provider === 'bedrock_mantle' ? 'Bedrock' : String(s.ai.provider);
@@ -414,7 +414,9 @@
       statusView.signedOut = null;
       statusView.failed = false;
       renderStatus();
-      $('ai-hint').textContent = s.ai.provider === 'off' ? 'deterministic' : 'AI: ' + String(s.ai.model || '').replace(/^openai\./, '');
+      $('ai-hint').textContent = s.ai.provider === 'off' ? '' : 'AI: ' + String(s.ai.model || '').replace(/^openai\./, '');
+      // The note about the AI only when there is one.
+      $('ask-note').hidden = s.ai.provider === 'off';
       $('file-hint').textContent = 'max ' + s.limits.max_upload_mb + ' MB per file';
       renderDrop();
       loadProfiles();
@@ -685,6 +687,9 @@
   }
   // fetch() reports no upload progress, so the upload runs through XMLHttpRequest, which does. The error carries the same
   // status, code and retryAfter as send(), so the queue and needKey() treat both alike.
+  // Files the server refused for what they are (not a trace, too big, damaged): sending the same bytes again cannot help, so the
+  // list offers no Retry for them. Kept by file object, out of the queue's own state.
+  var noRetry = typeof WeakMap === 'function' ? new WeakMap() : null;
   function postFile(file, ctx) {
     return new Promise(function (resolve, reject) {
       function bad(msg, status, code) { var e = new Error(msg); if (status) e.status = status; if (code) e.code = code; return e; }
@@ -707,6 +712,7 @@
         var path = '';
         try { path = new URL(xhr.responseURL || '', location.href).pathname; } catch (e) { path = ''; }
         if (path && path !== '/v1/traces') { reject(bad('Your sign-in has ended. Reload the page to sign in again.', 401, 'signin_required')); return; }
+        if (xhr.status >= 400 && xhr.status < 500 && [401, 408, 429].indexOf(xhr.status) < 0 && noRetry) noRetry.set(file, true);
         if (xhr.status >= 200 && xhr.status < 300 && data) { resolve(data); return; }
         var err = bad((data && data.error && data.error.message) || ('HTTP ' + xhr.status), xhr.status, data && data.error && data.error.code);
         var ra = Number(xhr.getResponseHeader('retry-after'));
@@ -1134,7 +1140,7 @@
       if (pending) {
         li.appendChild(h('div', { class: 'tlist-act btn-row' },
           live ? h('button', { type: 'button', class: 'btn small', text: 'Cancel', 'data-k': 'c' + x.qid, 'aria-label': 'Cancel ' + x.fileName, onclick: function () { cancelRow(x); } }) : null,
-          (x.state === 'error' || x.state === 'canceled') && !x.final ? h('button', { type: 'button', class: 'btn small', text: 'Retry', 'data-k': 'r' + x.qid, 'aria-label': 'Retry ' + x.fileName, onclick: function () { uploadQ.retry(x); } }) : null,
+          (x.state === 'error' || x.state === 'canceled') && !x.final && !(noRetry && x.file && noRetry.get(x.file)) ? h('button', { type: 'button', class: 'btn small', text: 'Retry', 'data-k': 'r' + x.qid, 'aria-label': 'Retry ' + x.fileName, onclick: function () { uploadQ.retry(x); } }) : null,
           stuck ? h('button', { type: 'button', class: 'btn small', text: 'Remove from the list', 'data-k': 'x' + x.qid, 'aria-label': 'Remove ' + x.fileName + ' from the list', onclick: function () { dropPending(x); } }) : null));
       }
       ul.appendChild(li);
@@ -1362,6 +1368,28 @@
   // What the software detected, in plain words (not the engine's own type names).
   var DETECTED_WORD = { reflective: 'Connector (reflective)', nonreflective: 'Splice or bend (no reflection)', launch: 'Launch-end connector', end: 'End of the light', gain: 'Gain (reads as a gain)', splitter: 'Splitter', front: 'OTDR port', unknown: 'Unknown event' };
   function detectedWord(t) { return DETECTED_WORD[t] || 'Unknown event'; }
+  // The analysis flags, in words. Flags that only repeat what the row shows (a label, a hand-added event) are left out; one the
+  // page does not know is shown with its dashes as spaces rather than hidden.
+  var FLAG_WORD = {
+    'confirmed-by-engine': 'engine agrees', 'engine-only': 'engine only', 'not-reproduced': 'engine did not find it',
+    'possible-ghost': 'may be a ghost', 'beyond-end': 'past the end of the light', 'past-end': 'past the end of the light',
+    'front-panel': 'OTDR port', 'light-continues': 'light continues past it', 'matches-engine-end': 'engine end agrees',
+    'end-of-fiber-per-trace': 'end of the light', 'end-of-fiber': 'end of the light', 'otdr-end-marker': 'the OTDR marked the end',
+    'loss-measured-on-trace': 'loss read on the trace', 'out-of-range': 'outside the trace', saturated: 'reflection saturated',
+    'reflectance-corrected-for-bc': 'reflectance corrected', 'reflectance-not-physical': 'reflectance unreadable',
+    'in-noise': 'in the noise', 'near-noise': 'near the noise', 'low-snr': 'noisy here', 'not-checked': 'not checked'
+  };
+  var FLAG_HIDDEN = { 'user-label': 1, 'user-marked': 1, manual: 1 };
+  function flagWords(flags) {
+    var seen = {}, out = [];
+    (flags || []).forEach(function (f) {
+      if (FLAG_HIDDEN[f]) return;
+      var m = /^(matches|ghost-at) (\S+)$/.exec(f);
+      var w = m ? (m[1] === 'matches' ? 'same as ' : 'ghost of ') + dispId(m[2]) : Object.prototype.hasOwnProperty.call(FLAG_WORD, f) ? FLAG_WORD[f] : String(f).replace(/-/g, ' ');
+      if (!seen[w]) { seen[w] = 1; out.push(w); }
+    });
+    return out.join(', ');
+  }
   function labelOf(id) {
     var l = (state.trace && state.trace.labels) || [];
     for (var i = 0; i < l.length; i++) if (l[i].eventId === id) return l[i];
@@ -1434,7 +1462,7 @@
         h('td', { class: 'num c-loss' + (e.lossDb === null ? ' nil' : ''), 'data-label': 'loss ', text: e.lossDb === null ? '-' : fmt(e.lossDb, 2) }),
         h('td', { class: 'num c-refl', 'data-label': 'refl ', text: e.reflDb === null ? (e.saturated ? 'sat' : '-') : fmt(e.reflDb, 1) }),
         cellGrade,
-        h('td', { class: 'flag c-flags', text: (e.flags || []).filter(function (f) { return f !== 'user-label'; }).join(', ') }),
+        h('td', { class: 'flag c-flags', text: flagWords(e.flags) }),
         cellAct
       ]);
       // The list and the button do their own thing; only the row itself zooms.
@@ -1614,8 +1642,8 @@
   function isGainerWarning(w) { return /^possible gainer/i.test(String(w || '')); }
   // The fault finding, one source for the bar, the card, the events table and the plot. What kind of answer it is
   // comes from the server's outcome: only "break" says break.
-  var OUTCOME_TITLE = { 'break': 'Break', end_of_fiber: 'Far end of the light', reaches_expected: 'No break found', event_of_concern: 'Event of concern', marked_fault: 'Marked fault', no_clear_fault: 'No clear fault' };
-  var OUTCOME_SHORT = { 'break': 'Break', end_of_fiber: 'Far end', reaches_expected: 'No break', event_of_concern: 'Concern', marked_fault: 'Fault', no_clear_fault: 'Largest event' };
+  var OUTCOME_TITLE = { 'break': 'Break', end_of_fiber: 'End of the light', reaches_expected: 'No break found', event_of_concern: 'Event of concern', marked_fault: 'Marked fault', no_clear_fault: 'No clear fault' };
+  var OUTCOME_SHORT = { 'break': 'Break', end_of_fiber: 'Light ends', reaches_expected: 'No break', event_of_concern: 'Concern', marked_fault: 'Fault', no_clear_fault: 'Largest event' };
   function isMarginal(f) { return !!(f && f.outcome === 'event_of_concern' && f.concern && f.concern.marginal); }
   function outcomeTitle(f) { return !f ? '' : isMarginal(f) ? 'Marginal event' : OUTCOME_TITLE[f.outcome] || 'The pick'; }
   function outcomeShort(f) { return !f ? '' : isMarginal(f) ? 'Marginal' : f.outcome === 'reaches_expected' && f.type !== 'end' ? 'Largest event' : f.outcome === 'reaches_expected' ? 'Far end' : OUTCOME_SHORT[f.outcome] || 'Pick'; }
@@ -1632,14 +1660,14 @@
   function outcomeLine(f) {
     if (f.outcome === 'break') return 'Break: the light ends short of the expected length';
     if (f.outcome === 'end_of_fiber') return 'The light ends here. Without the expected length, that is not proof of a break';
-    if (f.outcome === 'reaches_expected') return f.type === 'end' ? 'No break: the fiber reaches its expected length' : 'No break: the fiber reaches its expected length. This is its biggest event';
+    if (f.outcome === 'reaches_expected') return f.type === 'end' ? 'No break: the fiber reaches its expected length' : 'No break: the fiber reaches its expected length. This is its largest event';
     if (f.outcome === 'event_of_concern') {
       var refl = f.concern && f.concern.check === 'reflectance';
       var where = f.type === 'nonreflective' ? 'a splice or bend' : f.type === 'reflective' ? 'a connector' : 'an event';
       return (isMarginal(f) ? 'Marginal ' + (refl ? 'reflectance' : 'loss') : (refl ? 'Reflectance' : 'Loss') + ' over the limit') + ' at ' + where;
     }
     if (f.outcome === 'marked_fault') return 'Marked by hand as the fault';
-    if (f.outcome === 'no_clear_fault') return 'No clear fault. This is the biggest event';
+    if (f.outcome === 'no_clear_fault') return 'No clear fault. This is the largest event';
     return 'The event picked';
   }
   // The length check in words: the one thing that decides whether a Pass can be trusted.
@@ -1756,7 +1784,7 @@
       var fact = function (k, v) { facts.appendChild(h('dt', { text: k })); facts.appendChild(h('dd', null, v)); };
       fact('Event', dispId(f.event_id) + ', ' + (TYPE_WORD[f.type] || f.type));
       fact('Confidence', h('span', { class: 'badge ' + (CONF_BADGE[f.confidence] || 'b-neutral'), text: cap(f.confidence) }));
-      fact('Source', f.source === 'model' ? 'AI pick, checked' : 'Deterministic');
+      fact('Found by', f.source === 'model' ? 'the AI, checked against the trace analysis' : 'the trace analysis');
       fact('OTDR reads', DM(f.display_m) + (f.launch_m > 0 ? ', launch cable ' + D(f.launch_m) : ', no launch cable'));
       if (f.loss_db !== null) fact('Loss', fmt(f.loss_db, 2) + ' dB' + (f.concern && f.concern.check === 'event loss' ? ' (limit ' + fmt(f.concern.limit, 2) + ' dB)' : ''));
       if (f.refl_db !== null) fact('Reflectance', fmt(f.refl_db, 1) + ' dB' + (f.concern && f.concern.check === 'reflectance' ? ' (limit ' + fmt(f.concern.limit, 1) + ' dB)' : ''));
@@ -1791,7 +1819,7 @@
     } else if (r.modelNote) {
       out.appendChild(h('details', null, h('summary', { text: "AI's own note (not checked)" }), h('p', { class: 'muted', text: idText(cv(r.modelNote)) })));
     }
-    var meta = r.deterministic ? 'Deterministic answer (AI is off on this server).' :
+    var meta = r.deterministic ? 'Found by the trace analysis. The AI is off on this server.' :
       'Model ' + r.model + ' via ' + r.api + ', ' + r.steps + ' step' + (r.steps === 1 ? '' : 's') + (r.usage ? ', ' + fmt(r.usage.total_tokens) + ' tokens' : '') + ', ' + fmt(r.latencyMs / 1000, 1) + ' s.';
     out.appendChild(h('div', { class: 'ai-line', text: meta }));
     if (r.toolTrace && r.toolTrace.length) {
@@ -2075,7 +2103,7 @@
       if (vl.tone === 'ok') bar.classList.add('is-pass');
       else if (vl.tone === 'bad') bar.classList.add('is-fail');
     } else {
-      word.textContent = 'Not graded yet';
+      word.textContent = 'Not graded';
       word.className = 'verdict-word v-none';
     }
     // The answer.
