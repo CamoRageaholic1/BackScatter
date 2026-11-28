@@ -30,11 +30,17 @@
  * not on every read: the ask's tool calls read their trace many times a second, and a write per read would take a row
  * lock and a WAL record for each. That write does not change the version.
  *
- * The blob rule. An upload writes the bytes before its transaction and, after it commits, makes sure they are still there
- * under the blob's advisory lock (rewriting them if a delete of the last other reference removed them meanwhile). A delete
- * that takes the last reference removes the blob row in its transaction and, after it commits, removes the bytes under
- * the same lock only if no row for them came back. Either order of the two leaves the bytes there exactly when a row uses
- * them. An upload that fails releases the bytes it wrote by the same rule.
+ * The blob rule: a committed row always has its bytes. An upload hashes and writes the bytes before its transaction,
+ * holding no connection and no lock (a temporary name, synced, renamed to the digest). Inside its transaction, after it
+ * counts its reference (BLOB_REF), it takes the blob's advisory lock, which it holds until it commits, and checks the file
+ * is there with a cheap check (a plain file of the right size; no second hash). Only when it is not, the rare race with a
+ * delete's release that ran between the write and the lock, it writes the bytes again under the lock. A delete that
+ * takes the last reference drops the blob row in its transaction and, after it commits, takes the same lock and removes
+ * the bytes only if no committed row for them is there. So the release either runs before the upload's lock (and the
+ * upload's check sees the file gone and writes it back before its commit) or waits for the upload's commit (and sees the
+ * row, and keeps the file). Lock order, the same everywhere: principal, trace row, blob row, then the blob's advisory
+ * lock; a delete takes only row locks, and a release only the advisory lock and a plain read, so there is no cycle. An
+ * upload that fails releases the bytes it wrote by the same rule.
  *
  * Who owns the pool: the caller. close() empties the cache and leaves the Db and the blob store open.
  */
@@ -285,6 +291,7 @@ export class PgTraceRepo implements TraceRepo {
     const launchM = opts.launchM;
     const mine = adopt(analysis, sha256, bytes);
     const header = JSON.stringify(headerOf({ trace: mine.trace } as StoredTrace));
+    // The bytes first, outside any transaction and lock (the blob rule in the header).
     await this.blobs.put(w.org, bytes);
     let stored: { row: Row; dropped: string | null } | null = null;
     try {
@@ -294,7 +301,7 @@ export class PgTraceRepo implements TraceRepo {
         const prev = peek[0] ?? null;
         const keep = await this.carried(p, w, prev, sha256, bytes, mine, opts.inherit);
         const r = await this.db.transaction(async (tx) => {
-          // Lock order, the same in every transaction here: the principal, then its trace row, then the blob rows.
+          // Lock order, the same in every transaction here: the principal, its trace row, the blob row, the blob's lock.
           await tx.query(SQL.PRINCIPAL_LOCK, [w.owner]);
           const { rows: cur } = await tx.query<{ version: number | string; sha256: string; live: boolean }>(SQL.TRACE_LOCK, [this.t(), w.org, w.owner, id]);
           const now = cur[0] ?? null;
@@ -308,6 +315,9 @@ export class PgTraceRepo implements TraceRepo {
           }
           let dropped: string | null = null;
           if (!now || now.sha256 !== sha256) await tx.query(SQL.BLOB_REF, [w.org, sha256, bytes.byteLength]);
+          // Until this commits, a release of these bytes waits; one that ran before the lock shows here as a missing file.
+          await tx.query(SQL.BLOB_LOCK, [w.org, sha256]);
+          if (!(await this.blobs.has(w.org, sha256, bytes.byteLength))) await this.blobs.put(w.org, bytes);
           if (now && now.sha256 !== sha256) dropped = (await this.unref(tx, w.org, now.sha256)) ? now.sha256 : null;
           const params = [this.t(), w.org, w.owner, id, sha256, name, bytes.byteLength, launchM ?? null, keep.expected ?? null, header, JSON.stringify(keep.labels), JSON.stringify(keep.added), this.ttlMs];
           // The replace is written only over the version inherit decided on (checked above, and again by the statement).
@@ -332,7 +342,6 @@ export class PgTraceRepo implements TraceRepo {
       await this.releaseBlob(w.org, sha256);
       throw new Error('trace store: too many changes to one trace at once');
     }
-    await this.ensureBlob(w.org, bytes, sha256);
     if (stored.dropped) await this.releaseBlob(w.org, stored.dropped);
     this.cache.set(cacheKey(w.org, sha256, launchM), mine);
     return this.entryOf(p, stored.row, mine);
@@ -469,14 +478,6 @@ export class PgTraceRepo implements TraceRepo {
     if (!rows[0] || Number(rows[0].refs) > 0) return false;
     await tx.query(SQL.BLOB_DROP, [org, sha256]);
     return true;
-  }
-
-  /** After an upload commits: the bytes are there (written again if a delete removed them meanwhile). Under the blob's lock. */
-  private async ensureBlob(org: string, bytes: Uint8Array, sha256: string): Promise<void> {
-    await this.db.transaction(async (tx) => {
-      await tx.query(SQL.BLOB_LOCK, [org, sha256]);
-      await this.blobs.put(org, bytes);
-    });
   }
 
   /** After a delete of the last reference, or a failed upload: remove the bytes unless a row uses them. Under the blob's lock. */
