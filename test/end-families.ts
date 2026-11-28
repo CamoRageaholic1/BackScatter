@@ -452,9 +452,10 @@ export const FAMILY_GATES: Array<{ term: string; family: string; name: string }>
   // echoTable): without it the connector's double bounce proves light past the break and the range misses it
   { term: 'echo skip', family: 'probe A', name: '1000 ns, 3 dB -20 dB connector 3 W before a -20 dB break at 3000 m, table end 10.0 W (1021 m) past' },
   { term: 'echo skip', family: 'connector before the break', name: '1000 ns, 3 dB -20 dB connector 3 W before a -20 dB break at 3000 m, table end 12.0 W (1225 m) past' },
-  // a reflection proves light at its rise, half a pulse width before its half-height edge and never past the
-  // listed position: at the listed position a broken fiber reads reaches
-  { term: 'rise at the edge', family: 'two or three events before the break', name: '100 ns, two 0.3 dB -35 dB connectors 4 W and 1.5 W before a -30 dB break, table end 6.5 W (66 m) past' },
+  // the samples climb to a reflection's top from its dip (reflectionProof): round eleven's 'rise at the edge' (the
+  // proof at half a pulse width before the half-height edge) is out, and this, its gate case, holds without it; with
+  // the climb taken out as well a broken fiber reads reaches here
+  { term: 'climb to the top', family: 'two or three events before the break', name: '100 ns, two 0.3 dB -35 dB connectors 4 W and 1.5 W before a -30 dB break, table end 6.5 W (66 m) past' },
   // the reflection proof's conditions (proofConditions): the margin over the noise's own peaks, the top that does
   // not climb on (a rise too slow to be the pulse), the fall within four pulse widths
   { term: 'peak margin', family: 'proof conditions', name: "300 ns, a non-reflective break at 3000 m, the table's end at 5000 m: a reflection over noise spread 2 dB, 8 dB over the floor" },
