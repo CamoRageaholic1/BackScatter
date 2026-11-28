@@ -31,7 +31,7 @@ For a full end-to-end check, upload a sample and ask, as in the [quickstart](qui
 
 ### Stopping
 
-The service handles `SIGTERM` and `SIGINT` by closing the HTTP server, then the worker pool, then exiting. There is no drain deadline. A running ask can last up to `AGENT_DEADLINE_MS` (90 s by default), and the signal does not cancel it: a platform that kills the process earlier (Docker stops after 10 s by default; the EKS template allows 30 s) cuts that ask off. The caller gets a failed connection; ask again.
+The service handles `SIGTERM` and `SIGINT` by closing the HTTP server, then the worker pool, then exiting. There is no drain deadline. A running ask can last up to `AGENT_DEADLINE_MS` (90 s by default), and the signal does not cancel it: a platform that kills the process earlier (Docker stops after 10 s by default; the EKS template allows 270 s after a 30 s `preStop` delay, [eks.md](eks.md#shutdown)) cuts that ask off. The caller gets a failed connection; ask again.
 
 ## Logs
 
@@ -114,7 +114,7 @@ Nothing here has been load-tested. These are the limits the code enforces and wh
 | Worker threads | `ANALYZE_WORKERS` (default 2), each capped at 512 MB of old-generation heap plus 64 MB young. |
 | The main process | Node itself, the page, 32 cached trace pictures, rate-limit state. |
 
-With the defaults those caps add up to more than 1 GiB, which is the memory limit in `docker-compose.yml` and the EKS template. Whether a real workload reaches it depends on file sizes; the EKS example lowers `TRACE_MAX_MB` to 384 for this reason. If you keep a 1 GiB limit, lower `TRACE_MAX_MB`; if you raise `MAX_UPLOAD_MB` or `ANALYZE_WORKERS`, raise the limit. A process killed for memory loses every in-memory trace.
+With the defaults those caps add up to more than 1 GiB, which is the memory limit in `docker-compose.yml`. The EKS template has a 2 GiB limit and an example `TRACE_MAX_MB` of 256 so that the store, the two workers' heaps and an allowance for the main process add up to 1664 MB (the table is in [eks.md](eks.md#memory-budget)). Whether a real workload reaches the limit depends on file sizes. If you keep a 1 GiB limit, lower `TRACE_MAX_MB`; if you raise `MAX_UPLOAD_MB` or `ANALYZE_WORKERS`, raise the limit. A process killed for memory loses every in-memory trace; without `PERSIST_DIR` that is all of them, with it the traces on disk come back after the restart.
 
 **CPU.** Parsing and analysis run in the worker threads, one file per thread. Routes, the deterministic answer, measurements, reports and the web page run on the main thread. Give the process at least `ANALYZE_WORKERS` plus one core to avoid the two competing.
 
@@ -153,7 +153,7 @@ docker compose up -d --build
 curl -s http://127.0.0.1:8080/v1/status | jq .version
 ```
 
-**EKS:** change the code or `IMAGE_TAG`, run `./deploy.sh image` and then `./deploy.sh apply` ([eks.md](eks.md#updating)). The Deployment does a rolling update with one extra pod and no unavailable pod: the new pod must pass `/healthz` before the old one is removed. It runs one replica with no volume for traces, so every rollout empties the store.
+**EKS:** change the code or `IMAGE_TAG`, run `./deploy.sh image` and then `./deploy.sh apply` ([eks.md](eks.md#updating)). The Deployment replaces its one pod with the `Recreate` strategy: the old pod stops first (up to 270 s, see [eks.md](eks.md#shutdown)), then the new one mounts the trace volume and must pass `/healthz`. There is a gap with no pod behind the load balancer on every rollout. Traces are on the volume, so they survive; the first rollout onto this volume starts empty ([eks.md](eks.md#upgrading-a-deployment-that-has-no-trace-volume)).
 
 **The service refuses to start on a bad setting.** A new version can add or tighten a setting (for example, `RATE_LIMIT_BURST` must be at least 6 since 2.3.1). It prints `Invalid configuration:` with every problem and exits with status 2. Under `restart: unless-stopped` that shows as a restart loop; read `docker compose logs` for the message.
 

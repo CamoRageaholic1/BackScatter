@@ -6,11 +6,12 @@ The service runs as one pod behind an Application Load Balancer that the AWS Loa
 browser ──HTTPS──> ALB (sign-in: Entra ID) ──x-amzn-oidc-data──> pod (checks it) ──> Bedrock or Anthropic (optional)
 ```
 
-Everything is in `deploy/eks/`: templates, four settings files you fill in (all gitignored), and `deploy.sh`.
+Everything is in `deploy/eks/`: templates, four settings files you fill in (all gitignored), and `deploy.sh`. Traces are kept on a persistent volume, so a restart or a new version does not lose them ([Storage](#storage)).
 
 ## What you need first
 
 - An EKS cluster with the **AWS Load Balancer Controller** installed (IngressClass `alb`), and subnets tagged for it (`kubernetes.io/role/elb=1` on public subnets for an internet-facing ALB).
+- A **StorageClass** for one EBS volume: the EBS CSI driver add-on installed, and a class with `volumeBindingMode: WaitForFirstConsumer` ([Storage](#storage)). The templates assume one named `gp3`.
 - Egress from the pods (a NAT gateway for private subnets) to: `public-keys.auth.elb.<region>.amazonaws.com` (the ALB's signing keys), and, if you turn the AI on, `bedrock-mantle.<region>.api.aws` or `api.anthropic.com`.
 - An **ACM certificate** in the cluster's region for the name people will open (for example `backscatter.yourcompany.com`), and a DNS zone where you can point that name at the ALB.
 - On your Mac: `aws` (signed in to the account), `kubectl` (pointed at the cluster), and Docker with `buildx`.
@@ -33,14 +34,14 @@ Both on one ALB is possible with two hostnames (one rule each); `AUTH_ALB_ISSUER
 
 ```sh
 cd deploy/eks
-cp site.env.example site.env          # region, account, hostname, certificate ARN, IDP=entra, ENTRA_TENANT_ID
+cp site.env.example site.env          # region, account, hostname, certificate ARN, IDP=entra, ENTRA_TENANT_ID, trace volume, NetworkPolicy switch
 cp config.env.example config.env      # service settings: AUTH_ALLOWED_DOMAINS, units, trace limits, AI on/off, the second opinion
 cp secrets.env.example secrets.env    # BEDROCK_API_KEY or ANTHROPIC_API_KEY, optional API_KEYS
 cp oidc.env.example oidc.env          # clientID and clientSecret from step 1
 chmod 600 secrets.env oidc.env
 ```
 
-No comments after values in these files (Kubernetes reads them literally). `config.env` cannot set sign-in: the Deployment pins `AUTH_MODE=proxy`, `AUTH_PROXY=alb`, `TRUST_PROXY=1` (one proxy, the ALB: the client address is the `X-Forwarded-For` entry the ALB added) and `ENVIRONMENT=production`, and `deploy.sh` supplies the ALB ARN and issuer.
+No comments after values in these files (Kubernetes reads them literally). `config.env` cannot set sign-in or the trace directory: the Deployment pins `AUTH_MODE=proxy`, `AUTH_PROXY=alb`, `TRUST_PROXY=1` (one proxy, the ALB: the client address is the `X-Forwarded-For` entry the ALB added), `ENVIRONMENT=production` and `PERSIST_DIR=/data/traces`, and `deploy.sh` supplies the ALB ARN and issuer (it refuses a `config.env` that sets any of them).
 
 ## 3. Build and push the image
 
@@ -82,6 +83,18 @@ Then open `https://<name>` in a browser: Entra sign-in, then the page with your 
 
 Change the code, commit, `./deploy.sh image`, then `./deploy.sh apply`. Changing `config.env`, `secrets.env` or `oidc.env` and running `./deploy.sh apply` rolls the pod too (the generated names change with the content). `./deploy.sh render` writes `.build/` without applying, to read or diff.
 
+### Upgrading a deployment that has no trace volume
+
+Older templates kept traces in memory only. On the first `./deploy.sh apply` of this version:
+
+- **Traces in the running pod are lost once.** They were never written anywhere, so nothing can be carried over. People upload again. From then on a restart, a rollout or an out-of-memory kill keeps them, with their labels and hand-added events, until `TRACE_TTL_MIN`.
+- The apply creates the volume claim `backscatter-data` and changes the Deployment strategy from `RollingUpdate` to `Recreate`. The old pod stops first (its 30 s `preStop` delay, then up to 240 s for running requests, see [Shutdown](#shutdown)), the volume attaches, the new pod starts. Expect the ALB to answer 503 for that time, and again on every rollout from now on.
+- The apply also raises the pod's memory request to 1 GiB and limit to 2 GiB ([Memory budget](#memory-budget)). Check the nodes have room: `kubectl -n backscatter describe pod -l app.kubernetes.io/name=backscatter-api` shows `FailedScheduling` if not. `TRACE_MAX_MB` in your `config.env` is yours to change: lower an old `384` to `256`, or the budget no longer fits.
+- A `site.env` that predates this version has no `STORAGE_CLASS`, `STORAGE_SIZE`, `NETWORK_POLICY` or `ALB_CIDRS`: `deploy.sh` then uses `gp3`, `10Gi`, `false` and none. Check that the class `gp3` exists (`kubectl get storageclass`) before you apply; otherwise the claim stays Pending and so does the pod.
+- If the apply stops with an error that `rollingUpdate` is not allowed with `Recreate`, remove it once and apply again: `kubectl -n backscatter patch deploy backscatter-api --type=json -p '[{"op":"remove","path":"/spec/strategy/rollingUpdate"}]'`. (Not seen on a cluster from here; client-side apply normally removes the field itself.)
+
+**Rolling back.** `kubectl -n backscatter rollout undo deploy/backscatter-api` goes back to the previous pod template (the old image: memory only, no volume mount). It does not touch the claim, and it keeps the `Recreate` strategy (a rollout undo restores the pod template only). The volume and every trace on it stay in the cluster, unused and unswept, because only the new version expires old files. If you are not coming back to this version, delete them: `kubectl -n backscatter delete pvc backscatter-data` (the volume goes with it when the class's reclaim policy is `Delete`, the default of classes made as in [Storage](#storage)). To go back by templates instead, check out the older commit and run `./deploy.sh apply`; `apply` does not prune the claim either.
+
 ## MCP clients
 
 They cannot sign in through a browser. `OPEN_MCP=true` in `site.env` adds `/mcp` to a second Ingress on the same ALB, evaluated first, that lets it through without the ALB sign-in. The service still checks an API key itself (`API_KEYS` in `secrets.env`). Leave it off until you use it.
@@ -90,11 +103,94 @@ That second Ingress always carries `/.well-known/security.txt` (RFC 9116, an exa
 
 ## Limits and hardening
 
-- **One replica.** Analyzed traces live in the pod's memory, so a second replica would not see traces uploaded to the first. A restart or a new version drops traces in flight (people upload again). Running several replicas needs a shared trace store; that is the next piece of work if you need it.
-- **ALB idle timeout.** The ingress sets it to 240 s (`idle_timeout.timeout_seconds` in `load-balancer-attributes`). The ALB default of 60 s would cut an ask (up to `AGENT_DEADLINE_MS`, 90 s, after an upload and its analysis) while the service waits for the model. Keep it above the service's `CONNECTION_TIMEOUT_MS` (210 s by default); if you raise `AGENT_DEADLINE_MS` or the analysis settings, raise both.
+- **One replica.** The store, the rate limits and the ask slots are per process, and the volume can be mounted by one pod at a time, so a second replica would neither see the first one's traces nor be allowed to start. A restart or a new version keeps the traces on the volume, but there is a gap while the one pod is replaced (`Recreate`). Running several replicas needs a shared trace store; that is the next piece of work if you need it.
+- **ALB idle timeout.** The ingress sets it to 240 s (`idle_timeout.timeout_seconds` in `load-balancer-attributes`). The ALB default of 60 s would cut an ask (up to `AGENT_DEADLINE_MS`, 90 s, after an upload and its analysis) while the service waits for the model. Keep it above the service's `CONNECTION_TIMEOUT_MS` (210 s by default); if you raise `AGENT_DEADLINE_MS` or the analysis settings, raise both, and the shutdown times in [Shutdown](#shutdown).
 - **Sign-out**: there is no sign-out button yet. The ALB session lasts `SESSION_HOURS` (default 12); removing someone from the Entra group stops their next sign-in.
-- **Reaching the pod.** From outside the cluster only the ALB does (the controller opens the pod port to the ALB's security group). Other pods in the cluster can still reach it over the cluster network; a NetworkPolicy closes that if your CNI enforces one. Either way nothing can forge the signed header: the ARN check rejects tokens from any other load balancer, and requests without it get `signin_required`.
+- **Reaching the pod.** From outside the cluster only the ALB does (the controller opens the pod port to the ALB's security group). Other pods in the cluster can still reach it over the cluster network unless you turn on the NetworkPolicy ([Reaching the pod](#reaching-the-pod-networkpolicy)). Either way nothing can forge the signed header: the ARN check rejects tokens from any other load balancer, and requests without it get `signin_required`.
 - **Secrets**: `secrets.env` and `oidc.env` become Kubernetes Secrets. For production, keep them in AWS Secrets Manager and sync them with the External Secrets Operator or the Secrets Store CSI driver instead of files on your Mac; the names the pod reads stay the same (for each of the secrets below, either the environment variable or a file in `backscatter-files` named by its `_FILE` twin in `config.env`, e.g. `ANTHROPIC_API_KEY_FILE=/run/secrets/<name>`; the variable wins when both are set). The pairs: `API_KEYS` / `API_KEYS_FILE`, `BEDROCK_API_KEY` / `BEDROCK_API_KEY_FILE`, `ANTHROPIC_API_KEY` / `ANTHROPIC_API_KEY_FILE` (see [models.md](models.md#anthropic-api)). So AWS Secrets Manager can deliver any of them as an env var (into `backscatter-secrets`) or as a mounted file (into `backscatter-files`, which you can also create by hand: `kubectl -n backscatter create secret generic backscatter-files --from-file=anthropic-key=/path/to/key`).
-- **Pod**: non-root (uid 10001, the same user the image runs as; the image has no `npm`), read-only root filesystem, no capabilities, no privilege escalation, `RuntimeDefault` seccomp, no service account token, and the namespace enforces the `restricted` Pod Security Standard.
+- **Pod**: non-root (uid 10001, the same user the image runs as; the image has no `npm`), read-only root filesystem (the only writable places are the trace volume at `/data` and a 64 MiB in-memory `/tmp`), no capabilities, no privilege escalation, `RuntimeDefault` seccomp, no service account token, and the namespace enforces the `restricted` Pod Security Standard, which allows a volume claim.
 - **Optional**: AWS WAF on the ALB (`alb.ingress.kubernetes.io/wafv2-acl-arn`), ALB access logs to S3 (`load-balancer-attributes`), and `SCHEME=internal` if it should only be reachable over VPN (the ALB then needs a NAT gateway to reach the sign-in endpoints).
 - Claims the ALB passes are capped at 11 KB by AWS (it returns 500 over that); Entra's user info is well under it.
+
+## Storage
+
+Traces, labels and hand-added events are written to a PersistentVolumeClaim (`backscatter-data`, `templates/pvc.yaml`), mounted at `/data`, with `PERSIST_DIR=/data/traces`. Each trace is two files under `/data/traces/<account>/` (the `.sor` and a small metadata file with the labels and hand-added events), each written under a temporary name and renamed into place.
+
+What the templates assume, all in `site.env`:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `STORAGE_CLASS` | `gp3` | A class backed by the EBS CSI driver with `volumeBindingMode: WaitForFirstConsumer`. Set it empty to use the cluster's default class. |
+| `STORAGE_SIZE` | `10Gi` | `Mi`, `Gi` or `Ti`. |
+
+EKS does not create a `gp3` class for you. If you have none, create it once (cluster-wide, not applied by `deploy.sh`):
+
+```yaml
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gp3
+provisioner: ebs.csi.aws.com
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true
+parameters:
+  type: gp3
+  fsType: ext4
+  encrypted: "true"
+```
+
+Things to know:
+
+- **Size.** 10 GiB holds about 5,000 traces of 2 MB. The service limits traces per signed-in account (`TRACE_MAX_PER_KEY`, 200 by default), not bytes on the volume, and one trace is at most `MAX_UPLOAD_MB` (20): the theoretical worst case is 200 x 20 MB = 4 GB for each account. Traces expire after `TRACE_TTL_MIN` and are swept every minute. There is no disk-full check: when the volume fills, uploads fail with a server error. Watch the volume's free space and grow `STORAGE_SIZE` (the class must allow expansion; a size can only grow).
+- **One zone.** An EBS volume lives in one availability zone, so the pod can only run on a node in that zone. `WaitForFirstConsumer` picks the zone of the first node the pod lands on. If that zone has no nodes later, the pod stays `Pending` with a volume node-affinity conflict.
+- **One pod.** The claim is `ReadWriteOnce` and the Deployment uses `Recreate`, so the old pod is gone before the new one mounts it. Detaching and attaching the volume adds some seconds to every rollout.
+- **Permissions.** The image runs as uid/gid 10001 and the store creates `<account>/` directories as 0700 and files as 0600 (`src/store.ts`), so all it needs is a directory that uid 10001 can create things in. A new EBS volume is owned by root, so the pod sets `fsGroup: 10001` (with `fsGroupChangePolicy: OnRootMismatch`, so a restart does not re-own every trace file): the volume's top directory becomes group 10001 and group-writable. The service uses the subdirectory `/data/traces`, so the filesystem's `lost+found` is not in its way. This relies on the CSI driver honoring `fsGroup`, which the EBS driver does; EFS or other drivers may need their own settings (not checked here).
+- **Not a backup.** One volume in one zone, holding data that expires in hours. Take EBS snapshots only if you need them; the files are the uploaded `.sor` data.
+- **The class of an existing claim cannot change.** Delete the claim (you lose the traces) and apply again.
+
+## Shutdown
+
+A stopping pod must keep answering the requests it has while the load balancer stops sending it new ones. The Deployment does this with a `preStop` delay and a grace period built from the longest request:
+
+| Step | Seconds | Source |
+|---|---|---|
+| `preStop` `sleep`: the target is deregistered and the ALB stops routing here, while the pod keeps serving | 30 | `lifecycle.preStop` in `deployment.yaml` |
+| Longest request the server allows | 210 | `CONNECTION_TIMEOUT_MS` default in `src/config.ts`: AI deadline 90 s + analysis queue and time 90 s (`ANALYZE_TIMEOUT_MS` 10 s x (queue 16 / workers 2 + 1)) + 30 s |
+| Slack | 30 | |
+| `terminationGracePeriodSeconds` | **270** | the sum, counted from the start of `preStop` |
+
+After `preStop` the service gets SIGTERM, stops accepting connections, closes idle ones and lets running requests finish (Fastify's default close; the service sets no deadline of its own, so the kubelet's kill at 270 s is the limit). The ingresses keep the ALB's side consistent: idle timeout 240 s (above the 210 s) and `deregistration_delay.timeout_seconds=240` (it was 30, which would have let the ALB cut a running request 30 s after the target was deregistered). If you raise `AGENT_DEADLINE_MS`, `REVIEW_DEADLINE_MS`, `ANALYZE_*` or `CONNECTION_TIMEOUT_MS`, recompute: grace = 30 + the new connection timeout + 30, and keep the ALB idle timeout and the deregistration delay above the connection timeout.
+
+Not covered: an upload still arriving at shutdown (`REQUEST_TIMEOUT_MS` allows up to 300 s for the whole body) can be cut, and the client sends it again. A rollout has a gap with no pod (`Recreate`), and the readiness probe is still the plain `/healthz`, which passes as soon as the server listens.
+
+## Memory budget
+
+The pod has a 2 GiB limit and a 1 GiB request. The worst case adds up like this (the analysis workers' heap caps are fixed in `src/tools/analyze-pool.ts`: 512 MB old generation and 64 MB young generation each, two workers by default):
+
+| Part | MB | Source |
+|---|---|---|
+| Trace store in memory | 256 | `TRACE_MAX_MB` in `config.env` |
+| 2 analysis workers x (512 + 64) | 1152 | `ANALYZE_WORKERS=2`, `analyze-pool.ts` |
+| Main process: heap, upload and response buffers, the page, and the analysis objects that the store's byte count leaves out | 256 | an allowance, not measured |
+| **Counted total** | **1664** | |
+| Limit | 2048 | `resources.limits.memory` |
+| Left for memory outside the V8 heaps (native code, thread stacks, buffers) | 384 | |
+
+The old numbers did not fit: the 1 GiB limit was already below a 384 MB store plus two 576 MB workers (1536 MB) before counting the main process at all. Nothing here was load-tested: the main process allowance and the 384 MB margin are estimates. If you raise `ANALYZE_WORKERS`, add 576 MB per worker to the table and to the limit; if you raise `TRACE_MAX_MB`, raise the limit by the same amount. Lowering `TRACE_MAX_MB` costs only speed: a trace evicted from memory is read back from the volume and analyzed again in the main process when someone opens it.
+
+## Reaching the pod (NetworkPolicy)
+
+Off by default. From outside the cluster only the ALB reaches the pod, but another workload in the cluster or VPC can connect to port 8080 directly and skip the sign-in. The service still refuses anything without a valid signed token, so this is a second wall. To turn it on, in `site.env`:
+
+```sh
+NETWORK_POLICY=true
+ALB_CIDRS=10.0.10.0/28,10.0.11.0/28    # the subnets the ALB runs in (example values)
+```
+
+`./deploy.sh apply` then also applies `templates/networkpolicy.yaml`: ingress to the pod on TCP 8080 only from those CIDRs. Requirements and limits:
+
+- **The cluster's network plugin must enforce NetworkPolicy.** Amazon VPC CNI does only when network policy support is switched on in the add-on (a recent version), Calico and Cilium do. On a cluster that does not, the object is accepted and has no effect, with no warning. Test it after turning it on: a `curl` to the pod IP on port 8080 from another pod should hang.
+- **The CIDRs are the ALB's subnets**, not the ALB's addresses (those change). The policy is only as narrow as those subnets: any pod or node in them is allowed too. Give the ALB its own small subnets (the `alb.ingress.kubernetes.io/subnets` annotation on the ingress, or subnet tags) instead of the subnets the nodes and pods use.
+- Ingress only: the pod's outgoing connections (Bedrock, Anthropic, the ALB's signing keys) are not restricted.
+- Kubelet health probes come from the node. VPC CNI, Calico and Cilium allow that by default (not checked from here). If your plugin does not, the pod never becomes ready: add the node subnets to `ALB_CIDRS` or fix the plugin.
+- `./deploy.sh check` uses `kubectl port-forward`, which does not go through the pod network and is not affected.
