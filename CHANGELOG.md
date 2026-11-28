@@ -23,6 +23,14 @@ All of these close findings from the security reviews. Read **Upgrade note** ite
 - Google is recognized as an ALB issuer by host name, so `https://accounts.google.com/`, `https://ACCOUNTS.google.com` and `:443` get the same allowlist requirement and the same verified-email and domain checks as the plain spelling.
 - **Upgrade note:** in production `AI_ALLOWED_HOSTS` refuses loopback, link-local and unspecified addresses (`127.0.0.1`, `169.254.169.254` in any spelling, `localhost`), so the model client cannot be pointed at this machine or a cloud metadata address.
 
+### Changed
+
+- The server keeps, per trace, the last expected length a person gave (`expected_length_m` on `POST /v1/ask`, `POST /v1/traces/:id/grade` or `POST /v1/cable`; `null` now clears it), and every verdict path uses it when the request carries none: the answer, the grade, the cable batch fiber by fiber, and the fiber and cable PDF and CSV. It comes back as `expected_length_m` with `GET /v1/traces/:id` and each `GET /v1/traces` row (a new optional field; nothing else changed shape), is audited as `expected_length` with the client address, like a label, survives a restart with `PERSIST_DIR`, and is never set by an MCP or agent tool. Before, a grade or a cable batch without the length could record a Pass over a break graded at the length, and a reload graded again without it ([docs/api.md](docs/api.md#the-expected-length-the-server-keeps)).
+
+### Fixed
+
+- A fiber whose checks fail stays FAIL when the trace cannot show it reaching its expected length: the cable batch no longer marks it not graded. The grade, the fiber PDF (verdict and notes), the fiber CSV (a not graded `far end not confirmed` check on the end row) and the cable PDF and CSV say the far end is not confirmed beside the FAIL.
+
 ## [2.3.2] - 2026-10-31
 
 ### Added

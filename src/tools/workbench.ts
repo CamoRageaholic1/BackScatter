@@ -178,6 +178,11 @@ export interface GradeOutcome {
   quality: { worst: string; findings: Finding[] };
 }
 
+/** Said beside a FAIL whose fiber the trace also does not show reaching its expected length: neither is hidden. */
+function farEndSentence(expectedM: number, seen: string | null, basis: string): string {
+  return `The far end is not confirmed: the trace does not show the fiber reaching its expected length (${fmtDist(expectedM)}${basis})${seen ? `; no light is seen past ${seen}${basis}` : ''}, and that is not proof of a break either.`;
+}
+
 /** Define the span and grade the fiber against a limit profile, with the shot-quality findings. */
 export async function gradeTrace(ctx: ServiceCtx, traceId: string, a: GradeArgs = {}): Promise<GradeOutcome> {
   const s = getStored(ctx, traceId);
@@ -205,20 +210,28 @@ export async function gradeTrace(ctx: ServiceCtx, traceId: string, a: GradeArgs 
     orlDb: s.sor.eventSummary?.orlDb ?? null,
   };
   let g = grade(t, span, profile, nm, opts);
-  // With an expected length the grade also answers continuity (src/trace/continuity.ts): a fiber the trace
-  // does not show reaching it is never a PASS. Cannot tell: not graded; a break: FAIL.
-  if (a.expected_length_m !== undefined) {
-    if (!(Number.isFinite(a.expected_length_m) && a.expected_length_m >= 1 && a.expected_length_m <= 400000)) throw new ServiceError(400, 'invalid_request', 'expected_length_m must be 1 to 400000 meters.');
+  // With an expected length (the caller's, else the one a person last gave for this trace) the grade also answers
+  // continuity (src/trace/continuity.ts): a fiber the trace does not show reaching it is never a PASS. Cannot tell:
+  // not graded, unless checks fail, which stay a FAIL and say the far end is not confirmed; a break: FAIL.
+  const expectedM = a.expected_length_m ?? s.expectedM;
+  if (expectedM !== undefined) {
+    if (!(Number.isFinite(expectedM) && expectedM >= 1 && expectedM <= 400000)) throw new ServiceError(400, 'invalid_request', 'expected_length_m must be 1 to 400000 meters.');
     const launchM = launchOf(t);
-    const c = continuityAt(t, launchM + a.expected_length_m);
+    const c = continuityAt(t, launchM + expectedM);
     if (c) g = { ...g, continuity: c };
+    if (c === 'cannot_tell' && !g.pass && !g.notGraded) {
+      const end = lightEndOf(t);
+      const seen = end ? fmtDist(seenToM(t, end) - launchM) : null;
+      const basis = launchM > 0 ? ' past the end of the launch cable' : '';
+      g = { ...g, reasons: [...g.reasons, farEndSentence(expectedM, seen, basis)].slice(0, 8) };
+    }
     if (c !== 'reaches' && g.pass) {
       const end = lightEndOf(t);
       const seen = end ? fmtDist(seenToM(t, end) - launchM) : null;
       const basis = launchM > 0 ? ' past the end of the launch cable' : '';
       const why = c === 'cannot_tell'
-        ? `The trace does not show the fiber reaching its expected length (${fmtDist(a.expected_length_m)}${basis}): no light is seen past ${seen}${basis}, and that is not proof of a break either. The far end is not confirmed, so the fiber is not graded.`
-        : `The fiber ends at ${seen}${basis}, short of its expected length (${fmtDist(a.expected_length_m)}${basis}): no continuity (break).`;
+        ? `The trace does not show the fiber reaching its expected length (${fmtDist(expectedM)}${basis}): no light is seen past ${seen}${basis}, and that is not proof of a break either. The far end is not confirmed, so the fiber is not graded.`
+        : `The fiber ends at ${seen}${basis}, short of its expected length (${fmtDist(expectedM)}${basis}): no continuity (break).`;
       g = c === 'cannot_tell'
         ? { ...g, pass: false, notGraded: true, summary: 'NOT GRADED: the far end is not confirmed on this trace.', reasons: [why] }
         : { ...g, pass: false, summary: 'FAIL: the fiber ends short of its expected length (break).', reasons: [why, ...g.reasons].slice(0, 8) };
@@ -282,7 +295,16 @@ export interface CableArgs {
 }
 
 /** One fiber's grade in the cable batch. `notGraded`: no check could be graded, so `pass` is false but it is not a failure. */
-export interface CableGrade { pass: boolean; notGraded?: true; summary: string; reasons: string[] }
+export interface CableGrade { pass: boolean; notGraded?: true; continuity?: 'reaches' | 'break' | 'cannot_tell'; summary: string; reasons: string[] }
+
+/**
+ * A fiber's reasons for the cable PDF and CSV. A FAIL whose far end is not confirmed starts with those words, so the PDF's
+ * one reason line says it beside the FAIL; the full sentence stays among the reasons (the CSV has them all).
+ */
+function fileReasons(g: CableGrade): string[] {
+  if (g.pass || g.notGraded || g.continuity !== 'cannot_tell') return g.reasons;
+  return ['Far end not confirmed', ...g.reasons];
+}
 
 /** The cable batch's pass / fail for one fiber: true, false, or null for an error or a fiber with nothing graded. */
 export function cablePass(g: CableGrade | { error: string } | undefined): boolean | null {
@@ -305,8 +327,9 @@ export async function cable(ctx: ServiceCtx, a: CableArgs): Promise<{ summary: R
   const grades: Record<string, CableGrade | { error: string }> = {};
   for (const s of stored) {
     try {
-      const g = await gradeTrace(ctx, s.id, { profile: a.profile });
-      grades[s.id] = { pass: g.grade.pass, ...(g.grade.notGraded ? { notGraded: true as const } : {}), summary: g.grade.summary, reasons: g.grade.reasons.slice(0, 5) };
+      // Each fiber at the batch's length when it gives one, else at the one a person last gave for that fiber.
+      const g = await gradeTrace(ctx, s.id, { profile: a.profile, ...(a.expected_length_m !== undefined ? { expected_length_m: a.expected_length_m } : {}) });
+      grades[s.id] = { pass: g.grade.pass, ...(g.grade.notGraded ? { notGraded: true as const } : {}), ...(g.grade.continuity ? { continuity: g.grade.continuity } : {}), summary: g.grade.summary, reasons: g.grade.reasons.slice(0, 5) };
     } catch (e) {
       grades[s.id] = { error: cleanText((e as Error).message, 200) };
     }
@@ -327,8 +350,10 @@ export async function cable(ctx: ServiceCtx, a: CableArgs): Promise<{ summary: R
     if (!r.flags.includes('far-end-not-confirmed')) continue;
     const g = grades[r.traceId];
     const why = 'The trace does not show this fiber reaching the far end of the cable, and it is not a break either (the light fades into the noise, or the OTDR\'s end is not seen on the trace): the far end is not confirmed. Shoot it from the far end or with a wider pulse.';
-    // (the profile's failing reasons stay; "all checks pass" does not, since the fiber is not graded)
-    grades[r.traceId] = { pass: false, notGraded: true, summary: 'NOT GRADED: the far end is not confirmed on this trace.', reasons: [why, ...(g && 'pass' in g && !g.pass ? g.reasons : [])].slice(0, 5) };
+    // A fiber whose checks fail stays a FAIL (never hidden as not graded), with the far end said beside it; one with
+    // nothing failing is not graded ("all checks pass" does not stand, since the far end is not confirmed).
+    if (g && 'pass' in g && !g.pass && !g.notGraded) grades[r.traceId] = { ...g, continuity: 'cannot_tell', reasons: g.reasons.some((x) => /^The far end is not confirmed/.test(x)) ? g.reasons : [...g.reasons, why].slice(0, 6) };
+    else grades[r.traceId] = { pass: false, notGraded: true, continuity: 'cannot_tell', summary: 'NOT GRADED: the far end is not confirmed on this trace.', reasons: [why] };
   }
   return { summary, grades, stored };
 }
@@ -388,9 +413,11 @@ export async function fiberFile(ctx: ServiceCtx, traceId: string, format: FiberF
     }
     return { bytes, contentType: CONTENT_TYPES.sor, fileName: safeDownloadName([...nameParts, 'labeled'], 'sor', 'trace') };
   }
+  // The query's length, else the one a person last gave for this trace: the file says what the page and the list say.
+  const expectedM = a.expected_length_m ?? s.expectedM;
   let g: GradeOutcome | null = null;
   try {
-    g = await gradeTrace(ctx, traceId, { profile: a.profile, launch_end: a.launch_end, receive_start: a.receive_start, receive_cable_m: a.receive_cable_m, connector_kind: a.connector_kind, ...(a.expected_length_m !== undefined ? { expected_length_m: a.expected_length_m } : {}) });
+    g = await gradeTrace(ctx, traceId, { profile: a.profile, launch_end: a.launch_end, receive_start: a.receive_start, receive_cable_m: a.receive_cable_m, connector_kind: a.connector_kind, ...(expectedM !== undefined ? { expected_length_m: expectedM } : {}) });
   } catch (e) {
     if (!(e instanceof ServiceError) || e.code === 'invalid_profile') throw e;
   }
@@ -398,10 +425,10 @@ export async function fiberFile(ctx: ServiceCtx, traceId: string, format: FiberF
   // that ends short of it is a break, and the verdict is FAIL (no continuity) whatever its events grade as.
   let noFaultNote: string | null = null;
   let brk: { eventId: string; xM: number; summary: string; pastLaunchM: number } | null = null;
-  if (a.expected_length_m !== undefined) {
+  if (expectedM !== undefined) {
     let f: Awaited<ReturnType<typeof findFault>> | null = null;
     try {
-      f = await findFault(ctx, { traceId, expectedLengthM: a.expected_length_m });
+      f = await findFault(ctx, { traceId, expectedLengthM: expectedM });
     } catch (e) {
       // No events and no end: nothing to check the expected length against. Export anyway, with a plain note.
       if (!(e instanceof ServiceError) || e.code !== 'no_fault') throw e;
@@ -413,11 +440,17 @@ export async function fiberFile(ctx: ServiceCtx, traceId: string, format: FiberF
   if (brk) {
     // The break shows in the event table (and the CSV result column) as a failed length check on the end event.
     const row = events.find((e) => e.id === brk.eventId);
-    const check = { name: 'length past launch', value: brk.pastLaunchM, limit: a.expected_length_m ?? null, unit: 'm', pass: false };
+    const check = { name: 'length past launch', value: brk.pastLaunchM, limit: expectedM ?? null, unit: 'm', pass: false };
     if (row) {
       row.checks = [...(row.checks ?? []), check];
       row.pass = false;
     }
+  }
+  if (!brk && expectedM !== undefined && g?.grade.continuity === 'cannot_tell') {
+    // The far end not confirmed shows in the event table (and the CSV checks column) on the last end event: not graded,
+    // so it neither fails the row nor passes it; the verdict and the notes say the sentence.
+    const end = [...events].reverse().find((e) => e.type === 'end');
+    if (end) end.checks = [...(end.checks ?? []), { name: 'far end not confirmed', value: end.xM - launchOf(t), limit: expectedM, unit: 'm', pass: null }];
   }
   const base = fiberInputFromTrace(t, s.sor);
   const input: FiberReportInput = {
@@ -427,7 +460,9 @@ export async function fiberFile(ctx: ServiceCtx, traceId: string, format: FiberF
     launchM: launchOf(t),
     ...(g ? { span: { startM: g.span.start.xM, endM: g.span.end.xM, lengthM: g.span.lengthM, lossDb: g.span.loss.levelDb ?? g.span.loss.sumDb } } : {}),
     ...(brk ? { verdict: { pass: false, reasons: [brk.summary, ...(g?.grade.reasons ?? [])] }, fault: { eventId: brk.eventId, xM: brk.xM } } : g && !g.grade.notGraded ? { verdict: { pass: g.grade.pass, reasons: g.grade.reasons } } : {}),
-    notes: cleanList([...(noFaultNote ? [noFaultNote] : []), ...(g?.grade.notGraded && g.grade.continuity === 'cannot_tell' ? [g.grade.reasons[0]] : []), ...(t.labels?.length ? [labelLine(t)] : []), ...(g ? g.quality.findings.filter((f) => f.severity !== 'info').map((f) => f.message) : [])], 12, 300),
+    notes: cleanList([...(noFaultNote ? [noFaultNote] : []), ...(g?.grade.notGraded && g.grade.continuity === 'cannot_tell' ? [g.grade.reasons[0]] : []),
+      // a FAIL whose far end is not confirmed says both, in the notes as well as the verdict's reasons
+      ...(g && !g.grade.notGraded && !g.grade.pass && g.grade.continuity === 'cannot_tell' ? g.grade.reasons.filter((x) => /^The far end is not confirmed/.test(x)) : []), ...(t.labels?.length ? [labelLine(t)] : []), ...(g ? g.quality.findings.filter((f) => f.severity !== 'info').map((f) => f.message) : [])], 12, 300),
   };
   if (format === 'csv') return { bytes: eventsCsv(input, { bom: !!a.bom }), contentType: CONTENT_TYPES.csv, fileName: safeDownloadName([...nameParts, 'events'], 'csv', 'events') };
   return { bytes: fiberReportPdf(input), contentType: CONTENT_TYPES.pdf, fileName: safeDownloadName([...nameParts, 'report'], 'pdf', 'report') };
@@ -457,7 +492,7 @@ export async function cableFile(ctx: ServiceCtx, a: CableArgs & { format: 'pdf' 
         worst: r.worstEvent ? { id: r.worstEvent.eventId, xM: r.worstEvent.xM, lossDb: r.worstEvent.lossDb, what: r.worstEvent.type } : null,
         faultM: r.status === 'short' ? r.endM : null,
         pass: cablePass(g),
-        reasons: g && 'reasons' in g ? g.reasons : g && 'error' in g ? [g.error] : [],
+        reasons: g && 'reasons' in g ? fileReasons(g) : g && 'error' in g ? [g.error] : [],
       };
     }),
     clusters: c.summary.clusters.map((k) => ({ distanceM: k.fiberM, fibers: k.fibers.map((f) => f.fiberId), note: k.note })),

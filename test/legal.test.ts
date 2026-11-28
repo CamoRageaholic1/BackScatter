@@ -93,7 +93,7 @@ describe('Legal dialog', () => {
   it('says what the logs hold: the audit log records the address on writes and refusals, the request log never does', async () => {
     const d = dialogOf(await pageWith());
     assert.match(d, /The server's request log records each request's method, path, result code and a request ID \(and the ID your software sent, if any\), and no IP address\./);
-    assert.match(d, /The audit log also records your IP address when you upload a trace file with the page or the API's upload call, delete one or change a label or event, and when the server refuses a request \(for example /);
+    assert.match(d, /The audit log also records your IP address when you upload a trace file with the page or the API's upload call, delete one, change a label or event or set a trace's expected length, and when the server refuses a request \(for example /);
     assert.match(d, /so that misuse can be traced\. A flood of refusals is not written one by one: it is cut to one record per address and reason a minute, plus a summary that names the addresses left out, so the log cannot be used to fill the disk\. Uploads sent through the AI tools \(MCP\) or together with an AI question are recorded without an address\./);
     assert.match(d, /The audit log is a file on the server or, when the server has no audit file, lines in the same output stream as the request log, so it is then kept as long as that stream is, addresses included\. While the audit file cannot be written, its records are copied to that stream too\. Neither log holds file names, file text, notes or keys\./);
     assert.ok(!d.includes('Logs never contain IP addresses') && !d.includes("The server's log holds no IP addresses"), 'the old sentences are gone');

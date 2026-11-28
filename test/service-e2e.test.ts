@@ -34,13 +34,14 @@ after(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+/** Ask with the case's expected length, or without one (null: the same file asked about before keeps the length it was given). */
 async function uploadAndAsk(c: EvalCase, note: string, expected = true) {
   const bytes = new Uint8Array(readFileSync(join(dir, c.file)));
   const up = multipart({}, { name: c.file, data: bytes });
   const t = await app.inject({ method: 'POST', url: '/v1/traces', headers: { ...auth, ...up.headers }, payload: up.body });
   assert.equal(t.statusCode, 201, t.body);
   const id = t.json().id;
-  const r = await app.inject({ method: 'POST', url: '/v1/ask', headers: auth, payload: { trace_id: id, note, ...(expected ? { expected_length_m: c.expectedLengthM } : {}) } });
+  const r = await app.inject({ method: 'POST', url: '/v1/ask', headers: auth, payload: { trace_id: id, note, expected_length_m: expected ? c.expectedLengthM : null } });
   assert.equal(r.statusCode, 200, r.body);
   return { trace: t.json(), ask: r.json() };
 }

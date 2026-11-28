@@ -50,6 +50,11 @@ describe('report and CSV take the expected length', () => {
       assert.equal(ask.outcome, 'break');
       assert.equal(ask.grade.pass, false);
 
+      // The ask kept the expected length for the trace, so the report without one in its query knows about the break too.
+      const kept = pdfText((await a.inject({ method: 'GET', url: `/v1/traces/${up.id}/report.pdf`, headers: auth })).rawPayload);
+      assert.match(kept, /no continuity/, 'the kept length reaches the report');
+      // Cleared (an explicit null), the report cannot know about the break.
+      await a.inject({ method: 'POST', url: '/v1/ask', headers: auth, payload: { trace_id: up.id, expected_length_m: null, deterministic_only: true } });
       const plain = pdfText((await a.inject({ method: 'GET', url: `/v1/traces/${up.id}/report.pdf`, headers: auth })).rawPayload);
       assert.ok(!/no continuity/.test(plain), 'without the expected length the report cannot know about the break');
 

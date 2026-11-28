@@ -54,13 +54,13 @@ function retention(f: LegalFacts): string {
     return (
       `<p>Trace files you upload are kept so they can be analyzed: in the server's memory, and on its disk in files only the server can read. ` +
       `Each one is deleted from disk ${ttl} after it was uploaded (uploading the same file again restarts the clock). ` +
-      `The memory copy can be dropped sooner when the server needs room. Labels and events you add are deleted with the trace.</p>`
+      `The memory copy can be dropped sooner when the server needs room. Labels and events you add, and the expected length you give for a trace, are deleted with the trace.</p>`
     );
   }
   return (
     `<p>Trace files you upload are kept only in the server's memory so they can be analyzed, never on its disk. ` +
     `Each one is deleted ${ttl} after it was uploaded (uploading the same file again restarts the clock), or sooner when the server restarts or needs room. ` +
-    `Labels and events you add are deleted with the trace.</p>`
+    `Labels and events you add, and the expected length you give for a trace, are deleted with the trace.</p>`
   );
 }
 

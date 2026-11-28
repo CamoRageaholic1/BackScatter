@@ -50,6 +50,11 @@ export const notGradedShot = (): VerdictShot => ({
   name: 'not graded', file: 'not-graded.sor',
   bytes: simShot({ elements: [{ t: 'fiber', len: 5000 }, { t: 'end', refl: -14.7 }] } as any, { lambda: 1650, pulseNs: 100, seed: 2 }, { fiberId: '5' }).bytes,
 });
+/** A plain 2,000 m fiber (cable NF-TEST, fiber id given): with 4,000 m expected it is a break. */
+export const cutShot = (fiberId: string, seed: number): VerdictShot => ({
+  name: 'cut ' + fiberId, file: 'cut-' + fiberId.toLowerCase() + '.sor', expectedM: 4000,
+  bytes: simShot({ elements: [{ t: 'fiber', len: 2000 }, { t: 'end', refl: -14.7 }] } as any, { lambda: 1550, seed }, { fiberId }).bytes,
+});
 /** A plain companion fiber on the same cable, so the page can summarize the cable. */
 export const mateShot = (): VerdictShot => ({
   name: 'mate', file: 'mate.sor',

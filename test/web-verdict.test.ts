@@ -151,7 +151,7 @@ describe('page: every pass / fail on the page goes through it', () => {
 describe('a fiber that ends short of its expected length', () => {
   const KEYS = 'verdict-key-0123456789abcdef';
   const hdr = { authorization: `Bearer ${KEYS}` };
-  it('grades Pass on its own events, breaks against the expected length, and the server keeps only the raw grade', async () => {
+  it('grades Pass on its own events, breaks against the expected length, and the length-blind Pass is not kept past a new length', async () => {
     const config = loadConfig({ AUTH_MODE: 'apikey', API_KEYS: KEYS, LOG_LEVEL: 'silent', RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000' });
     const a = await buildApp({ config, deps: defaultDeps(config), logger: false });
     try {
@@ -163,8 +163,13 @@ describe('a fiber that ends short of its expected length', () => {
       const ask = (await a.inject({ method: 'POST', url: '/v1/ask', headers: hdr, payload: { trace_id: up.id, expected_length_m: 9000, deterministic_only: true } })).json();
       assert.equal(ask.finding.outcome, 'break');
       const row = (await a.inject({ method: 'GET', url: '/v1/traces', headers: hdr })).json().traces[0];
-      assert.deepEqual(row.graded, { pass: true }, 'a reloaded page is told the raw grade');
-      assert.ok(!Object.keys(row).some((k) => /expected/.test(k)), 'and not the expected length: the server does not keep it');
+      // The ask kept the length for the trace, so the Pass graded without one no longer stands: a reloaded page is told
+      // neither the stale Pass nor a grade nobody asked for, and the length comes back with the row.
+      assert.equal(row.graded, null, 'never the length-blind Pass');
+      assert.equal(row.expected_length_m, 9000);
+      const again = (await a.inject({ method: 'POST', url: `/v1/traces/${up.id}/grade`, headers: hdr, payload: {} })).json();
+      assert.equal(again.grade.pass, false, 'graded again without a length: at the kept one, so the break fails');
+      assert.deepEqual((await a.inject({ method: 'GET', url: '/v1/traces', headers: hdr })).json().traces[0].graded, { pass: false });
     } finally {
       await a.close();
     }
