@@ -432,11 +432,41 @@ export function* echoesTheProofReads(): Generator<FamilyCase> {
   }
 }
 
+/**
+ * Round thirteen: the edge of the records allowance (the review's probe e9, case for case). A broken fiber, a plain
+ * break or a reflective connector 1 to 6 pulse widths before it, 30 ns to 3 us, and the table's end and the expected
+ * length a few metres past where the allowance, max(2 % of expected, 50 m, one pulse width), ends. Families step in
+ * whole pulse widths and jump over this band. Judged as the others: a broken fiber reads reaches (or PASS) here only
+ * within 2 m of the allowance.
+ */
+export function* allowanceEdge(): Generator<FamilyCase> {
+  const family = 'the edge of the allowance';
+  for (const pulseNs of [30, 100, 300, 1000, 3000]) {
+    const W = wOf(pulseNs), B = pulseNs >= 3000 ? 9000 : 3000, range = pulseNs >= 3000 ? 40000 : 20000;
+    const shapes: Array<[string, number[]]> = [['plain', []]];
+    for (const [cl, cr] of [[0.3, -20], [3, -30], [3, -45], [0.3, -35]]) for (const dW of [1, 1.5, 2, 3, 4, 6]) shapes.push([`${cl} dB ${cr} dB connector ${dW} W before`, [cl, cr, dW]]);
+    for (const refl of [-14.7, -30, -45, null] as Array<number | null>) for (const [sname, c] of shapes) {
+      const els = c.length ? [{ t: 'fiber', len: B - c[2] * W }, { t: 'connector', loss: c[0], refl: c[1] }, { t: 'fiber', len: c[2] * W }, { t: 'break', refl }] : [{ t: 'fiber', len: B }, { t: 'break', refl }];
+      const { res, d } = shot(els, pulseNs, range);
+      const bd = d(B);
+      for (const delta of [-2, 0, 2.5, 3, 4, 5, 6, 8, 10, 12, 16, 0.2 * W, 0.3 * W, 0.4 * W, 0.5 * W, 0.6 * W, 0.8 * W]) {
+        let exp = bd + 60;
+        for (let i = 0; i < 4; i++) exp = bd + Math.max(0.02 * exp, 50, W) + delta;
+        const short = exp - bd;
+        for (const mrefl of [refl, null]) {
+          if (mrefl === null && refl !== null && delta < 2.5) continue;
+          yield { family, name: `${pulseNs} ns, ${sname} a ${refl ?? 'non-reflective'} dB break at ${B} m, table end ${mrefl === null ? '(no reflectance)' : mrefl + ' dB'} and expected ${short.toFixed(1)} m past it`, bytes: () => sorOf(res, [FRONT, { xM: exp, type: 'end', reflDb: mrefl }]), expectedEndM: exp, breakM: bd, W };
+        }
+      }
+    }
+  }
+}
+
 export const FAMILIES: Record<string, () => Generator<FamilyCase>> = {
   'probe A': probeA, 'probe B': probeB, 'connector before the break': connectorBeforeBreak, 'two or three events before the break': eventsBeforeBreak,
   '10 and 30 ns, 3, 10 and 20 us': pulseEnds, unbroken, 'echo on the expected end': echoOnExpected, noise: noiseExpected, 'proof conditions': proofConditions,
   'a loss before a weak break': lossBeforeWeakBreak, 'a lossy connector, then a loss before the break': connectorThenLoss,
-  'echoes the proof must read': echoesTheProofReads,
+  'echoes the proof must read': echoesTheProofReads, 'the edge of the allowance': allowanceEdge,
 };
 
 /**
@@ -483,6 +513,11 @@ export const FAMILY_GATES: Array<{ term: string; family: string; name: string }>
   // a lone reflection past a strong reflective end, with only noise between them, never proves light past the end:
   // cannot tell, the range from the end to the reflection (analyze.ts loneAfterStrongEnd): the review's case 2c
   { term: 'lone reflection past a strong end', family: 'echoes the proof must read', name: '10000 ns, a 1 dB -45 dB connector 8 W before a -14.7 dB break at 33168 m, not listed, table end on its echo, expected far' },
+  // reaching is judged at the earliest the end can be (review 12, the edge of the allowance): a reflection at its rise
+  // (X1, X2), and the backscatter proof at its last window's start (X3)
+  { term: 'reflection at its rise', family: 'the edge of the allowance', name: '1000 ns, 0.3 dB -20 dB connector 2 W before a -14.7 dB break at 3000 m, table end -14.7 dB and expected 122.5 m past it' },
+  { term: 'reflection at its rise', family: 'the edge of the allowance', name: '3000 ns, 0.3 dB -20 dB connector 2 W before a -30 dB break at 9000 m, table end -30 dB and expected 459.4 m past it' },
+  { term: 'reaching from the proof window start', family: 'the edge of the allowance', name: '300 ns, 3 dB -45 dB connector 6 W before a -45 dB break at 3000 m, table end -45 dB and expected 73.7 m past it' },
   { term: 'near side of a read-off end', family: 'a lossy connector, then a loss before the break', name: '3000 ns, 6 dB -35 dB connector at 9000 m, 8 W of fiber, a 2 dB bend 3.5 W before a non-reflective dB break, table end and expected 8 W past, all listed' },
 ];
 
