@@ -29,11 +29,16 @@ export interface ServiceCtx {
 }
 
 export interface AuditEvent {
-  action: 'upload' | 'ask' | 'review' | 'delete' | 'mcp_tool' | 'label' | 'event_add' | 'event_remove' | 'export';
+  action: 'upload' | 'ask' | 'review' | 'delete' | 'mcp_tool' | 'label' | 'event_add' | 'event_remove' | 'export' | 'compare' | 'cable' | 'refused' | 'audit_recovered';
   key_id?: string;
   /** AUTH_MODE=proxy: the signed-in account (email or sign-in name from the gate's signed token) */
   user?: string;
+  /** always the server's own id (never the client's header) */
   request_id?: string;
+  /** the id the client sent in X-Request-Id, when it matches the id pattern; kept apart so it cannot stand in for request_id */
+  client_request_id?: string;
+  /** the client's address (TRUST_PROXY decides which hop): on a refusal and on a write (upload, delete, label, event_add, event_remove) */
+  ip?: string;
   trace_id?: string;
   trace_sha?: string;
   /** ask / mcp_tool: the display distance of the reported finding (meters on the OTDR, file IOR) */
@@ -53,6 +58,10 @@ export interface AuditEvent {
   count?: number;
   kinds?: string[];
   status?: string;
+  /** refused: the route pattern the router matched, the HTTP status, and (in `status`) the error code; `suppressed` is how many refusals were left out since the last record */
+  route?: string;
+  http_status?: number;
+  suppressed?: number;
   /**
    * upload: a replace of the same file with another launch length. launch_m is the length given; labels_kept counts the
    * labels carried over; events_kept and labels_dropped are ids and roles only, never the reason text (non-negotiable 7).

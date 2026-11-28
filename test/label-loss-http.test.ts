@@ -178,7 +178,7 @@ describe('a label the new analysis cannot keep', () => {
 describe('the audit log keeps the replace fields to their shapes', () => {
   it('drops ids, roles and numbers that are not plain, and never passes a reason through', () => {
     const got: Array<Record<string, any>> = [];
-    const sink = openAudit(null, (o) => got.push(o.audit as Record<string, any>));
+    const sink = openAudit(null, { stdout: { write: (line) => void got.push(JSON.parse(line)) } });
     sink.write({ action: 'upload', launch_m: 300, labels_kept: 2, events_kept: ['man-1'], labels_dropped: [{ event_id: 'eng-1', role: 'bend', reason: 'SECRET' } as never] });
     sink.write({ action: 'upload', launch_m: Number.NaN, labels_kept: '2' as never, events_kept: ['<script>'], labels_dropped: [{ event_id: 'eng-1', role: 'not a role' }] });
     assert.deepEqual(got[0].labels_dropped, [{ event_id: 'eng-1', role: 'bend' }]);

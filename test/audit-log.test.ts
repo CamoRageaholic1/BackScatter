@@ -1,0 +1,372 @@
+// The audit log: written whatever LOG_LEVEL says, never turns a completed action into an error, reopened on SIGHUP,
+// covers REST compare and cable, files every record under the server's own request id, records refusals (bounded) and
+// the client's address on refusals and writes, and keeps every field to its pattern.
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, it } from 'node:test';
+import { loadConfig } from '../src/config.js';
+import { buildApp } from '../src/http/app.js';
+import { openAudit, RefusalBound } from '../src/http/audit.js';
+import { installSignalHandlers } from '../src/http/shutdown.js';
+import { simShot } from '../src/multi/sim.js';
+import { defaultDeps } from '../src/tools/deps.js';
+import { fakeDeps, fakeSor } from './service-doubles.js';
+
+const KEY = 'auditlog-key-0123456789abcdef';
+const RO = 'auditlog-read-0123456789abcdef';
+const auth = { authorization: `Bearer ${KEY}` };
+const octet = { ...auth, 'content-type': 'application/octet-stream' };
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+const cfg = (extra: Record<string, string> = {}) =>
+  loadConfig({ AUTH_MODE: 'apikey', API_KEYS: `${KEY},${RO}:read`, LOG_LEVEL: 'silent', RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000', ...extra });
+const tmp = () => mkdtempSync(join(tmpdir(), 'bsx-auditlog-'));
+const linesOf = (path: string) => readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, any>);
+const sink = () => {
+  const got: string[] = [];
+  return { got, write: (s: string) => void got.push(s), json: () => got.map((l) => JSON.parse(l) as Record<string, any>) };
+};
+const up = (a: { inject: (o: object) => Promise<any> }, comment: string, headers: Record<string, string> = octet) =>
+  a.inject({ method: 'POST', url: '/v1/traces?name=a.sor', headers, payload: Buffer.from(fakeSor({ comment })) });
+
+describe('audit records are written whatever LOG_LEVEL says', () => {
+  it('without AUDIT_LOG they go to standard output as JSON lines marked "log":"audit", not through the application logger', async () => {
+    const audit = sink();
+    const logs = sink();
+    // The default logger at LOG_LEVEL=silent: it writes nothing, the audit record must still appear.
+    const app = await buildApp({ config: cfg({ LOG_LEVEL: 'silent' }), deps: fakeDeps(), logStream: logs, auditStream: audit });
+    try {
+      assert.equal((await up(app, 'one')).statusCode, 201);
+    } finally {
+      await app.close();
+    }
+    assert.deepEqual(logs.got, [], 'the application logger is silent');
+    const recs = audit.json();
+    assert.equal(recs.length, 1);
+    assert.equal(recs[0].log, 'audit');
+    assert.equal(recs[0].action, 'upload');
+    assert.ok(audit.got[0].startsWith('{"log":"audit",'), 'the marker comes first');
+    assert.equal(recs[0].audit_degraded, undefined);
+  });
+
+  it('with AUDIT_LOG they go to the file (0600) at LOG_LEVEL=silent too', async () => {
+    const dir = tmp();
+    const path = join(dir, 'a', 'audit.log');
+    const audit = sink();
+    const app = await buildApp({ config: cfg({ AUDIT_LOG: path }), deps: fakeDeps(), auditStream: audit });
+    try {
+      await up(app, 'one');
+      await app.close();
+      assert.deepEqual(linesOf(path).map((l) => l.action), ['upload']);
+      assert.equal(statSync(path).mode & 0o777, 0o600);
+      assert.deepEqual(audit.got, [], 'nothing on standard output while the file works');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('a failed audit write never fails the action', () => {
+  it('answers 201, reports on the error log, counts, keeps the record on standard output, and the next write tries again', async () => {
+    const dir = tmp();
+    const path = join(dir, 'audit.log');
+    const logs = sink();
+    const audit = sink();
+    let failing = true;
+    const auditIo = {
+      write: (fd: number, d: string) => {
+        if (failing) throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+        return writeSync(fd, d);
+      },
+    };
+    const app = await buildApp({ config: cfg({ AUDIT_LOG: path, LOG_LEVEL: 'error' }), deps: fakeDeps(), logStream: logs, auditStream: audit, auditIo });
+    try {
+      const r = await up(app, 'first');
+      assert.equal(r.statusCode, 201, 'the upload happened and is answered as such');
+      const s1 = app.lifecycle.auditStats();
+      assert.equal(s1.failed, 1);
+      assert.equal(s1.consecutive_failures, 1);
+      assert.ok(s1.failing_since);
+      const errLine = logs.json().find((l) => /audit write failed/.test(String(l.msg)));
+      assert.ok(errLine, 'reported on the error log');
+      assert.equal(errLine.level, 50);
+      assert.equal(errLine.audit_error.code, 'ENOSPC');
+      const degraded = audit.json();
+      assert.equal(degraded.length, 1);
+      assert.equal(degraded[0].audit_degraded, true);
+      assert.equal(degraded[0].action, 'upload', 'the record is not lost');
+
+      failing = false;
+      assert.equal((await up(app, 'second')).statusCode, 201);
+      const s2 = app.lifecycle.auditStats();
+      assert.equal(s2.consecutive_failures, 0, 'the next write tried again and worked');
+      assert.equal(s2.failing_since, null);
+      assert.equal(s2.failed, 1, 'the earlier failure stays counted');
+      await app.close();
+      const lines = linesOf(path);
+      assert.deepEqual(lines.map((l) => l.action), ['upload', 'audit_recovered']);
+      assert.equal(lines[1].count, 1, 'the file says one record went to standard output meanwhile');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a half-written line is followed by a newline, so every line still parses', () => {
+    const dir = tmp();
+    try {
+      const path = join(dir, 'audit.log');
+      let n = 0;
+      const s = openAudit(path, {
+        stdout: null,
+        io: {
+          write: (fd, d) => {
+            if (n++ === 0) {
+              writeSync(fd, d.slice(0, 10));
+              return 10;
+            }
+            return writeSync(fd, d);
+          },
+        },
+      });
+      s.write({ action: 'delete', trace_id: '0123456789abcdef' });
+      s.write({ action: 'delete', trace_id: 'fedcba9876543210' });
+      s.close();
+      const raw = readFileSync(path, 'utf8').split('\n').filter(Boolean);
+      assert.equal(raw.length, 3);
+      assert.throws(() => JSON.parse(raw[0]));
+      assert.equal(JSON.parse(raw[1]).trace_id, 'fedcba9876543210');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('after a sustained failure the audited requests are refused (503 audit_unavailable) until the file can be written; reads and /healthz are not', async () => {
+    const dir = tmp();
+    const path = join(dir, 'audit.log');
+    let t = 1_000_000;
+    let failing = true;
+    const audit = sink();
+    const s = openAudit(path, {
+      stdout: audit,
+      now: () => t,
+      io: { write: (fd, d) => (failing ? (() => { throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' }); })() : writeSync(fd, d)) },
+    });
+    const app = await buildApp({ config: cfg({ AUDIT_LOG: path }), deps: fakeDeps(), auditSink: s });
+    try {
+      assert.equal((await up(app, 'a')).statusCode, 201, 'the first failure does not stop anything');
+      t += 10_000;
+      assert.equal((await up(app, 'b')).statusCode, 201, 'nor does one under 30 s');
+      t += 25_000;
+      const refused = await up(app, 'c');
+      assert.equal(refused.statusCode, 503);
+      assert.equal(refused.json().error.code, 'audit_unavailable');
+      assert.equal(refused.headers['retry-after'], '5');
+      assert.equal((await app.inject({ method: 'GET', url: '/v1/status', headers: auth })).statusCode, 200, 'a read is not refused');
+      assert.equal((await app.inject({ method: 'GET', url: '/healthz' })).statusCode, 200);
+      assert.equal((await app.inject({ method: 'DELETE', url: '/v1/traces/0123456789abcdef', headers: auth })).statusCode, 503, 'a delete must be audited too');
+
+      failing = false;
+      t += 1_000; // under the probe interval: still refused, the file is not hammered
+      assert.equal((await up(app, 'd')).statusCode, 503);
+      t += 2_000;
+      assert.equal((await up(app, 'e')).statusCode, 201, 'the probe wrote, the streak is over');
+      const lines = linesOf(path);
+      assert.equal(lines[0].action, 'audit_recovered');
+      assert.ok(lines[0].count >= 2, 'it says how many records went to standard output');
+      assert.equal(lines.at(-1)!.action, 'upload');
+      assert.ok(audit.json().every((r) => r.audit_degraded === true), 'only degraded records reached standard output');
+    } finally {
+      await app.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('SIGHUP reopens the audit file', () => {
+  it('after a rename-based rotation the next record goes to the new file, not the renamed one', async () => {
+    const dir = tmp();
+    const path = join(dir, 'audit.log');
+    const app = await buildApp({ config: cfg({ AUDIT_LOG: path }), deps: fakeDeps(), auditStream: null });
+    const h = installSignalHandlers(app, {}, { deadlineMs: 1000, auditFile: true });
+    try {
+      await up(app, 'before');
+      renameSync(path, path + '.1'); // logrotate's rename
+      await up(app, 'still the old file');
+      assert.equal(existsSync(path), false, 'without a signal the service keeps writing to the renamed file');
+      assert.equal(linesOf(path + '.1').length, 2);
+
+      process.kill(process.pid, 'SIGHUP');
+      const t0 = Date.now();
+      while (!existsSync(path) && Date.now() - t0 < 3000) await sleep(10);
+      assert.ok(existsSync(path), 'SIGHUP created the file again');
+      assert.equal(statSync(path).mode & 0o777, 0o600);
+      await up(app, 'after');
+      assert.equal(linesOf(path + '.1').length, 2, 'the rotated file gets nothing more');
+      assert.deepEqual(linesOf(path).map((l) => l.action), ['upload']);
+      assert.equal(app.lifecycle.auditStats().reopened, 1);
+    } finally {
+      h.dispose();
+      await app.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('REST compare and cable are audited like their MCP versions', () => {
+  it('a compare and a cable batch write tool, ok, trace and source; a failed one says ok false', async () => {
+    const dir = tmp();
+    const path = join(dir, 'audit.log');
+    const config = cfg({ AUDIT_LOG: path });
+    const app = await buildApp({ config, deps: defaultDeps(config), auditStream: null });
+    const link = { elements: [{ t: 'fiber', len: 1000 }, { t: 'connector', loss: 0.3, refl: -50 }, { t: 'fiber', len: 2500 }, { t: 'splice', loss: 0.08 }, { t: 'fiber', len: 4000 }, { t: 'end', refl: -14.7 }] };
+    const put = async (lambda: number) => (await app.inject({ method: 'POST', url: '/v1/traces', headers: octet, payload: Buffer.from(simShot(link, { lambda, seed: 7 }).bytes) })).json().id as string;
+    try {
+      const a = await put(1550);
+      const b = await put(1310);
+      assert.equal((await app.inject({ method: 'POST', url: '/v1/compare', headers: auth, payload: { kind: 'wavelengths', a, b } })).statusCode, 200);
+      assert.equal((await app.inject({ method: 'POST', url: '/v1/cable', headers: auth, payload: { trace_ids: [a, b] } })).statusCode, 200);
+      assert.equal((await app.inject({ method: 'POST', url: '/v1/compare', headers: auth, payload: { kind: 'wavelengths', a, b: '0123456789abcdef' } })).statusCode, 404);
+      await app.close();
+      const lines = linesOf(path);
+      const cmp = lines.filter((l) => l.action === 'compare');
+      assert.deepEqual(cmp.map((l) => [l.tool, l.ok, l.trace_id, l.source]), [['compare_traces', true, a, 'deterministic'], ['compare_traces', false, a, 'deterministic']]);
+      const cab = lines.find((l) => l.action === 'cable');
+      assert.deepEqual({ tool: cab!.tool, ok: cab!.ok, count: cab!.count, source: cab!.source }, { tool: 'cable_summary', ok: true, count: 2, source: 'deterministic' });
+      assert.match(cab!.key_id, /^k[0-9a-f]{10}$/);
+      assert.ok(cab!.request_id);
+      assert.equal(cab!.ip, undefined, 'a read is not a write record: no address');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('the request id in an audit record is the server\'s own', () => {
+  it('ignores X-Request-Id for request_id, keeps a valid one apart as client_request_id, and drops an invalid one', async () => {
+    const audit = sink();
+    const app = await buildApp({ config: cfg(), deps: fakeDeps(), auditStream: audit });
+    try {
+      const forged = 'someone-elses-id-0001';
+      const r = await up(app, 'one', { ...octet, 'x-request-id': forged });
+      assert.equal(r.statusCode, 201);
+      assert.notEqual(r.headers['x-request-id'], forged);
+      const bad = await up(app, 'two', { ...octet, 'x-request-id': 'has spaces and \u0001 control' });
+      assert.equal(bad.statusCode, 201);
+      await up(app, 'three');
+      const [a, b, c] = audit.json();
+      assert.equal(a.request_id, r.headers['x-request-id'], 'the record carries the id the response shows');
+      assert.notEqual(a.request_id, forged);
+      assert.equal(a.client_request_id, forged);
+      assert.equal(b.client_request_id, undefined);
+      assert.equal(c.client_request_id, undefined);
+      assert.match(a.request_id, /^[0-9a-f-]{36}$/);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe('refusals are audited, with the address, and the log cannot be flooded through them', () => {
+  it('a 401, a 403 and a 429 each leave a record with the route, the status, the reason and the address; a flood of one kind is one record', async () => {
+    const audit = sink();
+    const app = await buildApp({ config: cfg({ RATE_LIMIT_BURST: '6', RATE_LIMIT_PER_MIN: '1' }), deps: fakeDeps(), auditStream: audit });
+    try {
+      for (let i = 0; i < 12; i++) await app.inject({ method: 'GET', url: '/v1/status', headers: { authorization: 'Bearer wrong-key-' + i } });
+      const ro = await app.inject({ method: 'POST', url: '/v1/traces', headers: { authorization: `Bearer ${RO}`, 'content-type': 'application/octet-stream' }, payload: Buffer.from(fakeSor()) });
+      assert.equal(ro.statusCode, 403);
+      let limited = 0;
+      for (let i = 0; i < 20; i++) if ((await app.inject({ method: 'GET', url: '/v1/status', headers: auth })).statusCode === 429) limited++;
+      assert.ok(limited > 0);
+      const recs = audit.json().filter((r) => r.action === 'refused');
+      const by = (code: string) => recs.filter((r) => r.status === code);
+      assert.equal(by('unauthorized').length, 1, '12 wrong keys from one address, one record');
+      assert.deepEqual({ http_status: by('unauthorized')[0].http_status, ip: by('unauthorized')[0].ip, route: by('unauthorized')[0].route }, { http_status: 401, ip: '127.0.0.1', route: 'GET /v1/status' });
+      // the 12 wrong keys passed the failed-sign-in throttle (10), so some were answered 429 rate_limited: one record for those
+      assert.equal(by('forbidden').length, 1);
+      assert.equal(by('forbidden')[0].http_status, 403);
+      assert.match(by('forbidden')[0].key_id, /^k[0-9a-f]{10}$/);
+      assert.equal(by('forbidden')[0].route, 'POST /v1/traces');
+      assert.ok(by('rate_limited').length >= 1 && by('rate_limited').length <= 2);
+      const all = JSON.stringify(recs);
+      assert.ok(!all.includes('wrong-key') && !all.includes(KEY) && !all.includes(RO), 'no key in a record');
+      assert.ok(recs.every((r) => r.log === 'audit' && r.ts && r.request_id));
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('RefusalBound: one record per address and reason a minute, 20 a minute in all, the rest counted on the next record', () => {
+    let t = 0;
+    const b = new RefusalBound({ now: () => t });
+    assert.deepEqual(b.admit('1.1.1.1|unauthorized'), { write: true, suppressed: 0 });
+    for (let i = 0; i < 50; i++) assert.deepEqual(b.admit('1.1.1.1|unauthorized'), { write: false });
+    // a flood from many addresses stops at 20 records in the window (one is written already)
+    let written = 1;
+    for (let i = 0; i < 1000; i++) if (b.admit(`10.0.${i >> 8}.${i & 255}|unauthorized`).write) written++;
+    assert.equal(written, 20);
+    t += 61_000;
+    const next = b.admit('1.1.1.1|unauthorized');
+    assert.equal(next.write, true);
+    assert.ok(next.write && next.suppressed >= 50 + 981, `the next record says what was left out (${next.write ? next.suppressed : 0})`);
+  });
+
+  it('RefusalBound keeps its memory bounded', () => {
+    let t = 0;
+    const b = new RefusalBound({ now: () => (t += 1), windowMs: 10_000_000, globalMax: 1e9, maxKeys: 100 });
+    for (let i = 0; i < 5000; i++) b.admit('k' + i);
+    assert.ok((b as unknown as { seen: Map<string, unknown> }).seen.size <= 100);
+  });
+});
+
+describe('the client address', () => {
+  it('is on the records of writes (upload, delete) and not on the others', async () => {
+    const dir = tmp();
+    const path = join(dir, 'audit.log');
+    const app = await buildApp({ config: cfg({ AUDIT_LOG: path }), deps: fakeDeps(), auditStream: null });
+    try {
+      const id = (await up(app, 'one')).json().id as string;
+      await app.inject({ method: 'POST', url: '/v1/ask', headers: auth, payload: { trace_id: id, deterministic_only: true } });
+      await app.inject({ method: 'GET', url: `/v1/traces/${id}/events.csv`, headers: auth });
+      await app.inject({ method: 'DELETE', url: `/v1/traces/${id}`, headers: auth });
+      await app.close();
+      const lines = linesOf(path);
+      assert.deepEqual(lines.map((l) => [l.action, l.ip ?? null]), [['upload', '127.0.0.1'], ['ask', null], ['export', null], ['delete', '127.0.0.1']]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('every audit field keeps to its pattern', () => {
+  it('drops values that are not the plain shape: no file text, model text or injected line can ride along', () => {
+    const out = sink();
+    const s = openAudit(null, { stdout: out });
+    s.write({
+      action: 'ask',
+      key_id: 'k a b',
+      user: 'dave@example.net\nINJECTED',
+      request_id: 'short',
+      client_request_id: 'bad id with spaces',
+      ip: 'not an address; DROP',
+      trace_id: 'Cable 12 north, from the file',
+      trace_sha: 'abc',
+      tool: 'Find the fault now',
+      event_id: 'sor 1',
+      role: 'free text',
+      format: 'pdf; rm -rf',
+      route: 'GET /v1/\nstatus',
+      http_status: 99999,
+      suppressed: -4,
+      status: 'free text',
+      source: 'the model said' as never,
+      display_m: 'far' as never,
+    });
+    s.write({ action: 'drop table' as never, key_id: 'k0123456789', ip: '2001:db8::1', trace_id: '0123456789abcdef', route: 'POST /v1/traces/:id/labels', http_status: 429, role: 'cleared-all' });
+    const [a, b] = out.json();
+    assert.deepEqual(Object.keys(a).sort(), ['action', 'log', 'ts'], 'only the (valid) action survives');
+    assert.equal(b.action, undefined);
+    assert.deepEqual({ ip: b.ip, route: b.route, http_status: b.http_status, role: b.role, trace_id: b.trace_id }, { ip: '2001:db8::1', route: 'POST /v1/traces/:id/labels', http_status: 429, role: 'cleared-all', trace_id: '0123456789abcdef' });
+  });
+});

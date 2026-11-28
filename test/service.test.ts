@@ -373,9 +373,9 @@ describe('HTTP API', () => {
     assert.ok(!r.body.includes(KEY));
   });
 
-  it('echoes a safe incoming request id and ignores unsafe ones', async () => {
+  it('always answers with the server\'s own request id, whatever the client sends', async () => {
     const ok = await app.inject({ method: 'GET', url: '/healthz', headers: { 'x-request-id': 'abc12345-req' } });
-    assert.equal(ok.headers['x-request-id'], 'abc12345-req');
+    assert.notEqual(ok.headers['x-request-id'], 'abc12345-req', 'the id is the server\'s own');
     const bad = await app.inject({ method: 'GET', url: '/healthz', headers: { 'x-request-id': 'x\nInjected: 1' } });
     assert.notEqual(bad.headers['x-request-id'], 'x\nInjected: 1');
   });

@@ -5,6 +5,7 @@ import { ConfigError, loadConfig, loadDotEnv } from '../config.js';
 import { defaultDeps } from '../tools/deps.js';
 import { buildApp } from './app.js';
 import { logStartupNotices } from './startup.js';
+import { installSignalHandlers } from './shutdown.js';
 
 export async function serve(): Promise<void> {
   loadDotEnv();
@@ -20,14 +21,9 @@ export async function serve(): Promise<void> {
   }
   const deps = defaultDeps(config);
   const app = await buildApp({ config, deps });
-  const close = async (sig: string) => {
-    app.log.info({ sig }, 'shutting down');
-    await app.close().catch(() => undefined);
-    await deps.close?.().catch(() => undefined);
-    process.exit(0);
-  };
-  process.on('SIGINT', () => void close('SIGINT'));
-  process.on('SIGTERM', () => void close('SIGTERM'));
+  // SIGTERM / SIGINT: stop taking requests, let running ones finish, end what is left at SHUTDOWN_DEADLINE_MS, close the
+  // pool, exit; a second signal exits at once. SIGHUP reopens the audit file. See src/http/shutdown.ts.
+  installSignalHandlers(app, deps, { deadlineMs: config.shutdownDeadlineMs, auditFile: !!config.auditLog });
   await app.listen({ port: config.port, host: config.host });
   logStartupNotices(app.log, config);
   app.log.info(
