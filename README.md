@@ -80,7 +80,7 @@ curl -s -H "Authorization: Bearer $KEY" http://127.0.0.1:8080/v1/status
 
 ## REST API
 
-Auth: `Authorization: Bearer <key>` or `X-API-Key: <key>` on everything except `GET /healthz`, the page shell `GET /`, the favicon and the page's brand and font files. Online, put it behind Entra ID or Google sign-in (an AWS load balancer, Cloudflare Access, Google IAP or oauth2-proxy) with `AUTH_MODE=proxy`: no key box, the page shows who is signed in, and API keys stay optional for scripts ([docs/auth.md](docs/auth.md)). On AWS EKS behind an ALB with Entra ID sign-in: `deploy/eks/` and [docs/eks.md](docs/eks.md). Docker on your own computer runs `AUTH_MODE=local`: no key, this computer only. Errors are always `{"error": {"code", "message", "request_id"}}`. Full reference: [docs/api.md](docs/api.md); machine-readable: `GET /openapi.json`.
+Auth: `Authorization: Bearer <key>` or `X-API-Key: <key>` on everything except `GET /healthz`, the page shell `GET /`, the favicon, the page's brand and font files and `/.well-known/security.txt`. Online, put it behind Entra ID or Google sign-in (an AWS load balancer, Cloudflare Access, Google IAP or oauth2-proxy) with `AUTH_MODE=proxy`: no key box, the page shows who is signed in, and API keys stay optional for scripts ([docs/auth.md](docs/auth.md)). On AWS EKS behind an ALB with Entra ID sign-in: `deploy/eks/` and [docs/eks.md](docs/eks.md). Docker on your own computer runs `AUTH_MODE=local`: no key, this computer only. Errors are always `{"error": {"code", "message", "request_id"}}`. Full reference: [docs/api.md](docs/api.md); machine-readable: `GET /openapi.json`.
 
 | Method | Path | What it does |
 |---|---|---|
@@ -252,7 +252,7 @@ See [Quick start](#with-docker-recommended) above and [docs/docker.md](docs/dock
 
 ## Configuration
 
-Everything is an environment variable, validated at startup (the service refuses to start on a bad value and says which). See [.env.example](.env.example) for every setting with a safe placeholder and a one-line comment. Highlights:
+Everything is an environment variable, validated at startup (the service refuses to start on a bad value and says which). See [.env.example](.env.example) for every setting a deployment sets, with a safe placeholder and a one-line comment (the two test-only switches, `AUTH_ALLOW_TEST_ENDPOINTS` and `AUTH_KEYS_URL`, are left out on purpose; [docs/configuration.md](docs/configuration.md) lists them). Highlights:
 
 | Setting | What it does |
 |---|---|
@@ -262,7 +262,7 @@ Everything is an environment variable, validated at startup (the service refuses
 | `DEFAULT_UNITS` | `ft` (default) or `m` for server-written text, CSV headers and reports |
 | `TRACE_TTL_MIN`, `TRACE_MAX`, `TRACE_MAX_MB`, `TRACE_MAX_PER_KEY` | how long traces live (memory, unless `PERSIST_DIR` is set) and how many are kept; `TRACE_MAX_PER_KEY` defaults to 200 |
 | `MAX_UPLOAD_MB`, `ANALYZE_WORKERS`, `ANALYZE_PER_KEY` | upload size and how many files are analyzed at once (the cursor measurements get as many worker threads again, a pool of their own) |
-| `REQUEST_TIMEOUT_MS`, `CONNECTION_TIMEOUT_MS` | how long a whole request may take to arrive (default 5 min; Node checks about every 30 s, so a small value is not honoured to the second) and how long an idle connection stays open (default: the longest AI deadline plus the analysis queue and time plus 30 s, 210 s with the defaults; a smaller value is refused at startup) |
+| `REQUEST_TIMEOUT_MS`, `CONNECTION_TIMEOUT_MS` | how long a whole request may take to arrive (default 5 min; Node checks about every 30 s, so a small value is not honoured to the second) and how long an idle connection stays open (default: the longest AI deadline plus the analysis queue and time plus 30 s, 210 s with the defaults; a value below the longest request plus 5 s, 185 s with the defaults, is refused at startup) |
 | `TRUST_PROXY` | `false` (default), the number of reverse proxies in front (`1`), or their addresses or ranges (`10.0.0.0/8`, the stricter form); `true` trusts the client's own `X-Forwarded-For`. A hop count assumes the service is reachable only through the proxy. **Upgrade note:** `TRUST_PROXY=1` used to mean `true`; it now means one hop ([docs/auth.md](docs/auth.md)) |
 | `AI_PROVIDER`, `REVIEW_ENABLED` | the AI agent and the second opinion (both off by default) |
 | `CORS_ORIGINS` | exact origins only |
