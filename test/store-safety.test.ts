@@ -8,7 +8,9 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import { principalFor } from '../src/principal.js';
 import { TraceStore } from '../src/store.js';
+import { MemoryTraceRepo } from '../src/trace-repo.js';
 import { analyzeBytes, getStored, makeAnalyzer, ServiceError, setEventLabel } from '../src/tools/service.js';
 import { findFault } from '../src/tools/finding.js';
 import { defaultDeps } from '../src/tools/deps.js';
@@ -39,7 +41,7 @@ function stableDeps(dropEng1At300 = false): Deps {
 
 function ctxWith(deps: Deps) {
   const ctx = testCtx({}, deps);
-  ctx.store = new TraceStore({ ttlMs: 1e9, maxEntries: 100, maxBytes: 1 << 28, analyze: makeAnalyzer(deps), sweepIntervalMs: 0 });
+  ctx.repo = new MemoryTraceRepo(new TraceStore({ ttlMs: 1e9, maxEntries: 100, maxBytes: 1 << 28, analyze: makeAnalyzer(deps), sweepIntervalMs: 0 }));
   return ctx;
 }
 
@@ -48,10 +50,10 @@ describe('storing the same file again keeps labels and hand-added events', () =>
     const ctx = ctxWith(stableDeps());
     const bytes = fakeSor({ comment: 'keep' });
     const first = await analyzeBytes(ctx, bytes, 'a.sor');
-    setEventLabel(ctx, first.stored.id, 'sor-2', 'splice');
-    setEventLabel(ctx, first.stored.id, 'eng-1', 'bend');
-    const man = addManualEvent(ctx, first.stored.id, 500);
-    setEventLabel(ctx, first.stored.id, man.event.id, 'patch');
+    await setEventLabel(ctx, first.stored.id, 'sor-2', 'splice');
+    await setEventLabel(ctx, first.stored.id, 'eng-1', 'bend');
+    const man = await addManualEvent(ctx, first.stored.id, 500);
+    await setEventLabel(ctx, first.stored.id, man.event.id, 'patch');
 
     const again = await analyzeBytes(ctx, bytes, 'a.sor', { launchM: 300 });
     assert.equal(again.reused, false);
@@ -63,58 +65,58 @@ describe('storing the same file again keeps labels and hand-added events', () =>
     assert.equal(again.carried?.labels_dropped.length, 0);
     assert.equal(again.carried?.labels_kept.length, 3);
     // and the store holds them, not just this answer
-    const held = getStored(ctx, first.stored.id);
+    const held = await getStored(ctx, first.stored.id);
     assert.equal(roleOf(held.trace, 'sor-2'), 'splice');
     assert.equal(held.added?.length, 1);
-    ctx.store.close();
+    await ctx.repo.close();
   });
 
   it('a label the new analysis cannot hold is refused by default, and nothing changes', async () => {
     const ctx = ctxWith(stableDeps(true));
     const bytes = fakeSor({ comment: 'drop' });
     const first = await analyzeBytes(ctx, bytes, 'a.sor');
-    setEventLabel(ctx, first.stored.id, 'sor-2', 'splice');
-    setEventLabel(ctx, first.stored.id, 'eng-1', 'bend');
+    await setEventLabel(ctx, first.stored.id, 'sor-2', 'splice');
+    await setEventLabel(ctx, first.stored.id, 'eng-1', 'bend');
 
     await assert.rejects(
       analyzeBytes(ctx, bytes, 'a.sor', { launchM: 300 }),
       (e: unknown) => e instanceof ServiceError && e.status === 409 && e.code === 'labels_would_be_lost' && /eng-1/.test(e.message) && !/sor-2/.test(e.message),
     );
-    const after = getStored(ctx, first.stored.id);
+    const after = await getStored(ctx, first.stored.id);
     assert.equal(after.launchM, undefined, 'the old analysis is still stored');
     assert.equal(roleOf(after.trace, 'sor-2'), 'splice');
     assert.equal(roleOf(after.trace, 'eng-1'), 'bend');
-    ctx.store.close();
+    await ctx.repo.close();
   });
 
   it('the MCP analyze_trace tool cannot remove a label, and a replace that loses nothing keeps them all', async () => {
     const ctx = ctxWith(stableDeps(true));
     const bytes = fakeSor({ comment: 'mcp' });
     const first = await analyzeBytes(ctx, bytes, 'a.sor');
-    setEventLabel(ctx, first.stored.id, 'sor-2', 'splice');
-    setEventLabel(ctx, first.stored.id, 'eng-1', 'bend');
+    await setEventLabel(ctx, first.stored.id, 'sor-2', 'splice');
+    await setEventLabel(ctx, first.stored.id, 'eng-1', 'bend');
     const b64 = Buffer.from(bytes).toString('base64');
 
     const refused = await callTool('analyze_trace', { sor_base64: b64, launch_m: 300 }, ctx, 'mcp');
     assert.equal(refused.ok, false);
     assert.equal(!refused.ok && refused.code, 'labels_would_be_lost');
-    assert.equal(roleOf(getStored(ctx, first.stored.id).trace, 'eng-1'), 'bend');
+    assert.equal(roleOf((await getStored(ctx, first.stored.id)).trace, 'eng-1'), 'bend');
 
     const ok = await callTool('analyze_trace', { sor_base64: b64, launch_m: 400 }, ctx, 'mcp');
     assert.equal(ok.ok, true);
-    const held = getStored(ctx, first.stored.id);
+    const held = await getStored(ctx, first.stored.id);
     assert.equal(held.launchM, 400);
     assert.equal(roleOf(held.trace, 'sor-2'), 'splice');
     assert.equal(roleOf(held.trace, 'eng-1'), 'bend');
-    ctx.store.close();
+    await ctx.repo.close();
   });
 
   it("with allowLabelLoss (a person's own upload) the rest is kept and the dropped label is reported", async () => {
     const ctx = ctxWith(stableDeps(true));
     const bytes = fakeSor({ comment: 'allow' });
     const first = await analyzeBytes(ctx, bytes, 'a.sor');
-    setEventLabel(ctx, first.stored.id, 'sor-2', 'splice');
-    setEventLabel(ctx, first.stored.id, 'eng-1', 'bend');
+    await setEventLabel(ctx, first.stored.id, 'sor-2', 'splice');
+    await setEventLabel(ctx, first.stored.id, 'eng-1', 'bend');
 
     const again = await analyzeBytes(ctx, bytes, 'a.sor', { launchM: 300, allowLabelLoss: true });
     assert.deepEqual(again.carried?.labels_kept, [{ event_id: 'sor-2', role: 'splice' }]);
@@ -124,52 +126,52 @@ describe('storing the same file again keeps labels and hand-added events', () =>
     assert.match(again.carried!.labels_dropped[0].reason, /no event eng-1/i);
     assert.ok(again.stored.trace.warnings.some((w) => /could not be kept/.test(w) && /eng-1/.test(w)), 'said in the returned trace');
     assert.equal(roleOf(again.stored.trace, 'sor-2'), 'splice');
-    assert.ok(!getStored(ctx, first.stored.id).labels?.['eng-1'], 'the stored labels no longer hold it');
-    ctx.store.close();
+    assert.ok(!(await getStored(ctx, first.stored.id)).labels?.['eng-1'], 'the stored labels no longer hold it');
+    await ctx.repo.close();
   });
 
   it('a launch label that does not match the launch length given cannot be kept; one that matches is', async () => {
     const ctx = ctxWith(stableDeps());
     const bytes = fakeSor({ comment: 'launch' });
     const first = await analyzeBytes(ctx, bytes, 'a.sor');
-    setEventLabel(ctx, first.stored.id, 'sor-1', 'launch'); // at 1000 m
+    await setEventLabel(ctx, first.stored.id, 'sor-1', 'launch'); // at 1000 m
     await assert.rejects(analyzeBytes(ctx, bytes, 'a.sor', { launchM: 1200 }), (e: unknown) => e instanceof ServiceError && e.code === 'labels_would_be_lost' && /sor-1/.test(e.message));
-    assert.equal(getStored(ctx, first.stored.id).launchM, undefined, 'nothing changed');
+    assert.equal((await getStored(ctx, first.stored.id)).launchM, undefined, 'nothing changed');
     const near = await analyzeBytes(ctx, bytes, 'a.sor', { launchM: 1005 });
     assert.equal(near.carried?.labels_dropped.length, 0, 'within a pulse width of the labeled event');
     assert.equal(roleOf(near.stored.trace, 'sor-1'), 'launch');
     const far = await analyzeBytes(ctx, bytes, 'a.sor', { launchM: 1200, allowLabelLoss: true });
     assert.deepEqual(far.carried?.labels_dropped.map((d) => [d.event_id, d.role]), [['sor-1', 'launch']]);
     assert.match(far.carried!.labels_dropped[0].reason, /launch length given/);
-    ctx.store.close();
+    await ctx.repo.close();
   });
 
   it('a far end or fault label that falls inside the new launch cable cannot be kept', async () => {
     const ctx = ctxWith(stableDeps());
     const bytes = fakeSor({ comment: 'inside' });
     const first = await analyzeBytes(ctx, bytes, 'a.sor');
-    setEventLabel(ctx, first.stored.id, 'sor-2', 'splice');
-    setEventLabel(ctx, first.stored.id, 'sor-1', 'launch');
-    setEventLabel(ctx, first.stored.id, 'sor-3', 'end'); // 1400 m
+    await setEventLabel(ctx, first.stored.id, 'sor-2', 'splice');
+    await setEventLabel(ctx, first.stored.id, 'sor-1', 'launch');
+    await setEventLabel(ctx, first.stored.id, 'sor-3', 'end'); // 1400 m
     // launch_m 1500: the launch label (1000 m) no longer matches, and the far end (1400 m) is inside the launch cable
     const again = await analyzeBytes(ctx, bytes, 'a.sor', { launchM: 1500, allowLabelLoss: true });
     assert.deepEqual(again.carried!.labels_dropped.map((d) => d.event_id), ['sor-1', 'sor-3']);
     assert.match(again.carried!.labels_dropped[1].reason, /inside the launch cable/);
     assert.equal(roleOf(again.stored.trace, 'sor-2'), 'splice');
-    ctx.store.close();
+    await ctx.repo.close();
   });
 
   it('an id that now names a different place is not kept (the double moves sor-2 with the launch)', async () => {
     const ctx = testCtx(); // the plain double: its sor-2 sits 150 m past whatever launch is given
     const bytes = fakeSor({ comment: 'moved' });
     const first = await analyzeBytes(ctx, bytes, 'a.sor');
-    setEventLabel(ctx, first.stored.id, 'sor-2', 'splice');
+    await setEventLabel(ctx, first.stored.id, 'sor-2', 'splice');
     await assert.rejects(analyzeBytes(ctx, bytes, 'a.sor', { launchM: 300 }), (e: unknown) => e instanceof ServiceError && e.code === 'labels_would_be_lost' && /sor-2/.test(e.message));
     const again = await analyzeBytes(ctx, bytes, 'a.sor', { launchM: 300, allowLabelLoss: true });
     assert.equal(again.carried!.labels_kept.length, 0);
     assert.match(again.carried!.labels_dropped[0].reason, /different place/);
     assert.equal(roleOf(again.stored.trace, 'sor-2'), undefined);
-    ctx.store.close();
+    await ctx.repo.close();
   });
 });
 
@@ -186,7 +188,7 @@ describe('storing the same file again, with the real engine', () => {
     const deps = defaultDeps(config);
     const store = new TraceStore({ ttlMs: 1e9, maxEntries: 100, maxBytes: 1 << 29, analyze: makeAnalyzer(deps), sweepIntervalMs: 0 });
     try {
-      return await fn({ config, store, deps, owner: 'test' }, new Uint8Array(simShot(link, { lambda: 1550, seed: 5 }).bytes));
+      return await fn({ config, repo: new MemoryTraceRepo(store), deps, principal: principalFor('test') }, new Uint8Array(simShot(link, { lambda: 1550, seed: 5 }).bytes));
     } finally {
       store.close();
       await deps.close?.();
@@ -199,13 +201,13 @@ describe('storing the same file again, with the real engine', () => {
       const first = await analyzeBytes(ctx, bytes, 'sim.sor');
       const at3000 = first.stored.trace.events.find((e) => Math.abs(e.xM - 3000) <= 30)!;
       assert.ok(at3000, 'the splice is in the event table');
-      setEventLabel(ctx, first.stored.id, at3000.id, 'fault');
+      await setEventLabel(ctx, first.stored.id, at3000.id, 'fault');
       assert.equal(await faultId(ctx, first.stored.id), at3000.id);
 
       const r = await callTool('analyze_trace', { sor_base64: Buffer.from(bytes).toString('base64'), launch_m: 4500 }, ctx, 'mcp');
       assert.equal(r.ok, false);
       assert.equal(!r.ok && r.code, 'labels_would_be_lost');
-      assert.equal(getStored(ctx, first.stored.id).launchM, undefined, 'the stored trace is as it was');
+      assert.equal((await getStored(ctx, first.stored.id)).launchM, undefined, 'the stored trace is as it was');
       assert.equal(await faultId(ctx, first.stored.id), at3000.id, 'the answer still rests on the label');
 
       // A person's own upload may replace it; the label is then reported as dropped, not shown as kept.
@@ -214,7 +216,7 @@ describe('storing the same file again, with the real engine', () => {
       assert.match(again.carried!.labels_dropped[0].reason, /inside the launch cable/);
       assert.equal(again.carried!.labels_kept.length, 0);
       // and setting it by hand on that analysis is refused the same way
-      assert.throws(() => setEventLabel(ctx, first.stored.id, at3000.id, 'fault'), (e: unknown) => e instanceof ServiceError && e.code === 'invalid_label' && /inside the launch cable/.test(e.message));
+      await assert.rejects(async () => await setEventLabel(ctx, first.stored.id, at3000.id, 'fault'), (e: unknown) => e instanceof ServiceError && e.code === 'invalid_label' && /inside the launch cable/.test(e.message));
     });
   });
 
@@ -222,7 +224,7 @@ describe('storing the same file again, with the real engine', () => {
     await withReal(async (ctx, bytes) => {
       const first = await analyzeBytes(ctx, bytes, 'sim.sor');
       const at3000 = first.stored.trace.events.find((e) => Math.abs(e.xM - 3000) <= 30)!;
-      setEventLabel(ctx, first.stored.id, at3000.id, 'splice');
+      await setEventLabel(ctx, first.stored.id, at3000.id, 'splice');
       const again = await analyzeBytes(ctx, bytes, 'sim.sor', { launchM: 1500 });
       assert.equal(again.carried?.labels_dropped.length, 0);
       assert.equal(roleOf(again.stored.trace, at3000.id), 'splice');
@@ -460,34 +462,34 @@ describe('labels saved before a rule existed do not block other changes', () => 
     const first = await analyzeBytes(ctx, fakeSor({ comment: 'legacy' }), 'a.sor', { launchM: 4500 });
     const id = first.stored.id;
     // As if saved before the launch rule: a fault at 1400 m on a trace whose launch cable now ends at 4500 m.
-    ctx.store.setLabels(ctx.owner, id, { 'sor-3': 'fault', 'eng-1': 'bend' });
+    (ctx.repo as MemoryTraceRepo).store.setLabels(ctx.principal.ownerKey, id, { 'sor-3': 'fault', 'eng-1': 'bend' });
 
-    setEventLabel(ctx, id, 'sor-2', 'splice');
-    assert.deepEqual(Object.keys(getStored(ctx, id).labels ?? {}).sort(), ['eng-1', 'sor-2', 'sor-3']);
-    setEventLabel(ctx, id, 'eng-1', null);
-    assert.deepEqual(Object.keys(getStored(ctx, id).labels ?? {}).sort(), ['sor-2', 'sor-3']);
+    await setEventLabel(ctx, id, 'sor-2', 'splice');
+    assert.deepEqual(Object.keys((await getStored(ctx, id)).labels ?? {}).sort(), ['eng-1', 'sor-2', 'sor-3']);
+    await setEventLabel(ctx, id, 'eng-1', null);
+    assert.deepEqual(Object.keys((await getStored(ctx, id)).labels ?? {}).sort(), ['sor-2', 'sor-3']);
     // a change that adds a problem is still refused: moving the fault to another event inside the launch cable
-    assert.throws(() => setEventLabel(ctx, id, 'eng-1', 'fault'), (e: unknown) => e instanceof ServiceError && e.code === 'invalid_label' && /eng-1/.test(e.message));
-    assert.equal(getStored(ctx, id).labels?.['sor-3'], 'fault', 'and nothing changed');
+    await assert.rejects(async () => await setEventLabel(ctx, id, 'eng-1', 'fault'), (e: unknown) => e instanceof ServiceError && e.code === 'invalid_label' && /eng-1/.test(e.message));
+    assert.equal((await getStored(ctx, id)).labels?.['sor-3'], 'fault', 'and nothing changed');
     // the bad one can be cleared
-    setEventLabel(ctx, id, 'sor-3', null);
-    assert.deepEqual(Object.keys(getStored(ctx, id).labels ?? {}), ['sor-2']);
-    ctx.store.close();
+    await setEventLabel(ctx, id, 'sor-3', null);
+    assert.deepEqual(Object.keys((await getStored(ctx, id)).labels ?? {}), ['sor-2']);
+    await ctx.repo.close();
   });
 
   it('the refusal for an event inside a launch cable the analysis assumed says how to get past it', async () => {
     const ctx = ctxWith(stableDeps());
     const first = await analyzeBytes(ctx, fakeSor({ comment: 'inside-msg' }), 'a.sor'); // the first connector, 1000 m, is taken as the launch end
-    const man = addManualEvent(ctx, first.stored.id, 500);
-    assert.throws(
-      () => setEventLabel(ctx, first.stored.id, man.event.id, 'fault'),
+    const man = await addManualEvent(ctx, first.stored.id, 500);
+    await assert.rejects(
+      async () => await setEventLabel(ctx, first.stored.id, man.event.id, 'fault'),
       (e: unknown) => e instanceof ServiceError && e.code === 'invalid_label' && /inside the launch cable/.test(e.message) && /label it as what it is \(a patch, for example\) first, then label the fault/.test(e.message) && /\bft\b|\bm\b/.test(e.message),
     );
     // Labeling the connector as a patch first, then the fault, works.
-    setEventLabel(ctx, first.stored.id, 'sor-1', 'patch');
-    setEventLabel(ctx, first.stored.id, man.event.id, 'fault');
-    assert.equal(getStored(ctx, first.stored.id).labels?.[man.event.id], 'fault');
-    ctx.store.close();
+    await setEventLabel(ctx, first.stored.id, 'sor-1', 'patch');
+    await setEventLabel(ctx, first.stored.id, man.event.id, 'fault');
+    assert.equal((await getStored(ctx, first.stored.id)).labels?.[man.event.id], 'fault');
+    await ctx.repo.close();
   });
 });
 

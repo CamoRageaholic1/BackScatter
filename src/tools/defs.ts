@@ -64,7 +64,7 @@ const analyzeTrace: ToolDef = {
     if (given.length !== 1) throw new ServiceError(400, 'invalid_request', 'Give exactly one of trace_id, file_path or sor_base64.');
     const launchM = typeof args.launch_m === 'number' ? args.launch_m : undefined;
     if (args.trace_id) {
-      const stored = getStored(ctx, args.trace_id as string);
+      const stored = await getStored(ctx, args.trace_id as string);
       return compactTrace(stored, safePick(ctx.deps, stored.trace));
     }
     if (surface === 'agent') throw new ServiceError(400, 'invalid_request', 'Use trace_id.');
@@ -135,7 +135,7 @@ const reportFinding: ToolDef = {
   schema: () => ReportFindingSchema,
   async handler(args, ctx) {
     const r = args as unknown as ReportFinding;
-    const stored = getStored(ctx, r.trace_id);
+    const stored = await getStored(ctx, r.trace_id);
     const e = r.event_id.trim().toLowerCase() === 'end' ? null : findEvent(stored.trace, r.event_id);
     if (!e) throw new ServiceError(400, 'unknown_event', `Event ${cleanText(r.event_id, 40)} is not on trace ${stored.id}. Copy event_id from report_finding_args.`);
     return {
@@ -216,7 +216,7 @@ const measureTool: ToolDef = {
       b_m: z.number().min(0).max(400000).optional(),
     }),
   async handler(args, ctx) {
-    const r = measure(ctx, args.trace_id as string, { tool: args.tool as MeasureTool, x_m: args.x_m as number | undefined, a_m: args.a_m as number | undefined, b_m: args.b_m as number | undefined });
+    const r = await measure(ctx, args.trace_id as string, { tool: args.tool as MeasureTool, x_m: args.x_m as number | undefined, a_m: args.a_m as number | undefined, b_m: args.b_m as number | undefined });
     const pick = ['lossDb', 'attenuationDbPerKm', 'reflectanceDb', 'reflDb', 'orlDb', 'levelDb', 'distanceM', 'lossSeDb', 'saturated', 'bound', 'reason'];
     const key: Record<string, unknown> = {};
     for (const k of pick) if (r[k] !== undefined) key[k] = r[k];

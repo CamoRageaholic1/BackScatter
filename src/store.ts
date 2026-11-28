@@ -56,6 +56,12 @@ export interface StoredTrace {
    * expected_length_m (ask, grade, the cable batch). Every verdict uses it when a request carries none. Never set by a tool.
    */
   expectedM?: number;
+  /**
+   * Which version of this entry this is (memory only, never persisted or returned): a new number, from one counter per
+   * store, whenever the entry is stored or its labels, hand-added events or expected length change. A grade is recorded
+   * only against the version it read (setGraded, clearGraded), so a change made while it was computed is not overwritten.
+   */
+  rev: number;
 }
 
 /** A hand-added event as stored (and persisted): the measured values, never recomputed on reload. */
@@ -231,6 +237,8 @@ export class TraceStore {
   private readonly opts: Required<Omit<StoreOptions, 'persistDir' | 'maxPerOwner'>> & { persistDir: string | null; maxPerOwner: number };
   private timer: NodeJS.Timeout | null = null;
   private bytesInUse = 0;
+  /** The last entry version handed out (StoredTrace.rev). */
+  private revs = 0;
   private readonly warnedMeta = new Set<string>();
   private warnedMetaFull = false;
 
@@ -306,6 +314,7 @@ export class TraceStore {
       createdAt: now,
       lastAccess: now,
       expiresAt: now + this.opts.ttlMs,
+      rev: ++this.revs,
     };
     const prev = this.previousEntry(owner, id, !!opts.inherit);
     // The same file stored again keeps the expected length a person gave for it.
@@ -441,14 +450,19 @@ export class TraceStore {
     if (Object.keys(labels).length) e.labels = { ...labels };
     else delete e.labels;
     delete e.graded;
+    e.rev = ++this.revs;
     if (this.opts.persistDir) this.persist(e);
     return true;
   }
 
-  /** Remember the last pass / fail answer for a trace, so a reloaded page can show it. False when the trace is gone. */
-  setGraded(owner: string, id: string, pass: boolean): boolean {
+  /**
+   * Remember the last pass / fail answer for a trace, so a reloaded page can show it. With `ifRev`, only when the entry is
+   * still that version (StoredTrace.rev): a grade computed before a label, event or length change is not recorded.
+   * False when the trace is gone or changed.
+   */
+  setGraded(owner: string, id: string, pass: boolean, ifRev?: number): boolean {
     const e = this.get(owner, id);
-    if (!e) return false;
+    if (!e || (ifRev !== undefined && e.rev !== ifRev)) return false;
     e.graded = pass;
     return true;
   }
@@ -466,14 +480,15 @@ export class TraceStore {
     if (next === undefined) delete e.expectedM;
     else e.expectedM = next;
     delete e.graded;
+    e.rev = ++this.revs;
     if (this.opts.persistDir) this.persist(e);
     return true;
   }
 
-  /** Forget the last pass / fail answer (a newer grade gave none). False when the trace is gone. */
-  clearGraded(owner: string, id: string): boolean {
+  /** Forget the last pass / fail answer (a newer grade gave none). `ifRev` as for setGraded. False when the trace is gone or changed. */
+  clearGraded(owner: string, id: string, ifRev?: number): boolean {
     const e = this.get(owner, id);
-    if (!e) return false;
+    if (!e || (ifRev !== undefined && e.rev !== ifRev)) return false;
     delete e.graded;
     return true;
   }
@@ -587,6 +602,7 @@ export class TraceStore {
       else delete e.labels;
     }
     delete e.graded;
+    e.rev = ++this.revs;
     if (this.opts.persistDir) this.persist(e);
     return true;
   }
@@ -823,6 +839,7 @@ export class TraceStore {
         createdAt: typeof meta.createdAt === 'number' ? meta.createdAt : now,
         lastAccess: now,
         expiresAt: meta.expiresAt,
+        rev: ++this.revs,
       };
       const labels = cleanLabels(meta.labels);
       if (Object.keys(labels).length) e.labels = labels;

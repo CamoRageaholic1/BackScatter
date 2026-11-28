@@ -16,7 +16,7 @@ import { TraceStore } from '../src/store.js';
 import { callTool } from '../src/tools/defs.js';
 import { defaultDeps } from '../src/tools/deps.js';
 import { analyzeBytes, makeAnalyzer } from '../src/tools/service.js';
-import { KEY, multipart } from './service-doubles.js';
+import { ctxOver, KEY, multipart } from './service-doubles.js';
 
 let dir = '';
 let cases: EvalCase[] = [];
@@ -96,7 +96,7 @@ describe('end to end: upload a generated .sor, ask (deterministic), score along 
     const deps = defaultDeps(config);
     const store = new TraceStore({ ttlMs: 3600_000, maxEntries: 10, maxBytes: 64 * 1024 * 1024, persistDir: null, analyze: makeAnalyzer(deps), sweepIntervalMs: 0 });
     try {
-      const ctx = { config, store, deps, owner: 'e2e' };
+      const ctx = ctxOver(config, store, deps, 'e2e');
       const { stored } = await analyzeBytes(ctx, new Uint8Array(readFileSync(join(dir, c.file))), c.file);
       const r = await callTool('find_fault', { trace_id: stored.id, expected_length_m: c.expectedLengthM }, ctx, 'agent');
       assert.ok(r.ok);

@@ -143,13 +143,14 @@ export async function analyzeBytes(ctx: ServiceCtx, bytes: Uint8Array, fileName:
   const name = cleanFileName(fileName);
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   // Same bytes from the same key: no second analysis.
-  const found = ctx.store.reuse(ctx.owner, sha256, opts.launchM);
+  const found = await ctx.repo.reuse(ctx.principal, sha256, opts.launchM);
   if (found) {
     const again = viewOf(found);
     return { stored: again, fault: safePick(ctx.deps, again.trace), reused: true };
   }
   // A replace keeps what a person said about this file. The store calls this with the entry being replaced, after the
-  // new analysis exists and before anything is written, so a label set meanwhile is not missed and a refusal changes nothing.
+  // new analysis exists and before anything is written, under the same lock as the write (src/trace-repo.ts), so a label
+  // set meanwhile is not missed and a refusal changes nothing.
   let carried: CarriedReport | undefined;
   const putOpts: PutOptions = { launchM: opts.launchM };
   putOpts.inherit = (prev, analysis) => {
@@ -168,10 +169,10 @@ export async function analyzeBytes(ctx: ServiceCtx, bytes: Uint8Array, fileName:
   };
   let stored: StoredTrace;
   if (ctx.deps.analyzeAsync) {
-    const analysis = await ctx.deps.analyzeAsync(bytes, { fileName: name, sha256, launchM: opts.launchM, owner: ctx.owner });
-    stored = ctx.store.putAnalyzed(ctx.owner, bytes, name, sha256, analysis, putOpts);
+    const analysis = await ctx.deps.analyzeAsync(bytes, { fileName: name, sha256, launchM: opts.launchM, owner: ctx.principal.ownerKey });
+    stored = await ctx.repo.putAnalyzed(ctx.principal, bytes, name, sha256, analysis, putOpts);
   } else {
-    stored = ctx.store.put(ctx.owner, bytes, name, putOpts);
+    stored = await ctx.repo.put(ctx.principal, bytes, name, putOpts);
   }
   let view = viewOf(stored);
   if (carried?.labels_dropped.length) {
@@ -200,52 +201,65 @@ export function viewOf(e: StoredTrace): StoredTrace {
   return { ...e, trace: hasLabels ? applyLabels(merged, e.labels) : merged };
 }
 
-export function getStored(ctx: ServiceCtx, id: string): StoredTrace {
+/** A trace id the caller gave: 400 unless it has the upload's shape. */
+export function checkTraceId(id: string): void {
   if (!isTraceId(id)) throw new ServiceError(400, 'invalid_trace_id', 'trace_id must be the 16 hex character id returned by the upload.');
-  const e = ctx.store.get(ctx.owner, id);
-  if (!e) throw new ServiceError(404, 'trace_not_found', `No trace ${id}. Traces expire after ${Math.round(ctx.config.traceTtlMs / 60000)} minutes; upload the file again.`);
-  return viewOf(e);
+}
+
+/** The 404 for a trace that is not there: absent, expired, or another key's (never a 403, which would say it exists). */
+export function traceNotFound(ctx: ServiceCtx, id: string): ServiceError {
+  return new ServiceError(404, 'trace_not_found', `No trace ${id}. Traces expire after ${Math.round(ctx.config.traceTtlMs / 60000)} minutes; upload the file again.`);
+}
+
+export async function getStored(ctx: ServiceCtx, id: string): Promise<StoredTrace> {
+  return viewOf(await getRaw(ctx, id));
 }
 
 /**
  * Say what one event is (role), or clear it (role null) so the engine's reading applies again. A person
  * decides this, never the model: the tools do not expose it. Returns the trace with the labels applied.
+ * The labels are read, checked and written in one step (TraceRepo.mutate), so two changes at once cannot lose one.
  */
-export function setEventLabel(ctx: ServiceCtx, traceId: string, eventId: string, role: EventRole | null): StoredTrace {
-  const raw = getRaw(ctx, traceId);
-  const id = eventId.trim().toLowerCase();
-  if (!EVENT_ID_RE.test(id)) throw new ServiceError(400, 'invalid_label', 'event_id must be an event id from the trace, e.g. sor-3 or eng-5.');
-  if (role !== null && !isRole(role)) throw new ServiceError(400, 'invalid_label', `role must be one of ${EVENT_ROLES.join(', ')}, or null to clear it.`);
-  const next: Labels = { ...(raw.labels ?? {}) };
-  if (role === null) delete next[id];
-  else {
-    // One launch end, one far end, one fault: setting one moves it.
-    if (role === 'launch' || role === 'end' || role === 'fault') for (const [k, v] of Object.entries(next)) if (v === role) delete next[k];
-    next[id] = role;
-  }
-  // Clearing a label always works. Setting one is refused only for a problem the change itself adds: a label saved earlier
-  // that a rule now objects to (a fault inside the launch cable, say) must not block every other change.
-  if (role !== null) {
-    const view = withManual(raw);
-    const had = new Set(validateLabels(view, raw.labels ?? {}));
-    const added = validateLabels(view, next).filter((p) => !had.has(p));
-    if (added.length) throw new ServiceError(400, 'invalid_label', added.join(' '));
-  }
-  ctx.store.setLabels(ctx.owner, raw.id, next);
-  return viewOf({ ...raw, labels: next });
+export async function setEventLabel(ctx: ServiceCtx, traceId: string, eventId: string, role: EventRole | null): Promise<StoredTrace> {
+  checkTraceId(traceId);
+  const out = await ctx.repo.mutate(ctx.principal, traceId, (raw) => {
+    const id = eventId.trim().toLowerCase();
+    if (!EVENT_ID_RE.test(id)) throw new ServiceError(400, 'invalid_label', 'event_id must be an event id from the trace, e.g. sor-3 or eng-5.');
+    if (role !== null && !isRole(role)) throw new ServiceError(400, 'invalid_label', `role must be one of ${EVENT_ROLES.join(', ')}, or null to clear it.`);
+    const next: Labels = { ...(raw.labels ?? {}) };
+    if (role === null) delete next[id];
+    else {
+      // One launch end, one far end, one fault: setting one moves it.
+      if (role === 'launch' || role === 'end' || role === 'fault') for (const [k, v] of Object.entries(next)) if (v === role) delete next[k];
+      next[id] = role;
+    }
+    // Clearing a label always works. Setting one is refused only for a problem the change itself adds: a label saved earlier
+    // that a rule now objects to (a fault inside the launch cable, say) must not block every other change.
+    if (role !== null) {
+      const view = withManual(raw);
+      const had = new Set(validateLabels(view, raw.labels ?? {}));
+      const added = validateLabels(view, next).filter((p) => !had.has(p));
+      if (added.length) throw new ServiceError(400, 'invalid_label', added.join(' '));
+    }
+    return { write: { labels: next }, result: viewOf({ ...raw, labels: next }) };
+  });
+  if (!out) throw traceNotFound(ctx, traceId);
+  return out;
 }
 
 /** Clear every label on a trace. */
-export function clearLabels(ctx: ServiceCtx, traceId: string): StoredTrace {
-  const raw = getRaw(ctx, traceId);
-  ctx.store.setLabels(ctx.owner, raw.id, {});
-  return viewOf({ ...raw, labels: undefined });
+export async function clearLabels(ctx: ServiceCtx, traceId: string): Promise<StoredTrace> {
+  checkTraceId(traceId);
+  const out = await ctx.repo.mutate(ctx.principal, traceId, (raw) => ({ write: { labels: {} }, result: viewOf({ ...raw, labels: undefined }) }));
+  if (!out) throw traceNotFound(ctx, traceId);
+  return out;
 }
 
-export function getRaw(ctx: ServiceCtx, id: string): StoredTrace {
-  if (!isTraceId(id)) throw new ServiceError(400, 'invalid_trace_id', 'trace_id must be the 16 hex character id returned by the upload.');
-  const e = ctx.store.get(ctx.owner, id);
-  if (!e) throw new ServiceError(404, 'trace_not_found', `No trace ${id}. Traces expire after ${Math.round(ctx.config.traceTtlMs / 60000)} minutes; upload the file again.`);
+/** The stored entry as the engine left it (no labels applied), or the 400 / 404. A snapshot: see src/trace-repo.ts. */
+export async function getRaw(ctx: ServiceCtx, id: string): Promise<StoredTrace> {
+  checkTraceId(id);
+  const e = await ctx.repo.get(ctx.principal, id);
+  if (!e) throw traceNotFound(ctx, id);
   return e;
 }
 

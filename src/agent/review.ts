@@ -442,7 +442,7 @@ async function reviewIn(ctx: ServiceCtx, input: ReviewInput, opts: ReviewOptions
   const t0 = Date.now();
   const avail = reviewAvailable(ctx.config);
   if (!avail.available) throw new ServiceError(409, 'review_unavailable', `The AI second opinion is not available here (${avail.reason}).`);
-  const stored = opts.view?.stored ?? getStored(ctx, input.traceId);
+  const stored = opts.view?.stored ?? (await getStored(ctx, input.traceId));
   let faultId: string | null = null;
   let verdict: 'pass' | 'fail' | null = null;
   if (opts.view) {

@@ -17,7 +17,9 @@ import { reviewTrace } from '../agent/review.js';
 import type { Config, Scope } from '../config.js';
 import { agentApi, describeTrustProxy, RATE_COST, redactedConfig, reviewAvailable, verifyApiKey } from '../config.js';
 import { createMcpServer } from '../mcp/server.js';
+import { principalFor, type Principal } from '../principal.js';
 import { TraceStore } from '../store.js';
+import { MemoryTraceRepo, type TraceRepo } from '../trace-repo.js';
 import { cleanFileName, cleanText } from '../tools/sanitize.js';
 import {
   analyzeBytes,
@@ -51,7 +53,8 @@ import { Gate, looksLikeJwt, type FetchText } from './gate.js';
 export interface AppOptions {
   config: Config;
   deps: Deps;
-  store?: TraceStore;
+  /** The stored traces (default: MemoryTraceRepo over a TraceStore built from the configuration). */
+  repo?: TraceRepo;
   /** Fastify logger option; default: JSON logs at LOG_LEVEL with auth headers redacted. */
   logger?: boolean | Record<string, unknown>;
   /** Test hook: use this client for the agent (OpenAI-compatible for Bedrock Mantle, or Anthropic). */
@@ -168,16 +171,18 @@ function parse<T extends z.ZodTypeAny>(schema: T, v: unknown): z.infer<T> {
 
 export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   const { config, deps } = opts;
-  const store =
-    opts.store ??
-    new TraceStore({
-      ttlMs: config.traceTtlMs,
-      maxEntries: config.traceMax,
-      maxBytes: config.traceMaxBytes,
-      maxPerOwner: config.traceMaxPerKey,
-      persistDir: config.persistDir,
-      analyze: makeAnalyzer(deps),
-    });
+  const repo: TraceRepo =
+    opts.repo ??
+    new MemoryTraceRepo(
+      new TraceStore({
+        ttlMs: config.traceTtlMs,
+        maxEntries: config.traceMax,
+        maxBytes: config.traceMaxBytes,
+        maxPerOwner: config.traceMaxPerKey,
+        persistDir: config.persistDir,
+        analyze: makeAnalyzer(deps),
+      }),
+    );
   const page = loadPage();
   // The Legal dialog's privacy text states this server's own settings (retention, disk, AI service).
   const pageHtml = fillLegal(page.html, legalFacts(config));
@@ -326,7 +331,9 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     reopenAudit: () => audit.reopen(),
     auditStats: () => audit.stats(),
   } satisfies Lifecycle);
-  const ctxFor = (req: FastifyRequest): ServiceCtx => ({ config, store, deps, owner: req.keyId, audit: auditFor(req) });
+  /** Whose traces a request reaches: its key's, its signed-in account's, or the no-key modes' one owner. */
+  const principalOf = (req: FastifyRequest): Principal => principalFor(req.keyId);
+  const ctxFor = (req: FastifyRequest): ServiceCtx => ({ config, repo, deps, principal: principalOf(req), audit: auditFor(req) });
 
   await app.register(multipart, {
     limits: { fileSize: config.maxUploadBytes, files: 1, fields: 8, fieldSize: 16 * 1024, parts: 12, headerPairs: 200 },
@@ -334,7 +341,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer', bodyLimit: config.maxUploadBytes }, (_req, body, done) => done(null, body));
 
   app.addHook('onClose', async () => {
-    store.close();
+    await repo.close();
     if (summaryTimer) clearTimeout(summaryTimer);
     writeSummary(true);
     audit.close();
@@ -525,14 +532,15 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
 
   // ── status / docs ──
   app.get('/v1/status', async (req) => {
-    const s = store.stats();
+    const s = await repo.stats();
+    const held = await repo.heldBy(principalOf(req));
     return {
       service: 'backscatter-api',
       version: config.version,
       environment: config.environment,
       auth: { mode: config.auth.mode, via: req.via, key_id: req.keyId, scopes: req.scopes, user: req.user?.email ?? null, name: req.user?.name ?? null, gate: config.auth.gate?.preset ?? null },
       ai: { provider: config.ai.provider, model: config.ai.provider === 'off' ? null : config.ai.model, api: agentApi(config), max_steps: config.ai.maxSteps, review: reviewStatus },
-      store: { entries: s.entries, held: store.heldBy(req.keyId), persist: s.persist ? 'disk' : 'memory', ttl_min: Math.round(s.ttlMs / 60000) },
+      store: { entries: s.entries, held, persist: s.persist ? 'disk' : 'memory', ttl_min: Math.round(s.ttlMs / 60000) },
       limits: { max_upload_mb: config.maxUploadMb, trace_max_per_key: config.traceMaxPerKey, rate_limit_per_min: config.rateLimit.perMin },
       mcp: { http: '/mcp', file_root: !!config.mcpFileRoot },
       config: redactedConfig(config),
@@ -611,21 +619,21 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   // The caller's own traces (never another key's): enough to rebuild the page's list after a reload. The full trace is
   // GET /v1/traces/:id.
   app.get('/v1/traces', async (req) => {
-    const rows = store.listRows(req.keyId, config.traceMaxPerKey);
+    const rows = await repo.listRows(principalOf(req), config.traceMaxPerKey);
     return { traces: rows, count: rows.length };
   });
 
   app.get('/v1/traces/:id', async (req) => {
     const { id } = parse(TraceIdParam, req.params);
     const ctx = ctxFor(req);
-    const s = getStored(ctx, id);
+    const s = await getStored(ctx, id);
     return { id: s.id, trace: publicTrace(s.trace), fault: safePick(deps, s.trace), expected_length_m: s.expectedM ?? null, expires_at: new Date(s.expiresAt).toISOString() };
   });
 
   app.get('/v1/traces/:id/samples', async (req) => {
     const { id } = parse(TraceIdParam, req.params);
     const { max } = parse(SamplesQuery, req.query);
-    const s = getStored(ctxFor(req), id);
+    const s = await getStored(ctxFor(req), id);
     const d = s.sor.data;
     const dec = decimate(d.samplesDb, d.n, max);
     // offset_m: display distance of sample 0 (the events' scale; negative with a launch cable offset set on the unit).
@@ -644,25 +652,33 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
 
   app.delete('/v1/traces/:id', async (req, reply) => {
     const { id } = parse(TraceIdParam, req.params);
-    if (!store.delete(req.keyId, id)) throw new ServiceError(404, 'trace_not_found', `No trace ${id}.`);
+    if (!(await repo.delete(principalOf(req), id))) throw new ServiceError(404, 'trace_not_found', `No trace ${id}.`);
     auditFor(req)({ action: 'delete', trace_id: id });
     return reply.code(204).send();
   });
 
   // ── the OTDR workbench ──
-  const traceOut = (s: ReturnType<typeof getStored>) => ({ id: s.id, trace: publicTrace(s.trace), fault: safePick(deps, s.trace), labels: s.trace.labels ?? [], expected_length_m: s.expectedM ?? null });
+  const traceOut = (s: Awaited<ReturnType<typeof getStored>>) => ({ id: s.id, trace: publicTrace(s.trace), fault: safePick(deps, s.trace), labels: s.trace.labels ?? [], expected_length_m: s.expectedM ?? null });
   /**
    * The expected length a person gives in a request: a number is kept for the trace (replacing the old one), null forgets
    * it, and no field leaves it as it is. A change is audited like a label. Returns the length every verdict then uses
    * (the kept one), or undefined for none. Only these REST routes set it (ask, grade, the cable batch); no tool does.
+   * The change and the length it returns are one step (TraceRepo.setExpected): another request's length set at the same
+   * time cannot be the one this request then grades with.
    */
-  const takeExpected = (req: FastifyRequest, traceId: string, v: number | null | undefined): number | undefined => {
-    if (v !== undefined) {
-      const changed = store.setExpected(req.keyId, traceId, v);
-      if (changed) auditFor(req)({ action: 'expected_length', trace_id: traceId, trace_sha: store.get(req.keyId, traceId)?.sha256, expected_length_m: v });
-    }
-    return store.get(req.keyId, traceId)?.expectedM;
+  const takeExpected = async (req: FastifyRequest, traceId: string, v: number | null | undefined): Promise<number | undefined> => {
+    if (v === undefined) return (await repo.get(principalOf(req), traceId))?.expectedM;
+    const r = await repo.setExpected(principalOf(req), traceId, v);
+    if (r?.changed) auditFor(req)({ action: 'expected_length', trace_id: traceId, trace_sha: r.entry.sha256, expected_length_m: v });
+    return r?.entry.expectedM;
   };
+  /**
+   * The trace list keeps the latest outcome: a pass or a fail is recorded; a grade with no verdict (not graded, or cannot
+   * tell whether the fiber reaches its expected length) clears the one before, so a reloaded page never shows a stale Pass.
+   * Recorded only against the entry the grade read (`rev`): a label, event or length changed meanwhile already cleared it.
+   */
+  const recordGrade = (req: FastifyRequest, s: { id: string; rev: number }, g: { pass: boolean; notGraded?: boolean }) =>
+    repo.recordGrade(principalOf(req), s.id, g.notGraded ? null : !!g.pass, s.rev);
   const sendFile = (reply: FastifyReply, f: FileOut) => {
     // A fiber file says which expected length it used (meters, or none), so the page can show the same one.
     if (f.expectedLengthM !== undefined) reply.header('x-expected-length-m', f.expectedLengthM === null ? 'none' : String(f.expectedLengthM));
@@ -676,46 +692,43 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   app.post('/v1/traces/:id/labels', async (req) => {
     const { id } = parse(TraceIdParam, req.params);
     const b = parse(LabelBody, req.body);
-    const s = setEventLabel(ctxFor(req), id, b.event_id, b.role);
+    const s = await setEventLabel(ctxFor(req), id, b.event_id, b.role);
     auditFor(req)({ action: 'label', trace_id: s.id, trace_sha: s.sha256, event_id: b.event_id, role: b.role ?? 'cleared' });
     return traceOut(s);
   });
   app.delete('/v1/traces/:id/labels', async (req) => {
     const { id } = parse(TraceIdParam, req.params);
-    const s = clearLabels(ctxFor(req), id);
+    const s = await clearLabels(ctxFor(req), id);
     auditFor(req)({ action: 'label', trace_id: s.id, trace_sha: s.sha256, role: 'cleared-all' });
     return traceOut(s);
   });
   app.post('/v1/traces/:id/events', async (req, reply) => {
     const { id } = parse(TraceIdParam, req.params);
     const b = parse(EventAddBody, req.body);
-    const r = addManualEvent(ctxFor(req), id, b.x_m);
+    const r = await addManualEvent(ctxFor(req), id, b.x_m);
     auditFor(req)({ action: 'event_add', trace_id: r.stored.id, trace_sha: r.stored.sha256, event_id: r.event.id });
     return reply.code(201).send({ ...traceOut(r.stored), event: r.event, steps: r.steps, warnings: r.warnings });
   });
   app.delete('/v1/traces/:id/events/:eventId', async (req) => {
     const { id, eventId } = parse(EventParam, req.params);
-    const s = removeManualEvent(ctxFor(req), id, eventId);
+    const s = await removeManualEvent(ctxFor(req), id, eventId);
     auditFor(req)({ action: 'event_remove', trace_id: s.id, trace_sha: s.sha256, event_id: eventId });
     return traceOut(s);
   });
   app.post('/v1/traces/:id/measure', async (req) => {
     const { id } = parse(TraceIdParam, req.params);
     const b = parse(MeasureBody, req.body);
-    return 'tools' in b ? measureMany(ctxFor(req), id, b.tools) : measure(ctxFor(req), id, b);
+    return 'tools' in b ? await measureMany(ctxFor(req), id, b.tools) : await measure(ctxFor(req), id, b);
   });
   app.post('/v1/traces/:id/grade', async (req) => {
     const { id } = parse(TraceIdParam, req.params);
     const b = parse(GradeBody, req.body ?? {});
-    getStored(ctxFor(req), id);
+    await getStored(ctxFor(req), id);
     const { expected_length_m: given, ...rest } = b;
     // Graded at the kept length (this request's, when it gives one), so what the list records is never length-blind.
-    const exp = takeExpected(req, id, given);
+    const exp = await takeExpected(req, id, given);
     const g = await gradeTrace(ctxFor(req), id, { ...rest, ...(exp !== undefined ? { expected_length_m: exp } : {}) });
-    // The trace list keeps the latest outcome: a pass or a fail is recorded; a grade with no verdict (not graded, or cannot
-    // tell whether the fiber reaches its expected length) clears the one before, so a reloaded page never shows a stale Pass.
-    if (!g.grade.notGraded) store.setGraded(req.keyId, g.stored.id, !!g.grade.pass);
-    else store.clearGraded(req.keyId, g.stored.id);
+    await recordGrade(req, g.stored, g.grade);
     return { trace_id: g.stored.id, profile: g.grade.profile, span: g.span, grade: g.grade, quality: g.quality, expected_length_m: exp ?? null };
   });
   // The expected length a person gave for a trace, and nothing else: no grade, no ask, no model, one audit record. The page
@@ -723,8 +736,8 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   app.put('/v1/traces/:id/expected-length', async (req) => {
     const { id } = parse(TraceIdParam, req.params);
     const b = parse(ExpectedLengthBody, req.body ?? {});
-    getStored(ctxFor(req), id);
-    return { trace_id: id, expected_length_m: takeExpected(req, id, b.expected_length_m) ?? null };
+    await getStored(ctxFor(req), id);
+    return { trace_id: id, expected_length_m: (await takeExpected(req, id, b.expected_length_m)) ?? null };
   });
   app.get('/v1/traces/:id/quality', async (req) => {
     const { id } = parse(TraceIdParam, req.params);
@@ -749,7 +762,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     const b = parse(CableBody, req.body);
     const { expected_length_m: given, ...rest } = b;
     // A length given for the batch is kept for each fiber; without one, each fiber is graded at its own kept length.
-    if (given !== undefined) for (const tid of new Set(b.trace_ids)) if (store.get(req.keyId, tid)) takeExpected(req, tid, given);
+    if (given !== undefined) for (const tid of new Set(b.trace_ids)) if (await repo.get(principalOf(req), tid)) await takeExpected(req, tid, given);
     let c: Awaited<ReturnType<typeof cable>>;
     try {
       c = await cable(ctxFor(req), { ...rest, ...(given !== undefined && given !== null ? { expected_length_m: given } : {}) });
@@ -759,10 +772,11 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     }
     auditFor(req)({ action: 'cable', tool: 'cable_summary', ok: true, count: new Set(b.trace_ids).size, source: 'deterministic' });
     // Each fiber was graded at its kept length: record its pass or fail, or clear the old one when it has none.
+    const read = new Map(c.stored.map((s) => [s.id, s]));
     for (const [tid, gr] of Object.entries(c.grades)) {
-      if ('error' in gr) continue;
-      if (!gr.notGraded) store.setGraded(req.keyId, tid, !!gr.pass);
-      else store.clearGraded(req.keyId, tid);
+      const s = read.get(tid);
+      if ('error' in gr || !s) continue;
+      await recordGrade(req, s, gr);
     }
     return { summary: c.summary, grades: c.grades };
   });
@@ -848,10 +862,10 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     // The deterministic answer alone, in the caller's unit: no model call, so it does not count against the ask limits.
     if (!req.isMultipart() && (req.body as { deterministic_only?: unknown } | null)?.deterministic_only === true) {
       const b = parse(AskJsonBody, req.body);
-      getStored(ctx, b.trace_id);
-      const used = takeExpected(req, b.trace_id, b.expected_length_m);
+      await getStored(ctx, b.trace_id);
+      const used = await takeExpected(req, b.trace_id, b.expected_length_m);
       const result = await deterministicAsk(ctx, { traceId: b.trace_id, expectedLengthM: used });
-      const st = store.get(req.keyId, b.trace_id);
+      const st = await repo.get(principalOf(req), b.trace_id);
       auditFor(req)({
         action: 'ask',
         trace_id: b.trace_id,
@@ -893,31 +907,31 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
           if (!Number.isFinite(expectedLengthM) || expectedLengthM < 1 || expectedLengthM > 400000) throw new ServiceError(400, 'invalid_request', 'expected_length_m must be 1 to 400000 meters.');
         }
         traceId = (await analyzeBytes(ctx, up.bytes, up.fileName, { launchM: launchFrom({}, up.fields.launch_m) })).stored.id;
-        expectedLengthM = takeExpected(req, traceId, expectedLengthM);
+        expectedLengthM = await takeExpected(req, traceId, expectedLengthM);
       } else {
         const b = parse(AskJsonBody, req.body);
         traceId = b.trace_id;
         note = b.note;
-        getStored(ctx, traceId);
-        expectedLengthM = takeExpected(req, traceId, b.expected_length_m);
+        await getStored(ctx, traceId);
+        expectedLengthM = await takeExpected(req, traceId, b.expected_length_m);
       }
       const run = () => ask(ctx, { traceId, note, expectedLengthM }, { ...(opts.modelClient ? { client: opts.modelClient } : {}), signal });
       // A multipart form can carry units too; it is read after the hook, so it applies here.
       // Ended by shutdown: the model may already have had the trace data, so the record is written, saying how it ended.
-      const stopped = () => {
-        auditFor(req)({ action: 'ask', trace_id: traceId, trace_sha: store.get(req.keyId, traceId)?.sha256, status: 'shutting_down' });
+      const stopped = async () => {
+        auditFor(req)({ action: 'ask', trace_id: traceId, trace_sha: (await repo.get(principalOf(req), traceId))?.sha256, status: 'shutting_down' });
         return shutdownError();
       };
       let result: Awaited<ReturnType<typeof run>>;
       try {
         result = await (askUnits ? withUnits(askUnits, run) : run());
       } catch (err) {
-        if (stoppedByShutdown(signal)) throw stopped();
+        if (stoppedByShutdown(signal)) throw await stopped();
         throw err;
       }
-      if (stoppedByShutdown(signal)) throw stopped(); // the agent answers an abort with its deterministic fallback: not what was asked
+      if (stoppedByShutdown(signal)) throw await stopped(); // the agent answers an abort with its deterministic fallback: not what was asked
       req.log.info({ trace: traceId, deterministic: result.deterministic, fallback: result.fallback, disagreement: !!result.disagreement, steps: result.steps, ms: result.latencyMs }, 'ask answered');
-      const st = store.get(req.keyId, traceId);
+      const st = await repo.get(principalOf(req), traceId);
       auditFor(req)({
         action: 'ask',
         trace_id: traceId,
@@ -938,22 +952,22 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     const b = parse(ReviewBody, req.body ?? {});
     if (!review.available) throw new ServiceError(409, 'review_unavailable', `The AI second opinion is not available here (${review.reason}).`);
     const ctx = ctxFor(req);
-    getStored(ctx, id); // 404 (also for another key's trace) before a slot is taken
+    await getStored(ctx, id); // 404 (also for another key's trace) before a slot is taken
     return withAskSlot(req, reply, async (signal) => {
       const anthropic = opts.modelClient instanceof Anthropic ? opts.modelClient : undefined;
-      const stopped = () => {
-        auditFor(req)({ action: 'review', trace_id: id, trace_sha: store.get(req.keyId, id)?.sha256, status: 'shutting_down' });
+      const stopped = async () => {
+        auditFor(req)({ action: 'review', trace_id: id, trace_sha: (await repo.get(principalOf(req), id))?.sha256, status: 'shutting_down' });
         return shutdownError();
       };
       let r: Awaited<ReturnType<typeof reviewTrace>>;
       try {
         r = await reviewTrace(ctx, { traceId: id, expectedLengthM: b.expected_length_m, includeImage: b.include_image }, { ...(anthropic ? { client: anthropic } : {}), signal });
       } catch (err) {
-        if (stoppedByShutdown(signal)) throw stopped();
+        if (stoppedByShutdown(signal)) throw await stopped();
         throw err;
       }
-      if (stoppedByShutdown(signal)) throw stopped();
-      const st = store.get(req.keyId, id);
+      if (stoppedByShutdown(signal)) throw await stopped();
+      const st = await repo.get(principalOf(req), id);
       req.log.info({ trace: id, status: r.status, count: r.observations.length, dropped: r.dropped.count, ms: r.latency_ms }, 'review answered');
       auditFor(req)({ action: 'review', trace_id: id, trace_sha: st?.sha256, count: r.observations.length, kinds: [...new Set(r.observations.map((o) => o.kind))], status: r.status });
       return r;

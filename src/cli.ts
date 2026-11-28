@@ -16,7 +16,9 @@ import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { ask } from './agent/index.js';
 import { ConfigError, loadConfig, loadDotEnv, type Config } from './config.js';
+import { principalFor } from './principal.js';
 import { TraceStore } from './store.js';
+import { MemoryTraceRepo } from './trace-repo.js';
 import { compactTrace } from './tools/compact.js';
 import { defaultDeps } from './tools/deps.js';
 import { cleanText, round } from './tools/sanitize.js';
@@ -96,7 +98,7 @@ function localCtx(): { ctx: ServiceCtx; config: Config } {
   }
   const deps = defaultDeps(config);
   const store = new TraceStore({ ttlMs: config.traceTtlMs, maxEntries: 50, maxBytes: config.traceMaxBytes, persistDir: null, analyze: makeAnalyzer(deps), sweepIntervalMs: 0 });
-  return { ctx: { config, store, deps, owner: 'local' }, config };
+  return { ctx: { config, repo: new MemoryTraceRepo(store), deps, principal: principalFor('local') }, config };
 }
 
 /** The unit for the text this command prints: --units, else DEFAULT_UNITS. */

@@ -25,7 +25,7 @@ import type { ManualEventRecord, StoredTrace } from '../store.js';
 import { continuityAt, findFault } from './finding.js';
 import { lightEndOf, seenToM } from '../trace/continuity.js';
 import { cleanList, cleanText } from './sanitize.js';
-import { getRaw, getStored, launchOf, ServiceError, viewOf } from './service.js';
+import { checkTraceId, getStored, launchOf, ServiceError, traceNotFound, viewOf } from './service.js';
 import type { ServiceCtx } from './types.js';
 import { fmtDist } from '../units.js';
 
@@ -60,24 +60,28 @@ export interface MeasureArgs {
 }
 
 /** Several cursor measurements in one call (at most 8), in order; a failing one is an error entry, not a failed call. */
-export function measureMany(ctx: ServiceCtx, traceId: string, list: MeasureArgs[]): { trace_id: string; results: Array<Record<string, unknown>> } {
+export async function measureMany(ctx: ServiceCtx, traceId: string, list: MeasureArgs[]): Promise<{ trace_id: string; results: Array<Record<string, unknown>> }> {
   if (!list.length || list.length > 8) throw new ServiceError(400, 'invalid_request', 'tools: 1 to 8 measurements per call.');
   // each measurement has its own work budget for its tool (src/measure/measure.ts, MEASURE_LIMITS); with at most 8 per call
-  // the call's worst case is 8 times the largest tool budget
+  // the call's worst case is 8 times the largest tool budget. One read for all of them: every measurement in the answer
+  // sees the same events (the 404 comes first, as before).
+  const s = await getStored(ctx, traceId);
   const results = list.map((m) => {
     try {
-      return measure(ctx, traceId, m);
+      return measureOn(s, m);
     } catch (e) {
-      if (e instanceof ServiceError && e.status === 404) throw e;
       return { tool: m.tool, error: { code: e instanceof ServiceError ? e.code : 'measure_failed', message: cleanText((e as Error).message, 200) } };
     }
   });
-  return { trace_id: getStored(ctx, traceId).id, results };
+  return { trace_id: s.id, results };
 }
 
 /** One cursor measurement on a trace. Read-only: nothing is stored. */
-export function measure(ctx: ServiceCtx, traceId: string, a: MeasureArgs): Record<string, unknown> {
-  const s = getStored(ctx, traceId);
+export async function measure(ctx: ServiceCtx, traceId: string, a: MeasureArgs): Promise<Record<string, unknown>> {
+  return measureOn(await getStored(ctx, traceId), a);
+}
+
+function measureOn(s: StoredTrace, a: MeasureArgs): Record<string, unknown> {
   const sor = s.sor;
   const neighbors = s.trace.events.filter((e) => e.type !== 'front').map((e) => e.xM);
   const win = { ...(a.left ? { left: a.left } : {}), ...(a.right ? { right: a.right } : {}), neighbors };
@@ -112,45 +116,54 @@ export function measure(ctx: ServiceCtx, traceId: string, a: MeasureArgs): Recor
 
 // ───────────────────────────── hand-added events ─────────────────────────────
 
-/** Add an event at a cursor: measured from the samples (5-point loss, reflectance, dB/km before it) and stored. */
-export function addManualEvent(ctx: ServiceCtx, traceId: string, xM: number): { stored: StoredTrace; event: TraceEvent; steps: unknown[]; warnings: string[] } {
-  const raw = getRaw(ctx, traceId);
-  const x = checkX(raw.sor, xM, 'x_m');
-  const view = viewOf(raw);
-  const added = raw.added ?? [];
-  if (added.length >= 100) throw new ServiceError(400, 'too_many_events', 'At most 100 hand-added events per trace.');
-  const m = measureEventAt(raw.sor, x, { neighbors: view.trace.events.filter((e) => e.type !== 'front').map((e) => e.xM) });
-  const next = Math.max(0, ...added.map((r) => Number(r.id.slice(4)))) + 1;
-  const rec: ManualEventRecord = {
-    id: `man-${next}`,
-    xM: m.xM,
-    type: m.type === 'reflective' ? 'reflective' : 'nonreflective',
-    lossDb: round(m.lossDb, 3),
-    reflDb: round(m.reflDb, 2),
-    saturated: !!m.saturated,
-    attBeforeDbPerKm: round(m.attBeforeDbPerKm, 3),
-    flags: (m.flags ?? []).filter((f) => /^[a-z0-9-]{1,40}$/.test(f)).slice(0, 6),
-  };
-  ctx.store.setManual(ctx.owner, raw.id, [...added, rec]);
-  const stored = viewOf({ ...raw, added: [...added, rec] });
-  const event = stored.trace.events.find((e) => e.id === rec.id)!;
-  const near = view.trace.events.find((e) => e.type !== 'front' && Math.abs(e.xM - x) < Math.max(2 * raw.sor.data.spacingM, 1));
-  const warnings = cleanList([...(m.warnings ?? []), ...(near ? [`There is already an event (${near.id}) at about this distance; label it instead of adding another if it is the same one.`] : [])], 8, 300);
-  return { stored, event, steps: m.steps ?? [], warnings };
+/**
+ * Add an event at a cursor: measured from the samples (5-point loss, reflectance, dB/km before it) and stored. The events
+ * are read, measured, numbered and written in one step (TraceRepo.mutate), so two adds at once get two different ids.
+ */
+export async function addManualEvent(ctx: ServiceCtx, traceId: string, xM: number): Promise<{ stored: StoredTrace; event: TraceEvent; steps: unknown[]; warnings: string[] }> {
+  checkTraceId(traceId);
+  const out = await ctx.repo.mutate(ctx.principal, traceId, (raw) => {
+    const x = checkX(raw.sor, xM, 'x_m');
+    const view = viewOf(raw);
+    const added = raw.added ?? [];
+    if (added.length >= 100) throw new ServiceError(400, 'too_many_events', 'At most 100 hand-added events per trace.');
+    const m = measureEventAt(raw.sor, x, { neighbors: view.trace.events.filter((e) => e.type !== 'front').map((e) => e.xM) });
+    const next = Math.max(0, ...added.map((r) => Number(r.id.slice(4)))) + 1;
+    const rec: ManualEventRecord = {
+      id: `man-${next}`,
+      xM: m.xM,
+      type: m.type === 'reflective' ? 'reflective' : 'nonreflective',
+      lossDb: round(m.lossDb, 3),
+      reflDb: round(m.reflDb, 2),
+      saturated: !!m.saturated,
+      attBeforeDbPerKm: round(m.attBeforeDbPerKm, 3),
+      flags: (m.flags ?? []).filter((f) => /^[a-z0-9-]{1,40}$/.test(f)).slice(0, 6),
+    };
+    const stored = viewOf({ ...raw, added: [...added, rec] });
+    const event = stored.trace.events.find((e) => e.id === rec.id)!;
+    const near = view.trace.events.find((e) => e.type !== 'front' && Math.abs(e.xM - x) < Math.max(2 * raw.sor.data.spacingM, 1));
+    const warnings = cleanList([...(m.warnings ?? []), ...(near ? [`There is already an event (${near.id}) at about this distance; label it instead of adding another if it is the same one.`] : [])], 8, 300);
+    return { write: { added: [...added, rec] }, result: { stored, event, steps: m.steps ?? [], warnings } };
+  });
+  if (!out) throw traceNotFound(ctx, traceId);
+  return out;
 }
 
 /** Remove a hand-added event (and its label). Events from the file or the engine are not removed: label them "not real". */
-export function removeManualEvent(ctx: ServiceCtx, traceId: string, eventId: string): StoredTrace {
-  const raw = getRaw(ctx, traceId);
-  const id = eventId.trim().toLowerCase();
-  if (!/^man-\d{1,5}$/.test(id)) throw new ServiceError(400, 'invalid_request', 'Only events added by hand (man-1, man-2, ...) can be removed. Label a file or engine event "ghost" (not real) instead.');
-  const added = raw.added ?? [];
-  if (!added.some((r) => r.id === id)) throw new ServiceError(404, 'event_not_found', `No hand-added event ${id} on trace ${raw.id}.`);
-  const keep = added.filter((r) => r.id !== id);
-  const labels = { ...(raw.labels ?? {}) };
-  delete labels[id];
-  ctx.store.setManual(ctx.owner, raw.id, keep, labels);
-  return viewOf({ ...raw, added: keep, labels });
+export async function removeManualEvent(ctx: ServiceCtx, traceId: string, eventId: string): Promise<StoredTrace> {
+  checkTraceId(traceId);
+  const out = await ctx.repo.mutate(ctx.principal, traceId, (raw) => {
+    const id = eventId.trim().toLowerCase();
+    if (!/^man-\d{1,5}$/.test(id)) throw new ServiceError(400, 'invalid_request', 'Only events added by hand (man-1, man-2, ...) can be removed. Label a file or engine event "ghost" (not real) instead.');
+    const added = raw.added ?? [];
+    if (!added.some((r) => r.id === id)) throw new ServiceError(404, 'event_not_found', `No hand-added event ${id} on trace ${raw.id}.`);
+    const keep = added.filter((r) => r.id !== id);
+    const labels = { ...(raw.labels ?? {}) };
+    delete labels[id];
+    return { write: { added: keep, labels }, result: viewOf({ ...raw, added: keep, labels }) };
+  });
+  if (!out) throw traceNotFound(ctx, traceId);
+  return out;
 }
 
 // ───────────────────────────── span, pass/fail, quality ─────────────────────────────
@@ -185,7 +198,7 @@ function farEndSentence(expectedM: number, seen: string | null, basis: string): 
 
 /** Define the span and grade the fiber against a limit profile, with the shot-quality findings. */
 export async function gradeTrace(ctx: ServiceCtx, traceId: string, a: GradeArgs = {}): Promise<GradeOutcome> {
-  const s = getStored(ctx, traceId);
+  const s = await getStored(ctx, traceId);
   const t = s.trace;
   const nm = a.wavelength_nm ?? t.meta.wavelengthNm;
   let profile;
@@ -242,7 +255,7 @@ export async function gradeTrace(ctx: ServiceCtx, traceId: string, a: GradeArgs 
 }
 
 export async function traceQuality(ctx: ServiceCtx, traceId: string, a: { expected_length_m?: number; other_wavelengths_nm?: number[] } = {}): Promise<{ stored: StoredTrace; worst: string; findings: Finding[] }> {
-  const s = getStored(ctx, traceId);
+  const s = await getStored(ctx, traceId);
   const findings = shotQuality(s.trace, s.sor, {
     ...(a.expected_length_m !== undefined ? { expectedLengthM: a.expected_length_m } : {}),
     ...(a.other_wavelengths_nm?.length ? { otherWavelengthsNm: a.other_wavelengths_nm } : {}),
@@ -262,8 +275,8 @@ export type CompareKind = 'bidirectional' | 'wavelengths' | 'baseline';
  */
 export async function compareTraces(ctx: ServiceCtx, kind: CompareKind, aId: string, bId: string): Promise<Record<string, unknown>> {
   if (aId === bId) throw new ServiceError(400, 'invalid_request', 'Pick two different traces.');
-  const A = getStored(ctx, aId);
-  const B = getStored(ctx, bId);
+  const A = await getStored(ctx, aId);
+  const B = await getStored(ctx, bId);
   const out: Record<string, unknown> = { kind, a: A.id, b: B.id };
   if (kind === 'bidirectional') {
     const r = bidirectional(A.trace, B.trace, { sor: { ab: A.sor, ba: B.sor } });
@@ -322,7 +335,9 @@ export async function cable(ctx: ServiceCtx, a: CableArgs): Promise<{ summary: R
     if (e instanceof ProfileError) throw new ServiceError(400, 'invalid_profile', cleanText(e.message, 400));
     throw e;
   }
-  const stored = ids.map((id) => getStored(ctx, id));
+  // One at a time, in order, as before: the first id that is not there stops the batch before the rest are read.
+  const stored: StoredTrace[] = [];
+  for (const id of ids) stored.push(await getStored(ctx, id));
   const summary = cableSummary(stored.map((s) => s.trace), a.expected_length_m !== undefined ? { expectedLengthM: a.expected_length_m } : {});
   const grades: Record<string, CableGrade | { error: string }> = {};
   for (const s of stored) {
@@ -401,7 +416,7 @@ function reportEvents(t: AnalyzedTrace, g: GradeResult | null): ReportEvent[] {
 
 /** A fiber report (PDF), the event table (CSV) or the .sor with the labeled and hand-added events. */
 export async function fiberFile(ctx: ServiceCtx, traceId: string, format: FiberFormat, a: ReportArgs = {}): Promise<FileOut> {
-  const s = getStored(ctx, traceId);
+  const s = await getStored(ctx, traceId);
   const t = s.trace;
   const m = t.meta;
   const nameParts = [m.cableId, m.fiberId, `${m.wavelengthNm}nm`];
