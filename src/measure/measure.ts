@@ -42,7 +42,7 @@
 import type { SorFile, TraceEventType } from '../contract.js';
 import { BSEngine } from '../engine.js';
 import { estimateBackscatterStart, estimateFloor, estimateSaturation, median, paddingAtEnd } from '../trace/levels.js';
-import { findSpike, findStep, fitLine, fitLineRobust, fitSlopeSe, fitValue, fitValueSe, type Fit } from './lsa.js';
+import { charge, findSpike, findStep, fitLine, fitLineRobust, fitSlopeSe, fitValue, fitValueSe, medianCost, meter, overBudget, robustCost, spikeCost, stepCost, type Fit } from './lsa.js';
 import { fmtDist as fm, fmtDistFine as fmFine } from '../units.js';
 
 // ───────────────────────────── shared types
@@ -108,33 +108,58 @@ export const MEASURE_DEFAULTS = Object.freeze({
 const D = MEASURE_DEFAULTS;
 
 /**
- * Work limits in SAMPLES, so that the cost of one measurement does not depend on how fine the
- * sample spacing is. The defaults above are sized in metres and divided by the spacing, so a legal file
- * with 1 M samples at 0.05 mm spacing and a 1 ns pulse made a 1 M-sample window refitted at thousands of
- * positions (about 40 s on the main thread, for one cursor).
+ * Work limits, so that the cost of a cursor request does not depend on how fine the sample spacing is
+ * or on how the trace misbehaves. The defaults above are sized in metres and divided by the spacing, so
+ * a legal file with 1,048,576 samples at 0.05 mm and a 1 ns pulse made a window of a million samples,
+ * refitted at thousands of positions (38 s on the main thread for one cursor); a steep straight fall
+ * (over the 1.5 dB/km fiber gate) at 6.6 mm made every position of the search walk run the whole-window
+ * test (49 s, and 389 s for the 8 measurements of one request).
  *
+ *  - A meter (src/measure/lsa.ts, `meter`) counts work in units of about a nanosecond. Every LSA
+ *    primitive and every loop here that scales with a window or a search length charges its cost to it
+ *    before it runs. A search walk (settleFrom, noiseFrom, convergeRight, convergeLeft) stops, with a
+ *    warning in the result, when it has spent `walkBudget` or the request has spent `requestBudget`; a
+ *    measurement that starts after the request budget is spent is refused (reason, flag `work-limit`).
+ *    `measureMany` (one HTTP request or MCP call, up to 8 measurements) shares one request budget; any
+ *    other call has one of its own. What it costs: a walk that has not found settled backscatter by
+ *    then is reported as not settled, which is what a walk that runs out of search room reports anyway.
+ *    An ordinary trace settles within a few steps (a tail clears in a few pulse widths) and a
+ *    measurement there costs a few milliseconds, so it never gets near either budget; a trace that
+ *    never settles is what the budget is for.
  *  - maxWindowSamples: an LSA window (default or given) is at most this many samples (never fewer than
  *    the 8 samples or one pulse width the tests already need). The default window is max(4 W, 24 samples,
- *    50 m), so the cap bites only when that is more than 32,768 samples: spacing finer than 1.5 mm, or
- *    more than 8,192 samples per pulse width. A real OTDR (4 cm or coarser, a few hundred samples per
- *    pulse at most) never gets there. What it costs: a window shorter than the default by the ratio
- *    (default / cap), so the line fit uses a shorter stretch of fiber (about 0.8 m at 0.05 mm, instead
- *    of 50 m); its standard error grows with the shorter lever arm, and the result carries a warning.
- *  - searchBudget: the search walks (settleFrom, convergeRight, convergeLeft) try window starts in
- *    steps of a quarter pulse width. If positions x the samples each one reads would pass this budget
- *    (weighted sample visits: a robust fit counts 16 per sample, a plain fit 1), the step is made
- *    coarser so the walk stays within it. A coarser step can only move the chosen window start later by
- *    less than one step (a window on settled backscatter has the same line wherever it starts), so the
- *    loss moves by well under its own standard error; an ordinary trace never reaches the budget (the
- *    most a walk visits there is about 25 M: 3 ns pulse at 4 cm spacing; 48 M leaves margin).
- * Both are reported once in the result's warnings when they apply (`limitNote`).
+ *    50 m), so the cap applies only when that is more than 32,768 samples: spacing finer than 1.5 mm, or
+ *    more than 8,192 samples per pulse width. A real OTDR (4 cm or coarser) never gets there. What it
+ *    costs: a window shorter than the default by the ratio (default / cap), so the line fit uses a
+ *    shorter stretch of fiber (0.8 m at 0.05 mm instead of 50 m) and its standard error grows with the
+ *    shorter lever arm; the result carries a warning when a window was cut.
+ * `measureWork` is the meter, for tests that assert the counted work rather than the clock.
  */
-export const MEASURE_LIMITS = Object.freeze({ maxWindowSamples: 32768, searchBudget: 48_000_000 });
+export const MEASURE_LIMITS = Object.freeze({ maxWindowSamples: 32768, walkBudget: 200_000_000, requestBudget: 700_000_000 });
+export const measureWork = meter;
+
+let scopeDepth = 0;
 /**
- * The weighted sample visits the search walks have made since the last reset (the unit of
- * MEASURE_LIMITS.searchBudget): for tests, which assert the bound itself rather than the clock.
+ * Run `fn` under one work budget (`limit` units). Measurements made inside share it; a scope inside a
+ * scope joins the outer one. Synchronous code only (the meter is a module-level counter).
  */
-export const searchWork = { units: 0 };
+export function withWorkBudget<T>(limit: number, fn: () => T): T {
+  if (scopeDepth > 0) return fn();
+  scopeDepth = 1;
+  meter.units = 0; meter.limit = limit; meter.stops = 0;
+  try { return fn(); } finally { scopeDepth = 0; meter.limit = Infinity; }
+}
+const WORK_STOPPED = 'The work limit for this request was reached while searching: the search stopped early, so the result may be missing or less certain (a trace that never settles onto clean backscatter, or a very fine sample spacing). Measure fewer things at a time or on a coarser trace.';
+const WORK_REFUSED = 'Not measured: the work limit for this request was reached by the measurements before it. Measure fewer things per request.';
+/** Run one measurement under the request's budget (or its own) and say so in its warnings when a search was cut short. */
+function metered<T extends Measured>(fn: () => T): T {
+  return withWorkBudget(MEASURE_LIMITS.requestBudget, () => {
+    const s0 = meter.stops;
+    const r = fn();
+    if (meter.stops > s0 && r.warnings.indexOf(WORK_STOPPED) < 0) r.warnings.push(WORK_STOPPED);
+    return r;
+  });
+}
 
 /** Speed of light, m/us (as src/sor/parse.ts). */
 const C_M_PER_US = 299.792458;
@@ -199,8 +224,6 @@ function ctxOf(sor: SorFile): Ctx {
     maxAtt: lambda >= 1200 ? D.maxFiberAttSmDbPerKm : D.maxFiberAttMmDbPerKm,
     events, notes,
   };
-  const lim = limitNote(c);
-  if (lim) notes.push(lim);
   CTX.set(sor, c);
   return c;
 }
@@ -253,6 +276,7 @@ function bscNote(c: Ctx, log: Log): string {
  * sample-to-sample difference / sqrt(2) (a reflection or a step in the window barely moves either).
  */
 function robustLevel(c: Ctx, a: number, b: number): { med: number; sig: number } {
+  charge(2 * medianCost(b - a + 1) + 2 * Math.min(4096, Math.max(0, b - a + 1)));
   const med = median(c.y, a, b + 1);
   const st = Math.max(1, Math.ceil((b - a) / 4096));
   const d: number[] = [];
@@ -276,6 +300,7 @@ function settledAt(c: Ctx, j: number, len: number): boolean {
   const q = Math.max(3, Math.floor(len / 4));
   const rest = fitLine(c.y, j + q, j + len - 1);
   if (!rest || rest.n < 6) return true;
+  charge(3 * len);
   for (let i = j; i < j + len; i++) if (isSatAt(c, i)) return false;
   // the rest must itself be a straight line in noise: its residual rms within 6 x the sample-to-sample
   // noise (6 allows neighbour correlation up to about 0.97; a falling edge or a tail gives far more)
@@ -303,13 +328,13 @@ function slopeIsFiber(c: Ctx, f: Fit): boolean {
 function settleFrom(c: Ctx, j0: number, kRoomEnd: number, LwS = 0, searchM?: number): { j: number; settled: boolean; moved: number } {
   const lenT = Math.max(16, Math.ceil(3 * c.wS));
   const searchS = searchLenS(c, searchM);
-  // (the step is a quarter pulse width, coarser only when the walk would pass the work budget: MEASURE_LIMITS)
-  const step = budgetedStep(Math.max(1, Math.round(c.wS / 4)), searchS, settleCost(c, LwS)).step;
+  const step = Math.max(1, Math.round(c.wS / 4));
   const minWin = minWinS(c);
+  const w0 = meter.units;
   for (let j = j0; j <= j0 + searchS; j += step) {
     const len = Math.min(lenT, kRoomEnd - j + 1);
     if (len < minWin) break;
-    searchWork.units += settleCost(c, LwS);
+    if (walkOver(w0, settlePositionCost(c, len, LwS))) break;
     if (!settledAt(c, j, len)) continue;
     if (LwS > 0) {
       const e = Math.min(kRoomEnd, j + LwS - 1);
@@ -337,7 +362,9 @@ function settleFrom(c: Ctx, j0: number, kRoomEnd: number, LwS = 0, searchM?: num
 /** First window (LwS samples, half-window steps) in the noise at or after j0, before kLimit; -1 if none. */
 function noiseFrom(c: Ctx, j0: number, kLimit: number, LwS: number): number {
   const L = Math.max(minWinS(c), LwS);
+  const w0 = meter.units;
   for (let j = Math.max(0, j0); j + L - 1 <= Math.min(kLimit, c.n - 1); j += Math.max(1, L >> 1)) {
+    if (walkOver(w0, 4 * L + 2 * medianCost(L))) break;
     const f = fitLine(c.y, j, j + L - 1);
     if (f && inNoise(c, f)) return j;
   }
@@ -349,28 +376,18 @@ function minWinS(c: Ctx): number { return Math.max(D.minWindowSamples, Math.ceil
 function capWindowS(c: Ctx, LwS: number): number { return Math.min(LwS, Math.max(minWinS(c), MEASURE_LIMITS.maxWindowSamples)); }
 /** The default LSA window in samples before the cap: max(4 W, 24 samples, 50 m) / spacing, at least the least window. */
 function defaultWindowS(c: Ctx): number { return Math.max(minWinS(c), Math.round(Math.max(D.windowPulses * c.W, D.windowSamples * c.dx, D.windowMinM) / c.dx)); }
-/**
- * Step (samples) for a search walk of searchS samples that costs perPos weighted sample visits at each
- * position: the wanted step, or coarser when the walk would pass MEASURE_LIMITS.searchBudget.
- */
-function budgetedStep(step: number, searchS: number, perPos: number): { step: number; coarse: boolean } {
-  const maxPos = Math.max(1, Math.floor(MEASURE_LIMITS.searchBudget / Math.max(1, perPos)));
-  const need = Math.ceil(searchS / maxPos);
-  return need > step ? { step: need, coarse: true } : { step, coarse: false };
-}
 /** Search length (samples) of the settle and converge walks: max(20 W, 100 m) / spacing. */
 function searchLenS(c: Ctx, searchM?: number): number { return Math.ceil((searchM ?? Math.max(D.settleSearchPulses * c.W, D.settleSearchMinM)) / c.dx); }
-function settleCost(c: Ctx, LwS: number): number { return LwS + 4 * Math.max(16, Math.ceil(3 * c.wS)); }
-/** Cost weight of the converge walks: two robust fits of the window at each position. */
-const CONVERGE_WEIGHT = 16;
-/** One warning for a file whose default window or default search walk is cut by the limits (samples only: the context is cached across unit settings). */
-function limitNote(c: Ctx): string | null {
-  const capped = capWindowS(c, defaultWindowS(c));
-  const windowCut = capped < defaultWindowS(c);
-  const coarse = budgetedStep(Math.max(1, Math.round(c.wS / 4)), searchLenS(c), settleCost(c, capped)).coarse
-    || budgetedStep(Math.max(1, Math.round(c.wS / 4)), searchLenS(c), CONVERGE_WEIGHT * capped).coarse;
-  if (!windowCut && !coarse) return null;
-  return `The sample spacing is very fine for this trace (${f1(c.wS)} samples per pulse width, ${c.n} samples). To keep the work bounded${windowCut ? `, the LSA window is limited to ${capped} samples instead of ${defaultWindowS(c)}` : ''}${windowCut && coarse ? ' and' : ''}${coarse ? ' the search for settled backscatter moves in coarser steps' : ''}: the fit uses a shorter stretch of fiber, so the loss is a little less certain.`;
+/** Is this search walk (which began when the meter read w0) out of work budget? Counts the stop, so the result says so. */
+function walkOver(w0: number, next: number): boolean {
+  if (meter.units - w0 + next > MEASURE_LIMITS.walkBudget || meter.units + next > meter.limit) { meter.stops++; return true; }
+  return false;
+}
+/** The most one position of the settle walk can cost (the short test, then the whole-window test with its scan). */
+function settlePositionCost(c: Ctx, len: number, LwS: number): number {
+  const short = 10 * len + 2 * medianCost(len);
+  if (LwS <= 0) return short;
+  return short + 12 * LwS + 2 * medianCost(LwS) + spikeCost(LwS, spikeBlock(c)) + robustCost(LwS) + stepCost(LwS);
 }
 /** block for the spike detector's local noise: 8 pulse widths (a spike, at most about 3 W, stays under half a block), at least 32 samples */
 function spikeBlock(c: Ctx): number { return Math.max(32, Math.ceil(8 * c.wS)); }
@@ -384,14 +401,15 @@ function spikeBlock(c: Ctx): number { return Math.max(32, Math.ceil(8 * c.wS)); 
  */
 function convergeRight(c: Ctx, j0: number, roomEnd: number, LwS: number, kE: number): { j: number; moved: number; converged: boolean } {
   const searchS = searchLenS(c);
-  const step = budgetedStep(Math.max(1, Math.round(c.wS / 4)), searchS, CONVERGE_WEIGHT * LwS).step;
+  const step = Math.max(1, Math.round(c.wS / 4));
   const half = Math.max(4, Math.floor(LwS / 2));
   const minWin = minWinS(c);
+  const w0 = meter.units;
   for (let j = j0; j <= j0 + searchS; j += step) {
     const e1 = Math.min(roomEnd, j + LwS - 1), j2 = j + half, e2 = Math.min(roomEnd, j2 + LwS - 1);
     if (e1 - j + 1 < minWin) break;
     if (e2 - j2 + 1 < minWin) return { j, moved: j - j0, converged: true }; // no room to compare: accept
-    searchWork.units += CONVERGE_WEIGHT * LwS;
+    if (walkOver(w0, 2 * robustCost(LwS))) break;
     // (trimmed fits: a reflection near the far end of either window must not drag the start past it)
     const fa = fitLineRobust(c.y, j, e1)!, fb = fitLineRobust(c.y, j2, e2)!;
     const d = fitValue(fa, kE) - fitValue(fb, kE);
@@ -401,11 +419,12 @@ function convergeRight(c: Ctx, j0: number, roomEnd: number, LwS: number, kE: num
 }
 /** The same for a left window limited by the previous event: move its start s right (shorter window) until its value at kE is stable. */
 function convergeLeft(c: Ctx, s0: number, e: number, kE: number): number {
-  const step = budgetedStep(Math.max(1, Math.round(c.wS / 4)), e - s0 + 1, CONVERGE_WEIGHT * (e - s0 + 1)).step;
+  const step = Math.max(1, Math.round(c.wS / 4));
   const minWin = minWinS(c);
+  const w0 = meter.units;
   for (let s = s0; e - s + 1 >= 2 * minWin; s += step) {
     const half = Math.floor((e - s + 1) / 2);
-    searchWork.units += CONVERGE_WEIGHT * (e - s + 1);
+    if (walkOver(w0, 2 * robustCost(e - s + 1))) break;
     const fa = fitLineRobust(c.y, s, e)!, fb = fitLineRobust(c.y, s + half, e)!;
     const d = fitValue(fa, kE) - fitValue(fb, kE);
     if (Math.abs(d) <= 3 * Math.hypot(fitValueSe(fa, kE), fitValueSe(fb, kE)) + 0.001) return s;
@@ -416,6 +435,9 @@ function convergeLeft(c: Ctx, s0: number, e: number, kE: number): number {
 interface Found { spike: ReturnType<typeof findSpike>; step: ReturnType<typeof findStep> }
 /** Reflective spike or step (another event) inside a..b, by the thresholds in MEASURE_DEFAULTS. */
 function scanWindow(c: Ctx, a: number, b: number, f: Fit): Found {
+  // (a scan that the request can no longer afford is not started: no spike or step is reported, and the result says the work limit was reached)
+  const len = Math.max(0, b - a + 1);
+  if (meter.units + robustCost(len) + spikeCost(len, spikeBlock(c)) + stepCost(len) > meter.limit) { meter.stops++; return { spike: null, step: null }; }
   // spikes are looked for over a line the event itself does not tilt (one trimming pass)
   const fr = fitLineRobust(c.y, a, b) ?? f;
   const spike = findSpike(c.y, a, b, fr, D.spikeSigma, D.spikeMinDb, Math.ceil(D.spikeMaxPulses * c.wS) + 6, (k) => isSatAt(c, k), spikeBlock(c));
@@ -443,6 +465,7 @@ export interface LevelResult extends Measured {
 interface LevelCore { k: number | null; level: number | null; lsa: number | null; se: number | null; fit: Fit | null; noise: boolean }
 
 function levelCore(c: Ctx, x: number, halfM: number | undefined, log: Log, label: string): LevelCore {
+  if (overBudget()) { log.warn(WORK_REFUSED); return { k: null, level: null, lsa: null, se: null, fit: null, noise: false }; }
   const k = kOf(c, x);
   if (!Number.isFinite(k) || k < -1e-6 || k > c.n - 1 + 1e-6) {
     log.warn(`${label} at ${fm(x)} is off the trace (the data run from ${fm(c.x0)} to ${fm(c.xLast)}).`);
@@ -470,6 +493,9 @@ function levelCore(c: Ctx, x: number, halfM: number | undefined, log: Log, label
 
 /** Trace level at a distance: interpolated, and from a local LSA line (robust to noise). */
 export function levelAt(sor: SorFile, xM: number, opts: LevelOptions = {}): LevelResult {
+  return metered(() => levelAtCore(sor, xM, opts));
+}
+function levelAtCore(sor: SorFile, xM: number, opts: LevelOptions): LevelResult {
   const c = ctxOf(sor), log = new Log(c);
   const L = levelCore(c, xM, opts.halfWindowM, log, 'cursor');
   return {
@@ -499,6 +525,9 @@ export interface TwoPointResult extends Measured {
 
 /** Loss between two cursors and the distance between them. */
 export function twoPointLoss(sor: SorFile, aM: number, bM: number, opts: LevelOptions = {}): TwoPointResult {
+  return metered(() => twoPointCore(sor, aM, bM, opts));
+}
+function twoPointCore(sor: SorFile, aM: number, bM: number, opts: LevelOptions): TwoPointResult {
   const c = ctxOf(sor), log = new Log(c);
   let a = aM, b = bM;
   if (a > b) { [a, b] = [b, a]; log.warn(`Cursor A (${fm(aM)}) was after cursor B (${fm(bM)}); measured from ${fm(a)} to ${fm(b)}.`); }
@@ -547,6 +576,10 @@ function sectionCore(c: Ctx, fromM: number, toM: number, allowEvents: boolean, l
   let from = fromM, to = toM;
   if (from > to) { [from, to] = [to, from]; log.warn(`The ${label} was given end first; measured from ${fm(from)} to ${fm(to)}.`); }
   const out: SectionResult = { fromM: rm(from), toM: rm(to), lengthM: rm(to - from), n: 0, attenuationDbPerKm: null, lossDb: null, seDbPerKm: null, rmsDb: null, levelFromDb: null, levelToDb: null, refused: null, spike: null, step: null, steps: log.steps, warnings: log.warnings };
+  if (overBudget()) { out.refused = WORK_REFUSED; log.warn(WORK_REFUSED); return out; }
+  const kA = Math.max(0, Math.ceil(kOf(c, from) - 1e-9)), kB = Math.min(c.n - 1, Math.floor(kOf(c, to) + 1e-9));
+  const sectionCost = kB - kA >= D.minSectionSamples ? 16 * (kB - kA + 1) + 2 * medianCost(kB - kA + 1) + spikeCost(kB - kA + 1, spikeBlock(c)) + stepCost(kB - kA + 1) : 0;
+  if (meter.units + sectionCost > meter.limit) { meter.stops++; out.refused = WORK_REFUSED; log.warn(WORK_REFUSED); return out; }
   if (from < c.x0 - 1e-6 || to > c.xLast + 1e-6) log.warn(`The ${label} (${fm(from)} to ${fm(to)}) runs off the trace (${fm(c.x0)} to ${fm(c.xLast)}); only the samples on it are used.`);
   const a = Math.max(0, Math.ceil(kOf(c, from) - 1e-9)), b = Math.min(c.n - 1, Math.floor(kOf(c, to) + 1e-9));
   const N = b - a + 1;
@@ -592,8 +625,10 @@ function sectionCore(c: Ctx, fromM: number, toM: number, allowEvents: boolean, l
 
 /** Least-squares (LSA) attenuation over the samples in [fromM, toM]. Refuses windows that are too short, in the noise, or hold a reflective spike. */
 export function sectionAttenuation(sor: SorFile, fromM: number, toM: number, opts: SectionOptions = {}): SectionResult {
-  const c = ctxOf(sor), log = new Log(c);
-  return sectionCore(c, fromM, toM, !!opts.allowEvents, log);
+  return metered(() => {
+    const c = ctxOf(sor), log = new Log(c);
+    return sectionCore(c, fromM, toM, !!opts.allowEvents, log);
+  });
 }
 
 // ───────────────────────────── the window plan around an event (splice loss, reflectance, manual events)
@@ -662,6 +697,7 @@ function plan(c: Ctx, x: number, win: SpliceWindows, log: Log): Plan {
     P.reason = `The cursor at ${fm(x)} is off the trace (the data run from ${fm(c.x0)} to ${fm(c.xLast)}).`;
     return P;
   }
+  if (overBudget()) { P.reason = WORK_REFUSED; addFlag(P, 'work-limit'); return P; }
   stepPulse(c, log);
   const Lw = win.lengthM !== undefined && win.lengthM > 0 ? win.lengthM : Math.max(D.windowPulses * W, D.windowSamples * dx, D.windowMinM);
   const gapL = win.gapLeftM !== undefined && win.gapLeftM >= 0 ? win.gapLeftM : D.gapLeftPulses * W + D.gapSamples * dx;
@@ -669,7 +705,7 @@ function plan(c: Ctx, x: number, win: SpliceWindows, log: Log): Plan {
   const minWin = minWinS(c);
   const LwS0 = Math.max(minWin, Math.round(Lw / dx));
   const LwS = capWindowS(c, LwS0);
-  if (LwS < LwS0 && win.lengthM) log.warn(`The LSA window asked for (${fm(LwS0 * dx)}) is more than ${MEASURE_LIMITS.maxWindowSamples} samples at this spacing; it is limited to ${fm(LwS * dx)}.`);
+  if (LwS < LwS0) log.warn(`The LSA window ${win.lengthM ? 'asked for' : 'by default'} (${fm(LwS0 * dx)}) is more than ${MEASURE_LIMITS.maxWindowSamples} samples at this sample spacing; it is limited to ${fm(LwS * dx)} to bound the work, so the lines are fitted over a shorter stretch of fiber and the loss is a little less certain.`);
   log.step('LSA window length', LwS * dx, 'm', win.lengthM ? 'given' : `default max(${D.windowPulses} W, ${D.windowSamples} samples, ${fm(D.windowMinM)})`);
   log.step('gap E to the left window', gapL, 'm', win.gapLeftM !== undefined ? 'given' : 'W + 2 samples: clear of the rising edge even with the cursor on the peak');
   log.step('gap E to the right window (least)', gapR, 'm', win.gapRightM !== undefined ? 'given' : `W + max(${D.settlePulses} W, ${fm(D.settleMinM)}) + 2 samples: the pulse plus receiver settling`);
@@ -761,6 +797,7 @@ function plan(c: Ctx, x: number, win: SpliceWindows, log: Log): Plan {
     return P;
   }
 
+  if (overBudget()) { meter.stops++; P.reason = WORK_STOPPED; addFlag(P, 'work-limit'); return P; }
   // ── reflection at E: searched over [E - W - 2 samples, E + 2 W + 4 samples], after the left window, before the next event
   const searchPeak = (base: Fit, from: number) => {
     const pa = Math.max(0, Math.floor(k - (W + 2 * dx) / dx), from);
@@ -785,6 +822,7 @@ function plan(c: Ctx, x: number, win: SpliceWindows, log: Log): Plan {
     if (P.peakCand?.accepted) P.peak = P.peakCand;
   }
 
+  if (overBudget()) { meter.stops++; P.reason = WORK_STOPPED; addFlag(P, 'work-limit'); return P; }
   // ── right window [F, f]
   if (win.right) {
     const [p, q] = win.right[0] <= win.right[1] ? win.right : [win.right[1], win.right[0]];
@@ -872,6 +910,7 @@ function plan(c: Ctx, x: number, win: SpliceWindows, log: Log): Plan {
           const pb = Math.ceil(k + (2 * W + 4 * dx) / dx);
           const thrR = Math.max(0.05, 6 * f.rms);
           let runMin = Infinity, rise = -1;
+          charge(6 * Math.max(0, f.a - Math.max(pb, Math.ceil(k))));
           for (let q = Math.max(pb, Math.ceil(k)); q < f.a; q++) {
             const ex = y[q] - fitValue(f, q);
             if (ex < runMin) runMin = ex;
@@ -967,10 +1006,11 @@ function findPeak(c: Ctx, pa: number, pb: number, base: Fit): Peak | null {
   if (pb < pa) return null;
   let p = pa, pm = pa;
   const ex = (j: number) => y[j] - fitValue(base, j);
+  charge(8 * (pb - pa + 1));
   for (let j = pa; j <= pb; j++) { if (ex(j) > ex(p)) p = j; if (y[j] > y[pm]) pm = j; }
   let s = pm, e = pm;
-  while (s > 0 && Math.abs(y[s - 1] - y[pm]) <= D.flatTopDb) s--;
-  while (e < c.n - 1 && Math.abs(y[e + 1] - y[pm]) <= D.flatTopDb) e++;
+  while (s > 0 && Math.abs(y[s - 1] - y[pm]) <= D.flatTopDb) { s--; if ((pm - s) % 4096 === 0) charge(4096 * 3); }
+  while (e < c.n - 1 && Math.abs(y[e + 1] - y[pm]) <= D.flatTopDb) { e++; if ((e - pm) % 4096 === 0) charge(4096 * 3); }
   const run = e - s + 1;
   const H0 = ex(pm);
   // clipped: at the trace's clip level, or a flat top well above the backscatter (a flat stretch of
@@ -1071,9 +1111,11 @@ export function isGainerReading(lossDb: number | null | undefined, seDb: number 
  * neighbouring events; overridable. Also the 4-point and 2-point variants.
  */
 export function spliceLoss(sor: SorFile, xM: number, windows: SpliceWindows = {}): SpliceResult {
-  const c = ctxOf(sor), log = new Log(c);
-  const P = plan(c, xM, windows, log);
-  return spliceFromPlan(c, xM, P, log);
+  return metered(() => {
+    const c = ctxOf(sor), log = new Log(c);
+    const P = plan(c, xM, windows, log);
+    return spliceFromPlan(c, xM, P, log);
+  });
 }
 
 // ───────────────────────────── reflectance
@@ -1171,9 +1213,11 @@ function reflFromPlan(c: Ctx, x: number, P: Plan, opts: ReflectanceOptions, log:
  * and the backscatter coefficient (Corning WP1281 eq. 1). Saturated (flat-top) peaks give a lower bound.
  */
 export function reflectance(sor: SorFile, xM: number, opts: ReflectanceOptions = {}): ReflectanceResult {
-  const c = ctxOf(sor), log = new Log(c);
-  const P = plan(c, xM, opts, log);
-  return reflFromPlan(c, xM, P, opts, log);
+  return metered(() => {
+    const c = ctxOf(sor), log = new Log(c);
+    const P = plan(c, xM, opts, log);
+    return reflFromPlan(c, xM, P, opts, log);
+  });
 }
 
 // ───────────────────────────── ORL
@@ -1206,6 +1250,9 @@ export interface OrlResult extends Measured {
  * in linear power. Null (with the reason) when that scale cannot be set from the trace.
  */
 export function orl(sor: SorFile, fromM: number, toM: number, opts: OrlOptions = {}): OrlResult {
+  return metered(() => orlCore(sor, fromM, toM, opts));
+}
+function orlCore(sor: SorFile, fromM: number, toM: number, opts: OrlOptions): OrlResult {
   const c = ctxOf(sor), log = new Log(c);
   let from = fromM, to = toM;
   if (from > to) { [from, to] = [to, from]; log.warn(`The section was given end first; measured from ${fm(from)} to ${fm(to)}.`); }
@@ -1219,6 +1266,7 @@ export function orl(sor: SorFile, fromM: number, toM: number, opts: OrlOptions =
   const Lbs = 0.5 * (bsc + 10 * Math.log10(c.pulseNs));
   const out: OrlResult = { fromM: rm(from), toM: rm(to), referenceM: rm(ref), orlDb: null, bound: null, returnFraction: null, referenceLevelDb: null, backscatterLevelDb: rdb(Lbs), samplesUsed: 0, samplesInNoise: 0, bscDb: bsc, bscAssumed, reason: null, steps: log.steps, warnings: log.warnings };
   const fail = (m: string) => { out.reason = m; log.warn(m); return out; };
+  if (overBudget()) return fail(WORK_REFUSED);
   stepPulse(c, log);
   const a = Math.max(0, Math.ceil(kOf(c, from) - 1e-9)), b = Math.min(c.n - 1, Math.floor(kOf(c, to) + 1e-9));
   if (from < c.x0 - 1e-6 || to > c.xLast + 1e-6) log.warn(`The section (${fm(from)} to ${fm(to)}) runs off the trace; only the samples on it are summed.`);
@@ -1227,6 +1275,7 @@ export function orl(sor: SorFile, fromM: number, toM: number, opts: OrlOptions =
   if (!(kr >= 0 && kr <= c.n - 1)) return fail(`The reference point ${fm(ref)} is off the trace.`);
   // the incident power: clean backscatter at (or just after) the reference point, extrapolated back to it
   const LwS = capWindowS(c, defaultWindowS(c));
+  if (LwS < defaultWindowS(c)) log.warn(`The reference window by default (${fm(defaultWindowS(c) * c.dx)}) is more than ${MEASURE_LIMITS.maxWindowSamples} samples at this sample spacing; it is limited to ${fm(LwS * c.dx)} to bound the work, so the power scale is a little less certain.`);
   // (the reference window stays clear of the next event in the file's table, like a splice's right window)
   const selfTol = D.selfPulses * c.W + D.gapSamples * c.dx;
   const nextEv = c.events.map((e) => e.xM).filter((v) => v > ref + selfTol).sort((p, q) => p - q)[0];
@@ -1265,6 +1314,7 @@ export function orl(sor: SorFile, fromM: number, toM: number, opts: OrlOptions =
   const floorCut = c.floorDb !== null ? c.floorDb + D.noiseMarginDb : -Infinity;
   let sum = 0, used = 0, noise = 0, clipped = 0, flat = 0;
   const K = Math.LN10 / 5;
+  charge(40 * (b - a + 1));
   for (let k = a; k <= b; k++) {
     const v = c.y[k];
     if (v < floorCut) { noise++; continue; }
@@ -1323,6 +1373,9 @@ export interface ManualEvent extends Measured {
  * index are left to the caller).
  */
 export function measureEventAt(sor: SorFile, xM: number, opts: EventOptions = {}): ManualEvent {
+  return metered(() => eventCore(sor, xM, opts));
+}
+function eventCore(sor: SorFile, xM: number, opts: EventOptions): ManualEvent {
   const c = ctxOf(sor);
   const logS = new Log(c), logR = new Log(c), logA = new Log(c);
   const P = plan(c, xM, opts, logS);
