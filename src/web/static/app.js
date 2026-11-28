@@ -3137,14 +3137,14 @@
       labelBg: rgba(tok('--surface'), 0.9),
       labelInk: tok('--ink'),
       sor: tok('--ink-2'), sorLine: rgba(tok('--ink-2'), 0.5),
-      eng: tok('--accent'), engLine: rgba(tok('--accent'), 0.5),
+      eng: tok('--eng'), engLine: rgba(tok('--eng'), 0.5),
       ai: tok('--ai'), aiLine: rgba(tok('--ai'), 0.85),
       manual: tok('--manual'), manualLine: rgba(tok('--manual'), 0.7),
       fault: tok('--bad'),
       finding: tok('--ink'),
       selected: tok('--ink-2'), gain: tok('--warn'),
       span: tok('--span'), spanShade: dark ? 'rgba(0,0,0,.4)' : 'rgba(23,32,42,.08)',
-      cursor: tok('--cursor'), cursorBand: rgba(tok('--cursor'), 0.1),
+      cursor: tok('--cursor'), cursorInk: tok('--cursor-ink'), cursorBand: rgba(tok('--cursor'), 0.1),
       overlay: tok('--ink-3')
     };
   }
@@ -3527,7 +3527,7 @@
       g.fillStyle = PAL.cursor;
       g.fillRect(x - 8, 1, 16, M.t - 3);
       if (act) { g.strokeStyle = PAL.labelInk; g.lineWidth = 2; g.strokeRect(x - 9, 0.5, 18, M.t - 2); g.lineWidth = 1; }
-      g.fillStyle = PAL.bg; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillStyle = PAL.cursorInk; g.textAlign = 'center'; g.textBaseline = 'middle';
       g.fillText(q[0].toUpperCase(), x, M.t / 2);
       var label = D(q[1]), tw = g.measureText(label).width;
       var other = hx[q[2]];
