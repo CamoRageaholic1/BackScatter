@@ -34,7 +34,11 @@ export function arithmeticOf(answer: string): string | null {
   // to display rounding, not to the +/-: half a unit of the last digit shown, for each of the three numbers
   const half = (num: string, unit: string) => 0.5 * 10 ** -((num.split('.')[1] ?? '').length) * (unit === 'km' ? 1000 : 1);
   const tol = half(a[1], a[2]) + half(s[1], s[2]) + half(e[1], e[2]) + 1e-6;
-  return Math.abs(E - A - S) <= tol ? null : `the answer's numbers disagree: ${E} - ${A} != ${S} (display rounding ${tol.toFixed(2)} m)`;
+  if (Math.abs(E - A - S) > tol) return `the answer's numbers disagree: ${E} - ${A} != ${S} (display rounding ${tol.toFixed(2)} m)`;
+  // a shortfall the answer prints as larger than the records allowance it prints never reads as reaching by it
+  const r = new RegExp('inside the ' + DIST + ' allowed for records').exec(answer);
+  if (r && /^No break found/.test(answer) && S > meters(r[1], r[2])) return `the answer reaches by a records allowance smaller than its shortfall: ${S} > ${meters(r[1], r[2])}`;
+  return null;
 }
 
 export function classOf(f: FaultFinding): OutcomeClass | 'pass-without-reaching' | 'other' {
