@@ -675,6 +675,13 @@ function lightProvenTo(res: SorEngineResult, fiber: FiberSlope): number | null {
 export const REFLECTION_PROOF_DB = 2 * END_STEP_DB;
 /** And how far over the noise's own peaks (the highest a pulse width's mean of the noise is expected to read). */
 export const REFLECTION_PEAK_MARGIN_DB = END_STEP_DB;
+/**
+ * How far a reflection's half-height point is taken to lag past half the pulse, in receiver recovery lengths. The
+ * smallest that closes the allowance edge (review 12: a reflection rising out of a connector's tail at 3 us read 5 to
+ * 7 m past the break). ln 2, a first-order receiver's half rise, costs healthy cells: 4 in the default grid, measured
+ * with the backscatter proof also set back by half a pulse width.
+ */
+const RISE_LAG_TAU = 0.1;
 
 /**
  * The rises (display m, in order) of the reflections measured in the samples: the reflection proof of light
@@ -688,8 +695,10 @@ export const REFLECTION_PEAK_MARGIN_DB = END_STEP_DB;
  *   widths (plus the receiver's recovery), so a step up into backscatter is not one;
  * - `skip` does not set it aside (an echo position, a lone reflection past a strong end; flagged ghosts are not
  *   candidates).
- * Its position is its rise: half a pulse width before its half-height edge, never past the listed position (review 12:
- * at the listed position broken fibers read reaches just past the allowance).
+ * Its position is its rise: half a pulse width and part of the receiver's rise before its half-height edge, read
+ * from the dip it rises from or from an earlier one up to a pulse width back, and never past the listed position
+ * (review 12: at the listed position broken fibers read reaches just past the allowance). Its top stands over the
+ * noise's peaks too.
  */
 function reflectionProof(res: SorEngineResult, xs: number[], noiseFromM: number, skip: (x: number) => boolean): number[] {
   const W = res.pulseWidthM, dx = res.dx, n = res.n - res.levels.padSamples;
@@ -742,14 +751,28 @@ function reflectionProof(res: SorEngineResult, xs: number[], noiseFromM: number,
     if (onward > res.trace[it] + 0.5 * END_STEP_DB) continue;
     const edge = res.x0M + ie * dx;
     const at = meanFrom(k(edge - 0.25 * W), span);
-    if (at < need || at < lf + END_STEP_DB) continue;
+    // (and its top itself stands over the noise's peaks: a noise peak just past a fall into the noise, with the fall's
+    // light in the window before it, is no reflection, review 12)
+    if (at < need || at < lf + END_STEP_DB || top < need) continue;
     let falls = false;
     for (let j = ip + 1; j <= Math.min(n - m, ip + fallBy) && !falls; j++) falls = meanFrom(j, m) <= top - END_STEP_DB;
     if (!falls) continue;
     // (reaching is judged at the earliest the reflection can be: its rise, half a pulse width before its half-height
     // edge, and never later than the listed position; at the listed position a broken fiber reads reaches just past
-    // the allowance, review 12)
-    rises.push(Math.min(x, edge - 0.5 * W));
+    // the allowance, review 12. A reflection rising out of a stronger one's tail can rise from a dip up to a pulse width
+    // before the listed position, under the one found above: its half-height edge from that dip counts too)
+    let id2 = k(x - Math.max(W, dx));
+    for (let i = id2; i <= id; i++) if (res.trace[i] < res.trace[id2]) id2 = i;
+    let edge2 = edge;
+    if (res.trace[id2] < res.trace[id]) {
+      const half2 = Math.min(lf, res.trace[id2]) + 0.5 * (top - Math.min(lf, res.trace[id2]));
+      let j = ip;
+      while (j > id2 && res.trace[j - 1] >= half2) j--;
+      edge2 = res.x0M + j * dx;
+    }
+    // (the half-height point lags where the light arrives by half the pulse and by part of the receiver's rise)
+    const lag = 0.5 * W + RISE_LAG_TAU * res.rx.tauRecM;
+    rises.push(Math.min(x, edge - lag, edge2 - lag));
   }
   return [...new Set(rises)].sort((p, q) => p - q);
 }

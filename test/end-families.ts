@@ -513,11 +513,19 @@ export const FAMILY_GATES: Array<{ term: string; family: string; name: string }>
   // a lone reflection past a strong reflective end, with only noise between them, never proves light past the end:
   // cannot tell, the range from the end to the reflection (analyze.ts loneAfterStrongEnd): the review's case 2c
   { term: 'lone reflection past a strong end', family: 'echoes the proof must read', name: '10000 ns, a 1 dB -45 dB connector 8 W before a -14.7 dB break at 33168 m, not listed, table end on its echo, expected far' },
-  // reaching is judged at the earliest the end can be (review 12, the edge of the allowance): a reflection at its rise
-  // (X1, X2), and the backscatter proof at its last window's start (X3)
+  // reaching is judged at the earliest the end can be (review 12, the edge of the allowance): a reflection at its rise,
+  // half a pulse width and part of the receiver's rise before its half-height edge (X1, X2), and the backscatter proof
+  // at its last window's start (X3)
   { term: 'reflection at its rise', family: 'the edge of the allowance', name: '1000 ns, 0.3 dB -20 dB connector 2 W before a -14.7 dB break at 3000 m, table end -14.7 dB and expected 122.5 m past it' },
   { term: 'reflection at its rise', family: 'the edge of the allowance', name: '3000 ns, 0.3 dB -20 dB connector 2 W before a -30 dB break at 9000 m, table end -30 dB and expected 459.4 m past it' },
   { term: 'reaching from the proof window start', family: 'the edge of the allowance', name: '300 ns, 3 dB -45 dB connector 6 W before a -45 dB break at 3000 m, table end -45 dB and expected 73.7 m past it' },
+  // a reflection rising out of a connector's tail rises from a dip up to a pulse width before its listed position, and
+  // its half-height point lags by part of the receiver's rise (the review's PASS rows at 3 us)
+  { term: 'rise from the earlier dip', family: 'the edge of the allowance', name: '3000 ns, 0.3 dB -20 dB connector 2 W before a -30 dB break at 9000 m, table end -30 dB and expected 308.8 m past it' },
+  { term: 'receiver lag in the rise', family: 'the edge of the allowance', name: '3000 ns, 3 dB -45 dB connector 1.5 W before a -30 dB break at 9000 m, table end -30 dB and expected 308.8 m past it' },
+  // a reflection's top stands over the noise's peaks itself: a noise peak just past a fall, with the fall's light in the
+  // window before it, is no reflection
+  { term: 'top over the noise peaks', family: 'the edge of the allowance', name: '3000 ns, 3 dB -30 dB connector 6 W before a -45 dB break at 9000 m, table end -45 dB and expected 551.3 m past it' },
   { term: 'near side of a read-off end', family: 'a lossy connector, then a loss before the break', name: '3000 ns, 6 dB -35 dB connector at 9000 m, 8 W of fiber, a 2 dB bend 3.5 W before a non-reflective dB break, table end and expected 8 W past, all listed' },
 ];
 
