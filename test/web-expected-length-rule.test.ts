@@ -217,7 +217,7 @@ describe('page: the length box and the server hold one length, and every surface
       page.byId('tl-cable').click();
       await page.settle();
       assert.equal(await kept(a, id), null);
-      const i = page.requests.findIndex((r) => r.method === 'POST' && r.url.startsWith('/v1/ask') && (r.body as { expected_length_m?: unknown })?.expected_length_m === null);
+      const i = page.requests.findIndex((r) => r.said === `PUT /v1/traces/${id}/expected-length` && (r.body as { expected_length_m?: unknown })?.expected_length_m === null);
       const j = page.requests.findIndex((r) => r.url.startsWith('/v1/cable'));
       assert.ok(i >= 0 && j > i, 'the null went first, then the summary');
       assert.equal(page.cableBadge('A'), 'Pass');
@@ -365,10 +365,11 @@ describe('page with the AI on: nothing finds the fault by itself, so the box alo
         const want = m === '' ? null : Number(m);
         assert.equal(await kept(a, id), want, 'the server holds the box');
         const sent = page.requests.slice(before);
-        const i = sent.findIndex((r) => r.method === 'POST' && (r.body as { expected_length_m?: unknown } | null)?.expected_length_m === want);
+        const i = sent.findIndex((r) => r.said === `PUT /v1/traces/${id}/expected-length` && (r.body as { expected_length_m?: unknown } | null)?.expected_length_m === want);
         const later = sent.findIndex((r) => r.url.startsWith('/v1/cable') || r.url.includes('/report.pdf') || r.url.includes('/events.csv'));
         assert.ok(i >= 0 && later > i, 'the length went first, then the summary and the files');
-        assert.ok(!sent.some((r) => r.method === 'POST' && r.url.startsWith('/v1/ask') && (r.body as { deterministic_only?: boolean } | null)?.deterministic_only !== true), 'the model was never asked');
+        // (the summary opens a fiber afterwards, and an opened fiber that has a grade is graded again: that is not the change)
+        assert.ok(!sent.slice(0, later).some((r) => r.url.startsWith('/v1/ask') || r.url.includes('/grade')), 'a plain write: no ask and no grade was sent for the change');
         // 1990 m is short of the 2,000 m fiber, so both lengths are a clean pass, and the break at 4,000 m is gone everywhere.
         assert.match(page.cableBadge('A'), /^Pass/, 'the cable row');
         assert.equal(page.listBadge('cut-a.sor'), page.cableBadge('A'), 'the list badge says what the cable row says');

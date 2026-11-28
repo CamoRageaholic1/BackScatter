@@ -110,7 +110,8 @@ export interface Page {
   /** Fire an event at the document, as a drop or a key press that bubbled up would (the page listens there). */
   dispatchDoc: (type: string, extra?: Record<string, unknown>) => void;
   byId: (id: string) => FakeEl;
-  settle: () => Promise<void>;
+  /** Wait until the page has nothing on its way (a held-back request included, unless `held` is false). */
+  settle: (opts?: { held?: boolean }) => Promise<void>;
   /** The text of the trace list row of a file: its badge. */
   listBadge: (file: string) => string;
   /** The class of that badge (b-ok is the pass colour, b-bad the fail colour). */
@@ -145,7 +146,16 @@ export const TEST_TERMS = 'test-terms';
  * meters); `units` is the unit remembered in it (`bs-units`), also over `storage`; `before` runs before the page script (to
  * fill text the server put in the shell, after the defaults).
  */
-export interface PageOptions { storage?: Record<string, string>; units?: 'ft' | 'm'; before?: (byId: (id: string) => FakeEl) => void }
+export interface PageOptions {
+  storage?: Record<string, string>;
+  units?: 'ft' | 'm';
+  before?: (byId: (id: string) => FakeEl) => void;
+  /**
+   * A slow or failing link, per request (fetch only): hold the request `delayMs` before it reaches the app, or answer it with
+   * `status` (and an error body) without sending it. Return undefined to send it as usual.
+   */
+  link?: (method: string, url: string) => { delayMs?: number; status?: number } | undefined;
+}
 
 /**
  * Load the page against an app (buildApp), with every request sent as the given key. By default the browser has agreed to the
@@ -187,12 +197,24 @@ export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string,
     addEventListener: (t: string, fn: Listener) => { (docListeners[t] ||= []).push(fn); },
   };
   let pending = 0;
+  let held = 0;
+  const pageOpts = opts;
   const fetch = async (url: string, opts: any = {}) => {
-    const rec = record(opts.method || 'GET', url, typeof opts.body === 'string' ? JSON.parse(opts.body) : opts.body ?? null);
-    pending++;
+    const method = opts.method || 'GET';
+    const rec = record(method, url, typeof opts.body === 'string' ? JSON.parse(opts.body) : opts.body ?? null);
+    const link = pageOpts.link?.(method, String(url).split('?')[0]);
+    const slow = !!link?.delayMs;
+    if (slow) held++; else pending++;
     try {
+      if (slow) await new Promise((r) => setTimeout(r, link!.delayMs));
+      if (link?.status) {
+        const body = JSON.stringify({ error: { code: 'test_link', message: `The test link answered ${link.status}.` } });
+        rec.status = link.status;
+        rec.raw = Buffer.from(body);
+        return { ok: false, status: link.status, type: 'basic', headers: { get: () => null }, json: async () => JSON.parse(body), blob: async () => Buffer.from(body) };
+      }
       const headers = { ...(opts.headers || {}), authorization: `Bearer ${key}` };
-      const r = await app.inject({ method: opts.method || 'GET', url, headers, payload: opts.body });
+      const r = await app.inject({ method, url, headers, payload: opts.body });
       rec.status = r.statusCode;
       rec.raw = r.rawPayload;
       return {
@@ -201,7 +223,7 @@ export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string,
         json: async () => JSON.parse(r.body), blob: async () => r.rawPayload,
       };
     } finally {
-      pending--;
+      if (slow) held--; else pending--;
     }
   };
   const store: Record<string, string> = opts.storage ?? { 'bs-units': 'm', 'bs-terms': TEST_TERMS };
@@ -248,9 +270,10 @@ export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string,
   const location = { hash: '', pathname: '/', search: '', href: 'http://localhost/', reload() {} };
   const history = { replaceState() {} };
   new Function('window', 'document', 'fetch', 'localStorage', 'getComputedStyle', 'location', 'history', 'XMLHttpRequest', 'FormData', js)(window, document, fetch, localStorage, getComputedStyle, location, history, XMLHttpRequest, FormData);
-  const settle = async () => {
+  const settle = async (o: { held?: boolean } = {}) => {
     let quiet = 0;
-    for (let i = 0; i < 200 && quiet < 4; i++) { await new Promise((r) => setTimeout(r, 50)); quiet = pending === 0 ? quiet + 1 : 0; }
+    const busy = () => pending + (o.held === false ? 0 : held);
+    for (let i = 0; i < 200 && quiet < 4; i++) { await new Promise((r) => setTimeout(r, 50)); quiet = busy() === 0 ? quiet + 1 : 0; }
   };
   const find = (el: FakeEl, pred: (e: FakeEl) => boolean) => el.all().find(pred) ?? null;
   const cls = (e: FakeEl, c: string) => e.className.split(/\s+/).includes(c);
