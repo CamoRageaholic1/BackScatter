@@ -72,6 +72,15 @@ describe('the SQL (src/db/sql.ts)', () => {
       ["PREPARE TRANSACTION 'x';", 'PREPARE TRANSACTION'],
       ['CREATE INDEX CONCURRENTLY i ON t (x);', 'CONCURRENTLY'],
       ['DROP INDEX\nconcurrently i;', 'CONCURRENTLY'],
+      ['REINDEX INDEX CONCURRENTLY i;', 'CONCURRENTLY'],
+      ['ALTER TABLE p DETACH PARTITION c CONCURRENTLY;', 'CONCURRENTLY'],
+      ['CREATE UNIQUE INDEX CONCURRENTLY i ON t (x);', 'CONCURRENTLY'],
+      ['CREATE TABLE t (a$x$ int); COMMIT; CREATE TABLE u (b$x$ int);', 'COMMIT'],
+      ["CREATE TABLE t (a text DEFAULT E'\\''); COMMIT; CREATE TABLE u (b text DEFAULT '');", 'COMMIT'],
+      ["INSERT INTO t VALUES (e'\\''); CREATE INDEX CONCURRENTLY i ON t (a); SELECT '';", 'CONCURRENTLY'],
+      ['COMMIT AND CHAIN;', 'COMMIT'],
+      ["ROLLBACK PREPARED 'x';", 'ROLLBACK'],
+      ['CREATE TABLE a(); /* c */COMMIT;', 'COMMIT'],
     ];
     for (const [sql, want] of bad) assert.equal(forbiddenStatement(sql), want, sql);
     const fine = [
@@ -82,6 +91,10 @@ describe('the SQL (src/db/sql.ts)', () => {
       'DO $$ BEGIN PERFORM 1; END $$;',
       'CREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS $body$ BEGIN RETURN 1; END; $body$;',
       "SELECT 'CONCURRENTLY';",
+      'REFRESH MATERIALIZED VIEW CONCURRENTLY mv;',
+      "SELECT 'a\\'; SELECT 1;",
+      'SELECT $1$x$1$;',
+      'CREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS $fn$ BEGIN RETURN 1; END $fn$;',
       'CREATE TABLE begin_times (began timestamptz, ended timestamptz);',
     ];
     for (const sql of fine) assert.equal(forbiddenStatement(sql), null, sql);
@@ -100,6 +113,15 @@ describe('the SQL (src/db/sql.ts)', () => {
       rmSync(d, { recursive: true, force: true });
     }
     assert.equal(migrationsDir(), resolve(import.meta.dirname, '..', 'migrations'), 'two levels up from src/db, never a search');
+  });
+
+  it('the upload locks its principal FOR NO KEY UPDATE, never FOR UPDATE', () => {
+    // FOR UPDATE would make every insert that names the principal by a foreign key (a statistics row, the terms update)
+    // wait behind every upload of that principal: on PostgreSQL 15 such an insert was refused with 55P03 at a 300 ms lock
+    // timeout. FOR NO KEY UPDATE still serializes the principal's uploads. PGlite runs one transaction at a time, so no
+    // test there can see the difference: this one reads the statement.
+    assert.match(SQL.PRINCIPAL_LOCK, /\bFOR NO KEY UPDATE$/);
+    assert.ok(!/\bFOR UPDATE\b/.test(SQL.PRINCIPAL_LOCK.replace('FOR NO KEY UPDATE', '')));
   });
 
   it('the version sequence keeps CACHE 1, which CHECK (version >= gen) rests on', () => {
