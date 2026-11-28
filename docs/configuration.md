@@ -167,8 +167,8 @@ The image also sets `NODE_ENV=production`. BackScatteR's own code does not read 
 | Goal | Settings |
 |---|---|
 | Docker on your own computer, no key | `AUTH_MODE=local` (the Compose default), port published on `127.0.0.1` only |
-| A server with keys, no gate | `AUTH_MODE=apikey`, `API_KEYS=<from openssl rand -hex 24>`, TLS in front, `TRUST_PROXY=1` (one proxy) only if that proxy is yours |
-| Online behind a sign-in | `AUTH_MODE=proxy`, `AUTH_PROXY=...` and its settings, `TRUST_PROXY=1` (the number of proxies in front), `AUTH_ALLOWED_DOMAINS` as a second check |
+| A server with keys, no gate | `AUTH_MODE=apikey`, `API_KEYS=<from openssl rand -hex 24>`, TLS in front, `TRUST_PROXY=1` (one proxy) only if that proxy is yours, or the proxy's ranges instead when it connects from a public address (a hop count ignores the header from a public peer, so every client would count as the proxy's own address) |
+| Online behind a sign-in | `AUTH_MODE=proxy`, `AUTH_PROXY=...` and its settings, `TRUST_PROXY=1` (the number of proxies in front), or the proxy's ranges instead when it connects from a public address (see above), `AUTH_ALLOWED_DOMAINS` as a second check |
 | Keep traces over a restart | `PERSIST_DIR=/data/traces` on an encrypted volume; `TRACE_TTL_MIN` still applies |
 | AI agent on the Anthropic API | `AI_PROVIDER=anthropic`, `ANTHROPIC_API_KEY_FILE=/run/secrets/anthropic-key` |
 | Add the second opinion | the line above plus `REVIEW_ENABLED=true` |
