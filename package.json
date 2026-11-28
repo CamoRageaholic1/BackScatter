@@ -23,6 +23,7 @@
     "notices": "node --import tsx scripts/third-party-notices.ts",
     "test:main": "sh scripts/test-split.sh main",
     "test:timing": "sh scripts/test-split.sh timing",
+    "test:end-full": "END_FAMILY_FULL=1 SWEEP_N=0 node --import tsx --test --test-reporter=spec test/end-grid.test.ts",
     "coverage": "sh scripts/test-split.sh coverage",
     "sbom": "node scripts/sbom.mjs",
     "check:licenses": "node scripts/check-licenses.mjs",

@@ -68,6 +68,24 @@ jobs:
       - name: Accuracy gate (baseline)
         run: node dist/src/cli.js eval baseline
 
+  # The end-of-fiber grid with every cell of its generated families (test/end-grid-cases.ts; `npm run test:main` runs
+  # every third to eighth). About 4,300 simulated shots, so a job of its own: it would not fit the check job's 30 minutes.
+  # The sweep is left to the check job (SWEEP_N=0 here).
+  end-grid:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Install (lockfile only)
+        run: npm ci --no-audit --no-fund
+      - name: End-of-fiber grid, every family cell
+        run: npm run test:end-full
+
   audit:
     runs-on: ubuntu-latest
     timeout-minutes: 10
