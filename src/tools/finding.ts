@@ -26,7 +26,7 @@ import { labelsNote } from '../trace/labels.js';
 import { cleanList, cleanText, round } from './sanitize.js';
 import { allEvents, findEvent, getStored, launchOf, refinePick, resolutionM, ServiceError, undetectedLaunchCandidate } from './service.js';
 import type { ServiceCtx } from './types.js';
-import { fmtDist } from '../units.js';
+import { fmtDist, reunitText } from '../units.js';
 import { gradeTrace, traceQuality } from './workbench.js';
 
 export interface FindingPoint {
@@ -156,10 +156,60 @@ export function concernOf(e: TraceEvent, checks: GradeCheck[]): Concern | null {
   return flagged.sort((a, b) => rank(a) - rank(b))[0];
 }
 
-/** The end of the light the analysis found, as an event on the labeled view. */
+/** The end of the light the analysis found, as an event on the labeled view (the same end pickFaultEvent uses). */
 function lightEnd(t: AnalyzedTrace): TraceEvent | null {
-  const ends = (t.events ?? []).filter((e) => e.type === 'end' && !e.flags.includes('beyond-end'));
+  const ends = (t.events ?? []).filter((e) => e.type === 'end' && !e.flags.includes('beyond-end') && !e.flags.includes('ignored') && e.role !== 'ghost');
   return ends.find((e) => e.source === 'sor') ?? ends[0] ?? null;
+}
+
+/**
+ * The analysis' own warnings about where the fiber ends (the OTDR's end marker against the end the trace
+ * shows), when the answer rests on that end: the analysis moved the end off the OTDR's marker, the answer
+ * is the end itself, or the two ends fall on different sides of the expected far end (one reads as a
+ * break, the other as reaching it). A loss pick on a fiber whose two ends agree on that is not touched.
+ * Stored in meters at upload and written in the reader's unit here.
+ */
+const END_WARNING = /^The OTDR marked the end at |^The OTDR's end-of-fiber marker at /;
+function endWarnings(t: AnalyzedTrace, pick: TraceEvent, expectedEndM: number | null): string[] {
+  const ws = (t.warnings ?? []).filter((w) => END_WARNING.test(w));
+  if (!ws.length) return [];
+  const moved = (t.events ?? []).some((e) => e.flags.includes('past-light-end') || e.flags.includes('light-continues'));
+  let bears = moved || pick.type === 'end';
+  if (!bears && expectedEndM !== null) {
+    const marker = (t.sorEvents ?? []).find((e) => e.type === 'end' || e.flags.includes('otdr-end-marker'));
+    const traced = (t.engineEvents ?? []).find((e) => e.type === 'end');
+    const line = expectedEndM - endTolerance(t, expectedEndM);
+    bears = !!marker && !!traced && (marker.xM < line) !== (traced.xM < line);
+  }
+  return bears ? ws.map(reunitText) : [];
+}
+
+/** Heuristic ghosts (not a person's ghost label) as plain events, to see what the pick would be without the heuristic. */
+function withoutGhostHeuristic(t: AnalyzedTrace): AnalyzedTrace {
+  const strip = (e: TraceEvent) => (e.flags.includes('possible-ghost') && !e.flags.includes('ignored') && e.role !== 'ghost' ? { ...e, flags: e.flags.filter((f) => f !== 'possible-ghost') } : e);
+  return { ...t, events: (t.events ?? []).map(strip) };
+}
+
+/**
+ * An event the ghost heuristic left out of the pick, when it bears on the answer: without the heuristic
+ * it would have been the pick (find_fault), or it is the event the caller named (describe_event). An echo
+ * leaves the level the same on both sides, so the tech can check it on the trace or move it with the range.
+ */
+function ghostWarning(t: AnalyzedTrace, e: TraceEvent, picked: boolean): string {
+  const how = e.flags.find((f) => f.startsWith('ghost-at '));
+  const scale = launchOf(t) > 0 ? ' on the OTDR\'s scale' : '';
+  const at = `${e.id} at ${fmtDist(e.xM)}${scale}${how ? ` (${reunitText(how.slice(9))})` : ''}`;
+  const what = picked ? `Left out of the fault pick as a possible ghost (an echo between strong reflections), and it would be the pick otherwise: ${at}.` : `This event reads as a possible ghost (an echo between strong reflections): ${at}.`;
+  return `${what} An echo leaves the trace at the same level on both sides; if the trace steps down there, it is a real event. Shoot again with another range: a ghost moves, a real event stays.`;
+}
+
+/** The ghost-heuristic event that would be the pick without the heuristic, if any. */
+function ghostThatWouldBePicked(ctx: ServiceCtx, t: AnalyzedTrace, expectedEndM: number | null, picked: TraceEvent): TraceEvent | null {
+  if (picked.role === 'fault' || !(t.events ?? []).some((e) => e.flags.includes('possible-ghost') && !e.flags.includes('ignored') && e.role !== 'ghost')) return null;
+  const alt = refinePick(ctx.deps, withoutGhostHeuristic(t), expectedEndM);
+  if (!alt || alt.fault.event.id === picked.id) return null;
+  const ev = (t.events ?? []).find((e) => e.id === alt.fault.event.id);
+  return ev && ev.flags.includes('possible-ghost') ? ev : null;
 }
 
 /** The tolerance on the expected far end (the same as refinePick and continuityGrade). */
@@ -318,7 +368,8 @@ export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<Faul
   const outcome = outcomeOf(t, fault.event, expectedEndM, concern);
   const gainers = possibleGainers(stored, fault.event);
   const lw = launchWarning(stored);
-  const warnings = cleanList([...(gainers.length ? [gainerWarning(t, gainers)] : []), ...pick.notes, ...(lw ? [lw] : [])], 8, 600);
+  const ghost = ghostThatWouldBePicked(ctx, t, expectedEndM, fault.event);
+  const warnings = cleanList([...(gainers.length ? [gainerWarning(t, gainers)] : []), ...endWarnings(t, fault.event, expectedEndM), ...(ghost ? [ghostWarning(t, ghost, true)] : []), ...pick.notes, ...(lw ? [lw] : [])], 8, 600);
   let confidence: FaultFinding['confidence'] = 'high';
   if (warnings.length || (expectedLengthM === null && fault.event.type === 'end' && fault.event.role !== 'fault')) confidence = 'medium';
   if (pick.lowSignal || quality?.severity === 'fail' || gainers.length) confidence = 'low';
@@ -365,7 +416,8 @@ export async function describeEvent(ctx: ServiceCtx, a: { traceId: string; event
   // The same gainer rule as find_fault (possibleGainers: loss picks only, the 5-point loss window): an event
   // the caller names, such as the model's alternative after a disagreement, must not look safer than it is.
   const gainers = possibleGainers(stored, event);
-  const warnings = cleanList([...(gainers.length ? [gainerWarning(t, gainers)] : []), ...(lw ? [lw] : [])], 8, 600);
+  const ghostNamed = event.flags.includes('possible-ghost') && !event.flags.includes('ignored') && event.role !== 'ghost';
+  const warnings = cleanList([...(gainers.length ? [gainerWarning(t, gainers)] : []), ...endWarnings(t, event, expectedEndM), ...(ghostNamed ? [ghostWarning(t, event, false)] : []), ...(lw ? [lw] : [])], 8, 600);
   const confidence: FaultFinding['confidence'] = gainers.length ? 'low' : 'medium';
   const g0 = gainers.find((g) => g.event.id !== event.id);
   const alternatives = g0

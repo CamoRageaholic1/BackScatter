@@ -291,8 +291,13 @@ const GHOST_SOURCES = 12;
  * the end, where a real event is implausible, weaker reflections count too. At most GHOST_SOURCES
  * of each, so the ghost positions are computed once (a few hundred) and each event is a binary
  * search: linear in the number of events.
+ *
+ * `lightEnds` are never flagged: where the light ends is not a ghost. An echo adds light at one spot
+ * and leaves the level on both sides as it was (backscatter on both sides inside the span, noise on
+ * both sides past the end); the end of the light has backscatter before it and noise after it, which
+ * no echo can make. A real break that happens to sit at a ghost position is still the break.
  */
-function flagGhosts(events: TraceEvent[], frontX: number, tol: number): void {
+function flagGhosts(events: TraceEvent[], frontX: number, tol: number, lightEnds: ReadonlySet<TraceEvent>): void {
   const strength = (e: TraceEvent) => (e.type === 'front' ? 100 : e.saturated ? 50 : e.reflDb ?? -99);
   const sources = (list: TraceEvent[]) => {
     const top = list.slice().sort((p, q) => strength(q) - strength(p)).slice(0, GHOST_SOURCES).map((e) => e.xM).concat([frontX]).sort((p, q) => p - q);
@@ -316,7 +321,7 @@ function flagGhosts(events: TraceEvent[], frontX: number, tol: number): void {
     return null;
   };
   for (const g of events) {
-    if (g.type === 'front' || g.type === 'launch' || !isRefl(g)) continue;
+    if (g.type === 'front' || g.type === 'launch' || !isRefl(g) || lightEnds.has(g)) continue;
     const past = g.flags.includes('beyond-end');
     if (g.lossDb !== null && Math.abs(g.lossDb) > 0.15 && !past) continue;
     const hit = find(past ? all : strong, g.xM);
@@ -335,6 +340,25 @@ function levelBetween(res: SorEngineResult, a: number, b: number, linear: boolea
     return Math.log(acc / (i1 - i0)) / K5;
   }
   return median(res.trace, i0, i1);
+}
+
+/**
+ * The step an end of fiber must show (dB, on the trace's own scale): the usual end-of-fiber threshold
+ * of an OTDR (3 dB). Backscatter before an end stands at least this far over the noise floor.
+ */
+const END_STEP_DB = 3;
+/**
+ * How far over the noise floor (dB) the median of a stretch may sit and still be only noise. The median
+ * of pure noise reads 1 to 3 dB under the RMS floor; the weakest backscatter in the fixtures (after a
+ * 9 dB splitter on a 1 ns shot) reads 2.5 dB over it.
+ */
+const NOISE_MARGIN_DB = 1.5;
+
+/** The samples show backscatter just before display x (before the event's own dead zone). */
+function backscatterBefore(res: SorEngineResult, x: number): boolean {
+  const W = res.pulseWidthM;
+  const before = levelBetween(res, x - W - Math.max(16 * res.dx, 4 * W), x - W, false);
+  return before !== null && Number.isFinite(res.floorDb) && before >= res.floorDb + END_STEP_DB;
 }
 
 /** Analyze a parsed .sor file. */
@@ -428,7 +452,17 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
   let endM: number | null = null;
   const pastRefl = () => sEv.filter((e) => e.flags.includes('beyond-end') && isRefl(e) && !e.flags.includes('possible-ghost'));
   const merged0 = sEv.concat(shown).sort((a, b) => a.xM - b.xM || (a.source === 'sor' ? -1 : 1));
-  flagGhosts(merged0, eEv.length ? eEv[0].xM : res.x0M, tol);
+  // where the light ends is never a ghost (see flagGhosts): the engine's end, found on the samples, and
+  // the OTDR event matched to it; the OTDR's own marker when the samples show backscatter before it (a
+  // marker in the noise is past the light, and the end rule below deals with it)
+  const lightEnds = new Set<TraceEvent>();
+  if (engEnd) {
+    lightEnds.add(engEnd);
+    const partner = pairs.find(([, e]) => e === engEnd);
+    if (partner) lightEnds.add(partner[0]);
+  }
+  if (sorEnd && backscatterBefore(res, sorEnd.xM)) lightEnds.add(sorEnd);
+  flagGhosts(merged0, eEv.length ? eEv[0].xM : res.x0M, tol, lightEnds);
   if (sorEnd && engEnd && engEnd.xM > sorEnd.xM + Math.max(10 * W, 50)) {
     const past = pastRefl().filter((e) => e.xM <= engEnd.xM + tol);
     if (past.length) {
@@ -447,6 +481,31 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
       // the fiber's real end: the OTDR's own event there (e.g. a reflective demarcation), else the engine's
       const atEnd = sEv.find((e) => e.flags.includes('matches-engine-end'));
       if (atEnd) { atEnd.type = 'end'; atEnd.lossDb = null; addFlag(atEnd, 'end-of-fiber-per-trace'); }
+    }
+  }
+  // The mirror case: the light ends well before the OTDR's end marker, with only noise between them (no
+  // event there that is not a ghost, and the samples at the noise floor). No light comes back from past
+  // the end of the light, so a marker in the noise cannot be where the fiber ends; files re-saved by PC
+  // software can store the end past the real one. The end is taken where the light ends, so the answer
+  // names that position (a break when it is short of the expected length). A trace that only fades
+  // into the noise there keeps its in-noise flags, so it still reads as the end of the dynamic range.
+  const endNotFound = (an?.warnings ?? []).some((w: string) => /End not found/.test(w));
+  if (sorEnd && engEnd && !endNotFound && engEnd.xM < sorEnd.xM - Math.max(10 * W, 50)) {
+    const marker = sorEnd, lightEnd = engEnd;
+    const quiet = levelBetween(res, lightEnd.xM + 3 * W + 4 * dx + 5 * res.rx.tauRecM, marker.xM - W, false);
+    const between = merged0.filter((e) => e !== marker && e !== lightEnd && e.type !== 'front' && e.xM > lightEnd.xM + tol && e.xM < marker.xM - tol
+      && !e.flags.includes('possible-ghost') && !e.flags.includes('not-reproduced'));
+    if (quiet !== null && Number.isFinite(res.floorDb) && quiet <= res.floorDb + NOISE_MARGIN_DB && !between.length) {
+      addFlag(marker, 'otdr-end-marker');
+      addFlag(marker, 'past-light-end');
+      marker.type = marker.reflDb !== null || marker.saturated ? 'reflective' : 'unknown';
+      marker.lossDb = null;
+      for (const e of merged0) if (e.type !== 'front' && e !== lightEnd && e.xM > lightEnd.xM + tol) addFlag(e, 'beyond-end');
+      const atEnd = sEv.find((e) => e.flags.includes('matches-engine-end'));
+      if (atEnd) { atEnd.type = 'end'; atEnd.lossDb = null; addFlag(atEnd, 'end-of-fiber-per-trace'); }
+      warn(`The OTDR's end-of-fiber marker at ${fm(marker.xM)} is past the end of the light: the trace falls to the noise floor at ${fm(lightEnd.xM)}, ${fm(marker.xM - lightEnd.xM)} before the marker, with only noise between them. The end is taken at ${fm(lightEnd.xM)}, where the light stops. Files re-saved by PC software can store the end past the real one: check the end threshold on the unit.`);
+      sorEnd = null;
+      endM = lightEnd.xM;
     }
   }
   const merged = merged0;
@@ -611,8 +670,11 @@ export function pickFaultEvent(t: AnalyzedTrace, opts: PickOptions = {}): FaultP
   const exp = opts.expectedEndM !== undefined && Number.isFinite(opts.expectedEndM) ? opts.expectedEndM : null;
   const tolEnd = exp !== null ? Math.max(0.02 * exp, 50, 2 * tol) : 0;
   // the front, ghosts, and anything inside the launch cable are never the fault; the launch end
-  // itself is (the first connector of the fiber under test)
-  const usable = t.events.filter((e) => !e.flags.includes('possible-ghost') && !e.flags.includes('ignored') && e.type !== 'front' && !e.flags.includes('not-reproduced')
+  // itself is (the first connector of the fiber under test). An end of fiber is left out only when a
+  // person labeled it a ghost ('ignored'): the possible-ghost heuristic never removes where the light
+  // ends, because a break that sits at a ghost position is still the break.
+  const heuristicGhost = (e: TraceEvent) => e.flags.includes('possible-ghost') && e.type !== 'end';
+  const usable = t.events.filter((e) => !heuristicGhost(e) && !e.flags.includes('ignored') && e.role !== 'ghost' && e.type !== 'front' && !e.flags.includes('not-reproduced')
     && !(launchX !== null && e.xM < launchX - tol));
   const ends = usable.filter((e) => e.type === 'end' && !e.flags.includes('beyond-end'));
   const endEv = ends.find((e) => e.source === 'sor') ?? ends[0] ?? null;
