@@ -710,6 +710,13 @@ function reflectionProof(res: SorEngineResult, xs: number[], noiseFromM: number,
     let ie = ip;
     while (ie > id && res.trace[ie - 1] >= half) ie--;
     if ((ip - ie) * dx > W + 4 * dx) continue;
+    // (and it reaches its top within a pulse width and the receiver's rise: the trace does not climb on past that
+    // within another pulse width, as a rise too slow to be the pulse does, part of the way up a pulse width on)
+    let it = id;
+    for (let i = id; i <= Math.min(n - 1, id + Math.ceil((near + res.rx.tauRecM) / dx)); i++) if (res.trace[i] > res.trace[it]) it = i;
+    let onward = -Infinity;
+    for (let i = it + 1; i <= Math.min(n - 1, it + Math.ceil(near / dx)); i++) if (res.trace[i] > onward) onward = res.trace[i];
+    if (onward > res.trace[it] + 0.5 * END_STEP_DB) continue;
     const edge = res.x0M + ie * dx;
     // (the half-height point of a rise is half a pulse width past where the light arrives, and never later than
     // the listed position: reaching is judged at the earliest the rise can be)
