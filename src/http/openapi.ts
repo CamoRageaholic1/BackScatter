@@ -98,7 +98,7 @@ export function buildOpenApi(config: Config): Record<string, unknown> {
     info: {
       title: 'backscatter-api',
       version: config.version,
-      description: 'Upload an OTDR .sor file, get the pole and span of the break. Deterministic math; the AI is optional and non-authoritative.',
+      description: 'Upload an OTDR .sor file, get where along the fiber the fault is. Deterministic math; the AI is optional and non-authoritative.',
     },
     servers: [{ url: '/' }],
     components: {
