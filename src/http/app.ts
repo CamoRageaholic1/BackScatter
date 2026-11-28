@@ -504,8 +504,10 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   // ── errors ──
   app.setErrorHandler((err: Error & { statusCode?: number; code?: string; validation?: unknown }, req, reply) => {
     if (err instanceof ServiceError) {
-      // Every 429 and 503 says when to come back (the page and scripts pause for it).
-      if ((err.status === 429 || err.status === 503) && !reply.hasHeader('retry-after')) reply.header('retry-after', '5');
+      // Every 429 and 503 says when to come back (the page and scripts pause for it): the error's own wait when it has one
+      // (the measurement work budget, src/tools/measure-pool.ts), else 5 s.
+      const wait = (err as ServiceError & { retryAfterS?: unknown }).retryAfterS;
+      if ((err.status === 429 || err.status === 503) && !reply.hasHeader('retry-after')) reply.header('retry-after', typeof wait === 'number' && Number.isFinite(wait) && wait >= 1 ? String(Math.ceil(wait)) : '5');
       return reply.code(err.status).send(errBody(err.code, err.message, req));
     }
     if (err instanceof ZodError) {

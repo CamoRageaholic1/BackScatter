@@ -89,10 +89,13 @@ export interface Config {
   publicUrl: string | null;
   analyze: { workers: number; timeoutMs: number; queue: number; perKey: number };
   /**
-   * The measure worker pool (src/tools/measure-pool.ts): as many workers, as long a queue and as many requests per key as the
-   * analysis pool (ANALYZE_WORKERS, ANALYZE_QUEUE, ANALYZE_PER_KEY; no settings of its own), and the fixed MEASURE_TIMEOUT_MS.
+   * The measure worker pool (src/tools/measure-pool.ts): as many workers and as long a queue as the analysis pool
+   * (ANALYZE_WORKERS, ANALYZE_QUEUE; no settings of its own), and the fixed MEASURE_TIMEOUT_MS. Per key (or signed-in
+   * account): ANALYZE_PER_KEY requests in flight, workers - 1 running (at least 1) and the MEASURE_WORK budget. In the no-key
+   * modes (local, lan, disabled) everyone is the one owner `anon`, so there is no person to be fair between: the per-owner
+   * limits are the pool's own (workers + queue in flight, every worker running) and there is no work budget.
    */
-  measure: { workers: number; timeoutMs: number; queue: number; perKey: number };
+  measure: { workers: number; timeoutMs: number; queue: number; perKey: number; runningPerKey: number; work: { perMinUnits: number; burstUnits: number } | null };
   ask: { deadlineMs: number; maxConcurrent: number; maxPerKey: number };
   auditLog: string | null;
   /** SHUTDOWN_DEADLINE_MS, or the longest request plus 20 s when unset */
@@ -361,6 +364,19 @@ export const MIN_RATE_BURST = Math.max(...Object.values(RATE_COST));
  */
 export const MEASURE_TIMEOUT_MS = 20_000;
 
+/**
+ * The measurement work one key (or signed-in account) may spend, in the measurements' work units (src/measure/lsa.ts;
+ * about a nanosecond each on the 2024 laptop they were measured on): 40,000 M a minute, two thirds of one measure worker,
+ * with up to 120,000 M saved. What a key spends follows the work done, not the number of requests or tools: the page's
+ * cursor readout (5 tools) counts 3 to 23 M on most vendor sample files and at most 1,035 M on the slowest of them
+ * (example5), so a person reading one cursor pair every 2 s on that file (31,050 M a minute) never meets it, and on the
+ * other files the request limit (RATE_LIMIT_PER_MIN) comes first. A request built to spend every budget (8 heavy tools,
+ * 11,200 M) gets about 10 of them back to back (about 2 minutes of one worker), then two thirds of a worker. No request
+ * or tool count can do this: such a request is one request and 8 tools, the same as an honest batch (docs/api.md).
+ * Not applied in the no-key modes, where everyone is one owner and only the pool's own limits stand.
+ */
+export const MEASURE_WORK = Object.freeze({ perMinUnits: 40_000_000_000, burstUnits: 120_000_000_000 });
+
 /** Exactly localhost, ::1 or a dotted 127.x.y.z address (no "127.evil.example"). */
 export function isLoopbackHost(host: string): boolean {
   const h = host.trim().toLowerCase();
@@ -609,6 +625,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   // A measurement waits in the measure queue (as long as the analysis queue, on as many workers) and runs to its timeout.
   const measureCallMs = MEASURE_TIMEOUT_MS * (Math.ceil(e.ANALYZE_QUEUE / e.ANALYZE_WORKERS) + 1);
   const longestCallMs = Math.max(aiCallMs, measureCallMs);
+  // The no-key modes have no per-person identity: every request is the owner `anon` (src/principal.ts).
+  const sharedOwner = e.AUTH_MODE === 'local' || e.AUTH_MODE === 'lan' || e.AUTH_MODE === 'disabled';
   if (e.CONNECTION_TIMEOUT_MS !== 0 && e.CONNECTION_TIMEOUT_MS < longestCallMs + 5000) {
     const measureNote = measureCallMs > aiCallMs ? `; a measurement can wait and run longer, ${measureCallMs} ms (MEASURE_TIMEOUT_MS ${MEASURE_TIMEOUT_MS} in code x the queue)` : '';
     issues.push(`CONNECTION_TIMEOUT_MS=${e.CONNECTION_TIMEOUT_MS} would close the connection of a running ask or review (the longest AI deadline plus the analysis queue and time is ${aiCallMs} ms: AGENT_DEADLINE_MS=${e.AGENT_DEADLINE_MS}, REVIEW_DEADLINE_MS=${e.REVIEW_DEADLINE_MS}, ANALYZE_TIMEOUT_MS=${e.ANALYZE_TIMEOUT_MS}, ANALYZE_QUEUE=${e.ANALYZE_QUEUE}, ANALYZE_WORKERS=${e.ANALYZE_WORKERS}${measureNote}); set it above ${longestCallMs + 5000} or leave it unset`);
@@ -649,7 +667,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     database,
     publicUrl,
     analyze: { workers: e.ANALYZE_WORKERS, timeoutMs: e.ANALYZE_TIMEOUT_MS, queue: e.ANALYZE_QUEUE, perKey: e.ANALYZE_PER_KEY },
-    measure: { workers: e.ANALYZE_WORKERS, timeoutMs: MEASURE_TIMEOUT_MS, queue: e.ANALYZE_QUEUE, perKey: e.ANALYZE_PER_KEY },
+    measure: sharedOwner
+      ? { workers: e.ANALYZE_WORKERS, timeoutMs: MEASURE_TIMEOUT_MS, queue: e.ANALYZE_QUEUE, perKey: e.ANALYZE_WORKERS + e.ANALYZE_QUEUE, runningPerKey: e.ANALYZE_WORKERS, work: null }
+      : { workers: e.ANALYZE_WORKERS, timeoutMs: MEASURE_TIMEOUT_MS, queue: e.ANALYZE_QUEUE, perKey: e.ANALYZE_PER_KEY, runningPerKey: Math.max(1, e.ANALYZE_WORKERS - 1), work: { ...MEASURE_WORK } },
     ask: { deadlineMs: e.AGENT_DEADLINE_MS, maxConcurrent: e.ASK_MAX_CONCURRENT, maxPerKey: e.ASK_MAX_PER_KEY },
     auditLog,
     shutdownDeadlineMs: e.SHUTDOWN_DEADLINE_MS || Math.min(600000, longestCallMs + 20000),

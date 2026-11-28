@@ -3,18 +3,22 @@
  * in worker-pool.ts. A pool of its own, apart from the analysis pool, so a burst of uploads cannot hold back measurements
  * and a burst of measurements cannot hold back uploads.
  *
- * Limits (the service derives them from the analysis settings, src/config.ts `measure`):
- *  - `size` workers, `queue` requests waiting, `perOwner` requests in flight per owner (429 beyond), and one owner runs at
- *    most `size - 1` jobs at once (at least 1), so with two or more workers one owner cannot hold every worker;
+ * Limits (the service derives them from the analysis settings and the auth mode, src/config.ts `measure`):
+ *  - `size` workers, `queue` requests waiting, `perOwner` requests in flight per owner (429 beyond), and `runningPerOwner`
+ *    jobs running per owner (with keys or sign-in: size - 1, at least 1, so with two or more workers one owner cannot hold
+ *    every worker; in the no-key modes everyone is one owner, and the caps are the pool's own);
+ *  - a work budget per owner (`work`, in the measurements' own work units, about a nanosecond each on a 2024 laptop): a
+ *    request reserves the most its calls may count before it is queued and gives back what they did not count, so what a
+ *    key spends follows the work done, not the number of requests (429 rate_limited with Retry-After when spent);
  *  - a hard timeout per job (`timeoutMs`): the worker is terminated and replaced, the request gets 422 measure_timeout;
  *  - each worker's heap is capped (MEASURE_WORKER_HEAP) and its sample cache holds at most MEASURE_CACHE.
  * The work budget inside each measurement (src/measure/measure.ts, MEASURE_LIMITS) still applies in the worker: it is what
- * keeps an honest request well under the timeout; the timeout is the backstop for what the budget does not count.
+ * keeps an honest request well under the timeout; the timeout is the backstop for what that budget does not count.
  */
 import type { Worker } from 'node:worker_threads';
-import type { SorFile } from '../contract.js';
+import type { MeasureSor } from '../measure/measure.js';
 import type { Units } from '../units.js';
-import { MEASURE_CACHE, sorFingerprint, type SampleJob, type SampleJobOut } from './measure-job.js';
+import { jobMaxUnits, jobUnits, MEASURE_CACHE, samplesOf, sorFingerprint, type SampleJob, type SampleJobOut } from './measure-job.js';
 import { cleanText } from './sanitize.js';
 import { ServiceError } from './service.js';
 import { WorkerPool } from './worker-pool.js';
@@ -27,6 +31,67 @@ import { WorkerPool } from './worker-pool.js';
  */
 export const MEASURE_WORKER_HEAP = Object.freeze({ oldMb: 64, youngMb: 16 });
 
+/** A refusal that says when to come back: the HTTP layer sends `retryAfterS` as Retry-After. */
+export class RetryLaterError extends ServiceError {
+  constructor(status: number, code: string, message: string, readonly retryAfterS: number) {
+    super(status, code, message);
+  }
+}
+
+/**
+ * Work units per owner, as a token bucket: `perMinUnits` come back each minute, at most `burstUnits` are kept. A job
+ * reserves its most (jobMaxUnits) before it is queued; `settle` gives back what it did not spend, so the bucket ends down by
+ * what the job really counted (by its whole reservation when it timed out or its worker died, the work being unknown).
+ */
+export class WorkBudget {
+  private buckets = new Map<string, { units: number; at: number }>();
+  private lastSweep = 0;
+
+  constructor(private readonly o: { perMinUnits: number; burstUnits: number }, private readonly now: () => number = () => Date.now()) {
+    if (!(o.perMinUnits > 0 && o.burstUnits > 0)) throw new RangeError('work budget: perMinUnits and burstUnits must be positive');
+  }
+
+  private bucket(owner: string, t: number): { units: number; at: number } {
+    let b = this.buckets.get(owner);
+    if (!b) {
+      b = { units: this.o.burstUnits, at: t };
+      this.buckets.set(owner, b);
+    }
+    b.units = Math.min(this.o.burstUnits, b.units + ((t - b.at) * this.o.perMinUnits) / 60000);
+    b.at = t;
+    return b;
+  }
+
+  /** Take `units` for `owner`: null when taken, else the seconds until there are enough. */
+  reserve(owner: string, units: number): number | null {
+    const t = this.now();
+    if (t - this.lastSweep > 60000) this.sweep(t);
+    const b = this.bucket(owner, t);
+    if (b.units >= units) {
+      b.units -= units;
+      return null;
+    }
+    return Math.max(1, Math.ceil(((units - b.units) * 60) / this.o.perMinUnits));
+  }
+
+  /** The job that reserved `reserved` counted `spent`: give back the difference (or take the overrun). */
+  settle(owner: string, reserved: number, spent: number): void {
+    const b = this.bucket(owner, this.now());
+    b.units = Math.min(this.o.burstUnits, b.units + reserved - spent);
+  }
+
+  /** Units `owner` has now (for tests). */
+  left(owner: string): number {
+    return this.bucket(owner, this.now()).units;
+  }
+
+  /** Forget the owners whose buckets are full again: forgetting them gives nothing away. */
+  private sweep(t: number): void {
+    this.lastSweep = t;
+    for (const [k, b] of this.buckets) if (b.units + ((t - b.at) * this.o.perMinUnits) / 60000 >= this.o.burstUnits) this.buckets.delete(k);
+  }
+}
+
 export interface MeasurePoolOptions {
   size: number;
   timeoutMs: number;
@@ -35,10 +100,14 @@ export interface MeasurePoolOptions {
   perOwner?: number;
   /** most jobs one owner may have running at once (default: size - 1, at least 1) */
   runningPerOwner?: number;
+  /** the work budget per owner, in measure units (none when null or left out) */
+  work?: { perMinUnits: number; burstUnits: number } | null;
   /** the sample cache per worker */
   cache?: { maxBytes: number; maxEntries: number };
   /** test hook: build a worker (default: measure-worker next to this module) */
   workerFactory?: () => Worker;
+  /** test hook: the clock of the work budget */
+  now?: () => number;
 }
 
 interface Reply {
@@ -48,10 +117,15 @@ interface Reply {
   message?: string;
 }
 
+/** A job that ran in its worker and was stopped there: its work is unknown, so it costs its whole reservation. */
+const RAN = new Set(['measure_timeout', 'measure_failed']);
+
 export class MeasurePool {
   private pool: WorkerPool<SampleJobOut>;
+  private work: WorkBudget | null;
 
   constructor(o: MeasurePoolOptions) {
+    this.work = o.work ? new WorkBudget(o.work, o.now) : null;
     this.pool = new WorkerPool<SampleJobOut>({
       size: o.size,
       timeoutMs: o.timeoutMs,
@@ -73,19 +147,45 @@ export class MeasurePool {
   }
 
   /**
-   * Run `job` on `sor` (the parsed file of the entry the caller read, after its owner check) in a worker. The samples are
-   * cloned to the worker only when its cache does not already hold this sha256's.
+   * Run `job` on `sor` (the parsed file of the entry the caller read, after its owner check) in a worker. Only samplesOf(sor)
+   * crosses the thread, and only when the worker's cache does not already hold this sha256's samples.
    */
-  run(sor: SorFile, sha256: string, job: SampleJob, info: { owner?: string; units: Units }): Promise<SampleJobOut> {
-    return this.pool.run(info.owner ?? 'local', () => ({
-      message: { op: 'job', sha256, fp: sorFingerprint(sor), units: info.units, job },
-      reply: (raw) => {
-        const m = raw as Reply;
-        if (m.need === 'sor') return { post: { sor } };
-        if (m.ok && m.out && m.out.op === job.op) return { done: m.out };
-        return { fail: new Error('The measurement could not be run: ' + cleanText(m.message ?? 'no result', 200)) };
-      },
-    }));
+  run(sor: MeasureSor, sha256: string, job: SampleJob, info: { owner?: string; units: Units }): Promise<SampleJobOut> {
+    const owner = info.owner ?? 'local';
+    const reserved = this.work ? jobMaxUnits(job) : 0;
+    if (this.work) {
+      const wait = this.work.reserve(owner, reserved);
+      if (wait !== null) return Promise.reject(new RetryLaterError(429, 'rate_limited', `This key has used its share of the measuring for now (heavy measurements on fine traces count the most). Retry after ${wait} s.`, wait));
+    }
+    const settle = (spent: number) => this.work?.settle(owner, reserved, spent);
+    return this.pool
+      .run(owner, () => {
+        const samples = samplesOf(sor);
+        return {
+          message: { op: 'job', sha256, fp: sorFingerprint(samples), units: info.units, job },
+          reply: (raw) => {
+            const m = raw as Reply;
+            if (m.need === 'sor') return { post: { sor: samples } };
+            if (m.ok && m.out && m.out.op === job.op) return { done: m.out };
+            return { fail: new Error('The measurement could not be run: ' + cleanText(m.message ?? 'no result', 200)) };
+          },
+        };
+      })
+      .then(
+        (out) => {
+          settle(jobUnits(out));
+          return out;
+        },
+        (e: Error & { code?: string }) => {
+          settle(e instanceof ServiceError && RAN.has(e.code) ? reserved : 0);
+          throw e;
+        },
+      );
+  }
+
+  /** Work units `owner` has left (for tests); null without a work budget. */
+  workLeft(owner: string): number | null {
+    return this.work ? this.work.left(owner) : null;
   }
 
   stats(): { workers: number; busy: number; waiting: number } {

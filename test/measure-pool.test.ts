@@ -11,17 +11,19 @@
  * The clock checks (event-loop delay, the single-call cost) are in test/measure-limits.test.ts (npm run test:timing).
  */
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { after, describe, it } from 'node:test';
 import type { SorFile } from '../src/contract.js';
-import { MEASURE_TIMEOUT_MS } from '../src/config.js';
+import { MEASURE_TIMEOUT_MS, MEASURE_WORK } from '../src/config.js';
 import { buildApp } from '../src/http/app.js';
 import { MEASURE_LIMITS } from '../src/measure/measure.js';
 import { parseSor } from '../src/sor/parse.js';
-import { MEASURE_CACHE, runSampleJob, SampleCache, sorCacheBytes, sorFingerprint, type SampleJob } from '../src/tools/measure-job.js';
-import { MeasurePool } from '../src/tools/measure-pool.js';
+import { MEASURE_CACHE, runSampleJob, SampleCache, samplesOf, sorCacheBytes, sorFingerprint, type SampleJob } from '../src/tools/measure-job.js';
+import { MEASURE_WORKER_HEAP, MeasurePool, RetryLaterError } from '../src/tools/measure-pool.js';
+import { writeSor } from '../src/sor/write.js';
 import { analyzeBytes, ServiceError } from '../src/tools/service.js';
 import type { Deps, ServiceCtx } from '../src/tools/types.js';
 import { measure, measureMany, type MeasureArgs } from '../src/tools/workbench.js';
@@ -121,16 +123,16 @@ describe('measure pool: the same bytes as in process', () => {
 
 // ───────────────────────────── pool mechanics (scripted workers) ─────────────────────────────
 
-/** A scripted measure worker: `hang` loops for ever, `die` exits, anything else answers after `m.job.calls[0].x_m` ms. */
+/** A scripted measure worker: `hang` loops for ever, `die` exits, anything else answers after `m.job.calls[0].x_m` ms, counting `spend` units. */
 const SCRIPT = `const { parentPort } = require('node:worker_threads');
 parentPort.on('message', (m) => {
   if (m.sha256 === 'hang') { for (;;) {} }
   if (m.sha256 === 'die') process.exit(3);
   const ms = (m.job && m.job.calls[0] && m.job.calls[0].x_m) || 0;
-  setTimeout(() => parentPort.postMessage({ id: m.id, ok: true, out: { op: 'measure', outcomes: [{ ok: true, value: { who: m.sha256 }, units: 0 }] } }), ms);
+  setTimeout(() => parentPort.postMessage({ id: m.id, ok: true, out: { op: 'measure', outcomes: [{ ok: true, value: { who: m.sha256 }, units: (m.job && m.job.calls[0] && m.job.calls[0].spend) || 0 }] } }), ms);
 });`;
 const scripted = () => new Worker(SCRIPT, { eval: true });
-const TINY = { data: { n: 2, spacingM: 1, samplesDb: new Float32Array(2) }, events: [] } as unknown as SorFile;
+const TINY = { data: { n: 2, spacingM: 1, samplesDb: new Float32Array(2) }, fixed: { pulseWidthsNs: [10], groupIndex: 1.468, backscatterCoefDb: -80, actualWavelengthNm: 1310 }, general: { wavelengthNm: 1310 }, events: [] } as unknown as SorFile;
 const jobOf = (ms = 0): SampleJob => ({ op: 'measure', neighbors: [], calls: [{ tool: 'level', x_m: ms }] });
 const who = (out: { outcomes: Array<{ ok: boolean; value?: Record<string, unknown> }> }) => out.outcomes[0].value?.who;
 const code = (c: string, status: number) => (e: Error & { code?: string; status?: number }) => e instanceof ServiceError && e.code === c && e.status === status;
@@ -338,7 +340,7 @@ describe('measure pool: what stays on the main thread', () => {
 describe('measure pool: settings', () => {
   it('derived from ANALYZE_* (no settings of its own), with the timeout above the work budget of a full request', () => {
     const c = testConfig({ ANALYZE_WORKERS: '3', ANALYZE_QUEUE: '7', ANALYZE_PER_KEY: '5', ANALYZE_TIMEOUT_MS: '4000' });
-    assert.deepEqual(c.measure, { workers: 3, timeoutMs: MEASURE_TIMEOUT_MS, queue: 7, perKey: 5 });
+    assert.deepEqual(c.measure, { workers: 3, timeoutMs: MEASURE_TIMEOUT_MS, queue: 7, perKey: 5, runningPerKey: 2, work: { ...MEASURE_WORK } });
     // a request's worst honest case: 8 measurements x the largest tool budget, 1 unit = about 1 ns on the reference laptop
     const worstMs = (MEASURE_LIMITS.requestMeasurements * Math.max(...Object.values(MEASURE_LIMITS.toolBudget))) / 1e6;
     assert.equal(worstMs, 11200);
@@ -356,5 +358,173 @@ describe('measure pool: settings', () => {
     assert.equal(c.shutdownDeadlineMs, 240_000);
     assert.equal(c.http.connectionTimeoutMs, 250_000);
     assert.throws(() => testConfig({ ANALYZE_QUEUE: '40', ANALYZE_WORKERS: '4', CONNECTION_TIMEOUT_MS: '210000' }), /a measurement can wait and run longer, 220000 ms/);
+  });
+});
+
+describe('measure pool: no-key modes and the work budget, by auth mode', () => {
+  it("with keys or sign-in the per-key caps stand; in the no-key modes (one owner, anon) the caps are the pool's and there is no work budget", () => {
+    for (const env of [{}, { AUTH_MODE: 'apikey' }] as Array<Record<string, string>>) {
+      const c = testConfig({ ...env, ANALYZE_WORKERS: '2', ANALYZE_QUEUE: '16', ANALYZE_PER_KEY: '4' });
+      assert.deepEqual({ perKey: c.measure.perKey, running: c.measure.runningPerKey, work: c.measure.work }, { perKey: 4, running: 1, work: { ...MEASURE_WORK } });
+    }
+    for (const env of [{ AUTH_MODE: 'local' }, { AUTH_MODE: 'lan', LAN_HOSTS: 'pve6.lan' }] as Array<Record<string, string>>) {
+      const c = testConfig({ ...env, ANALYZE_WORKERS: '2', ANALYZE_QUEUE: '16', ANALYZE_PER_KEY: '4' });
+      assert.deepEqual({ perKey: c.measure.perKey, running: c.measure.runningPerKey, work: c.measure.work }, { perKey: 18, running: 2, work: null }, env.AUTH_MODE);
+    }
+  });
+
+  it('with the no-key caps one owner runs on every worker and queues up to the queue, then gets 503 measure_busy, not 429', async () => {
+    const p = new MeasurePool({ size: 2, timeoutMs: 5000, queue: 3, perOwner: 2 + 3, runningPerOwner: 2, workerFactory: scripted });
+    try {
+      const jobs = Array.from({ length: 5 }, (_, i) => p.run(TINY, 'anon' + i, jobOf(200), { units: 'm', owner: 'anon' }));
+      await sleep(100);
+      assert.deepEqual(p.stats(), { workers: 2, busy: 2, waiting: 3 }, 'both workers run the one owner, three wait');
+      await assert.rejects(p.run(TINY, 'sixth', jobOf(), { units: 'm', owner: 'anon' }), code('measure_busy', 503));
+      assert.deepEqual((await Promise.all(jobs)).map(who), ['anon0', 'anon1', 'anon2', 'anon3', 'anon4']);
+    } finally {
+      await p.close();
+    }
+  });
+
+  it('a request reserves the most it can count, gives back what it did not count, and is refused with the wait when the key has spent its share', async () => {
+    let t = 1_000_000;
+    const HEAVY = Math.ceil(MEASURE_LIMITS.toolBudget.splice * 1.15);
+    const heavy = (spend: number): SampleJob => ({ op: 'measure', neighbors: [], calls: Array.from({ length: 8 }, () => ({ tool: 'splice', x_m: 0, spend }) as never) });
+    const p = new MeasurePool({ size: 2, timeoutMs: 600, queue: 8, perOwner: 4, work: { perMinUnits: 6e9, burstUnits: 20e9 }, workerFactory: scripted, now: () => t });
+    try {
+      // a full 8-tool request reserves 8 x 1.61 G and counts what its worker says (the scripted worker: `spend` on the first call)
+      await p.run(TINY, 'a', heavy(11.2e9), { units: 'm', owner: 'atk' });
+      assert.equal(p.workLeft('atk'), 20e9 - 11.2e9);
+      // the next one needs 12.88 G and has 8.8 G: refused, with the wait for the 4.08 G missing at 6 G a minute (41 s)
+      await assert.rejects(p.run(TINY, 'b', heavy(11.2e9), { units: 'm', owner: 'atk' }), (e: Error & { code?: string; status?: number; retryAfterS?: number }) => e.status === 429 && e.code === 'rate_limited' && e.retryAfterS === Math.ceil(((8 * HEAVY - 8.8e9) * 60) / 6e9) && /Retry after 41 s/.test(e.message));
+      assert.equal(p.workLeft('atk'), 8.8e9, 'a refused request costs nothing');
+      // another key is not touched, and a cheap request of this key still fits
+      assert.equal(who(await p.run(TINY, 'other', heavy(1e6), { units: 'm', owner: 'someone' })), 'other');
+      assert.equal(who(await p.run(TINY, 'cheap', { op: 'measure', neighbors: [], calls: [{ tool: 'level', x_m: 0, spend: 5e6 } as never] }, { units: 'm', owner: 'atk' })), 'cheap');
+      assert.equal(p.workLeft('atk'), 8.8e9 - 5e6);
+      t += 41_000;
+      assert.equal(who(await p.run(TINY, 'later', heavy(0), { units: 'm', owner: 'atk' })), 'later', 'after the wait it fits again');
+      // a request stopped at the timeout costs its whole reservation (its work is unknown)
+      const before = p.workLeft('atk')!;
+      await assert.rejects(p.run(TINY, 'hang', { op: 'measure', neighbors: [], calls: [{ tool: 'level', x_m: 0 }] }, { units: 'm', owner: 'atk' }), code('measure_timeout', 422));
+      assert.equal(p.workLeft('atk'), before - Math.ceil(MEASURE_LIMITS.toolBudget.level * 1.15));
+    } finally {
+      await p.close();
+    }
+  });
+
+  it('the page, the honest worst case: a cursor readout every 2 s on the slowest vendor file fits the default budget for ever; the attack gets about 2 minutes, then two thirds of a worker', () => {
+    // the readout (splice, reflectance at A; two_point, section, orl from A to B) counts at most 1,035 M on example5
+    // (measured over four cursor pairs on every vendor file); one every 2 s is 30 a minute, a quarter of the request limit
+    const reserve = (['splice', 'reflectance', 'two_point', 'section', 'orl'] as const).reduce((s, t) => s + Math.ceil(MEASURE_LIMITS.toolBudget[t] * 1.15), 0);
+    let left: number = MEASURE_WORK.burstUnits;
+    for (let i = 0; i < 1800; i++) {
+      left = Math.min(MEASURE_WORK.burstUnits, left + MEASURE_WORK.perMinUnits / 30);
+      assert.ok(left >= reserve, `readout ${i} (${Math.floor(i / 30)} min in) would be refused`);
+      left -= 1_035e6;
+    }
+    // back to back, about 100 readouts on that file fit the saved work (a person dragging a cursor along it)
+    assert.ok(Math.floor((MEASURE_WORK.burstUnits - reserve) / 1_035e6) >= 100);
+    // 8 heavy measurements a request at 11,200 M each, back to back: 10 requests (about 2 minutes of one worker), then the refill
+    assert.equal(Math.floor(MEASURE_WORK.burstUnits / 11_200e6), 10);
+    assert.ok(MEASURE_WORK.perMinUnits / 60e9 <= 2 / 3, 'at most two thirds of one worker per key, sustained');
+  });
+
+  it('the HTTP answer to a spent work budget is 429 rate_limited with the Retry-After it names', async () => {
+    const deps: Deps = {
+      ...fakeDeps(),
+      sampleJob: async () => {
+        throw new RetryLaterError(429, 'rate_limited', 'This key has used its share of the measuring for now. Retry after 17 s.', 17);
+      },
+    };
+    const app = await buildApp({ config: testConfig({ RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000' }), deps, logger: false });
+    try {
+      const up = await app.inject({ method: 'POST', url: '/v1/traces', headers: { authorization: `Bearer ${KEY}`, 'content-type': 'application/octet-stream' }, payload: Buffer.from(fakeSor()) });
+      const r = await app.inject({ method: 'POST', url: `/v1/traces/${up.json().id}/measure`, headers: { authorization: `Bearer ${KEY}` }, payload: { tool: 'level', x_m: 100 } });
+      assert.equal(r.statusCode, 429);
+      assert.equal(r.json().error.code, 'rate_limited');
+      assert.equal(r.headers['retry-after'], '17');
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe('measure pool: only the samples cross the thread', () => {
+  const big = (commentLen: number, eventComment: number, tag: string) => {
+    const n = 20000, y = new Float64Array(n);
+    for (let i = 0; i < n; i++) y[i] = -0.00035 * i;
+    return writeSor({
+      general: { cableId: 'C' + tag, comment: 'A'.repeat(commentLen) }, wavelengthNm: 1310, pulseNs: 100, groupIndex: 1.468, backscatterCoefDb: -79, spacingM: 1, samplesDb: y,
+      events: Array.from({ length: 40 }, (_, k) => ({ distanceM: 400 * (k + 1), spliceLossDb: 0.1, reflectanceDb: null, slopeDbPerKm: 0.35, isEnd: false, kind: 'nonreflective' as const, comment: 'E'.repeat(eventComment) })),
+    });
+  };
+  /** every string in a value (keys aside) */
+  const strings = (v: unknown, out: string[] = []): string[] => {
+    if (typeof v === 'string') out.push(v);
+    else if (v && typeof v === 'object' && !ArrayBuffer.isView(v)) for (const x of Object.values(v)) strings(x, out);
+    return out;
+  };
+
+  it('samplesOf keeps the numbers the measurements read and no text; measured on it, every tool answers as on the whole file', () => {
+    const sor = parseSor(big(100_000, 1000, 'x'));
+    const s = samplesOf(sor);
+    assert.deepEqual(strings(s), [], 'no string from the file');
+    assert.ok(strings(sor).some((x) => x.length >= 100_000), 'the file itself has the text');
+    assert.equal(s.data.samplesDb, sor.data.samplesDb, 'the sample array is shared, not copied');
+    assert.deepEqual(Object.keys(s).sort(), ['data', 'events', 'fixed', 'general']);
+    assert.ok(sorCacheBytes(s) < sor.data.samplesDb.byteLength + 8192, 'its cache size is about its samples');
+    // a view over a larger buffer is copied out, so a clone carries the samples alone
+    const wide = new Float32Array(1_000_000);
+    const view = samplesOf({ ...sor, data: { ...sor.data, samplesDb: wide.subarray(10, 20010) } });
+    assert.equal(view.data.samplesDb.buffer.byteLength, 20000 * 4);
+    for (const f of FILES) {
+      const full = parseSor(new Uint8Array(readFileSync(DIR + f)));
+      const top = Math.max(...full.events.map((e) => e.distanceM));
+      const job: SampleJob = {
+        op: 'measure', neighbors: [top * 0.3],
+        calls: [{ tool: 'level', x_m: top * 0.4 }, { tool: 'splice', x_m: top * 0.4 }, { tool: 'reflectance', x_m: top * 0.5 }, { tool: 'event', x_m: top * 0.6 }, { tool: 'two_point', a_m: top * 0.1, b_m: top * 0.9 }, { tool: 'section', a_m: top * 0.1, b_m: top * 0.9, allow_events: true }, { tool: 'orl', a_m: 0, b_m: top }],
+      };
+      for (const units of ['m', 'ft'] as const) assert.equal(J(withUnits(units, () => runSampleJob(samplesOf(full), job))), J(withUnits(units, () => runSampleJob(full, job))), `${f} in ${units}`);
+    }
+  });
+
+  it('files with 19 MB of comment or 18 MB of event comments send only their samples; the worker never runs out of memory and is never replaced', async () => {
+    const TSX_BOOT = "const { workerData } = require('node:worker_threads'); import('tsx/esm/api').then((api) => { api.register(); return import(workerData.url); });";
+    let spawned = 0, biggest = 0;
+    const posted: string[][] = [];
+    const p = new MeasurePool({
+      size: 1, timeoutMs: 20000, queue: 16, perOwner: 100,
+      workerFactory: () => {
+        spawned++;
+        // the caps the pool gives its own workers
+        const w = new Worker(TSX_BOOT, { eval: true, workerData: { url: new URL('../src/tools/measure-worker.ts', import.meta.url).href, cache: MEASURE_CACHE }, resourceLimits: { maxOldGenerationSizeMb: MEASURE_WORKER_HEAP.oldMb, maxYoungGenerationSizeMb: MEASURE_WORKER_HEAP.youngMb } });
+        const send = w.postMessage.bind(w);
+        w.postMessage = (m: { sor?: { data: { samplesDb: Float32Array } } }) => {
+          if (m.sor) {
+            posted.push(strings(m.sor));
+            biggest = Math.max(biggest, m.sor.data.samplesDb.byteLength);
+          }
+          send(m);
+        };
+        return w;
+      },
+    });
+    try {
+      const job: SampleJob = { op: 'measure', neighbors: [400, 800], calls: [{ tool: 'level', x_m: 1000 }] };
+      for (const [label, c, e] of [['19 MB comment', 19_000_000, 10], ['40 events x 450 KB', 10, 450_000]] as const) {
+        for (let r = 0; r < 3; r++) {
+          const bytes = big(c, e, label + r);
+          const out = await p.run(parseSor(bytes), createHash('sha256').update(bytes).digest('hex'), job, { units: 'm', owner: 'k1' });
+          assert.ok(out.outcomes[0].ok, `${label} #${r}`);
+        }
+      }
+      assert.equal(posted.length, 6, 'six traces, six sends');
+      assert.deepEqual(posted.flat(), [], 'no file text was posted');
+      assert.equal(biggest, 20000 * 4, 'what crossed was the samples');
+      assert.equal(spawned, 1, 'one worker throughout: none ran out of memory');
+    } finally {
+      await p.close();
+    }
   });
 });

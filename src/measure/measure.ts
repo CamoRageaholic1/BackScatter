@@ -39,11 +39,24 @@
  * Numbers that are this module's own choices (window lengths, gaps, thresholds) are named in
  * MEASURE_DEFAULTS; none of them comes from a standard.
  */
-import type { SorFile, TraceEventType } from '../contract.js';
+import type { SorFile, SorKeyEvent, TraceEventType } from '../contract.js';
 import { BSEngine } from '../engine.js';
 import { estimateBackscatterStart, estimateFloor, estimateSaturation, median, paddingAtEnd } from '../trace/levels.js';
 import { charge, findSpike, findStep, fitLine, fitLineRobust, fitSlopeSe, fitValue, fitValueSe, medianCost, meter, overBudget, robustCost, spikeCost, stepCost, type Fit } from './lsa.js';
 import { fmtDist as fm, fmtDistFine as fmFine } from '../units.js';
+
+/**
+ * What the cursor tools read of a parsed .sor file, and nothing more: the samples and their spacing and offset, four
+ * unit settings, the wavelength, and the event table's positions and end marks. No text from the file. A whole SorFile
+ * is one; the measure worker gets only this (src/tools/measure-job.ts, `samplesOf`), so the compiler holds these
+ * functions to it.
+ */
+export interface MeasureSor {
+  data: { samplesDb: Float32Array; spacingM: number; offsetM?: number };
+  fixed: Pick<SorFile['fixed'], 'pulseWidthsNs' | 'groupIndex' | 'backscatterCoefDb' | 'actualWavelengthNm'>;
+  general: Pick<SorFile['general'], 'wavelengthNm'>;
+  events: ReadonlyArray<Pick<SorKeyEvent, 'distanceM' | 'isEnd'>>;
+}
 
 // ───────────────────────────── shared types
 
@@ -199,9 +212,9 @@ interface Ctx {
   events: KnownEvent[];
   notes: string[];
 }
-const CTX = new WeakMap<SorFile, Ctx>();
+const CTX = new WeakMap<MeasureSor, Ctx>();
 
-function ctxOf(sor: SorFile): Ctx {
+function ctxOf(sor: MeasureSor): Ctx {
   const hit = CTX.get(sor);
   if (hit) return hit;
   const notes: string[] = [];
@@ -209,7 +222,7 @@ function ctxOf(sor: SorFile): Ctx {
   const n = y.length;
   const dx = sor.data.spacingM;
   if (!(n >= 2) || !(dx > 0)) throw new RangeError('measure: the file has no usable trace samples');
-  const x0 = (sor.data as SorFile['data'] & { offsetM?: number }).offsetM ?? 0;
+  const x0 = sor.data.offsetM ?? 0;
   let ior = sor.fixed.groupIndex;
   if (!(ior >= 1.3 && ior <= 1.7)) { notes.push(`The IOR in the file (${ior}) is not plausible; 1.4682 is used for the pulse width in metres.`); ior = 1.4682; }
   let pulseNs = sor.fixed.pulseWidthsNs[0];
@@ -510,10 +523,10 @@ function levelCore(c: Ctx, x: number, halfM: number | undefined, log: Log, label
 }
 
 /** Trace level at a distance: interpolated, and from a local LSA line (robust to noise). */
-export function levelAt(sor: SorFile, xM: number, opts: LevelOptions = {}): LevelResult {
+export function levelAt(sor: MeasureSor, xM: number, opts: LevelOptions = {}): LevelResult {
   return metered('level', () => levelAtCore(sor, xM, opts));
 }
-function levelAtCore(sor: SorFile, xM: number, opts: LevelOptions): LevelResult {
+function levelAtCore(sor: MeasureSor, xM: number, opts: LevelOptions): LevelResult {
   const c = ctxOf(sor), log = new Log(c);
   const L = levelCore(c, xM, opts.halfWindowM, log, 'cursor');
   return {
@@ -542,10 +555,10 @@ export interface TwoPointResult extends Measured {
 }
 
 /** Loss between two cursors and the distance between them. */
-export function twoPointLoss(sor: SorFile, aM: number, bM: number, opts: LevelOptions = {}): TwoPointResult {
+export function twoPointLoss(sor: MeasureSor, aM: number, bM: number, opts: LevelOptions = {}): TwoPointResult {
   return metered('two_point', () => twoPointCore(sor, aM, bM, opts));
 }
-function twoPointCore(sor: SorFile, aM: number, bM: number, opts: LevelOptions): TwoPointResult {
+function twoPointCore(sor: MeasureSor, aM: number, bM: number, opts: LevelOptions): TwoPointResult {
   const c = ctxOf(sor), log = new Log(c);
   let a = aM, b = bM;
   if (a > b) { [a, b] = [b, a]; log.warn(`Cursor A (${fm(aM)}) was after cursor B (${fm(bM)}); measured from ${fm(a)} to ${fm(b)}.`); }
@@ -642,7 +655,7 @@ function sectionCore(c: Ctx, fromM: number, toM: number, allowEvents: boolean, l
 }
 
 /** Least-squares (LSA) attenuation over the samples in [fromM, toM]. Refuses windows that are too short, in the noise, or hold a reflective spike. */
-export function sectionAttenuation(sor: SorFile, fromM: number, toM: number, opts: SectionOptions = {}): SectionResult {
+export function sectionAttenuation(sor: MeasureSor, fromM: number, toM: number, opts: SectionOptions = {}): SectionResult {
   return metered('section', () => {
     const c = ctxOf(sor), log = new Log(c);
     return sectionCore(c, fromM, toM, !!opts.allowEvents, log);
@@ -1128,7 +1141,7 @@ export function isGainerReading(lossDb: number | null | undefined, seDb: number 
  * difference at E). Default windows from the pulse width, clear of the event's dead zone and of the
  * neighbouring events; overridable. Also the 4-point and 2-point variants.
  */
-export function spliceLoss(sor: SorFile, xM: number, windows: SpliceWindows = {}): SpliceResult {
+export function spliceLoss(sor: MeasureSor, xM: number, windows: SpliceWindows = {}): SpliceResult {
   return metered('splice', () => {
     const c = ctxOf(sor), log = new Log(c);
     const P = plan(c, xM, windows, log);
@@ -1230,7 +1243,7 @@ function reflFromPlan(c: Ctx, x: number, P: Plan, opts: ReflectanceOptions, log:
  * Reflectance of the event at xM from its peak height over the backscatter before it, the pulse width
  * and the backscatter coefficient (Corning WP1281 eq. 1). Saturated (flat-top) peaks give a lower bound.
  */
-export function reflectance(sor: SorFile, xM: number, opts: ReflectanceOptions = {}): ReflectanceResult {
+export function reflectance(sor: MeasureSor, xM: number, opts: ReflectanceOptions = {}): ReflectanceResult {
   return metered('reflectance', () => {
     const c = ctxOf(sor), log = new Log(c);
     const P = plan(c, xM, opts, log);
@@ -1267,10 +1280,10 @@ export interface OrlResult extends Measured {
  * scale with the backscatter coefficient at the reference point, and the returned energy is summed
  * in linear power. Null (with the reason) when that scale cannot be set from the trace.
  */
-export function orl(sor: SorFile, fromM: number, toM: number, opts: OrlOptions = {}): OrlResult {
+export function orl(sor: MeasureSor, fromM: number, toM: number, opts: OrlOptions = {}): OrlResult {
   return metered('orl', () => orlCore(sor, fromM, toM, opts));
 }
-function orlCore(sor: SorFile, fromM: number, toM: number, opts: OrlOptions): OrlResult {
+function orlCore(sor: MeasureSor, fromM: number, toM: number, opts: OrlOptions): OrlResult {
   const c = ctxOf(sor), log = new Log(c);
   let from = fromM, to = toM;
   if (from > to) { [from, to] = [to, from]; log.warn(`The section was given end first; measured from ${fm(from)} to ${fm(to)}.`); }
@@ -1390,10 +1403,10 @@ export interface ManualEvent extends Measured {
  * there is a peak, and the attenuation before it, in a shape close to TraceEvent (id, source and
  * index are left to the caller).
  */
-export function measureEventAt(sor: SorFile, xM: number, opts: EventOptions = {}): ManualEvent {
+export function measureEventAt(sor: MeasureSor, xM: number, opts: EventOptions = {}): ManualEvent {
   return metered('event', () => eventCore(sor, xM, opts));
 }
-function eventCore(sor: SorFile, xM: number, opts: EventOptions): ManualEvent {
+function eventCore(sor: MeasureSor, xM: number, opts: EventOptions): ManualEvent {
   const c = ctxOf(sor);
   const logS = new Log(c), logR = new Log(c), logA = new Log(c);
   const P = plan(c, xM, opts, logS);
@@ -1475,7 +1488,7 @@ export function eventsAround<T extends { xM: number }>(events: readonly T[], xM:
 }
 
 /** How close two cursors / events can be before the tools treat them as one event: 1.5 W + 2 samples (display m). */
-export function resolutionM(sor: SorFile): number {
+export function resolutionM(sor: MeasureSor): number {
   const c = ctxOf(sor);
   return D.selfPulses * c.W + D.gapSamples * c.dx;
 }
