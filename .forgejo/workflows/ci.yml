@@ -5,9 +5,9 @@
 # below are Node actions; outbound HTTPS to the Forgejo actions mirror, nodejs.org, registry.npmjs.org and (for `scan`) the
 # Trivy release host and a container registry mirror for Trivy's database.
 #
-# Repository variables the owner sets:
-#   TRIVY_SHA256    the sha256 of trivy_<TRIVY_VERSION>_Linux-64bit.tar.gz, from the release's checksums file (job `scan`)
+# Repository variables (both optional):
 #   CI_IMAGE_JOB    "true" to run the optional `image` job (see the comment on that job)
+#   TRIVY_SHA256    overrides the Trivy archive hash recorded in scripts/install-trivy.sh; leave it unset
 name: ci
 
 on:
@@ -88,8 +88,8 @@ jobs:
           node scripts/check-sbom.mjs sbom.cdx.json node_modules
 
   # Trivy on the repository: vulnerabilities, secrets and misconfigurations (scripts/scan.sh, `npm run scan`). The version is
-  # pinned in `env` above and the archive is checked against the repository variable TRIVY_SHA256; with the variable unset the
-  # job fails and says so, it never skips the scan quietly.
+  # pinned in `env` above, and the archive is checked against the sha256 recorded in scripts/install-trivy.sh for that version
+  # (a version with no recorded hash fails; nothing is installed unverified). Change both together when the version moves.
   scan:
     runs-on: ubuntu-latest
     timeout-minutes: 15
