@@ -270,7 +270,13 @@ describe('nothing leaves the page before I agree', () => {
     const code = js.split('\n').filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l)).join('\n'); // the code lines, not the comment lines
     assert.equal((code.match(/\bfetch\(/g) ?? []).length, 1, 'one fetch call, in send()');
     assert.equal((code.match(/new XMLHttpRequest\(/g) ?? []).length, 1, 'one XMLHttpRequest, in postFile()');
-    assert.ok(!/sendBeacon|EventSource|WebSocket|\.submit\(\)|location\.href\s*=|window\.open\(/.test(code), 'no other way to send');
+    assert.ok(!/sendBeacon|EventSource|WebSocket|\.submit\(\)|requestSubmit|location\.href\s*=|location\.(assign|replace)\(|window\.open\(|new Image\(/.test(code), 'no other way to send');
+    // A link, a picture or a form pointed at the server would send a request the browser makes by itself, past both senders.
+    assert.ok(!/\.(src|action|href)\s*=[^=]|setAttribute\(\s*['"](src|action|href)['"]/.test(code), 'no src, action or href set on an element directly');
+    assert.ok(!/\b(href|src|action)\s*[:=]\s*['"`]\s*\/?v1/.test(code), 'no link, picture or form addressed to /v1 by a literal path');
+    // The two that exist take a blob: URL made from bytes send() already fetched: the download link and the trace picture.
+    assert.equal((code.match(/\bhref\s*:/g) ?? []).length, 1, 'one href, the download link (a blob: URL)');
+    assert.equal((code.match(/\bsrc\s*:/g) ?? []).length, 1, 'one src, the trace picture (a blob: URL)');
     const send = between(js, '  function send(path, opts) {', 'return fetch(');
     assert.match(send, /if \(termsHold\(method, path\)\) return Promise\.reject\(termsError\(\)\);/);
     const post = between(js, '  function postFile(file, ctx) {', 'new XMLHttpRequest()');
