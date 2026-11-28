@@ -1,4 +1,5 @@
-# One replica: analyzed traces live in this process's memory (see docs/eks.md, "Limits").
+# One replica, and it stays one: the rate limits and the in-memory store are per process (docs/eks.md, "Limits").
+# Traces are also written to the volume claim (pvc.yaml) at PERSIST_DIR, so a restart keeps them.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -9,11 +10,12 @@ metadata:
 spec:
   replicas: 1
   revisionHistoryLimit: 3
+  # Recreate: the old pod is gone before the new one starts, so two pods never mount the volume at once (it is
+  # ReadWriteOnce, and two writers on one trace directory would also corrupt each other's files). The price is a short
+  # gap on every rollout with no pod behind the load balancer: the old pod's preStop delay plus its drain (below),
+  # then the volume moving and the new pod becoming ready. Do not switch back to RollingUpdate with this volume.
   strategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxSurge: 1
-      maxUnavailable: 0
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/name: backscatter-api
@@ -24,12 +26,28 @@ spec:
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
-      terminationGracePeriodSeconds: 30
+      # Shutdown time, counted from the moment the pod is marked Terminating (the preStop delay is inside it):
+      #   preStop delay                                    30 s  the load balancer stops sending new requests (the target is
+      #                                                          deregistered; the controller and the ALB need seconds to act)
+      #   longest request the server allows               210 s  CONNECTION_TIMEOUT_MS, whose default is the longest AI
+      #                                                          deadline (90 s) + analysis queue and time (90 s) + 30 s
+      #   slack                                            30 s
+      #   terminationGracePeriodSeconds                   270 s
+      # After SIGTERM the server stops accepting connections, closes idle ones and lets running requests finish
+      # (Fastify's close). The ingress keeps the ALB idle timeout (240 s) above the 210 s and the target
+      # deregistration delay (240 s) so the ALB does not cut a running request first. If you raise AGENT_DEADLINE_MS,
+      # ANALYZE_* or CONNECTION_TIMEOUT_MS in config.env, raise this and both ingress values too (docs/eks.md).
+      # A slow upload still arriving at shutdown (REQUEST_TIMEOUT_MS allows up to 300 s) can be cut; the client sends it again.
+      terminationGracePeriodSeconds: 270
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
         runAsGroup: 10001
+        # The image runs as uid/gid 10001 (Dockerfile). A new EBS volume is root-owned; fsGroup makes its root group 10001 and
+        # group-writable (setgid), so the service can create PERSIST_DIR/<owner>/ (mode 0700) and the 0600 trace files in it,
+        # which is all src/store.ts asks of the directory. OnRootMismatch: do not re-chown every trace file on each start.
         fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -64,6 +82,10 @@ spec:
             # The origin people open: the Canonical line of /.well-known/security.txt.
             - name: PUBLIC_URL
               value: "https://@HOSTNAME@"
+            # Where the store keeps traces, labels and hand-added events: the volume mounted below (a subdirectory, so the
+            # filesystem's lost+found is not in it). Pinned here so the path and the mount cannot drift apart.
+            - name: PERSIST_DIR
+              value: /data/traces
           readinessProbe:
             httpGet:
               path: /healthz
@@ -78,13 +100,25 @@ spec:
             periodSeconds: 30
             timeoutSeconds: 3
             failureThreshold: 3
+          lifecycle:
+            preStop:
+              # Keep serving while the load balancer stops routing here (busybox sleep is in the image; the root
+              # filesystem can stay read-only). SIGTERM follows when it exits.
+              exec:
+                command: ["sleep", "30"]
+          # Worst case under 2 GiB (the table is in docs/eks.md, "Memory budget"):
+          #   trace store, TRACE_MAX_MB in config.env.example     256 MB
+          #   2 analysis workers x (512 MB heap + 64 MB young)   1152 MB  (src/tools/analyze-pool.ts, not configurable)
+          #   main process allowance                              256 MB
+          #   total                                              1664 MB, leaving 384 MB for memory outside the V8 heaps
+          # The request is what a quiet pod uses with room to spare; the limit is the worst case above.
           resources:
             requests:
               cpu: 250m
-              memory: 512Mi
+              memory: 1Gi
             limits:
               cpu: "1"
-              memory: 1Gi
+              memory: 2Gi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -93,11 +127,17 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            # The only writable disk: traces, labels and hand-added events (PERSIST_DIR=/data/traces).
+            - name: data
+              mountPath: /data
             # Optional secret files (API_KEYS_FILE, BEDROCK_API_KEY_FILE, ANTHROPIC_API_KEY_FILE): kubectl create secret generic backscatter-files ...
             - name: files
               mountPath: /run/secrets
               readOnly: true
       volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: backscatter-data
         - name: tmp
           emptyDir:
             medium: Memory

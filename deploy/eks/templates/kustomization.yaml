@@ -6,8 +6,10 @@ resources:
   - namespace.yaml
   - deployment.yaml
   - service.yaml
+  - pvc.yaml
   - ingress.yaml
 @OPEN_RESOURCE@
+@NETPOL_RESOURCE@
 images:
   - name: backscatter-api
     newName: "@IMAGE_REPO@"

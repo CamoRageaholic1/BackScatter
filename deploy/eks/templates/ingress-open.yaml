@@ -16,7 +16,7 @@ metadata:
     alb.ingress.kubernetes.io/certificate-arn: "@CERT_ARN@"
     alb.ingress.kubernetes.io/healthcheck-path: /healthz
     alb.ingress.kubernetes.io/success-codes: "200"
-    alb.ingress.kubernetes.io/target-group-attributes: deregistration_delay.timeout_seconds=30
+    alb.ingress.kubernetes.io/target-group-attributes: deregistration_delay.timeout_seconds=240
     alb.ingress.kubernetes.io/auth-type: none
 spec:
   ingressClassName: alb
