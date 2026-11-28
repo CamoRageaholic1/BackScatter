@@ -16,6 +16,7 @@ import { analyzeBytes } from '../src/tools/service.js';
 import { allGridCases, sweepCases, type GridCase, type OutcomeClass } from './end-grid-cases.js';
 import { endAllowance, pulseWidthOf, unresolvedShortfall } from '../src/trace/continuity.js';
 import { testConfig, testCtx } from './service-doubles.js';
+import { FAMILIES, UNBROKEN_BASE_BREAKS, type FamilyCase } from './end-families.js';
 
 /** A distance as the answer writes it in meters ("9,797.5 m", "10.000 km"), in meters. */
 const meters = (num: string, unit: string) => Number(num.replace(/,/g, '')) * (unit === 'km' ? 1000 : 1);
@@ -81,15 +82,22 @@ async function judge(c: GridCase): Promise<{ got: string; ok: boolean; line: str
     if (f.continuity !== 'cannot_tell') { ok = false; got2 += ' (continuity ' + f.continuity + ')'; }
   }
   let where = '';
-  if (f.point.narrowPlusMinusM !== undefined) widened.push({ name: c.name, from: f.point.narrowPlusMinusM, to: f.point.plusMinusM, right: c.atM !== undefined && Math.abs(f.point.displayM - c.atM) <= (c.tolM ?? 50) });
+  if (f.point.rangeNearM !== undefined || f.point.rangeFarM !== undefined) widened.push({ name: c.name, from: f.point.plusMinusM, to: Math.max(f.point.displayM - (f.point.rangeNearM ?? f.point.displayM), (f.point.rangeFarM ?? f.point.displayM) - f.point.displayM) + f.point.plusMinusM, right: c.atM !== undefined && Math.abs(f.point.displayM - c.atM) <= (c.tolM ?? 50) });
   if (ok && got === 'break' && c.atM !== undefined) {
     const off = Math.abs(f.point.displayM - c.atM);
-    where = ` at ${f.point.displayM.toFixed(0)} m +/- ${f.point.plusMinusM.toFixed(0)} (break at ${c.atM.toFixed(0)}, want within ${(c.tolM ?? 50).toFixed(0)})`;
-    // the break lies inside the answer's own stated range, always
-    const inRange = off <= f.point.plusMinusM + (c.rangeSlackM ?? 0) + 1e-6;
-    // off the position: right only as an honest wide range (widened, said in the warnings, less sure)
-    const honest = f.point.narrowPlusMinusM !== undefined && f.confidence !== 'high' && f.warnings.some((w) => /apart, against this shot's \+\/-/.test(w));
-    ok = inRange && (off <= (c.tolM ?? 50) || (!!c.honestRange && honest));
+    // the stated range: the shot's +/- around the position, or the one-sided stretch with the +/- at each side
+    const lo = (f.point.rangeNearM ?? f.point.displayM) - f.point.plusMinusM, hi = (f.point.rangeFarM ?? f.point.displayM) + f.point.plusMinusM;
+    where = ` at ${f.point.displayM.toFixed(0)} m +/- ${f.point.plusMinusM.toFixed(0)}${f.point.rangeNearM !== undefined || f.point.rangeFarM !== undefined ? ` (range ${lo.toFixed(0)} to ${hi.toFixed(0)})` : ''} (break at ${c.atM.toFixed(0)}, want within ${(c.tolM ?? 50).toFixed(0)})`;
+    // the break lies inside the answer's own stated range, always, exactly
+    const slack = c.rangeSlackM ?? 0;
+    const inRange = c.atM >= lo - slack - 1e-6 && c.atM <= hi + slack + 1e-6;
+    // off the position: right only as a stated stretch (one-sided range, or the named place and the trace's end
+    // of the light apart, said in the warnings)
+    const ranged = f.point.rangeNearM !== undefined || f.point.rangeFarM !== undefined;
+    const honest = ranged && (f.point.narrowPlusMinusM === undefined || f.warnings.some((w) => /apart, against this shot's \+\/-/.test(w)));
+    // never a symmetric figure wider than the shot's own
+    const narrow = Math.max(pulseWidthOf(st.trace), st.trace.meta.spacingM || 0, 1);
+    ok = inRange && f.point.plusMinusM <= narrow + 0.05 && (off <= (c.tolM ?? 50) || (!!c.honestRange && honest));
   }
   if (ok && got === 'break') ok = f.grade?.pass === false && f.continuity === 'break';
   return { got, ok, line: `${ok ? 'ok  ' : 'FAIL'} ${c.name.padEnd(86)} must ${(c.mustEither ? c.mustEither.join('|') : c.must).padEnd(7)} got ${got}${where}${got2} (conf ${f.confidence})` };
@@ -149,9 +157,56 @@ describe('end-of-fiber grid', () => {
     assert.deepEqual(bad, [], `${bad.length} of ${cases.length} generated variants give a wrong answer`);
   });
 
+  // The reviewers' families (test/end-families.ts): every case under END_FAMILY_FULL=1 (npm run test:end-full),
+  // every FAMILY_STRIDE-th (default 97) otherwise, so the default suite runs a sample of each.
+  describe('the reviewers\' families', { concurrency: 4 }, () => {
+    const stride = process.env.END_FAMILY_FULL ? 1 : Number(process.env.FAMILY_STRIDE ?? 97);
+    for (const [family, gen] of Object.entries(FAMILIES)) {
+      it(`${family}: no broken fiber reads reaches or PASS, every break inside its stated range, no +/- wider than the shot's, no unbroken fiber reads a break the base does not`, async () => {
+        const bad: string[] = [];
+        let n = 0, i = 0;
+        for (const c of gen()) {
+          if (i++ % stride !== 0) continue;
+          n++;
+          const v = await familyViolation(c);
+          if (v) bad.push(v);
+        }
+        if (process.env.END_FAMILY_FULL || process.env.GRID_PRINT) console.log(`family ${family}: ${n} runs, ${bad.length} wrong`);
+        if (process.env.END_FAMILY_FULL || process.env.GRID_PRINT) console.log(`family ${family}: ${n} runs, ${bad.length} wrong${bad.length ? '\n  ' + bad.slice(0, 20).join('\n  ') : ''}`);
+        assert.ok(n > 0, 'the family ran');
+        assert.deepEqual(bad, [], `${bad.length} of ${n} ${family} runs break a property`);
+      });
+    }
+  });
+
   it('the cells marked unsure are few and named (the owner decides them)', () => {
     const unsure = allGridCases().filter((c) => c.unsure);
     assert.ok(unsure.length > 0 && unsure.length < 40);
     for (const c of unsure) assert.ok(c.unsure!.length > 20, c.name);
   });
 });
+
+/**
+ * The family properties (test/end-families.ts), or null: a broken fiber never reads reaches past the allowance
+ * (max(2 % of expected, 50 m, one pulse width), plus 2 m) or PASS without reaching (in the strict families,
+ * never reaches and never PASS); the true break lies in a break answer's stated range; no +/- is wider than the
+ * shot's own; an unbroken fiber reads break only where a864fd0 does.
+ */
+async function familyViolation(c: FamilyCase): Promise<string | null> {
+  const ctx = testCtx({}, defaultDeps(testConfig({})));
+  const st = (await analyzeBytes(ctx, c.bytes(), 'family.sor')).stored;
+  const launchM = st.trace.launch.detected && st.trace.launch.xM !== null ? st.trace.launch.xM : 0;
+  const f = await findFault(ctx, { traceId: st.id, expectedLengthM: Math.max(1, c.expectedEndM - launchM) });
+  const p = f.point, narrow = Math.max(c.W, st.trace.meta.spacingM || 0, 1);
+  const cls = classOf(f);
+  if (p.plusMinusM > narrow + 0.05) return `${c.name}: +/- ${p.plusMinusM.toFixed(1)} m against the shot's ${narrow.toFixed(1)} m`;
+  if (c.breakM === null) return cls === 'break' && !UNBROKEN_BASE_BREAKS.has(c.name) ? `${c.name}: an unbroken fiber reads break at ${p.displayM.toFixed(1)} m` : null;
+  const allow = Math.max(0.02 * c.expectedEndM, 50, c.W);
+  if (cls === 'pass-without-reaching' || (c.strict && f.grade?.pass === true)) return `${c.name}: a broken fiber grades PASS`;
+  if (cls === 'reaches' && (c.strict || c.expectedEndM - c.breakM > allow + 2)) return `${c.name}: a broken fiber (break at ${c.breakM.toFixed(1)} m) reads reaches`;
+  if (cls === 'break') {
+    const lo = (p.rangeNearM ?? p.displayM) - p.plusMinusM - 1, hi = (p.rangeFarM ?? p.displayM) + p.plusMinusM + 1;
+    if (c.breakM < lo || c.breakM > hi) return `${c.name}: break at ${p.displayM.toFixed(1)} m, stated range ${lo.toFixed(1)} to ${hi.toFixed(1)} m, true break ${c.breakM.toFixed(1)} m`;
+  }
+  return null;
+}
