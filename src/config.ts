@@ -529,6 +529,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   }
   const connectionTimeoutMs = e.CONNECTION_TIMEOUT_MS || Math.max(120000, longestCallMs + 30000);
 
+  if (e.AUDIT_REQUIRED && !auditLog) issues.push('AUDIT_REQUIRED=true needs AUDIT_LOG: set AUDIT_LOG to a file path (the audit file is what can fail), or unset AUDIT_REQUIRED');
   if (e.SHUTDOWN_DEADLINE_MS !== 0 && e.SHUTDOWN_DEADLINE_MS < 1000) issues.push('SHUTDOWN_DEADLINE_MS must be 0 (the default: the longest request plus 20 s) or 1000 to 600000');
   if (issues.length) throw new ConfigError(issues);
 

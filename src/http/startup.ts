@@ -61,7 +61,7 @@ export function startupNotices(config: Config): StartupNotice[] {
 /** The one startup line that says where the audit log goes and which failure policy is in force. */
 export function auditNotice(config: Config): string {
   if (!config.auditLog) {
-    return 'Audit log: standard output (no AUDIT_LOG), JSON lines marked "log":"audit", written whatever LOG_LEVEL says' + (config.auditRequired ? '. AUDIT_REQUIRED=true has no effect without AUDIT_LOG' : '');
+    return 'Audit log: standard output (no AUDIT_LOG), JSON lines marked "log":"audit", written whatever LOG_LEVEL says. If standard output will not take a record it is dropped, counted and reported on standard error';
   }
   return config.auditRequired
     ? 'Audit log: AUDIT_LOG file, AUDIT_REQUIRED=true. If the file cannot be written for 30 s, requests that must be audited are refused with 503 audit_unavailable until it can; until then each record also goes to standard output marked audit_degraded'

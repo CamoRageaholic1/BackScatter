@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { loadConfig } from '../src/config.js';
 import { buildApp } from '../src/http/app.js';
-import { openAudit, RefusalBound } from '../src/http/audit.js';
+import { openAudit, RefusalBound, SUMMARY_ROWS } from '../src/http/audit.js';
 import { installSignalHandlers } from '../src/http/shutdown.js';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -215,7 +215,7 @@ describe('SIGHUP reopens the audit file', () => {
     const dir = tmp();
     const path = join(dir, 'audit.log');
     const app = await buildApp({ config: cfg({ AUDIT_LOG: path }), deps: fakeDeps(), auditStream: null });
-    const h = installSignalHandlers(app, {}, { deadlineMs: 1000, auditFile: true });
+    const h = installSignalHandlers(app, {}, { deadlineMs: 1000, auditFile: true, tty: false });
     try {
       await up(app, 'before');
       renameSync(path, path + '.1'); // logrotate's rename
@@ -343,7 +343,8 @@ describe('refusals are audited, with the address, and the log cannot be flooded 
     t += 61_000;
     const sum = b.takeSummary()!;
     assert.equal(sum.total, 50 + 981);
-    assert.deepEqual(sum.top[0], { ip: '1.1.1.1', status: 'unauthorized', count: 50 });
+    assert.equal(sum.top.length, SUMMARY_ROWS);
+    assert.ok(sum.top.every((r) => r.ip !== '1.1.1.1'), 'it had a record of its own, so the 981 addresses with none come first; its 50 are still in the total');
     assert.equal(b.takeSummary(), null, 'taking it clears it');
   });
 
@@ -382,6 +383,53 @@ describe('refusals are audited, with the address, and the log cannot be flooded 
     assert.equal(sum.suppressed, 5);
     assert.deepEqual(sum.left_out.map((r: any) => r.ip).sort(), ['198.51.100.21', '198.51.100.22', '198.51.100.23', '198.51.100.24', '198.51.100.25']);
     assert.equal(sum.ip, undefined, 'the summary is not filed under one address');
+  });
+
+  it('a few busy addresses cannot push a quieter one out of the summary: addresses with no record of their own are named first (3b)', () => {
+    // The re-check's case: 4 helper addresses x 5 reasons fill the cap, each helper pair is repeated 600 times, the target 500.
+    let t = 0;
+    const b = new RefusalBound({ now: () => t });
+    const reasons = ['unauthorized', 'forbidden', 'cross_site', 'rate_limited', 'host_not_allowed'];
+    let targetRecords = 0;
+    for (let w = 0; w < 3; w++) {
+      t = w * 60_000;
+      b.takeSummary();
+      for (let rep = 0; rep < 600; rep++) for (let a = 1; a <= 4; a++) for (const r of reasons) b.admit(`10.0.0.${a}|${r}`);
+      for (let i = 0; i < 500; i++) {
+        t = w * 60_000 + 1000 + i;
+        if (b.admit('198.51.100.7|unauthorized')) targetRecords++;
+      }
+    }
+    t = 3 * 60_000;
+    assert.equal(targetRecords, 0, 'it never gets a record of its own');
+    const sum = b.takeSummary(true)!;
+    assert.deepEqual(sum.top[0], { ip: '198.51.100.7', status: 'unauthorized', count: 500 }, 'it is the first row: the others have records of their own');
+    assert.equal(sum.total, 20 * 599 + 500, 'the total stays honest');
+  });
+
+  it('12 busier addresses do not push a quieter one out either (case B)', () => {
+    let t = 0;
+    const b = new RefusalBound({ now: () => t });
+    const reasons = ['unauthorized', 'forbidden', 'cross_site', 'rate_limited', 'host_not_allowed'];
+    for (let a = 1; a <= 4; a++) for (const r of reasons) b.admit(`10.0.0.${a}|${r}`);
+    for (let a = 1; a <= 12; a++) for (let i = 0; i < 2000; i++) { t += 1; b.admit(`203.0.113.${a}|unauthorized`); }
+    for (let i = 0; i < 100; i++) { t += 1; b.admit('198.51.100.7|unauthorized'); }
+    const sum = b.takeSummary(true)!;
+    assert.ok(sum.top.some((r) => r.ip === '198.51.100.7' && r.count === 100), 'named, with its count');
+    assert.equal(sum.total, 12 * 2000 + 100);
+    assert.ok(sum.top.length <= SUMMARY_ROWS && SUMMARY_ROWS === 50);
+  });
+
+  it('the rows are bounded: past SUMMARY_ROWS hidden pairs only the busiest are named, and the total still counts them all', () => {
+    let t = 0;
+    const b = new RefusalBound({ now: () => t });
+    for (let i = 0; i < 20; i++) b.admit(`10.1.0.${i}|unauthorized`); // fill the cap
+    for (let i = 0; i < 80; i++) for (let k = 0; k <= i; k++) b.admit(`10.2.0.${i}|unauthorized`);
+    t += 61_000;
+    const sum = b.takeSummary()!;
+    assert.equal(sum.top.length, SUMMARY_ROWS);
+    assert.equal(sum.top[0].count, 80);
+    assert.equal(sum.total, (80 * 81) / 2);
   });
 
   it('RefusalBound keeps its memory bounded', () => {
@@ -462,5 +510,76 @@ describe('standard output as the audit stream', () => {
     const stats = JSON.parse(/stats (.*)/.exec(err)![1]);
     assert.equal(stats.written, 0, 'not counted as written');
     assert.equal(stats.failed, 3, 'counted as failed');
+  });
+});
+
+describe('standard output that will not take a record', () => {
+  it('a record it drops is counted and reported on standard error, once, not once per record', () => {
+    const err: string[] = [];
+    const s = openAudit(null, { stdout: { write: () => { throw Object.assign(new Error('EPIPE: broken pipe, write'), { code: 'EPIPE' }); } }, stderr: { write: (l) => void err.push(l) } });
+    for (let i = 0; i < 5; i++) s.write({ action: 'delete', trace_id: '0123456789abcdef' });
+    assert.equal(s.stats().stdout_failed, 5);
+    assert.equal(s.stats().written, 0);
+    assert.equal(err.length, 1, 'one report');
+    const r = JSON.parse(err[0]);
+    assert.equal(r.level, 50);
+    assert.equal(r.audit_error.code, 'EPIPE');
+    assert.match(r.msg, /could not be written to standard output and was dropped/);
+  });
+
+  it('the copy of a record the file could not take is reported the same way when standard output fails too', () => {
+    const dir = tmp();
+    try {
+      const err: string[] = [];
+      const s = openAudit(join(dir, 'a.log'), {
+        io: { write: () => { throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); } },
+        stdout: { write: () => { throw Object.assign(new Error('EPIPE'), { code: 'EPIPE' }); } },
+        stderr: { write: (l) => void err.push(l) },
+      });
+      s.write({ action: 'delete', trace_id: '0123456789abcdef' });
+      assert.equal(s.stats().failed, 1);
+      assert.equal(s.stats().stdout_failed, 1);
+      assert.equal(err.length, 1);
+      s.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a pipe nobody reads stalls the event loop for one short wait, then the records are dropped at once until the back-off ends (2b)', async () => {
+    // The re-check's case: stdout is a pipe that is never read. Before: about 1.5 s of waiting for every record. Now: one wait of at most 100 ms per 5 s.
+    const url = pathToFileURL(join(process.cwd(), 'src/http/audit.ts')).href;
+    const code = `import { openAudit } from ${JSON.stringify(url)};
+      void process.stdout.writable; // makes the pipe non-blocking, as when the server's own stdout has been touched
+      const s = openAudit(null);
+      let worst = 0; const t0 = Date.now(); let n = 0;
+      for (; n < 3000 && Date.now() - t0 < 4000; n++) {
+        const t = Date.now();
+        s.write({ action: 'upload', key_id: 'anon', request_id: 'r' + String(n).padStart(10, '0'), trace_id: 'a'.repeat(16), trace_sha: 'b'.repeat(64), events_kept: Array.from({ length: 40 }, (_, k) => 'e' + k) });
+        worst = Math.max(worst, Date.now() - t);
+      }
+      console.error('RESULT ' + JSON.stringify({ n, worst, total: Date.now() - t0, stats: s.stats() }));
+      process.exit(0);`;
+    const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'pipe'] });
+    child.stdout.pause(); // never read
+    let err = '';
+    child.stderr.on('data', (d) => (err += d));
+    const exit = await new Promise<number | null>((r) => child.on('exit', r));
+    assert.equal(exit, 0, err);
+    const res = JSON.parse(/RESULT (.*)/.exec(err)![1]);
+    assert.ok(res.n >= 1000, `the loop ran its records (${res.n})`);
+    assert.ok(res.stats.stdout_failed > 0, 'the pipe filled and records were dropped');
+    assert.ok(res.worst < 400, `no record waited more than one short spin (${res.worst} ms)`);
+    assert.ok(res.total < 2500, `the whole run cost bounded time (${res.total} ms)`);
+    const reports = err.split('\n').filter((l) => l.includes('could not be written to standard output'));
+    assert.equal(reports.length, 1, 'reported once on standard error');
+  });
+});
+
+describe('AUDIT_REQUIRED needs a file', () => {
+  it('is refused at startup without AUDIT_LOG, with a message that says to set it', () => {
+    assert.throws(() => cfg({ AUDIT_REQUIRED: 'true' }), (e: unknown) => e instanceof Error && /AUDIT_REQUIRED=true needs AUDIT_LOG: set AUDIT_LOG to a file path/.test(e.message));
+    assert.equal(cfg({ AUDIT_REQUIRED: 'true', AUDIT_LOG: '/tmp/bsx-audit-config-test.log' }).auditRequired, true);
+    assert.equal(cfg().auditRequired, false);
   });
 });

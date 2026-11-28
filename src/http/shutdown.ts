@@ -15,8 +15,9 @@
  *   A second SIGTERM or SIGINT exits at once (status 1), unless it comes within a second of the first (`npm start`
  *   delivers one Ctrl-C twice).
  *
- * SIGHUP reopens the audit file, for rename-based log rotation. A handler is always installed: without one the
- * default action of SIGHUP ends the process (it does nothing when there is no audit file).
+ * SIGHUP reopens the audit file, for rename-based log rotation (it does nothing when there is no audit file). A handler
+ * is always installed, because without one the default action of SIGHUP ends the process. When standard output is a
+ * terminal SIGHUP means the terminal was closed, and it stops the service like SIGTERM.
  *
  * Why 200 s is the default deadline (the EKS numbers; docs/operations.md has the same table):
  *   terminationGracePeriodSeconds                       270 s, counted from the start of preStop
@@ -112,6 +113,8 @@ export interface SignalOptions extends ShutdownOptions {
   auditFile: boolean;
   /** A repeat of SIGTERM or SIGINT within this long of the first is ignored (default 1000). */
   repeatMs?: number;
+  /** Standard output is a terminal (default process.stdout.isTTY): SIGHUP then means the terminal was closed, and stops the service like SIGTERM. */
+  tty?: boolean;
 }
 
 /** Install the handlers. `dispose` removes them; `done` is the shutdown's promise once one has started. */
@@ -137,7 +140,12 @@ export function installSignalHandlers(app: FastifyInstance, deps: Pick<Deps, 'cl
   };
   const onTerm = () => stop('SIGTERM');
   const onInt = () => stop('SIGINT');
+  const tty = opts.tty ?? !!process.stdout.isTTY;
   const onHup = () => {
+    if (tty) {
+      stop('SIGHUP'); // the terminal this service runs in was closed: stop it as SIGTERM does, instead of leaving it holding the port
+      return;
+    }
     if (!opts.auditFile) {
       app.log.info({}, 'SIGHUP ignored: no AUDIT_LOG file to reopen');
       return;
