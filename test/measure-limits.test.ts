@@ -1,8 +1,9 @@
 /**
- * Work limits in samples for the two paths that used to cost more than linear in the number of
+ * Work limits for the two paths that used to cost more than linear in the number of
  * samples per pulse width (security sweep 2, findings 2 and 3):
- *  - the cursor tools (src/measure/measure.ts, MEASURE_LIMITS): a 1 M-sample file at 0.05 mm
- *    spacing and a 1 ns pulse took about 38 s per cursor on the main thread;
+ *  - the cursor tools (src/measure/measure.ts, MEASURE_LIMITS, the meter in src/measure/lsa.ts): a
+ *    1 M-sample file at 0.05 mm spacing and a 1 ns pulse took about 38 s per cursor on the main thread,
+ *    and a steep straight fall (5 dB/km) at 6.6 mm took 49 s per cursor and 389 s for one 8-measurement request;
  *  - the baseline comparison (src/multi/measure.ts, DIFFERENCE_LIMITS): two 262,144-sample files with a
  *    65,535 ns pulse at 0.67 m spacing took about 43 s.
  * The bounds are asserted directly (window size, counted walk work, block size); the clock checks are
@@ -11,12 +12,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { SorFile, SorWriteInput } from '../src/contract.js';
+import { loadConfig } from '../src/config.js';
+import { buildApp } from '../src/http/app.js';
+import { defaultDeps } from '../src/tools/deps.js';
 import { MAX_SAMPLES, parseSor } from '../src/sor/parse.js';
 import { writeSor } from '../src/sor/write.js';
 import { analyzeTrace } from '../src/trace/analyze.js';
-import { MEASURE_LIMITS, measureEventAt, orl, searchWork, spliceLoss } from '../src/measure/measure.js';
+import { MEASURE_LIMITS, levelAt, measureEventAt, measureWork, orl, reflectance, sectionAttenuation, spliceLoss, twoPointLoss, withWorkBudget } from '../src/measure/measure.js';
 import { compareBaseline } from '../src/multi/baseline.js';
-import { DIFFERENCE_LIMITS, traceDifference } from '../src/multi/measure.js';
+import { DIFFERENCE_LIMITS, medianOf, selectK, traceDifference } from '../src/multi/measure.js';
 
 const CLOCK_MS = 5000;
 
@@ -26,7 +30,7 @@ function rng(seed: number) {
 }
 const gauss = (r: () => number) => Math.sqrt(-2 * Math.log(Math.max(1e-12, r()))) * Math.cos(2 * Math.PI * r());
 
-interface Shot { n: number; dxM: number; pulseNs: number; endM: number; curve?: number; noiseDb?: number; stepAtM?: number; stepDb?: number; seed?: number }
+interface Shot { n: number; dxM: number; pulseNs: number; endM: number; attDbKm?: number; curve?: number; noiseDb?: number; stepAtM?: number; stepDb?: number; seed?: number }
 /** A simulated single-span shot: a falling line (0.2 dB/km), an optional curve and one optional step, then the noise floor after the end. */
 function shot(o: Shot): Uint8Array {
   const r = rng(o.seed ?? 7), y = new Float32Array(o.n);
@@ -34,7 +38,7 @@ function shot(o: Shot): Uint8Array {
   for (let i = 0; i < o.n; i++) {
     const x = i * o.dxM;
     if (x <= o.endM) {
-      let v = -5 - (0.2 * x) / 1000 + nz * gauss(r);
+      let v = -5 - ((o.attDbKm ?? 0.2) * x) / 1000 + nz * gauss(r);
       if (o.curve) v += o.curve * Math.sin((Math.PI * x) / o.endM);
       if (o.stepAtM !== undefined && x > o.stepAtM) v -= o.stepDb ?? 1;
       y[i] = v;
@@ -55,48 +59,121 @@ const W_OF = (pulseNs: number) => (299.792458 * 1e-3 * pulseNs) / (2 * 1.4682);
 
 // ───────────────────────────── cursor tools
 
-// 1,048,576 samples at 0.05 mm: 47 m of fiber, a 1 ns pulse (0.1 m, 2,000 samples wide), a gentle curve.
-const TINY = { n: MAX_SAMPLES, dxM: 5e-5, pulseNs: 1, curve: 0.05, endM: 0.9 * MAX_SAMPLES * 5e-5 };
-let tinyFile: SorFile | null = null;
-const tiny = () => (tinyFile ??= parseSor(shot(TINY)));
+/** The most a request may count: its budget, and a little past it (a walk checks the cost of a position before it starts one). */
+const REQUEST_MAX_UNITS = MEASURE_LIMITS.requestBudget * 1.15;
+const CURSORS = {
+  level: (s: SorFile, endM: number) => levelAt(s, endM * 0.2),
+  two_point: (s: SorFile, endM: number) => twoPointLoss(s, endM * 0.2, endM * 0.4),
+  section: (s: SorFile, endM: number) => sectionAttenuation(s, 0.05 * endM, 0.85 * endM),
+  splice: (s: SorFile, endM: number) => spliceLoss(s, endM * 0.2, { neighbors: [] }),
+  reflectance: (s: SorFile, endM: number) => reflectance(s, endM * 0.2, { neighbors: [] }),
+  event: (s: SorFile, endM: number) => measureEventAt(s, endM * 0.2, { neighbors: [] }),
+  orl: (s: SorFile, endM: number) => orl(s, 0.05 * endM, 0.85 * endM),
+} as const;
+type Counted = { warnings: string[]; flags?: string[] };
 
-for (const [name, call] of [
-  ['spliceLoss', (s: SorFile, x: number) => spliceLoss(s, x, { neighbors: [] })],
-  ['measureEventAt', (s: SorFile, x: number) => measureEventAt(s, x, { neighbors: [] })],
-  ['orl', (s: SorFile) => orl(s, 0.05 * TINY.endM, 0.85 * TINY.endM)],
-] as const) {
-  test(`cursor tools: ${name} on 1 M samples at 0.05 mm spacing is bounded in samples`, () => {
-    const s = tiny();
-    searchWork.units = 0;
-    const t0 = Date.now();
-    const r = call(s, TINY.endM * 0.2) as { steps: Array<{ step: string; value: number }>; warnings: string[] };
-    const ms = Date.now() - t0;
-    // the walks stay within a few budgets (a measurement runs a handful of walks), however many samples the file has
-    assert.ok(searchWork.units <= 8 * MEASURE_LIMITS.searchBudget, `walk work ${searchWork.units}`);
-    // the window is cut to the cap and the result says so
-    const win = r.steps.find((x) => x.step === 'LSA window length');
-    if (win) assert.ok(win.value <= MEASURE_LIMITS.maxWindowSamples * TINY.dxM * 1.001, `window ${win.value} m`);
-    assert.ok(r.warnings.some((w) => /limited to \d+ samples/.test(w) && /coarser steps/.test(w)), r.warnings.join(' | '));
-    assert.ok(ms < CLOCK_MS, `${name} took ${ms} ms`);
-  });
+// the reviewer's inputs and a few of ours: each must stay inside the request budget on every tool
+const HARD: Array<[string, Shot]> = [
+  ['0.05 mm, 1 ns, curved (38 s before)', { n: MAX_SAMPLES, dxM: 5e-5, pulseNs: 1, curve: 0.05, endM: 0.9 * MAX_SAMPLES * 5e-5 }],
+  ['6.6 mm, 1 ns, 5 dB/km straight fall (49 s before)', { n: MAX_SAMPLES, dxM: 0.0066, pulseNs: 1, attDbKm: 5, endM: 0.9 * MAX_SAMPLES * 0.0066 }],
+  ['1.5 mm, 1 ns, 5 dB/km straight fall (52 s before)', { n: MAX_SAMPLES, dxM: 0.0015, pulseNs: 1, attDbKm: 5, endM: 0.9 * MAX_SAMPLES * 0.0015 }],
+  ['4 cm, 3 ns, 3 dB/km (2.8 s before)', { n: 200000, dxM: 0.04, pulseNs: 3, attDbKm: 3, endM: 0.9 * 200000 * 0.04 }],
+  ['2 cm, 3 ns, 3 dB/km (6 s before)', { n: 200000, dxM: 0.02, pulseNs: 3, attDbKm: 3, endM: 0.9 * 200000 * 0.02 }],
+  // ours: a pulse 400,000 samples wide on a steep fall, and a slow fall that never settles on a coarse trace
+  ['5 cm, 20 us, 5 dB/km (a pulse 40,000 samples wide)', { n: MAX_SAMPLES, dxM: 0.05, pulseNs: 20000, attDbKm: 5, endM: 0.9 * MAX_SAMPLES * 0.05 }],
+  ['0.5 m, 100 ns, 8 dB/km', { n: 200000, dxM: 0.5, pulseNs: 100, attDbKm: 8, endM: 0.9 * 200000 * 0.5 }],
+];
+const parsed = new Map<string, SorFile>();
+const fileOf = (name: string, o: Shot): SorFile => { let f = parsed.get(name); if (!f) { f = parseSor(shot(o)); parsed.set(name, f); } return f; };
+
+for (const [name, o] of HARD) {
+  for (const [tool, call] of Object.entries(CURSORS)) {
+    test(`cursor tools: ${tool} on ${name} stays inside the work budget`, () => {
+      const s = fileOf(name, o);
+      const t0 = Date.now();
+      const r = call(s, o.endM) as Counted;
+      const ms = Date.now() - t0;
+      // the counted work is the bound; the clock is only a generous check that the count means something
+      assert.ok(measureWork.units <= REQUEST_MAX_UNITS, `${tool}: counted ${measureWork.units} units`);
+      assert.ok(ms < CLOCK_MS, `${tool} took ${ms} ms`);
+      if (measureWork.stops > 0) assert.ok(r.warnings.some((w) => /work limit/.test(w)), `a search that was stopped says so: ${r.warnings.join(' | ')}`);
+    });
+  }
 }
 
-test('cursor tools: an ordinary trace is neither cut nor given a limit warning, and the walk work is far under the budget', () => {
-  const s = parseSor(shot({ n: 60000, dxM: 0.5, pulseNs: 100, endM: 27000, curve: 0.01, noiseDb: 0.005 }));
-  searchWork.units = 0;
-  const r = spliceLoss(s, 9000, { neighbors: [] });
-  assert.ok(!r.warnings.some((w) => /limited to|coarser steps/.test(w)), r.warnings.join(' | '));
-  assert.ok(searchWork.units < MEASURE_LIMITS.searchBudget / 10, `walk work ${searchWork.units}`);
-  const win = r.steps.find((x) => x.step === 'LSA window length')!;
-  assert.ok(win.value >= 50, `the 50 m default window is kept (${win.value} m)`);
+test('cursor tools: a request of 8 measurements shares one budget, and the later ones are refused with a reason', () => {
+  const [name, o] = HARD[1];
+  const s = fileOf(name, o);
+  const t0 = Date.now();
+  const out = withWorkBudget(MEASURE_LIMITS.requestBudget, () => Array.from({ length: 8 }, (_, i) => (i % 2 ? orl(s, 0.05 * o.endM, 0.85 * o.endM) : spliceLoss(s, o.endM * (0.1 + 0.05 * i), { neighbors: [] }))));
+  const ms = Date.now() - t0;
+  assert.ok(measureWork.units <= REQUEST_MAX_UNITS, `counted ${measureWork.units} units`);
+  assert.ok(ms < CLOCK_MS, `8 measurements took ${ms} ms`);
+  const refused = out.filter((r) => r.warnings.some((w) => /Not measured: the work limit/.test(w)));
+  assert.ok(refused.length >= 3, `${refused.length} of 8 were refused after the budget was spent`);
+  assert.ok(out.every((r) => r.warnings.length > 0));
 });
 
-test('cursor tools: a window length given in metres is cut at the cap and says so', () => {
-  const s = parseSor(shot({ n: 1 << 18, dxM: 1e-4, pulseNs: 5, endM: 0.9 * (1 << 18) * 1e-4, noiseDb: 0.001 }));
-  const r = spliceLoss(s, 5, { neighbors: [], lengthM: 20 });
-  const win = r.steps.find((x) => x.step === 'LSA window length')!;
-  assert.ok(win.value <= MEASURE_LIMITS.maxWindowSamples * 1e-4 * 1.001, `window ${win.value} m`);
-  assert.ok(r.warnings.some((w) => /asked for/.test(w) && /limited to/.test(w)), r.warnings.join(' | '));
+test('cursor tools: one POST /measure with 8 tools, and one POST /events, on the steep file return in bounded time', async () => {
+  const KEY = 'limits-key-0123456789abcdef0123';
+  const config = loadConfig({ AUTH_MODE: 'apikey', API_KEYS: KEY, LOG_LEVEL: 'silent', RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000' });
+  const app = await buildApp({ config, deps: defaultDeps(config), logger: false });
+  const auth = { authorization: `Bearer ${KEY}` };
+  try {
+    const n = 1 << 18, dx = 0.0066, endM = 0.9 * n * dx; // the reviewer's 0.5 MB file (389 s before)
+    const up = (await app.inject({ method: 'POST', url: '/v1/traces', headers: { ...auth, 'content-type': 'application/octet-stream' }, payload: Buffer.from(shot({ n, dxM: dx, pulseNs: 1, endM, attDbKm: 5 })) })).json();
+    assert.ok(up.id, JSON.stringify(up));
+    const tools = Array.from({ length: 8 }, (_, i) => ({ tool: i % 2 ? 'orl' : 'splice', x_m: endM * (0.1 + 0.05 * i), a_m: endM * 0.05 * i, b_m: endM * 0.9 }));
+    const t0 = Date.now();
+    const r = await app.inject({ method: 'POST', url: `/v1/traces/${up.id}/measure`, headers: auth, payload: { tools } });
+    const ms = Date.now() - t0;
+    assert.equal(r.statusCode, 200, r.body);
+    assert.ok(ms < CLOCK_MS, `POST /measure x8 took ${ms} ms`);
+    assert.ok(measureWork.units <= REQUEST_MAX_UNITS, `counted ${measureWork.units} units`);
+    assert.equal(r.json().results.length, 8);
+    const t1 = Date.now();
+    const e = await app.inject({ method: 'POST', url: `/v1/traces/${up.id}/events`, headers: auth, payload: { x_m: endM * 0.2 } });
+    assert.ok(Date.now() - t1 < CLOCK_MS, `POST /events took ${Date.now() - t1} ms`);
+    assert.ok(e.statusCode < 500, e.body.slice(0, 200));
+    assert.ok(measureWork.units <= REQUEST_MAX_UNITS, `counted ${measureWork.units} units`);
+  } finally {
+    await app.close();
+  }
+});
+
+test('cursor tools: a plausible high-resolution shot that settles at once is not cut, stopped or warned', () => {
+  for (const [dxM, pulseNs] of [[0.02, 3], [0.04, 1], [0.01, 5], [0.04, 3]] as const) {
+    const n = 200000, endM = 0.9 * n * dxM;
+    const s = parseSor(shot({ n, dxM, pulseNs, endM, noiseDb: 0.002 }));
+    for (const [tool, call] of Object.entries(CURSORS)) {
+      const r = call(s, endM) as Counted;
+      assert.equal(measureWork.stops, 0, `${tool} at ${dxM} m, ${pulseNs} ns: a search was stopped`);
+      assert.ok(!r.warnings.some((w) => /work limit|limited to|bound the work/.test(w)), `${tool} at ${dxM} m, ${pulseNs} ns: ${r.warnings.join(' | ')}`);
+    }
+  }
+});
+
+test('cursor tools: an ordinary trace spends a few milliseconds of work, far under the budgets, and is not cut', () => {
+  const s = parseSor(shot({ n: 60000, dxM: 0.5, pulseNs: 100, endM: 27000, curve: 0.01, noiseDb: 0.005 }));
+  for (const [tool, call] of Object.entries(CURSORS)) {
+    const r = call(s, 27000) as Counted;
+    assert.equal(measureWork.stops, 0, tool);
+    assert.ok(measureWork.units < MEASURE_LIMITS.walkBudget / 5, `${tool}: counted ${measureWork.units} units`);
+    assert.ok(!r.warnings.some((w) => /work limit|limited to/.test(w)), r.warnings.join(' | '));
+  }
+  const r = spliceLoss(s, 9000, { neighbors: [] });
+  assert.ok(r.steps.find((x) => x.step === 'LSA window length')!.value >= 50, 'the 50 m default window is kept');
+});
+
+test('cursor tools: a window cut at the cap is said so, default or given, and only then', () => {
+  const tiny = parseSor(shot({ n: 1 << 18, dxM: 1e-4, pulseNs: 5, endM: 0.9 * (1 << 18) * 1e-4, noiseDb: 0.001 }));
+  const given = spliceLoss(tiny, 5, { neighbors: [], lengthM: 20 });
+  assert.ok(given.steps.find((x) => x.step === 'LSA window length')!.value <= MEASURE_LIMITS.maxWindowSamples * 1e-4 * 1.001);
+  assert.ok(given.warnings.some((w) => /asked for/.test(w) && /limited to/.test(w)), given.warnings.join(' | '));
+  const dflt = spliceLoss(tiny, 5, { neighbors: [] });
+  assert.ok(dflt.warnings.some((w) => /by default/.test(w) && /limited to/.test(w)), dflt.warnings.join(' | '));
+  const coarse = parseSor(shot({ n: 20000, dxM: 0.5, pulseNs: 100, endM: 9000 }));
+  assert.ok(!spliceLoss(coarse, 3000, { neighbors: [] }).warnings.some((w) => /limited to/.test(w)));
 });
 
 // ───────────────────────────── baseline comparison
@@ -115,7 +192,8 @@ test('baseline comparison: 10,000 samples per pulse width runs on blocks and fin
   const ms = Date.now() - t0;
   const d = r.difference!;
   assert.ok(d, 'the samples were compared');
-  assert.ok(d.windowSamples! <= DIFFERENCE_LIMITS.maxWindowSamples, `window ${d.windowSamples} samples`);
+  assert.ok(d.workWindow! <= DIFFERENCE_LIMITS.maxWindowSamples, `work window ${d.workWindow}`);
+  assert.ok(d.windowSamples! > DIFFERENCE_LIMITS.maxWindowSamples, `window ${d.windowSamples} samples of the trace`);
   assert.ok(d.blockSamples! > 1, 'the window was reduced to blocks');
   // the step is as big as it was put, and where it was put to the method's own resolution: the statistic is flat
   // while the step is inside the gap or the outer half of a window (about 3 W either way), so a block of 2 W / 10,000 is far below it
@@ -135,10 +213,61 @@ test('baseline comparison: up to 2,048 samples per pulse width is not reduced (e
   const exact = run(2000, 80000);
   assert.equal(exact.d.blockSamples, undefined);
   assert.equal(exact.d.windowSamples, 8000, 'the window is 4 W / spacing samples');
+  assert.equal(exact.d.workWindow, 8000);
   assert.ok(Math.abs(exact.d.largestStep!.stepDb - 0.7) < 0.05);
   const blocks = run(4000, 60000);
   assert.equal(blocks.d.blockSamples, 2);
-  assert.ok(blocks.d.windowSamples! <= DIFFERENCE_LIMITS.maxWindowSamples);
+  assert.ok(blocks.d.workWindow! <= DIFFERENCE_LIMITS.maxWindowSamples);
   assert.ok(Math.abs(blocks.d.largestStep!.stepDb - 0.7) < 0.05);
   assert.ok(Math.abs(blocks.d.largestStep!.xM - blocks.at) <= 3.5 * W_OF(20000), 'located to the same resolution as the exact path');
+});
+
+// ───────────────────────────── the selection behind the medians
+
+const sortMedian = (arr: ArrayLike<number>): number => { const v = Array.from(arr).sort((p, q) => p - q); const m = v.length >> 1; return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2; };
+
+test('medianOf equals the median of a sorted copy (random, duplicates, sorted, reversed, organ pipe, signed zero)', () => {
+  const r = rng(11);
+  for (let t = 0; t < 3000; t++) {
+    const n = 1 + Math.floor(r() * 80), kind = t % 6;
+    const arr = Float64Array.from({ length: n }, (_, i) => kind === 0 ? r() : kind === 1 ? Math.floor(r() * 3) : kind === 2 ? i : kind === 3 ? n - i : kind === 4 ? (i < n / 2 ? i : n - i) : Math.round(r() * 4) / 4 - 0.5);
+    assert.ok(Object.is(medianOf(Float64Array.from(arr), n), sortMedian(arr)), `case ${t}`);
+  }
+  assert.ok(Object.is(medianOf(Float64Array.from([0, -0, 0, -0]), 4), sortMedian([0, -0, 0, -0])));
+});
+
+/** An input that makes the median-of-three quickselect peel a few elements per partition (McIlroy's adversary, against the same comparisons). */
+function killer(n: number): Float64Array {
+  const val = new Float64Array(n).fill(Infinity);
+  let solid = 0, cand = -1;
+  const a = Float64Array.from({ length: n }, (_, i) => i);
+  const freeze = (i: number) => { val[i] = solid++; };
+  const lt = (x: number, y: number) => {
+    if (val[x] === Infinity && val[y] === Infinity) { if (x === cand) freeze(x); else freeze(y); }
+    if (val[x] === Infinity) cand = x; else if (val[y] === Infinity) cand = y;
+    return val[x] < val[y];
+  };
+  let lo = 0, hi = n - 1;
+  const k = n >> 1;
+  while (hi > lo) {
+    const mid = (lo + hi) >> 1;
+    if (lt(a[mid], a[lo])) { const t = a[mid]; a[mid] = a[lo]; a[lo] = t; }
+    if (lt(a[hi], a[lo])) { const t = a[hi]; a[hi] = a[lo]; a[lo] = t; }
+    if (lt(a[hi], a[mid])) { const t = a[hi]; a[hi] = a[mid]; a[mid] = t; }
+    const pv = a[mid];
+    let i = lo, j = hi;
+    while (i <= j) { while (lt(a[i], pv)) i++; while (lt(pv, a[j])) j--; if (i <= j) { const t = a[i]; a[i] = a[j]; a[j] = t; i++; j--; } }
+    if (k <= j) hi = j; else if (k >= i) lo = i; else break;
+  }
+  for (let i = 0; i < n; i++) if (val[i] === Infinity) val[i] = solid++;
+  return val;
+}
+
+test('selectK stays at about 2 log2(n) partitions on an adversarial order, and still returns the median', () => {
+  for (const n of [1024, 8192]) {
+    const v = killer(n);
+    const parts = selectK(Float64Array.from(v), n >> 1, 0, n - 1);
+    assert.ok(parts <= 2 * Math.ceil(Math.log2(n + 1)) + 8, `${parts} partitions at n = ${n}`);
+    assert.ok(Object.is(medianOf(Float64Array.from(v), n), sortMedian(v)));
+  }
 });
