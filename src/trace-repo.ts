@@ -4,14 +4,29 @@
  * synchronous TraceStore (memory, and PERSIST_DIR when it is set), so the service behaves exactly as before. A database
  * driver is the next step; it must pass the same contract tests (test/trace-repo.test.ts).
  *
- * The contract, which a driver that is not synchronous has to keep by other means (a transaction and a row lock):
- *  - Every read returns a snapshot. A later write never changes what an earlier read returned, and changing a returned
- *    object never changes what is stored.
+ * The contract, which a driver that is not synchronous has to keep by other means:
+ *  - Every read returns a snapshot. Its own fields, the labels and the hand-added events are copies: a later write never
+ *    changes what an earlier read returned, and changing them never changes what is stored. The analysis (`trace`,
+ *    `sor`) and the file's bytes are shared with the store and every other reader. The memory store freezes the plain
+ *    objects of the analysis when it stores them, so a write through a read throws; the typed arrays (the bytes, the
+ *    samples) cannot be frozen and are read-only by rule. A database driver hands each reader its own copy, or the same
+ *    frozen one from a cache keyed by the file's sha256 and launch length.
  *  - A read-modify-write is one call (`mutate`, `putAnalyzed` with `inherit`, `setExpected`): its check and its write
  *    see the same entry, whatever runs at the same time. Nothing is written when its function throws.
+ *  - A caller that records something about an entry acts on the entry that call returned, never on a second read: the
+ *    grade route grades the entry its own expected length change returned (src/http/app.ts, takeExpected).
  *  - A grade is recorded only against the entry it was computed from (`recordGrade` with the entry's `rev`): a label, a
  *    hand-added event or an expected length changed in between wins, and the stale pass / fail is not recorded.
  *  - "Absent" and "another owner's" are the same null (the 404 rule): no method looks a trace up by id alone.
+ *
+ * For the database driver (the plan's step I6), what the memory driver gets from being synchronous:
+ *  - `rev` becomes a version column on each row, bumped in every UPDATE of it and compared per row. The memory store's
+ *    one counter per process would collide between two instances and must not be carried over.
+ *  - `putAnalyzed` with `inherit`: load and analyze in the worker pool outside any transaction; then, in one transaction,
+ *    read the row being replaced and its version, run `inherit` on it, and write WHERE the version still matches. On a
+ *    mismatch (a label set meanwhile), roll back and run `inherit` again on the new row; a throw rolls back as before.
+ *  - `mutate` and `setExpected`: the same shape (read with its version, decide, UPDATE ... WHERE version = $n, retry on
+ *    a mismatch), or SELECT ... FOR UPDATE in the transaction. Never a read in one transaction and a write in another.
  */
 import type { Labels } from './trace/labels.js';
 import type { Analysis, ManualEventRecord, PutOptions, StoredTrace, TraceRow } from './store.js';
@@ -44,7 +59,8 @@ export interface TraceRepo {
   put(p: Principal, bytes: Uint8Array, fileName: string, opts?: PutOptions): Promise<StoredTrace>;
   /**
    * Store an analysis computed elsewhere (the worker pool). The same file for the same principal replaces the old entry;
-   * `opts.inherit` runs with the entry being replaced, under the same lock as the write, and may throw to refuse it.
+   * `opts.inherit` runs with the entry being replaced, and the write happens only if that entry is still the one inherit
+   * saw (memory: nothing else can run in between; a database: the version check in the header). It may throw to refuse.
    */
   putAnalyzed(p: Principal, bytes: Uint8Array, fileName: string, sha256: string, analysis: Analysis, opts?: PutOptions): Promise<StoredTrace>;
   /** This principal's trace, or null (absent, expired, or another owner's). Refreshes its last use. */
