@@ -244,6 +244,8 @@ export function runAgent(ctx: ServiceCtx, input: { traceId: string; note: string
 async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: string; expectedLengthM?: number }, opts: RunAgentOptions): Promise<AskResult> {
   const t0 = Date.now();
   await getStored(ctx, input.traceId); // 404 early if the trace is gone
+  // The ask's one length: the pinned entry's when the route pinned one (ServiceCtx.pinned), none included, else the input's.
+  const askLength = ctx.pinned && ctx.pinned.id === input.traceId ? ctx.pinned.expectedM : input.expectedLengthM;
   const cfg = ctx.config.ai;
   const model = opts.model ?? cfg.model;
   // The provider: the client given (tests, eval), else AI_PROVIDER.
@@ -279,6 +281,12 @@ async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: strin
   loop: while (steps < maxSteps) {
     if (signal.aborted) {
       fallbackReason = abortReason();
+      break;
+    }
+    // Before every model call: a trace deleted or expired since the last one is not sent again, nor any tool result
+    // computed from it (SECURITY.md: a delete removes the trace at once). What earlier turns sent cannot be recalled.
+    if (!(await ctx.repo.get(ctx.principal, input.traceId))) {
+      fallbackReason = 'the trace was deleted or expired while the AI was working';
       break;
     }
     steps++;
@@ -375,6 +383,12 @@ async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: strin
         } else {
           const r = await callTool(call.name, args, ctx, 'agent');
           output = toolResultText(r);
+          // The trace echoes what the model sent; when the call was computed at the ask's length instead, it says which.
+          if ((call.name === 'find_fault' || call.name === 'describe_event') && ctx.pinned && (args as Record<string, unknown>).trace_id === ctx.pinned.id) {
+            const sent = (args as Record<string, unknown>).expected_length_m;
+            const used = ctx.pinned.expectedM ?? null;
+            if ((sent ?? null) !== used) entry.expected_length_used_m = used;
+          }
           if (r.ok) {
             entry.ok = true;
             entry.summary = brief(r.output.summary, 300);
@@ -413,7 +427,7 @@ async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: strin
   let det: AskResult | null = null;
   let detError: string | null = null;
   try {
-    det = await deterministicAsk(ctx, { traceId: input.traceId, expectedLengthM: input.expectedLengthM });
+    det = await deterministicAsk(ctx, { traceId: input.traceId, expectedLengthM: askLength });
   } catch (err) {
     detError = err instanceof ServiceError ? err.message : 'the deterministic finding failed';
   }
@@ -479,7 +493,7 @@ async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: strin
     // length, is only an alternative. When the rebuild fails, only the position of the event is taken from
     // the model's own tool call: its verdict, grade, next steps and confidence depend on the arguments the
     // model chose, so they are dropped.
-    const rebuilt = await asCallerAsked(ctx, hit.args, input.expectedLengthM);
+    const rebuilt = await asCallerAsked(ctx, hit.args, askLength);
     const mine = rebuilt ?? positionOnly(hit.data);
     const mineConfidence = rebuilt && typeof rebuilt.confidence === 'string' ? rebuilt.confidence : 'low';
     const modelFinding: AskFinding = askFindingOf(mine, 'model', minConfidence(report.confidence, mineConfidence));

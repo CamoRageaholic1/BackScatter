@@ -212,8 +212,13 @@ export function traceNotFound(ctx: ServiceCtx, id: string): ServiceError {
 }
 
 export async function getStored(ctx: ServiceCtx, id: string): Promise<StoredTrace> {
-  // Inside an ask or a review, its own trace is the entry the request pinned (ServiceCtx.pinned), never a later read.
-  if (ctx.pinned && isTraceId(id) && ctx.pinned.id === id) return ctx.pinned;
+  // Inside an ask or a review, its own trace is the entry the request pinned (ServiceCtx.pinned), never a later read: one
+  // version and one length. But only while the trace is still there: once it is deleted or has expired, nothing of it is
+  // handed out again (SECURITY.md: a delete removes the trace at once), so a running ask cannot send it to the AI service.
+  if (ctx.pinned && isTraceId(id) && ctx.pinned.id === id) {
+    if (!(await ctx.repo.get(ctx.principal, id))) throw traceNotFound(ctx, id);
+    return ctx.pinned;
+  }
   return viewOf(await getRaw(ctx, id));
 }
 
@@ -255,6 +260,18 @@ export async function clearLabels(ctx: ServiceCtx, traceId: string): Promise<Sto
   const out = await ctx.repo.mutate(ctx.principal, traceId, (raw) => ({ write: { labels: {} }, result: viewOf({ ...raw, labels: undefined }) }));
   if (!out) throw traceNotFound(ctx, traceId);
   return out;
+}
+
+/**
+ * What an ask or a review says when its trace changed or went away while it ran, or null when it did not. The answer
+ * stays the one for the trace as it was when asked (ServiceCtx.pinned); this says so, in code's words. `now` is the
+ * route's read after the answer (null: deleted or expired). A change is any of what the answer rests on: the file and
+ * its launch, the labels, the hand-added events, the expected length (a reload after an eviction is not a change).
+ */
+export function changedWhileAnswering(pinned: StoredTrace, now: StoredTrace | null): string | null {
+  if (!now) return 'The trace was deleted or expired while this answer was prepared. Nothing more about it was sent to the AI service.';
+  const basis = (e: StoredTrace) => JSON.stringify([e.sha256, e.launchM ?? null, e.createdAt, e.expectedM ?? null, e.labels ?? {}, e.added ?? []]);
+  return basis(pinned) === basis(now) ? null : 'The trace changed while this answer was prepared (a label, an event, the expected length or the file). This answer is for the trace as it was when asked. Ask again.';
 }
 
 /** The stored entry as the engine left it (no labels applied), or the 400 / 404. A snapshot: see src/trace-repo.ts. */

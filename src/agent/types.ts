@@ -9,6 +9,11 @@ export interface ToolTraceEntry {
   ms: number;
   summary: string;
   error?: string;
+  /**
+   * find_fault / describe_event inside an ask: the expected length (m, null for none) the call was computed at, when it is
+   * not what the model sent in `args`. The ask's own length is used whatever the model passes (non-negotiable 1).
+   */
+  expected_length_used_m?: number | null;
 }
 
 /** Where the fault is along the fiber: always tool output (find_fault / describe_event), never model text. */
@@ -146,4 +151,6 @@ export interface ReviewResult {
   images: ReviewImage[];
   usage: { input_tokens: number; output_tokens: number; model_calls: number };
   latency_ms: number;
+  /** Code's words, never the model's: for example that the trace changed while the review was prepared. */
+  warnings?: string[];
 }
