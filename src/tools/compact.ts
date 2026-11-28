@@ -161,7 +161,7 @@ export function compactFinding(f: FaultFinding): { summary: string; data: Record
     const tableEnd = t.events.find((e) => e.source === 'sor' && (e.type === 'end' || e.flags.includes('otdr-end-marker')));
     if (tableEnd) data.table_end_past_launch_m = round(tableEnd.xM - f.point.launchM, 1);
     // reaching shown by a reflection alone, past where the backscatter is lost
-    // (and the allowance is measured from the reflection's rise, not from where the trace's end is placed)
+    // (and the allowance is measured from the reflection, not from where the trace's end is placed)
     const byRefl = reachesByReflectionAlone(t, expEnd) && t.lightReflectedAtM !== undefined;
     if (byRefl) {
       data.reached_by_reflection_past_launch_m = round(t.lightReflectedAtM! - f.point.launchM, 1);

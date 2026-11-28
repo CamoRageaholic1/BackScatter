@@ -155,14 +155,14 @@ export interface AnalyzedTrace {
    */
   lightProvenToM?: number;
   /**
-   * The furthest reflection the samples show standing out of the floor and of the noise's peaks, pulse-shaped,
-   * outside any hidden stretch and off every echo position (src/trace/analyze.ts reflectionProof), display m at
-   * its rise: light cannot be reflected from a place it did
+   * The furthest reflection the samples show standing out of the floor and of the noise's peaks, pulse-shaped, off
+   * every echo position and no lone reflection past a strong end (src/trace/analyze.ts reflectionProof), display m
+   * at the listed reflection: light cannot be reflected from a place it did
    * not reach, so it is proof of light there too (a PON's far ends, past the backscatter). Never the table's
    * marker or reflectance on their own.
    */
   lightReflectedAtM?: number;
-  /** Every such reflection's rise, in order (display m; the last is lightReflectedAtM). */
+  /** Every such reflection, in order (display m; the last is lightReflectedAtM). */
   lightRisesM?: number[];
   /** Backscatter engine Result shape (trace Float32Array, dx, n, settings...), for plotting and measure.* tools. Not serialized to clients by default. */
   result?: unknown;

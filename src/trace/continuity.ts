@@ -127,7 +127,7 @@ export function proofWindowM(pulseWidthM: number, spacingM: number): number {
 
 /**
  * The furthest place at or before display x where the samples prove light: the end of the backscatter proof
- * (lightProvenToM, less its last window), or a reflection's rise (lightRisesM). Null when there is none.
+ * (lightProvenToM, less its last window), or a reflection the proof reads (lightRisesM). Null when there is none.
  */
 export function lastProofAtOrBefore(t: AnalyzedTrace, x: number): number | null {
   // (the backscatter proof ends with a level read over one window: it shows light at that window's start, not

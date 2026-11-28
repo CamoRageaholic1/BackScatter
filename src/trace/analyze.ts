@@ -679,14 +679,17 @@ export const REFLECTION_PEAK_MARGIN_DB = END_STEP_DB;
 /**
  * The rises (display m, in order) of the reflections measured in the samples: the reflection proof of light
  * (src/trace/continuity.ts). A candidate (a listed position) is proof only when all of these hold:
- * - its mean from a quarter pulse width before its rise to a pulse width on stands REFLECTION_PROOF_DB over the
+ * - its mean from a quarter pulse width before its half-height edge to a pulse width on stands REFLECTION_PROOF_DB over the
  *   floor and REFLECTION_PEAK_MARGIN_DB over the noise's own peaks (the median of the pulse-width means of the
  *   noise past `noiseFromM` plus their spread times sqrt(2 ln N), what the highest of N reads), and the end step
  *   over the local floor (the lowest tenth of the two pulse widths before it, so a tail it rides on is that floor);
- * - it is pulse-shaped: it rises from that floor to its top within a pulse width and falls the end step under its
- *   top within four pulse widths (plus the receiver's recovery), so a step up into backscatter is not one;
- * - `skip` does not set it aside (a hidden stretch, an echo position, a flagged ghost).
- * Its position is its rise: the first sample at half the step from the local floor to its top.
+ * - it is pulse-shaped: the samples climb the end step from its dip to a top they reach within a pulse width and
+ *   the receiver's rise, climb no further a pulse width on, and fall the end step under the top within four pulse
+ *   widths (plus the receiver's recovery), so a step up into backscatter is not one;
+ * - `skip` does not set it aside (an echo position, a lone reflection past a strong end; flagged ghosts are not
+ *   candidates).
+ * Its position is the listed one (the table's or the engine's event): round eleven's rise at the half-height edge
+ * is out, since the climb to the top covers its gate case (review 11).
  */
 function reflectionProof(res: SorEngineResult, xs: number[], noiseFromM: number, skip: (x: number) => boolean): number[] {
   const W = res.pulseWidthM, dx = res.dx, n = res.n - res.levels.padSamples;
@@ -730,7 +733,6 @@ function reflectionProof(res: SorEngineResult, xs: number[], noiseFromM: number,
     const half = lf + 0.5 * (top - lf);
     let ie = ip;
     while (ie > id && res.trace[ie - 1] >= half) ie--;
-    if ((ip - ie) * dx > W + 4 * dx) continue;
     // (and it reaches its top within a pulse width and the receiver's rise: the trace does not climb on past that
     // within another pulse width, as a rise too slow to be the pulse does, part of the way up a pulse width on)
     let it = id;
@@ -739,15 +741,12 @@ function reflectionProof(res: SorEngineResult, xs: number[], noiseFromM: number,
     for (let i = it + 1; i <= Math.min(n - 1, it + Math.ceil(near / dx)); i++) if (res.trace[i] > onward) onward = res.trace[i];
     if (onward > res.trace[it] + 0.5 * END_STEP_DB) continue;
     const edge = res.x0M + ie * dx;
-    // (the half-height point of a rise is half a pulse width past where the light arrives, and never later than
-    // the listed position: reaching is judged at the earliest the rise can be)
-    const rise = Math.min(x, edge - 0.5 * W);
     const at = meanFrom(k(edge - 0.25 * W), span);
     if (at < need || at < lf + END_STEP_DB) continue;
     let falls = false;
     for (let j = ip + 1; j <= Math.min(n - m, ip + fallBy) && !falls; j++) falls = meanFrom(j, m) <= top - END_STEP_DB;
     if (!falls) continue;
-    rises.push(rise);
+    rises.push(x);
   }
   return [...new Set(rises)].sort((p, q) => p - q);
 }
@@ -1413,8 +1412,9 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
   }
   // A reflection in the samples is proof of light at its rise (reflectionProof): a listed reflection or a far end
   // found as a reflection out of the noise, never one the analysis flags as a ghost, on an echo position of the
-  // reflections before it (echoTable, the same positions flagGhosts reads), or inside the end's hidden stretch.
-  const hiddenFrom = endTail ? endTail.reflectionM + Math.max(W, dx) : Infinity, hiddenTo = endTail ? endTail.tailEndM : -Infinity;
+  // reflections before it (echoTable, the same positions flagGhosts reads), or a lone reflection past a strong end.
+  // (no hidden-stretch skip: the tail reading chains to every rise out of a tail and the stretch hangs from the
+  // last, so no candidate is ever inside one; taking it out moved no grid, sweep or family answer, review 11)
   const proofAt = [...new Set([...merged0, ...eEv])].filter((e) => e.type !== 'front' && !e.flags.includes('possible-ghost') && (isRefl(e) || atTop(e))).map((e) => e.xM);
   // (the echo positions over the final list, by the same rule and tolerance as flagGhosts: an end the analysis
   // placed at a reflection's top carries no reflectance, and counts as a strong reflection)
@@ -1424,7 +1424,7 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
   const topEvents: TraceEvent[] = [...new Set(tailTops.map((x) => Math.round(x * 10) / 10))].map((x, i) => ({ id: `top-${i}`, source: 'engine', index: -1, xM: x, type: 'reflective', lossDb: null, reflDb: null, saturated: true, attBeforeDbPerKm: null, flags: [] }));
   const echoesFinal = echoTable([...new Set([...merged0, ...eEv])].map((e) => (atTop(e) ? { ...e, saturated: true } : e)).concat(topEvents), eEv.length ? eEv[0].xM : res.x0M, tol);
   const rises = reflectionProof(res, proofAt, Math.max(provenTo ?? res.x0M, engEnd0X ?? res.x0M) + 2 * W,
-    (x) => (x > hiddenFrom && x <= hiddenTo) || echoes.all(x) !== null || echoesFinal.all(x) !== null || loneAfterStrongEnd(engEnd, x));
+    (x) => echoes.all(x) !== null || echoesFinal.all(x) !== null || loneAfterStrongEnd(engEnd, x));
   // An end after a stretch where a reflection stands over the last proven fiber and nothing after it is proven: the
   // reflections' tails hide the fiber there, and the break can be anywhere from the last proof on (endFrom, read by
   // earliestEndM in src/trace/continuity.ts). A fiber fading under the gate before a plain end has no such stretch.
