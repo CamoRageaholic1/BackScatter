@@ -5,6 +5,8 @@
  *  A  the cable PDF of a fiber with a launch cable shows the range sentence, which a long "Ends at ..." reason used to cut off
  *  B  a cannot-tell answer carries the range on the fiber CSV and PDF, and its words say the far side its fields give
  *  B2 the cable batch does not grade a cannot-tell fiber "ends short (break)": it is unknown, flagged, not graded
+ *  C  MCP find_fault says the far side of a cannot-tell answer in words, from the same source as the PDF and the cable
+ *  D  a fiber shot at another IOR setting: the cable judges its status and its range at the one scaled expected end
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -13,7 +15,10 @@ import { inflateSync } from 'node:zlib';
 import { loadConfig } from '../src/config.js';
 import { buildApp } from '../src/http/app.js';
 import { defaultDeps } from '../src/tools/deps.js';
-import { KEY } from './service-doubles.js';
+import { callTool } from '../src/tools/defs.js';
+import { analyzeBytes } from '../src/tools/service.js';
+import { writeSor } from '../src/sor/write.js';
+import { KEY, testConfig, testCtx } from './service-doubles.js';
 
 const auth = { authorization: `Bearer ${KEY}` };
 const fixture = (n: string) => readFileSync(new URL(`./fixtures/sor/${n}`, import.meta.url));
@@ -158,5 +163,73 @@ describe('B2: the cable batch reads the same continuity as /v1/ask', () => {
     }
     // the file the answer calls cannot tell is there, so this test cannot pass by skipping both branches
     assert.equal((await ask(ids[E1], exp)).finding.continuity, 'cannot_tell');
+  });
+});
+
+const dataOf = (r: unknown): Record<string, unknown> => (r as { output: { data: Record<string, unknown> } }).output.data;
+
+describe('C: MCP find_fault says the far side of a cannot-tell answer', () => {
+  it('example3 at 7323 m: why_this_event carries "may run on as far as 8,166.8 m", and the fields say the same far side', async () => {
+    const ctx = testCtx({}, defaultDeps(testConfig({})));
+    const { stored } = await analyzeBytes(ctx, new Uint8Array(fixture(E3)), E3);
+    const r = await callTool('find_fault', { trace_id: stored.id, expected_length_m: 7323, units: 'm' }, ctx, 'mcp');
+    assert.equal(r.ok, true);
+    const out = dataOf(r) as { continuity: string; why_this_event: string; finding: { range_far_past_launch_m: number } };
+    assert.equal(out.continuity, 'cannot_tell');
+    assert.ok(out.why_this_event.includes('may run on as far as 8,166.8 m past the end of the launch cable'), out.why_this_event);
+    assert.equal(out.finding.range_far_past_launch_m, 8166.8);
+    // a break's why_this_event is unchanged: no range sentence is added to it
+    const brk = await callTool('find_fault', { trace_id: stored.id, expected_length_m: 8369, units: 'm' }, ctx, 'mcp');
+    assert.doesNotMatch(String(dataOf(brk).why_this_event), /may run on as far as/);
+  });
+});
+
+/** One fiber's light, written at a given IOR setting (so the display distances scale with it); a reflective end at `endA` on the IOR_A scale. */
+const IOR_A = 1.4;
+const IOR_B = 1.52;
+function iorFile(ior: number, endA: number, pulseNs: number): Uint8Array {
+  let seed = 12345;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+  const gauss = () => Math.sqrt(-2 * Math.log(Math.max(1e-12, rnd()))) * Math.cos(2 * Math.PI * rnd());
+  const n = 40000;
+  const s = IOR_A / ior, dx = 0.5 * s, endM = endA * s;
+  const y = new Float32Array(n);
+  for (let i = 0; i < n; i++) y[i] = i * dx <= endM ? -5 - (0.2 * i * dx) / 1000 + 0.01 * gauss() : -45 + gauss();
+  for (let i = 0; i < 5; i++) y[i] = 0;
+  const w = Math.round(endM / dx);
+  const top = -5 - (0.2 * endM) / 1000 + 12;
+  for (let k = -1; k <= 6; k++) y[w + k] = Math.max(y[w + k], top - Math.abs(k) * 4);
+  return writeSor({
+    general: { cableId: 'C', fiberId: String(ior), comment: 'ior' }, wavelengthNm: 1550, pulseNs, groupIndex: ior, backscatterCoefDb: -81.9, averagingTimeS: 30, timestamp: 1700000000, spacingM: dx, samplesDb: y,
+    events: [
+      { distanceM: 0, spliceLossDb: 0, reflectanceDb: -40, slopeDbPerKm: 0, isEnd: false, kind: 'reflective' },
+      { distanceM: endM, spliceLossDb: 0, reflectanceDb: -14.7, slopeDbPerKm: 0.2, isEnd: true, kind: 'reflective' },
+    ],
+    eventSummary: { totalLossDb: 0, fiberStartM: 0, fiberLengthM: endM },
+  });
+}
+
+describe('D: a fiber shot at another IOR setting is judged at one scaled expected end', () => {
+  it('the odd file (IOR 1.40) among two at 1.52: the row names its expected end, and the status and range match /v1/ask there', async () => {
+    const up = async (b: Uint8Array) => (await app.inject({ method: 'POST', url: '/v1/traces?name=i.sor', headers: { ...auth, 'content-type': 'application/octet-stream' }, payload: Buffer.from(b) })).json();
+    const odd = await up(iorFile(IOR_A, 3000, 300));
+    const h1 = await up(iorFile(IOR_B, 3500, 100));
+    const h2 = await up(iorFile(IOR_B, 3501, 100));
+    const k = IOR_A / IOR_B;
+    let checked = 0;
+    for (let x = 2800; x <= 3300; x += 25) {
+      const cab = (await app.inject({ method: 'POST', url: '/v1/cable', headers: auth, payload: { trace_ids: [odd.id, h1.id, h2.id], expected_length_m: x } })).json();
+      const row = cab.summary.rows.find((r: { traceId: string }) => r.traceId === odd.id);
+      // no launch cable: the expected end on the odd trace's own scale is the expected length converted to its IOR
+      assert.ok(Math.abs(row.expectedEndM - x / k) < 0.05, `x ${x}: expectedEndM ${row.expectedEndM} vs ${x / k}`);
+      const a = (await app.inject({ method: 'POST', url: '/v1/ask', headers: auth, payload: { trace_id: odd.id, expected_length_m: Math.round(row.expectedEndM * 10) / 10, deterministic_only: true } })).json();
+      const cabCont = row.status === 'unknown' ? 'cannot_tell' : row.status === 'short' ? 'break' : 'reaches';
+      assert.equal(cabCont, a.finding.continuity, `x ${x}: cable ${row.status}, ask ${a.finding.continuity}`);
+      if (row.rangeFromM !== undefined && a.finding.range_from_m !== undefined) {
+        assert.ok(Math.abs(row.rangeFromM - a.finding.range_from_m) < 0.2 && Math.abs(row.rangeToM - a.finding.range_to_m) < 0.2, `x ${x}: cable [${row.rangeFromM},${row.rangeToM}] ask [${a.finding.range_from_m},${a.finding.range_to_m}]`);
+      }
+      checked++;
+    }
+    assert.equal(checked, 21);
   });
 });
