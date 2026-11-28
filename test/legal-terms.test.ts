@@ -15,7 +15,7 @@ import { TERMS_VERSION } from '../src/web/terms.js';
 import { DIG_SAFE_LINE } from '../src/report/text.js';
 import { cableReportPdf, fiberReportPdf } from '../src/report/index.js';
 import { fakeDeps, fakeSor, KEY, testConfig } from './service-doubles.js';
-import { loadPage } from './page-dom.js';
+import { loadPage, said } from './page-dom.js';
 
 /**
  * The terms text a person agrees to, per version: the Terms of use and the Privacy sections of the Legal dialog (the terms point
@@ -246,8 +246,8 @@ describe('nothing leaves the page before I agree', () => {
       page.dispatchDoc('drop', { target: page.byId('terms-gate'), dataTransfer: { files: [sor] } });
       page.byId('file').dispatch('change', { target: { files: [sor], value: 'dropped.sor' } });
       await page.settle();
-      assert.deepEqual(uploads(page.requests), [], 'no upload before the agreement');
-      assert.deepEqual([...new Set(page.requests)].sort(), ['GET /v1/profiles', 'GET /v1/status'], 'only the reads that draw the page; not even the trace list');
+      assert.deepEqual(uploads(said(page.requests)), [], 'no upload before the agreement');
+      assert.deepEqual([...new Set(said(page.requests))].sort(), ['GET /v1/profiles', 'GET /v1/status'], 'only the reads that draw the page; not even the trace list');
       assert.equal(page.byId('tg-msg').textContent, 'Agree to the terms first, then add your files.');
       assert.equal(page.storage['bs-terms'], undefined);
 
@@ -255,11 +255,11 @@ describe('nothing leaves the page before I agree', () => {
       page.byId('tg-form').dispatch('submit');
       await page.settle();
       assert.equal(page.storage['bs-terms'], TERMS_VERSION);
-      assert.ok(page.requests.includes('POST /v1/terms/accept'));
-      assert.ok(page.requests.includes('GET /v1/traces'), 'the trace list is read once the terms are agreed');
+      assert.ok(said(page.requests).includes('POST /v1/terms/accept'));
+      assert.ok(said(page.requests).includes('GET /v1/traces'), 'the trace list is read once the terms are agreed');
       page.dispatchDoc('drop', { dataTransfer: { files: [sor] } });
       await page.settle();
-      assert.deepEqual(uploads(page.requests), ['POST /v1/traces']);
+      assert.deepEqual(uploads(said(page.requests)), ['POST /v1/traces']);
     } finally {
       await app.close();
     }

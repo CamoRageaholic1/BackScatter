@@ -39,6 +39,7 @@ All of these close findings from the security reviews. Read **Upgrade note** ite
 
 - A fiber whose checks fail stays FAIL when the trace cannot show it reaching its expected length: the cable batch no longer marks it not graded. The grade, the fiber PDF (verdict and notes), the fiber CSV (a not graded `far end not confirmed` check on the end row) and the cable PDF and CSV say the far end is not confirmed beside the FAIL.
 - The page puts the kept expected length back in its box after a reload, sends `null` when a kept length is emptied, and drops a grade or an answer whose length is no longer the one on screen (it grades again), so it never shows a result for other inputs.
+- The length box always shows the length the server keeps for the open trace, whichever way the trace opened (upload, a re-upload of the same file, the list, a reload, the cable table), and any change of the box, an emptied box included (sent as `null`), reaches the server before the page grades, summarizes the cable or saves a PDF or CSV: with no grade on screen it is sent with a deterministic ask, which records no grade. Before, an emptied box with no grade on screen sent nothing, so the files and the cable row still said FAIL at the old length. The upload reply now carries `expected_length_m` (optional, as on the trace), and a unit switch no longer changes the length by rounding.
 
 ## [2.3.2] - 2026-10-31
 

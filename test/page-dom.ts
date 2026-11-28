@@ -83,7 +83,7 @@ export class FakeEl {
   removeEventListener() { /* not needed */ }
   dispatch(type: string, extra: Record<string, unknown> = {}) {
     const ev = { type, target: this, currentTarget: this, key: '', preventDefault() {}, stopPropagation() {}, ...extra };
-    for (const fn of this.listeners[type] ?? []) fn(ev);
+    for (const fn of this.listeners[type] ?? []) fn.call(this, ev);
   }
   click() { this.dispatch('click'); }
   focus() {} blur() {} scrollIntoView() {} setPointerCapture() {} showModal() { this.open = true; } close() { this.open = false; }
@@ -101,8 +101,12 @@ export class FakeEl {
 export interface Page {
   /** The page's localStorage, as the page left it. */
   storage: Record<string, string>;
-  /** Every request the page sent, as "METHOD /path" (fetch and the upload's XMLHttpRequest alike). */
-  requests: string[];
+  /**
+   * Every request the page sent, in the order it sent them (fetch and the upload's XMLHttpRequest alike): `said` is
+   * "METHOD /path" with no query, `url` the whole address, `body` the JSON body (null for none or a file), and the reply's
+   * status and bytes once it came (status 0 until then).
+   */
+  requests: PageRequest[];
   /** Fire an event at the document, as a drop or a key press that bubbled up would (the page listens there). */
   dispatchDoc: (type: string, extra?: Record<string, unknown>) => void;
   byId: (id: string) => FakeEl;
@@ -116,18 +120,38 @@ export interface Page {
   /** The badge of the open trace's row in the cable table, or of the row of a fiber id. */
   cableBadge: (fiberId?: string) => string;
   cableBadgeClass: (fiberId?: string) => string;
+  /** The spoken label (aria-label) of a fiber's row in the cable table. */
+  cableRowLabel: (fiberId: string) => string;
+  /** Press a fiber's row in the cable table (Enter on the row opens that fiber). */
+  openCableRow: (fiberId: string) => void;
+  /** The badge beside "Verdict" in the fault card, or null when there is none. */
+  cardVerdict: () => { text: string; cls: string } | null;
+  /** Choose a file in the page's file input, as a person does (it goes through the page's upload queue). */
+  upload: (name: string, bytes: Uint8Array) => void;
+  /** Press the Feet or Meters switch. */
+  setUnit: (u: 'ft' | 'm') => void;
 }
+
+/** One request the page sent (see Page.requests). */
+export interface PageRequest { said: string; method: string; url: string; body: unknown; status: number; raw: Buffer }
+/** The requests as "METHOD /path" lines, the shape the terms tests compare. */
+export const said = (rs: PageRequest[]): string[] => rs.map((r) => r.said);
 
 /** The terms version the stand-in page shell carries, and that its default storage has agreed to. */
 export const TEST_TERMS = 'test-terms';
 
 /**
- * Load the page against an app (buildApp), with every request sent as the given key and meters as the unit. By default the
- * browser has agreed to the terms (the shell's version is TEST_TERMS and bs-terms holds it), so the page is past the terms dialog.
- * `opts.storage` replaces the starting localStorage; `opts.before` runs before the page script (to fill text the server put in
- * the shell, after the defaults).
+ * Options. `storage` replaces the starting localStorage (by default the browser has agreed to the terms, and the unit is
+ * meters); `units` is the unit remembered in it (`bs-units`), also over `storage`; `before` runs before the page script (to
+ * fill text the server put in the shell, after the defaults).
  */
-export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string, opts: { storage?: Record<string, string>; before?: (byId: (id: string) => FakeEl) => void } = {}): Page {
+export interface PageOptions { storage?: Record<string, string>; units?: 'ft' | 'm'; before?: (byId: (id: string) => FakeEl) => void }
+
+/**
+ * Load the page against an app (buildApp), with every request sent as the given key. By default the browser has agreed to the
+ * terms (the shell's version is TEST_TERMS and bs-terms holds it), so the page is past the terms dialog, and the unit is meters.
+ */
+export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string, opts: PageOptions = {}): Page {
   const js = readFileSync(process.env.PAGE_JS || join(process.cwd(), 'src/web/static/app.js'), 'utf8');
   const ids = new Map<string, FakeEl>();
   const docListeners: Record<string, Listener[]> = {};
@@ -141,6 +165,13 @@ export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string,
       if (id === 'gr-launch-mw' || id === 'gr-recv-mw') e.appendChild(new FakeEl('label'));
     }
     return e;
+  };
+  for (const u of ['ft', 'm']) byId('u-' + u).setAttribute('data-unit', u);
+  const requests: PageRequest[] = [];
+  const record = (method: string, url: string, body: unknown): PageRequest => {
+    const r: PageRequest = { said: `${method} ${String(url).split('?')[0]}`, method, url, body, status: 0, raw: Buffer.alloc(0) };
+    requests.push(r);
+    return r;
   };
   const root = new FakeEl('html');
   const body = new FakeEl('body');
@@ -156,13 +187,14 @@ export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string,
     addEventListener: (t: string, fn: Listener) => { (docListeners[t] ||= []).push(fn); },
   };
   let pending = 0;
-  const requests: string[] = [];
   const fetch = async (url: string, opts: any = {}) => {
-    requests.push(`${opts.method || 'GET'} ${String(url).split('?')[0]}`);
+    const rec = record(opts.method || 'GET', url, typeof opts.body === 'string' ? JSON.parse(opts.body) : opts.body ?? null);
     pending++;
     try {
       const headers = { ...(opts.headers || {}), authorization: `Bearer ${key}` };
       const r = await app.inject({ method: opts.method || 'GET', url, headers, payload: opts.body });
+      rec.status = r.statusCode;
+      rec.raw = r.rawPayload;
       return {
         ok: r.statusCode >= 200 && r.statusCode < 300, status: r.statusCode, type: 'basic',
         headers: { get: (n: string) => r.headers[n.toLowerCase()] ?? null },
@@ -173,23 +205,49 @@ export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string,
     }
   };
   const store: Record<string, string> = opts.storage ?? { 'bs-units': 'm', 'bs-terms': TEST_TERMS };
+  if (opts.units) store['bs-units'] = opts.units;
   const localStorage = { getItem: (k: string) => store[k] ?? null, setItem: (k: string, v: string) => { store[k] = v; }, removeItem: (k: string) => { delete store[k]; } };
   byId('tg-ver').textContent = TEST_TERMS;
   byId('tg-key').hidden = true;
   opts.before?.(byId);
-  // The upload goes through XMLHttpRequest: recorded, never answered (enough to count what was sent).
+  // The upload goes through XMLHttpRequest (for its progress): a stand-in that records it when sent and sends the file's bytes
+  // to the same app. The file is a File (a Blob) or { name, bytes }.
+  type UpFile = { name: string; bytes?: unknown; arrayBuffer?: () => Promise<ArrayBuffer> };
+  class FormData { file: UpFile | null = null; append(_k: string, f: UpFile) { this.file = f; } }
   class XMLHttpRequest {
-    upload = {};
-    open(method: string, url: string) { requests.push(`${method} ${String(url).split('?')[0]}`); }
-    setRequestHeader() {}
-    send() {}
-    abort() {}
+    upload: Record<string, (e?: unknown) => void> = {};
+    status = 0; responseText = ''; responseURL = ''; timeout = 0;
+    onload: (() => void) | null = null; onerror: (() => void) | null = null; onabort: (() => void) | null = null; ontimeout: (() => void) | null = null;
+    private method = 'POST'; private url = ''; private hdrs: Record<string, string> = {}; private replyHdrs: Record<string, string> = {};
+    open(m: string, url: string) { this.method = m; this.url = url; }
+    setRequestHeader(k: string, v: string) { this.hdrs[k.toLowerCase()] = v; }
+    getResponseHeader(k: string) { return this.replyHdrs[k.toLowerCase()] ?? null; }
+    abort() { this.onabort?.(); }
+    send(fd: FormData) {
+      const rec = record(this.method, this.url, null);
+      pending++;
+      const f = fd.file!;
+      const url = this.url + (this.url.includes('?') ? '&' : '?') + 'name=' + encodeURIComponent(f.name);
+      void (async () => {
+        try {
+          // A Blob has a bytes() method of its own: only the stand-in's own { name, bytes } carries the bytes as data.
+          const bytes = f.bytes instanceof Uint8Array ? f.bytes : new Uint8Array(await f.arrayBuffer!());
+          const r = await app.inject({ method: this.method, url, headers: { ...this.hdrs, authorization: `Bearer ${key}`, 'content-type': 'application/octet-stream' }, payload: Buffer.from(bytes) });
+          rec.status = r.statusCode; rec.raw = r.rawPayload;
+          this.status = r.statusCode; this.responseText = r.body; this.responseURL = 'http://localhost' + this.url; this.replyHdrs = r.headers;
+          this.upload.onload?.();
+          this.onload?.();
+        } finally {
+          pending--;
+        }
+      })();
+    }
   }
   const window = { matchMedia: () => ({ matches: false, addEventListener() {}, addListener() {} }), devicePixelRatio: 1, addEventListener() {} };
   const getComputedStyle = () => ({ getPropertyValue: () => '' });
   const location = { hash: '', pathname: '/', search: '', href: 'http://localhost/', reload() {} };
   const history = { replaceState() {} };
-  new Function('window', 'document', 'fetch', 'localStorage', 'getComputedStyle', 'location', 'history', 'XMLHttpRequest', js)(window, document, fetch, localStorage, getComputedStyle, location, history, XMLHttpRequest);
+  new Function('window', 'document', 'fetch', 'localStorage', 'getComputedStyle', 'location', 'history', 'XMLHttpRequest', 'FormData', js)(window, document, fetch, localStorage, getComputedStyle, location, history, XMLHttpRequest, FormData);
   const settle = async () => {
     let quiet = 0;
     for (let i = 0; i < 200 && quiet < 4; i++) { await new Promise((r) => setTimeout(r, 50)); quiet = pending === 0 ? quiet + 1 : 0; }
@@ -198,8 +256,9 @@ export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string,
   const cls = (e: FakeEl, c: string) => e.className.split(/\s+/).includes(c);
   const rowOf = (file: string) => byId('session-list').children.find((c) => c instanceof FakeEl && c.textContent.includes(file)) as FakeEl | undefined;
   const badgeOf = (file: string) => { const li = rowOf(file); return li ? find(li, (e) => cls(e, 'badge')) : null; };
+  const cableRow = (fiberId?: string) => find(byId('cable-out'), (e) => e.tagName === 'TR' && (fiberId === undefined ? cls(e, 'is-sel') : !!e.children.find((td) => td instanceof FakeEl && cls(td, 'k-f') && td.textContent.replace(/open$/, '') === fiberId)));
   const cableBadgeEl = (fiberId?: string) => {
-    const row = find(byId('cable-out'), (e) => e.tagName === 'TR' && (fiberId === undefined ? cls(e, 'is-sel') : !!e.children.find((td) => td instanceof FakeEl && cls(td, 'k-f') && td.textContent.replace(/open$/, '') === fiberId)));
+    const row = cableRow(fiberId);
     const td = row ? find(row, (e) => cls(e, 'k-pf')) : null;
     return td ? find(td, (e) => cls(e, 'badge')) : null;
   };
@@ -219,5 +278,23 @@ export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string,
     },
     cableBadge: (fiberId) => { const b = cableBadgeEl(fiberId); return b ? b.textContent : '(no row)'; },
     cableBadgeClass: (fiberId) => { const b = cableBadgeEl(fiberId); return b ? b.className : '(no row)'; },
+    cableRowLabel: (fiberId) => cableRow(fiberId)?.getAttribute('aria-label') ?? '(no row)',
+    openCableRow: (fiberId) => {
+      const row = cableRow(fiberId);
+      if (!row) throw new Error('no cable row for ' + fiberId);
+      row.click();
+    },
+    cardVerdict: () => {
+      const els = byId('ai-out').all();
+      const i = els.findIndex((e) => e.tagName === 'DT' && e.textContent === 'Verdict');
+      const dd = i >= 0 ? els.slice(i + 1).find((e) => e.tagName === 'DD') : undefined;
+      const b = dd ? find(dd, (e) => cls(e, 'badge')) : null;
+      return b ? { text: b.textContent, cls: b.className } : null;
+    },
+    upload: (name, bytes) => {
+      const input = byId('file');
+      input.dispatch('change', { target: Object.assign(input, { files: [{ name, size: bytes.length, bytes }] }) });
+    },
+    setUnit: (u) => byId('u-' + u).click(),
   };
 }
