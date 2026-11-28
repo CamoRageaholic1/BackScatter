@@ -10,7 +10,7 @@ import type { SorFile } from '../contract.js';
 import { BSEngine } from '../engine.js';
 import { sorToResult, type SorEngineResult } from '../trace/analyze.js';
 import type { LinearMap } from './align.js';
-import { addStep, f1, f2, fm, type Step } from './common.js';
+import { addStep, f2, fm, type Step } from './common.js';
 
 const cache = new WeakMap<SorFile, SorEngineResult>();
 

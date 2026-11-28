@@ -954,7 +954,7 @@ function plan(c: Ctx, x: number, win: SpliceWindows, log: Log): Plan {
 
 /** The checks after both windows are placed: the peak must come back down, noise after the event, the front dead zone. */
 function finishPlan(c: Ctx, P: Plan, log: Log): Plan {
-  const { dx, W, n, y } = c;
+  const { dx, W, y } = c;
   const k = P.k;
   // a reflection must come back down: the peak must also stand above the backscatter after the event
   if (P.peak && P.right && !P.endOfFiber) {

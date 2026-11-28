@@ -9,7 +9,6 @@ import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { ConfigError, hashKey, loadConfig, redactedConfig, verifyApiKey } from '../src/config.js';
 import { buildApp } from '../src/http/app.js';
-import type { Deps } from '../src/tools/types.js';
 import { fakeDeps } from './service-doubles.js';
 
 const FILE_KEY = 'file-key-0123456789abcdef';

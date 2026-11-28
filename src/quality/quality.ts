@@ -137,7 +137,6 @@ export function shotQuality(t: AnalyzedTrace, sor: SorFile | null, opts: Quality
   const lam = t.meta.wavelengthNm;
   const pulse = t.meta.pulseNs;
   const ior = t.meta.ior;
-  const dx = t.meta.spacingM > 0 ? t.meta.spacingM : 1;
   const W = BSEngine.pulseWidthM(pulse, ior >= 1.3 && ior <= 1.7 ? ior : 1.4682);
   const dz = deadZonesFor(pulse, lam);
   const events = (t.events ?? []).slice().sort((a, b) => a.xM - b.xM);

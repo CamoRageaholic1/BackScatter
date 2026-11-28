@@ -14,12 +14,15 @@
     "vendor": "node scripts/vendor.mjs",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
     "test": "node --import tsx --test --test-reporter=spec \"test/**/*.test.ts\"",
     "dev": "tsx watch src/http/main.ts",
     "start": "node dist/src/http/main.js",
     "mcp": "tsx src/mcp/main.ts",
     "cli": "tsx src/cli.ts",
-    "notices": "node --import tsx scripts/third-party-notices.ts"
+    "notices": "node --import tsx scripts/third-party-notices.ts",
+    "coverage": "node --import tsx --test --experimental-test-coverage --test-coverage-include=\"src/**/*.ts\" --test-reporter=spec $(ls test/*.test.ts | grep -v -E \"(measure-limits|trace-perf|regex-sonar-pins)\\.test\\.ts\")",
+    "sbom": "npm sbom --omit=dev --sbom-format=cyclonedx --sbom-type=application"
   },
   "license": "UNLICENSED",
   "dependencies": {
@@ -32,8 +35,12 @@
     "zod": "^4.6.5"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@types/node": "^26.6.2",
+    "eslint": "^10.16.0",
+    "globals": "^17.14.0",
     "tsx": "^4.23.15",
-    "typescript": "5.9"
+    "typescript": "5.9",
+    "typescript-eslint": "^8.74.0"
   }
 }

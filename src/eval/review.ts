@@ -144,7 +144,7 @@ async function mockEval(o: ReviewEvalOptions): Promise<ReviewEvalReport> {
   const log = o.log ?? (() => undefined);
   const mock = await startAnthropicMockServer({ apiKey: 'mock-key' });
   const env: Record<string, string | undefined> = { ...(o.env ?? process.env), AUTH_MODE: 'disabled', LOG_LEVEL: 'silent', AI_PROVIDER: 'anthropic', ANTHROPIC_BASE_URL: mock.url, AGENT_ALLOW_NON_AWS: 'true', ANTHROPIC_API_KEY: 'mock-key', ANTHROPIC_MODEL: 'mock-good', ENVIRONMENT: 'development', REVIEW_ENABLED: 'true', AGENT_RETRIES: '1' };
-  const { ctx, config, close } = makeCtx(env);
+  const { ctx, close } = makeCtx(env);
   // The /v1/ask reference over HTTP: the same store, AI off, so the deterministic answer is byte for byte comparable.
   const offApp = await buildApp({ config: loadConfig({ ...env, AI_PROVIDER: 'off', REVIEW_ENABLED: 'false' }, { local: true }), deps: ctx.deps, store: ctx.store, logger: false });
   const rows: Array<Record<string, unknown>> = [];

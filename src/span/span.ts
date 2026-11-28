@@ -116,7 +116,6 @@ export interface Span {
 
 // ───────────────────────────── formatting
 
-const f1 = (v: number) => (Math.round(v * 10) / 10).toFixed(1);
 const f2 = (v: number) => v.toFixed(2);
 const f3 = (v: number) => v.toFixed(3);
 

@@ -3,7 +3,6 @@
 // backtracking); the pinned cases are the behavior before and after the rewrite.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { loadConfig } from '../src/config.js';
 import { Gate, type GateSettings } from '../src/http/gate.js';
 import { fmtTrim, safeDownloadName } from '../src/report/text.js';
 import { fiberClassOf, fiberTypeKey } from '../src/trace/fiber.js';
