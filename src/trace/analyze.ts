@@ -1340,6 +1340,18 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
   const echoesFinal = echoTable([...new Set([...merged0, ...eEv])].map((e) => (atTop(e) ? { ...e, saturated: true } : e)), eEv.length ? eEv[0].xM : res.x0M, tol);
   const rises = reflectionProof(res, proofAt, Math.max(provenTo ?? res.x0M, engEnd0X ?? res.x0M) + 2 * W,
     (x) => (x > hiddenFrom && x <= hiddenTo) || echoes.strong(x) !== null || echoesFinal.strong(x) !== null);
+  // An end after a stretch where a reflection stands over the last proven fiber and nothing after it is proven: the
+  // reflections' tails hide the fiber there, and the break can be anywhere from the last proof on (endFrom, read by
+  // earliestEndM in src/trace/continuity.ts). A fiber fading under the gate before a plain end has no such stretch.
+  const endX = engEnd?.xM ?? null;
+  if (!endFrom && endX !== null && provenTo !== null && provenTo < endX) {
+    const last = Math.max(provenTo, ...rises.filter((r) => r <= endX));
+    const fiberLv = levelBetween(res, provenTo - W, provenTo, false);
+    const i0 = Math.max(0, Math.ceil((last + W - res.x0M) / dx)), i1 = Math.min(res.n, Math.floor((endX - 2 * W - res.x0M) / dx));
+    let peakIn = -Infinity;
+    for (let i = i0; i < i1; i++) if (res.trace[i] > peakIn) peakIn = res.trace[i];
+    if (endX - last > 4 * W && fiberLv !== null && peakIn >= fiberLv + 2 * END_STEP_DB) endFrom = { endM: endX, fromM: last };
+  }
   const merged = merged0;
   // mark the launch end on the merged list
   if (launch.detected && launch.xM !== null && launch.xM > 0) {
