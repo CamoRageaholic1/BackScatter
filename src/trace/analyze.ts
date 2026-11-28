@@ -1375,6 +1375,9 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
     } else if (sorEnd && engEnd.xM < sorEnd.xM - tolSame && lightReaches(sorEnd, engEnd)) {
       // the samples show light at the marker (its reflection, or light arriving): that is where the trace ends too
       addFlag(sorEnd, 'light-reaches-marker');
+      // (the engine's end is then a reflection the light goes past on its way to the marker: it is graded as the
+      // reflective event it is, its reflectance checked like any connector's, review 12)
+      if (engEnd.type === 'end' && (engEnd.reflDb !== null || engEnd.saturated)) { engEnd.type = 'reflective'; addFlag(engEnd, 'light-continues'); }
     } else if (sorEnd && engEnd.xM < sorEnd.xM - tolSame) {
       const marker = sorEnd, lightEnd = engEnd;
       const otdrSawPast = !!partner && partner.lossDb !== null && partner.lossDb > 0;
