@@ -321,7 +321,7 @@ Send one measurement (`{ "tool": "section", "a_m": 1200, "b_m": 5000 }`), or up 
 | `orl` | `a_m`, `b_m` | `orlDb`, `bound`, `reason` |
 | `event` | `x_m`, optional `left`, `right` | what adding an event there would measure: `type`, `lossDb`, `reflDb`, `attBeforeDbPerKm`, `flags`, and its three parts (`splice`, `reflectance`, `section`) |
 
-`200`: `{ trace_id, tool, ...result }`. A value that cannot be measured is `null` with the reason (`reason` or `refused`). Errors: `invalid_request` (400) for a missing cursor or one off the trace.
+`200`: `{ trace_id, tool, ...result }`. A value that cannot be measured is `null` with the reason (`reason` or `refused`). Errors: `invalid_request` (400) for a missing cursor or one off the trace. The measurements run in a measure worker thread, one request per worker, apart from the analysis workers: `422 measure_timeout` when the request takes longer than 20 s (the worker is replaced), `422 measure_failed` when the worker stops on the trace, `429 too_many_measurements` when this key already has `ANALYZE_PER_KEY` measurement requests running or waiting, `503 measure_busy` when the queue is full (the 429 and the 503 carry `Retry-After`). These fail the whole request, batch included.
 
 ```sh
 curl -s -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \

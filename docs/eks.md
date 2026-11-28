@@ -179,12 +179,13 @@ The pod has a 2 GiB limit and a 1 GiB request. The worst case adds up like this 
 |---|---|---|
 | Trace store in memory | 256 | `TRACE_MAX_MB` in `config.env` |
 | 2 analysis workers x (512 + 64) | 1152 | `ANALYZE_WORKERS=2`, `analyze-pool.ts` |
+| 2 measure workers x (64 + 16 heap, 32 sample cache, 4 for one trace's samples on their way in) | 232 | as many as `ANALYZE_WORKERS`, `MEASURE_WORKER_HEAP` in `measure-pool.ts`, `MEASURE_CACHE` in `measure-job.ts` |
 | Main process: heap, upload and response buffers, the page, and the analysis objects that the store's byte count leaves out | 256 | an allowance, not measured |
-| **Counted total** | **1664** | |
+| **Counted total** | **1896** | |
 | Limit | 2048 | `resources.limits.memory` |
-| Left for memory outside the V8 heaps (native code, thread stacks, buffers) | 384 | |
+| Left for memory outside the V8 heaps (native code, thread stacks, buffers) | 152 | |
 
-The old numbers did not fit: the 1 GiB limit was already below a 384 MB store plus two 576 MB workers (1536 MB) before counting the main process at all. Nothing here was load-tested: the main process allowance and the 384 MB margin are estimates. If you raise `ANALYZE_WORKERS`, add 576 MB per worker to the table and to the limit; if you raise `TRACE_MAX_MB`, raise the limit by the same amount. Lowering `TRACE_MAX_MB` costs only speed: a trace evicted from memory is read back from the volume and analyzed again in the main process when someone opens it.
+The old numbers did not fit: the 1 GiB limit was already below a 384 MB store plus two 576 MB workers (1536 MB) before counting the main process at all. Nothing here was load-tested: the main process allowance and the margin are estimates. The measure workers (added when the cursor measurements left the main thread) took the margin from 384 MB to 152 MB; their heap was measured at 26 MB at most (8 heavy measurements on the largest trace the parser accepts), so their row is a ceiling, not a typical use. If the margin is too thin for you, lower `TRACE_MAX_MB` by 128 or raise the limit. If you raise `ANALYZE_WORKERS`, add 576 MB plus 116 MB per worker (an analysis worker and a measure worker) to the table and to the limit; if you raise `TRACE_MAX_MB`, raise the limit by the same amount. Lowering `TRACE_MAX_MB` costs only speed: a trace evicted from memory is read back from the volume and analyzed again in the main process when someone opens it.
 
 ## Reaching the pod (NetworkPolicy)
 
