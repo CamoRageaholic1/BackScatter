@@ -236,7 +236,7 @@ Build once, then run the compiled command line tool (Node 22):
 npm run build                                          # compiles src/ into dist/
 node dist/src/cli.js eval make                         # 44 cases from the 8 scenarios (ideal + variants + traps)
 node dist/src/cli.js eval baseline                     # deterministic find_fault, no model
-node dist/src/cli.js eval mock                         # scripted fake model (no real AI calls) through the real tool loop, used in CI (automated checks on each change)
+node dist/src/cli.js eval mock                         # scripted fake model (no real AI calls) through the real tool loop
 node dist/src/cli.js eval mock --provider anthropic    # the same over the Anthropic Messages API
 node dist/src/cli.js eval review mock                  # the AI second opinion against scripted adversarial models
 BEDROCK_API_KEY=... node dist/src/cli.js eval run openai.gpt-oss-20b openai.gpt-oss-120b
@@ -248,7 +248,7 @@ Reports land in `eval/out/` (JSON and a markdown table). A case is a hit when bo
 
 ## Docker
 
-See [Quick start](#with-docker-recommended) above and [docs/docker.md](docs/docker.md). The runtime image is based on `node:22-alpine`, has no `npm`, `npx` or `yarn`, and runs as uid 10001.
+See [Quick start](#with-docker-recommended) above and [docs/docker.md](docs/docker.md). The runtime image is based on `node:22-alpine` (pinned by digest), has no `npm`, `npx` or `yarn`, and runs as uid 10001.
 
 ## Configuration
 

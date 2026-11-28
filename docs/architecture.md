@@ -146,10 +146,11 @@ In the no-key modes (`local`, `lan`, `disabled`) every client is the same owner,
 
 Readers from larger operations often look for these. They do not exist at this version:
 
-- a CI pipeline in the repository;
 - a metrics endpoint (nothing in Prometheus or OpenTelemetry form);
 - a readiness endpoint (`GET /healthz` is a liveness check that always answers `{"ok":true}`);
-- a software bill of materials (SBOM), signed images or a published scan report;
+- signed images, a published scan report, or a vulnerability scan of the image (the ECR repository the EKS script creates scans on push; the pipeline below runs `npm audit` on the runtime dependencies only);
 - a shared trace store, and so more than one instance.
 
 What exists for day-to-day running is in [operations.md](operations.md).
+
+What the repository does have for checking and building: a Forgejo Actions workflow (`.forgejo/workflows/ci.yml`) that runs on every push and pull request on Node 22, the version the image ships: type check, lint (`npm run lint`), the tests, the build, the accuracy gate on the 44 baseline cases, `npm audit` on the runtime dependencies, and a Docker build that is then checked for its SBOM. It pushes nothing, tags nothing and uses no secret. The Docker base image is pinned by digest, and the build writes a CycloneDX SBOM of the npm packages to `/app/sbom.cdx.json` in the image ([docker.md](docker.md)).

@@ -1,0 +1,88 @@
+# Forgejo Actions: checks only. It does not push, tag, publish an image, sign anything or read a secret.
+# Runner: a Forgejo runner whose label matches `runs-on` below (change `docker` to your runner's label). The `image` job
+# needs a Docker daemon on that runner; the other jobs only need Node to be installable by actions/setup-node.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: docker
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # Node 22 is what the image ships (Dockerfile), so it is what the checks run on.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Node version is 22
+        run: |
+          node --version
+          node -e 'if (process.versions.node.split(".")[0] !== "22") { console.error("expected Node 22, got " + process.version); process.exit(1); }'
+
+      - name: Install (lockfile only)
+        run: npm ci --no-audit --no-fund
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Tests
+        run: npm test
+
+      # The accuracy gate runs from the build: `npx tsx` cannot always open its IPC pipe in a container.
+      - name: Build
+        run: npm run build
+
+      # The 44 baseline cases through find_fault, no model. Bar (CLAUDE.md, "Checks before you hand off"): 39/44 or
+      # better, and every miss flagged "Possible gainer" at low confidence. The command exits 1 when the gate fails.
+      - name: Accuracy gate (baseline)
+        run: node dist/src/cli.js eval baseline
+
+  audit:
+    runs-on: docker
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install (lockfile only)
+        run: npm ci --no-audit --no-fund
+      # Known vulnerabilities in the packages the image ships (dev tools are not in the image).
+      - name: npm audit (runtime dependencies, high and above)
+        run: npm audit --omit=dev --audit-level=high
+      # `npm sbom` is what the Docker build runs to write /app/sbom.cdx.json; a break shows here before the image build.
+      - name: SBOM is produced and is valid CycloneDX JSON
+        run: |
+          npm run --silent sbom > sbom.cdx.json
+          node -e 'const s = JSON.parse(require("fs").readFileSync("sbom.cdx.json", "utf8")); if (s.bomFormat !== "CycloneDX" || !Array.isArray(s.components) || s.components.length < 1) process.exit(1); console.log("CycloneDX", s.specVersion, s.components.length, "components")'
+
+  image:
+    runs-on: docker
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Builds the image locally and looks inside it. Nothing is tagged for a registry and nothing is pushed.
+      - name: Build the image
+        run: docker build -t backscatter-api:ci .
+      - name: The image carries an SBOM and the base image is pinned by digest
+        run: |
+          grep -E '^FROM node:22-alpine@sha256:[0-9a-f]{64} ' Dockerfile | wc -l | grep -qx 2
+          docker run --rm --entrypoint cat backscatter-api:ci /app/sbom.cdx.json > sbom.cdx.json
+          node -e 'const s = JSON.parse(require("fs").readFileSync("sbom.cdx.json", "utf8")); if (s.bomFormat !== "CycloneDX" || s.components.length < 1) process.exit(1); console.log("CycloneDX", s.components.length, "components")'
