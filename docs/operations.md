@@ -2,7 +2,7 @@
 
 How to run BackScatteR day to day: check it is alive, read its logs and audit records, size it, rotate keys, upgrade and roll back, renew the security contact, and find out what an error means. It is written for the person on call.
 
-The short version of what is **not** here yet, so you do not look for it: there is no metrics endpoint, no readiness endpoint, no image signing, and no support for more than one instance. A Forgejo Actions workflow in the repository checks every push (see [architecture.md](architecture.md#what-is-not-here-yet)); it is not a release pipeline. Health is one liveness URL. Everything else below is what exists today.
+The short version of what is **not** here yet, so you do not look for it: there is no metrics endpoint, no readiness endpoint, no image signing, and no support for more than one instance. A Forgejo Actions workflow is in the repository, but nothing runs it until the owner switches Actions on (see [architecture.md](architecture.md#what-is-not-here-yet)); it checks, it does not release. Until then the [release checklist](#before-a-release) is the check. Health is one liveness URL. Everything else below is what exists today.
 
 Configuration names are explained in [configuration.md](configuration.md). The design is in [architecture.md](architecture.md).
 
@@ -217,6 +217,18 @@ curl -s http://127.0.0.1:8080/v1/status | jq .version
 
 **Things that bit past upgrades.** Since 2.3.1 the image runs as user `bsapi` (uid 10001); 2.3.0 ran as uid 1000. A `PERSIST_DIR` volume written by the older image must be made owned by 10001 (`chown -R 10001:10001`) or the service cannot read or write it. `TRACE_MAX_PER_KEY` went from 50 to 200 in 2.3.1.
 
+## Before a release
+
+Run these in order from a clean checkout on Node 22. Each must pass; stop at the first that does not. The CI workflow (`.forgejo/workflows/ci.yml`) runs most of them on each change once Actions is switched on; until then this list is the check.
+
+1. `npm ci`, then `npm run typecheck` and `npm run lint`.
+2. `npm test` (or `npm run test:main` and then `npm run test:timing`: three files check wall-clock budgets, rerun them alone if one fails on a loaded machine).
+3. `npm run build && node dist/src/cli.js eval baseline`: the accuracy gate. Bar: 39/44 or better, every miss flagged "Possible gainer".
+4. `npm audit --omit=dev --audit-level=high`.
+5. `docker build -t backscatter-api:<version> .`, then `docker run --rm --entrypoint cat backscatter-api:<version> /app/sbom.cdx.json > sbom.cdx.json`.
+6. `npm run scan -- backscatter-api:<version>`: Trivy on the repository (HIGH and CRITICAL vulnerabilities, secrets, misconfigurations) and on the image (vulnerabilities, secrets). It fails when Trivy is not installed. Trivy downloads its vulnerability database on first use.
+7. Move `SECURITY_TXT_EXPIRES` forward if it is under about two months away (see below), and read the [changelog](../CHANGELOG.md).
+
 ## Renewing `security.txt` every year
 
 `/.well-known/security.txt` (RFC 9116) tells security researchers whom to contact. It is public by design and carries an `Expires` date, which is a constant in the source: `SECURITY_TXT_EXPIRES` in `src/web/security-txt.ts`. It is currently `2027-10-30`.
@@ -226,7 +238,7 @@ The service does not renew it. The reminders are:
 - the service logs a warning at startup when `Expires` is under 30 days away or past;
 - `npm test` fails (`test/security-txt.test.ts`) from 30 days before, and also fails if the date is more than a year away (RFC 9116 asks for less than a year).
 
-The CI workflow runs that test on every push, but only while someone is pushing: a quiet repository gets no run. Put a yearly reminder in a calendar about a month before the date.
+The CI workflow would run that test on each pull request and push to `master`, but only once Actions is switched on, and only while someone is pushing: a quiet repository gets no run. Put a yearly reminder in a calendar about a month before the date.
 
 To renew: edit `SECURITY_TXT_EXPIRES` to a date less than a year ahead, run `npm test`, then build and deploy the new version. If the contact address changes, change `SECURITY_CONTACT` in the same file and the matching text in the page's Legal dialog (`test/security-txt.test.ts` checks they agree).
 

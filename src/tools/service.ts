@@ -10,7 +10,7 @@ import { isTraceId } from '../store.js';
 import { cleanFileName, cleanList, cleanText } from './sanitize.js';
 import type { AuditEvent, Deps, ServiceCtx } from './types.js';
 import { fmtDist, reunitText, withUnits } from '../units.js';
-import { applyLabels, EVENT_ID_RE, EVENT_ROLES, isRole, labelsNote, ROLE_LABEL, validateLabels, type Labels } from '../trace/labels.js';
+import { applyLabels, EVENT_ID_RE, EVENT_ROLES, isRole, ROLE_LABEL, validateLabels, type Labels } from '../trace/labels.js';
 
 export class ServiceError extends Error {
   readonly status: number;

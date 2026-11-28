@@ -59,4 +59,13 @@ docker build --secret id=build_ca,src=/path/to/corp-ca.pem -t backscatter-api:lo
   them out of git.
 - The image carries no customer data. Traces live in memory and are dropped after `TRACE_TTL_MIN` unless you set `PERSIST_DIR` to a volume.
 - The image carries `/app/LICENSE` and `/app/THIRD-PARTY-NOTICES.txt`, written during the build from the packages it ships.
-- The image carries `/app/sbom.cdx.json`, a CycloneDX software bill of materials of the npm packages it ships, written during the build by `npm sbom --omit=dev`. Read it with `docker run --rm --entrypoint cat backscatter-api /app/sbom.cdx.json`. It does not list the Alpine and Node layers; those come from the base image, which the Dockerfile pins by digest (`node:22-alpine@sha256:...`). To move the pin, look the tag up again and change both `FROM` lines (the Dockerfile header has the command).
+- The image carries `/app/sbom.cdx.json`, a CycloneDX software bill of materials of the npm packages it ships (the runtime packages only, listed from the pruned `node_modules`). Read it with `docker run --rm --entrypoint cat backscatter-api /app/sbom.cdx.json`. `npm run sbom` makes the same list from the lockfile without a Docker build, and `node scripts/check-sbom.mjs sbom.cdx.json node_modules` checks an SBOM against an installed `node_modules` (every package present, nothing extra). It does not list the Alpine and Node layers, the vendored engine or the fonts; the first two come from the base image, which the Dockerfile pins by digest (`node:22-alpine@sha256:...`). To move the pin, look the tag up again and change both `FROM` lines (the Dockerfile header has the command).
+
+## CI image job
+
+`.forgejo/workflows/ci.yml` has an optional `image` job that builds this Dockerfile, checks the pin and the image's SBOM against its `node_modules`, scans the image with Trivy and removes the image tag it made (one tag per run, removed even when a step fails). It is skipped unless the repository variable `CI_IMAGE_JOB` is `true`, because an ordinary job container has no Docker. What it needs:
+
+- a docker CLI with buildx in the job image (the Dockerfile uses BuildKit's `RUN --mount=type=secret`), and the host's Docker socket, which the runner mounts into job containers with `container.docker_host: automount` in its `config.yml`;
+- a `runs-on` label for it. Do not put that on the label other jobs use.
+
+What it costs: a mounted Docker socket gives every job on that runner root on the runner's VM. Give the runner a label of its own for this job, keep it away from repositories you do not trust, and run `docker builder prune` on the VM now and then, because build cache stays on the host.

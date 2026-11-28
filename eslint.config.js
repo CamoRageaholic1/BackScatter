@@ -39,7 +39,8 @@ const unused = ['error', { args: 'after-used', argsIgnorePattern: '^_', varsIgno
 export default tseslint.config(
   // `// eslint-disable` comments for no-explicit-any are left in the source; that rule is off, so do not report them.
   { linterOptions: { reportUnusedDisableDirectives: 'off' } },
-  { ignores: ['dist/**', 'node_modules/**', 'coverage/**', 'vendor/**', 'eval/out/**', 'deploy/**'] },
+  // .claude/ holds agent worktrees (whole copies of this repo) when linting from the main checkout; .swarm and .claude-flow are tool state.
+  { ignores: ['dist/**', 'node_modules/**', 'coverage/**', 'vendor/**', 'eval/out/**', 'deploy/**', '.claude/**', '.claude-flow/**', '.swarm/**'] },
 
   // TypeScript: src, test, scripts. Type-aware, so a floating promise is found by type, not by name.
   {
