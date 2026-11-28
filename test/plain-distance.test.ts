@@ -40,7 +40,8 @@ describe('one plain number when there is no launch cable', () => {
       // the headline is the number once, with its tolerance
       assert.match(r.headline, /^Break: the light ends at [\d,.]+ (?:ft|m) \(\+\/- [\d,.]+ (?:ft|m)\), [\d,.]+ (?:ft|m) short of the expected length/);
       assert.match(r.grade.summary, /^FAIL: the fiber ends at [\d,.]+ ft, short of the expected length \([\d,.]+ ft\): no continuity \(break\)\.$/);
-      assert.match(r.nextSteps[0], /^Look for a break about [\d,.]+ ft, within \+\/- /);
+      // (a plain +/-, or the one-sided range a reflection's tail leaves: round eleven, R1)
+      assert.match(r.nextSteps[0], /^Look for (?:a break about [\d,.]+ ft, within \+\/- |the break at [\d,.]+ ft; if the fiber is whole there, on to [\d,.]+ ft\.$)/);
     } finally {
       await a.close();
     }
