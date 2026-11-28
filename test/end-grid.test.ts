@@ -208,6 +208,19 @@ describe('end-of-fiber grid', () => {
     }
   });
 
+  it('the proof\'s end is placed at its last window\'s start: the stated position is within one +/- of the break', async () => {
+    // (review 12: with the window left on, the position is 1,289 m from the break against a +/- of 1,021 m)
+    const name = '10000 ns, 6 dB -35 dB connector at 25000 m, 5 W of fiber, a 1 dB bend 2.5 W before a -45 dB break, table end and expected 8 W past, all listed';
+    let c: FamilyCase | null = null;
+    for (const x of FAMILIES['a lossy connector, then a loss before the break']()) if (x.name === name) { c = x; break; }
+    assert.ok(c && c.breakM !== null, 'the case exists: ' + name);
+    const store = new TraceStore({ ttlMs: 600000, maxEntries: 4, maxBytes: 4e9, analyze: makeAnalyzer(FAMILY_DEPS), sweepIntervalMs: 0 });
+    const ctx = ctxOver(FAMILY_CONFIG, store, FAMILY_DEPS, 'local');
+    const st = (await analyzeBytes(ctx, c.bytes(), 'position.sor')).stored;
+    const f = await findFault(ctx, { traceId: st.id, expectedLengthM: c.expectedEndM });
+    assert.ok(Math.abs(f.point.displayM - c.breakM!) <= f.point.plusMinusM, `position ${f.point.displayM.toFixed(1)} m, break ${c.breakM!.toFixed(1)} m, +/- ${f.point.plusMinusM.toFixed(1)} m`);
+  });
+
   it('the cells marked unsure are few and named (the owner decides them)', () => {
     const unsure = allGridCases().filter((c) => c.unsure);
     assert.ok(unsure.length > 0 && unsure.length < 40);
