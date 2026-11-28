@@ -347,12 +347,35 @@ function levelBetween(res: SorEngineResult, a: number, b: number, linear: boolea
  * of an OTDR (3 dB). Backscatter before an end stands at least this far over the noise floor.
  */
 const END_STEP_DB = 3;
+
 /**
- * How far over the noise floor (dB) the median of a stretch may sit and still be only noise. The median
- * of pure noise reads 1 to 3 dB under the RMS floor; the weakest backscatter in the fixtures (after a
- * 9 dB splitter on a 1 ns shot) reads 2.5 dB over it.
+ * A reflection stands out of the noise at display x: the linear mean over one pulse width from x is
+ * END_STEP_DB over the noise floor (noise reads a few tenths of a dB over it, a far-end reflection 6 to
+ * 20 dB). Light reaches x.
  */
-const NOISE_MARGIN_DB = 1.5;
+function reflectionAt(res: SorEngineResult, x: number): boolean {
+  const W = res.pulseWidthM;
+  const i0 = Math.max(0, Math.floor((x - Math.max(0.25 * W, res.dx) - res.x0M) / res.dx));
+  const i1 = Math.min(res.n, Math.ceil((x + Math.max(W, 2 * res.dx) - res.x0M) / res.dx));
+  if (i1 - i0 < 2 || !Number.isFinite(res.floorDb)) return false;
+  let acc = 0;
+  for (let i = i0; i < i1; i++) acc += Math.exp(K5 * res.trace[i]);
+  return Math.log(acc / (i1 - i0)) / K5 >= res.floorDb + END_STEP_DB;
+}
+
+/**
+ * The trace steps down by END_STEP_DB across display x (median just before it against median just past
+ * its dead zone): what an end of fiber with backscatter before it looks like, even when that backscatter
+ * is weak. Read against the trace on both sides, not the floor estimate, so a raised or clipped noise
+ * level does not pass for light. Null when one side is off the record.
+ */
+function stepDownAt(res: SorEngineResult, x: number): boolean | null {
+  const W = res.pulseWidthM, L = Math.max(16 * res.dx, 4 * W), a = x + 3 * W + 4 * res.dx;
+  const before = levelBetween(res, x - W - L, x - W, false);
+  const after = levelBetween(res, a, a + L, false);
+  if (before === null || after === null) return null;
+  return before - after >= END_STEP_DB;
+}
 
 /** The samples show backscatter just before display x (before the event's own dead zone). */
 function backscatterBefore(res: SorEngineResult, x: number): boolean {
@@ -483,19 +506,40 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
       if (atEnd) { atEnd.type = 'end'; atEnd.lossDb = null; addFlag(atEnd, 'end-of-fiber-per-trace'); }
     }
   }
-  // The mirror case: the light ends well before the OTDR's end marker, with only noise between them (no
-  // event there that is not a ghost, and the samples at the noise floor). No light comes back from past
-  // the end of the light, so a marker in the noise cannot be where the fiber ends; files re-saved by PC
-  // software can store the end past the real one. The end is taken where the light ends, so the answer
-  // names that position (a break when it is short of the expected length). A trace that only fades
-  // into the noise there keeps its in-noise flags, so it still reads as the end of the dynamic range.
+  // The mirror case: the light ends well before the OTDR's end marker (more than the 4 W end tolerance),
+  // with the end-of-fiber step there, and nothing on the samples says it gets any further. No light comes
+  // back from past the end of the light, so a marker in the noise cannot be where the fiber ends; files
+  // re-saved by PC software can
+  // store the end past the real one. The end is then taken where the light ends, so the answer names
+  // that position (a break when it is short of the expected length). Light reaches the marker, and the
+  // marker stays, when the samples show any of:
+  //  - a reflection END_STEP_DB over the floor at the marker (not a possible ghost), or at an OTDR event
+  //    between the two ends: the far-end reflection past a PON splitter whose backscatter is under the
+  //    noise. An OTDR event with no reflection on the samples is only a listing in the noise;
+  //  - the end-of-fiber step (END_STEP_DB) across the marker: weak backscatter that stops there;
+  //  - a stretch between the two ends at or over END_STEP_DB above the floor (median).
+  // A trace that only fades into the noise there keeps its in-noise flags (the end of the dynamic range).
   const endNotFound = (an?.warnings ?? []).some((w: string) => /End not found/.test(w));
-  if (sorEnd && engEnd && !endNotFound && engEnd.xM < sorEnd.xM - Math.max(10 * W, 50)) {
+  if (sorEnd && engEnd && !endNotFound && engEnd.xM < sorEnd.xM - Math.max(4 * W, 50) && Number.isFinite(res.floorDb)) {
     const marker = sorEnd, lightEnd = engEnd;
     const quiet = levelBetween(res, lightEnd.xM + 3 * W + 4 * dx + 5 * res.rx.tauRecM, marker.xM - W, false);
-    const between = merged0.filter((e) => e !== marker && e !== lightEnd && e.type !== 'front' && e.xM > lightEnd.xM + tol && e.xM < marker.xM - tol
-      && !e.flags.includes('possible-ghost') && !e.flags.includes('not-reproduced'));
-    if (quiet !== null && Number.isFinite(res.floorDb) && quiet <= res.floorDb + NOISE_MARGIN_DB && !between.length) {
+    const lit = (e: TraceEvent) => !e.flags.includes('possible-ghost') && reflectionAt(res, e.xM);
+    const litBetween = merged0.some((e) => e !== marker && e.source !== 'engine' && e.type !== 'front' && e.xM > lightEnd.xM + tol && e.xM < marker.xM - tol && lit(e));
+    const step = stepDownAt(res, marker.xM);
+    // the light must end at lightEnd with the end-of-fiber step: a gradual fade there (weak light that
+    // may well go on to the marker, as through the drops past a PON splitter) is no evidence against it
+    const ends = stepDownAt(res, lightEnd.xM) === true;
+    // The OTDR's own table measured a loss across the event where this trace's light ends: it saw
+    // backscatter past it (a big PON splitter whose far end is APC is the common case), which this shot
+    // does not show. One trace cannot settle it: the marker stays, with a warning and low confidence.
+    const partner = sEv.find((e) => e.flags.includes('matches-engine-end'));
+    const otdrSawPast = !!partner && partner.lossDb !== null && partner.lossDb > 0;
+    const noLightOnTrace = ends && quiet !== null && quiet < res.floorDb + END_STEP_DB && step === false && !lit(marker) && !litBetween;
+    if (noLightOnTrace && otdrSawPast) {
+      addFlag(marker, 'end-not-seen-on-trace');
+      warn(`The OTDR's table lists a ${f2(partner!.lossDb!)} dB loss at ${fm(partner!.xM)} and its end at ${fm(marker.xM)}, but this trace shows no light past ${fm(lightEnd.xM)}: no backscatter, no reflection and no end step at the marker. Either the light stops there (a break) or the far end is out of this shot's reach (a big splitter with an APC far end): shoot from the far end, or with a wider pulse, before calling the fiber good.`);
+    }
+    if (noLightOnTrace && !otdrSawPast) {
       addFlag(marker, 'otdr-end-marker');
       addFlag(marker, 'past-light-end');
       marker.type = marker.reflDb !== null || marker.saturated ? 'reflective' : 'unknown';
@@ -503,9 +547,22 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
       for (const e of merged0) if (e.type !== 'front' && e !== lightEnd && e.xM > lightEnd.xM + tol) addFlag(e, 'beyond-end');
       const atEnd = sEv.find((e) => e.flags.includes('matches-engine-end'));
       if (atEnd) { atEnd.type = 'end'; atEnd.lossDb = null; addFlag(atEnd, 'end-of-fiber-per-trace'); }
-      warn(`The OTDR's end-of-fiber marker at ${fm(marker.xM)} is past the end of the light: the trace falls to the noise floor at ${fm(lightEnd.xM)}, ${fm(marker.xM - lightEnd.xM)} before the marker, with only noise between them. The end is taken at ${fm(lightEnd.xM)}, where the light stops. Files re-saved by PC software can store the end past the real one: check the end threshold on the unit.`);
+      warn(`The OTDR's end-of-fiber marker at ${fm(marker.xM)} is past the end of the light: the trace falls to the noise floor at ${fm(lightEnd.xM)}, ${fm(marker.xM - lightEnd.xM)} before the marker, with only noise between them and no reflection or step at the marker. The end is taken at ${fm(lightEnd.xM)}, where the light stops. Files re-saved by PC software can store the end past the real one: check the end threshold on the unit.`);
       sorEnd = null;
       endM = lightEnd.xM;
+    }
+  }
+  // An event table with no end marker at all: the OTDR event at the engine's end is the end of the fiber,
+  // not a plain reflection, so the pick and the reaches-expected check see where the light stops. (Not
+  // when that event was taken as the launch cable end: then there is no fiber under test to end.)
+  if (!sEv.some((e) => e.type === 'end') && engEnd && !endNotFound) {
+    const atEnd = sEv.find((e) => e.flags.includes('matches-engine-end'));
+    const isLaunch = !!atEnd && launch.detected && launch.xM !== null && Math.abs(atEnd.xM - launch.xM) <= tol;
+    if (atEnd && !isLaunch) {
+      atEnd.type = 'end';
+      atEnd.lossDb = null;
+      addFlag(atEnd, 'end-of-fiber-per-trace');
+      for (const e of merged0) if (e.type !== 'front' && e !== atEnd && e.xM > atEnd.xM + tol) addFlag(e, 'beyond-end');
     }
   }
   const merged = merged0;

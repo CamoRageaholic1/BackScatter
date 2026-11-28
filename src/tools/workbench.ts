@@ -259,8 +259,16 @@ export interface CableArgs {
   profile?: string | Record<string, unknown>;
 }
 
+/** One fiber's grade in the cable batch. `notGraded`: no check could be graded, so `pass` is false but it is not a failure. */
+export interface CableGrade { pass: boolean; notGraded?: true; summary: string; reasons: string[] }
+
+/** The cable batch's pass / fail for one fiber: true, false, or null for an error or a fiber with nothing graded. */
+export function cablePass(g: CableGrade | { error: string } | undefined): boolean | null {
+  return g && 'pass' in g && !g.notGraded ? g.pass : null;
+}
+
 /** Many fibers of one cable: a row per fiber (graded against the profile), clusters where several fibers break or lose light at the same place, and outliers. */
-export async function cable(ctx: ServiceCtx, a: CableArgs): Promise<{ summary: ReturnType<typeof cableSummary>; grades: Record<string, { pass: boolean; summary: string; reasons: string[] } | { error: string }>; stored: StoredTrace[] }> {
+export async function cable(ctx: ServiceCtx, a: CableArgs): Promise<{ summary: ReturnType<typeof cableSummary>; grades: Record<string, CableGrade | { error: string }>; stored: StoredTrace[] }> {
   const ids = [...new Set(a.trace_ids)];
   if (ids.length < 2) throw new ServiceError(400, 'invalid_request', 'Give at least two trace ids of the same cable.');
   if (ids.length > 432) throw new ServiceError(400, 'invalid_request', 'At most 432 traces at once.');
@@ -272,11 +280,11 @@ export async function cable(ctx: ServiceCtx, a: CableArgs): Promise<{ summary: R
   }
   const stored = ids.map((id) => getStored(ctx, id));
   const summary = cableSummary(stored.map((s) => s.trace), a.expected_length_m !== undefined ? { expectedLengthM: a.expected_length_m } : {});
-  const grades: Record<string, { pass: boolean; summary: string; reasons: string[] } | { error: string }> = {};
+  const grades: Record<string, CableGrade | { error: string }> = {};
   for (const s of stored) {
     try {
       const g = await gradeTrace(ctx, s.id, { profile: a.profile });
-      grades[s.id] = { pass: g.grade.pass, summary: g.grade.summary, reasons: g.grade.reasons.slice(0, 5) };
+      grades[s.id] = { pass: g.grade.pass, ...(g.grade.notGraded ? { notGraded: true as const } : {}), summary: g.grade.summary, reasons: g.grade.reasons.slice(0, 5) };
     } catch (e) {
       grades[s.id] = { error: cleanText((e as Error).message, 200) };
     }
@@ -417,7 +425,7 @@ export async function cableFile(ctx: ServiceCtx, a: CableArgs & { format: 'pdf' 
         events: r.eventCount,
         worst: r.worstEvent ? { id: r.worstEvent.eventId, xM: r.worstEvent.xM, lossDb: r.worstEvent.lossDb, what: r.worstEvent.type } : null,
         faultM: r.status === 'short' ? r.endM : null,
-        pass: g && 'pass' in g ? g.pass : null,
+        pass: cablePass(g),
         reasons: g && 'reasons' in g ? g.reasons : g && 'error' in g ? [g.error] : [],
       };
     }),

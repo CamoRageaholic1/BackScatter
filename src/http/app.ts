@@ -514,7 +514,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   app.post('/v1/traces/:id/grade', async (req) => {
     const { id } = parse(TraceIdParam, req.params);
     const g = await gradeTrace(ctxFor(req), id, parse(GradeBody, req.body ?? {}));
-    store.setGraded(req.keyId, g.stored.id, !!g.grade.pass);
+    if (!g.grade.notGraded) store.setGraded(req.keyId, g.stored.id, !!g.grade.pass);
     return { trace_id: g.stored.id, profile: g.grade.profile, span: g.span, grade: g.grade, quality: g.quality };
   });
   app.get('/v1/traces/:id/quality', async (req) => {
@@ -531,7 +531,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   app.post('/v1/cable', async (req) => {
     const b = parse(CableBody, req.body);
     const c = await cable(ctxFor(req), b);
-    for (const [tid, gr] of Object.entries(c.grades)) if (!('error' in gr)) store.setGraded(req.keyId, tid, !!gr.pass);
+    for (const [tid, gr] of Object.entries(c.grades)) if (!('error' in gr) && !gr.notGraded) store.setGraded(req.keyId, tid, !!gr.pass);
     return { summary: c.summary, grades: c.grades };
   });
 

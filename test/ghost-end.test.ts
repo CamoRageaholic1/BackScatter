@@ -134,24 +134,59 @@ let seed = 1;
 const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
 const gauss = () => Math.sqrt(-2 * Math.log(Math.max(1e-12, rnd()))) * Math.cos(2 * Math.PI * rnd());
 
-/** 0.5 m samples, 0.2 dB/km backscatter to lightEndM, then noise around -45 dB; the event table puts the end at markerM. */
-function markerSor(lightEndM: number, markerM: number): Uint8Array {
+interface Hand {
+  /** backscatter (0.2 dB/km from -5 dB) to here, then noise around -45 dB */
+  lightEndM: number;
+  /** the event table's end of fiber; null: the table has no end marker */
+  markerM: number | null;
+  pulseNs?: number;
+  dx?: number;
+  n?: number;
+  /** list the place the light ends as a plain reflection in the table */
+  listAtLight?: boolean;
+  /** more plain reflections in the table */
+  extra?: number[];
+  /** a reflection this many dB over the noise, one pulse width long, at the marker */
+  endSpikeDb?: number;
+  /** noise this many dB higher between the light's end and the marker */
+  raiseBetweenDb?: number;
+  /** the noise clipped flat at this level (a display floor) */
+  clipDb?: number;
+}
+
+/** Hand-built samples (no plant data) with the event table an OTDR or PC software might store. */
+function handSor(o: Hand): Uint8Array {
   seed = 1;
-  const n = 40000, dx = 0.5, y = new Float32Array(n);
+  const dx = o.dx ?? 0.5, n = o.n ?? 40000, y = new Float32Array(n);
+  const W = (o.pulseNs ?? 100) * 0.102;
   for (let i = 0; i < n; i++) {
     const x = i * dx;
-    y[i] = x <= lightEndM ? -5 - 0.2 * x / 1000 + 0.01 * gauss() : -45 + gauss();
+    let v = x <= o.lightEndM ? -5 - 0.2 * x / 1000 + 0.01 * gauss() : -45 + gauss();
+    if (x > o.lightEndM && o.raiseBetweenDb && o.markerM !== null && x < o.markerM) v += o.raiseBetweenDb;
+    if (o.endSpikeDb !== undefined && o.markerM !== null && x >= o.markerM && x < o.markerM + W) v = -45 + o.endSpikeDb + 0.3 * gauss();
+    if (o.clipDb !== undefined && x > o.lightEndM) v = Math.max(o.clipDb, v);
+    y[i] = v;
   }
   for (let i = 0; i < 5; i++) y[i] = 0;
+  const refl = (distanceM: number, isEnd: boolean, reflectanceDb = -30) => ({ distanceM, spliceLossDb: 0, reflectanceDb, slopeDbPerKm: 0.2, isEnd, kind: 'reflective' as const });
+  const events = [{ distanceM: 0, spliceLossDb: 0, reflectanceDb: -40, slopeDbPerKm: 0, isEnd: false, kind: 'reflective' as const }];
+  if (o.listAtLight) events.push(refl(o.lightEndM, false));
+  for (const x of o.extra ?? []) events.push(refl(x, false, -50));
+  if (o.markerM !== null) events.push(refl(o.markerM, true));
+  events.sort((a, b) => a.distanceM - b.distanceM);
   return writeSor({
     general: { cableId: 'TEST', fiberId: '1', comment: 'hand-built' },
-    wavelengthNm: 1550, pulseNs: 100, groupIndex: 1.4682, backscatterCoefDb: -81.9, averagingTimeS: 30, timestamp: 1700000000, spacingM: dx, samplesDb: y,
-    events: [
-      { distanceM: 0, spliceLossDb: 0, reflectanceDb: -40, slopeDbPerKm: 0, isEnd: false, kind: 'reflective' },
-      { distanceM: markerM, spliceLossDb: 0, reflectanceDb: -30, slopeDbPerKm: 0.2, isEnd: true, kind: 'reflective' },
-    ],
-    eventSummary: { totalLossDb: 0, fiberStartM: 0, fiberLengthM: markerM },
+    wavelengthNm: 1550, pulseNs: o.pulseNs ?? 100, groupIndex: 1.4682, backscatterCoefDb: -81.9, averagingTimeS: 30, timestamp: 1700000000, spacingM: dx, samplesDb: y,
+    events, eventSummary: { totalLossDb: 0, fiberStartM: 0, fiberLengthM: o.markerM ?? o.lightEndM },
   });
+}
+const markerSor = (lightEndM: number, markerM: number) => handSor({ lightEndM, markerM });
+
+async function answer(bytes: Uint8Array, expectedEndM: number) {
+  const c = ctx();
+  const st = (await analyzeBytes(c, bytes, 'x.sor')).stored;
+  const launchM = st.trace.launch.detected ? st.trace.launch.xM ?? 0 : 0;
+  return { t: st.trace, f: await findFault(c, { traceId: st.id, expectedLengthM: expectedEndM - launchM }) };
 }
 
 describe('the end the trace shows wins over an OTDR end marker in the noise', () => {
@@ -186,5 +221,112 @@ describe('the end the trace shows wins over an OTDR end marker in the noise', ()
     const f = await findFault(c, { traceId: await load(c, markerSor(10000, 10000)), expectedLengthM: 10000 });
     assert.equal(f.outcome, 'reaches_expected');
     assert.ok(!f.warnings.some((w) => /end marker/.test(w)));
+  });
+});
+
+// A simulated PON leg with the table an OTDR writes for it: the splitter step at 5 km, the far end at 10 km.
+function splitterSor(ratio: number, pulseNs: number, endReflDb: number): Uint8Array {
+  const link = { elements: [{ t: 'fiber', len: 5000 }, { t: 'splitter', ratio }, { t: 'fiber', len: 5000 }, { t: 'end', refl: endReflDb }] };
+  const res = BSEngine.simulate(link, { lambda: 1550, pulseNs, rangeM: 20000, avgSec: 30, seed: 3 });
+  res.timestamp = 1700000000;
+  const d = (m: number) => (m * BSEngine.atLambda(BSEngine.FIBER_TYPES.G652D.n, 1550)) / res.settings.ior;
+  const ev = (id: string, xM: number, type: TraceEvent['type'], lossDb: number | null, reflDb: number | null): TraceEvent => ({ id, source: 'sor', index: 0, xM, type, lossDb, reflDb, saturated: false, attBeforeDbPerKm: null, flags: [] });
+  return traceToSor(res, [ev('a', 0, 'front', null, -50), ev('b', d(5000), 'splitter', 10 * Math.log10(ratio) + 1, null), ev('c', d(10000), 'end', null, endReflDb)]);
+}
+
+describe('light that reaches the OTDR\'s end marker keeps it', () => {
+  // past a big splitter the backscatter is under the noise, but the far-end reflection stands out of it
+  const legs: Array<[number, number, number]> = [[64, 100, -14.7], [128, 100, -14.7], [64, 1000, -14.7], [64, 100, -40]];
+  for (const [ratio, pulseNs, refl] of legs) {
+    it(`1:${ratio} splitter at 5 km, ${pulseNs} ns, ${refl} dB far end at 10 km: no break`, async () => {
+      const { t, f } = await answer(splitterSor(ratio, pulseNs, refl), 10000);
+      assert.ok(t.endM !== null && Math.abs(t.endM - 10000) < 20, 'endM ' + t.endM);
+      assert.ok(!t.events.some((e) => e.flags.includes('past-light-end')));
+      assert.notEqual(f.outcome, 'break');
+      assert.equal(f.reachesExpected, true);
+    });
+  }
+
+  it('a hand-built far-end reflection 8 dB over the noise at the marker: no break', async () => {
+    const { t, f } = await answer(handSor({ lightEndM: 5000, markerM: 10000, endSpikeDb: 8 }), 10000);
+    assert.ok(t.endM !== null && Math.abs(t.endM - 10000) < 1);
+    assert.equal(f.outcome, 'reaches_expected');
+  });
+
+  it('what one trace cannot settle: an APC far end (-60 dB) past a 1:64 splitter the OTDR measured: marker kept, low confidence, both readings named', async () => {
+    // Neither backscatter nor a reflection reaches the noise past 5 km, but the OTDR's table measured a loss
+    // across the splitter (it saw light past it): the marker stays, and the tech is told to shoot from the far end.
+    const { t, f } = await answer(splitterSor(64, 100, -60), 10000);
+    assert.ok(t.endM !== null && Math.abs(t.endM - 10000) < 20);
+    assert.notEqual(f.outcome, 'break');
+    assert.equal(f.confidence, 'low');
+    assert.ok(f.warnings.some((w) => /^The OTDR's table lists a .* dB loss at .*shoot from the far end/.test(w)), f.warnings.join(' | '));
+  });
+
+  it('the same light with no loss measured where it ends (a reflection at a break, as a re-saved file lists it): Break', async () => {
+    const { f } = await answer(handSor({ lightEndM: 5000, markerM: 10000, listAtLight: true }), 10000);
+    assert.equal(f.outcome, 'break');
+    assert.ok(Math.abs(f.point.displayM - 5000) < 20);
+  });
+});
+
+describe('the end of the light the rule still has to find', () => {
+  it('an event table with no end marker, the break listed as a plain reflection: Break, FAIL', async () => {
+    const { t, f } = await answer(handSor({ lightEndM: 5000, markerM: null, listAtLight: true }), 10000);
+    const e = t.events.find((x) => x.source === 'sor' && Math.abs(x.xM - 5000) < 1)!;
+    assert.equal(e.type, 'end');
+    assert.ok(e.flags.includes('end-of-fiber-per-trace'));
+    assert.equal(f.outcome, 'break');
+    assert.equal(f.grade?.pass, false);
+    assert.equal(f.reachesExpected, false);
+  });
+
+  for (const [pulseNs, lightEndM, markerM, dx, n] of [[1000, 9200, 10000, 2, 15000], [10000, 32000, 40000, 4, 20000]]) {
+    it(`${pulseNs} ns: light ends at ${lightEndM} m, the marker at ${markerM} m (past the 4 W end tolerance): Break`, async () => {
+      const { f } = await answer(handSor({ lightEndM, markerM, pulseNs, dx, n }), markerM);
+      assert.equal(f.outcome, 'break');
+      assert.ok(f.point.displayM < lightEndM + 50 && f.point.displayM > lightEndM - 4 * pulseNs * 0.102, 'at the light end ' + f.point.displayM);
+      assert.equal(f.grade?.pass, false);
+    });
+  }
+
+  it('a table reflection in the noise between the two ends (none on the samples) does not keep the marker', async () => {
+    const { t, f } = await answer(handSor({ lightEndM: 5000, markerM: 10000, extra: [7000] }), 10000);
+    assert.ok(t.events.find((e) => Math.abs(e.xM - 7000) < 1)!.flags.includes('beyond-end'));
+    assert.equal(f.outcome, 'break');
+  });
+
+  it('noise 2 dB higher between the ends, or clipped flat: the marker does not win', async () => {
+    for (const o of [{ raiseBetweenDb: 2 }, { clipDb: -45.5 }]) {
+      const { t, f } = await answer(handSor({ lightEndM: 5000, markerM: 10000, ...o }), 10000);
+      assert.ok(t.endM !== null && Math.abs(t.endM - 5000) < 30, JSON.stringify(o) + ' endM ' + t.endM);
+      assert.notEqual(f.outcome, 'reaches_expected', JSON.stringify(o));
+      assert.equal(f.reachesExpected, false);
+    }
+  });
+});
+
+describe('deliberate: an OTDR end the light goes past without a reflection is not moved', () => {
+  it('a marker 500 m before the real end: Break at the marker, with the warning that backscatter continues', async () => {
+    const { f } = await answer(handSor({ lightEndM: 10000, markerM: 9500 }), 10000);
+    assert.equal(f.outcome, 'break');
+    assert.ok(Math.abs(f.point.displayM - 9500) < 1);
+    assert.ok(f.warnings.some((w) => /Backscatter continues past the OTDR's end marker/.test(w)), f.warnings.join(' | '));
+    assert.notEqual(f.confidence, 'high');
+  });
+
+  it('a trace that fades into the noise right at the OTDR\'s marker: Break, low confidence', async () => {
+    seed = 1;
+    const dx = 0.5, n = 40000, y = new Float32Array(n);
+    for (let i = 0; i < n; i++) { const bs = -38 - 0.5 * (i * dx) / 1000; y[i] = 5 * Math.log10(10 ** (bs / 5) + 10 ** ((-45 + gauss()) / 5)); }
+    for (let i = 0; i < 5; i++) y[i] = 0;
+    const bytes = writeSor({
+      general: { cableId: 'TEST', fiberId: '1', comment: 'hand-built' }, wavelengthNm: 1550, pulseNs: 100, groupIndex: 1.4682, backscatterCoefDb: -81.9, averagingTimeS: 30, timestamp: 1700000000, spacingM: dx, samplesDb: y,
+      events: [{ distanceM: 0, spliceLossDb: 0, reflectanceDb: -40, slopeDbPerKm: 0, isEnd: false, kind: 'reflective' }, { distanceM: 10530, spliceLossDb: 0, reflectanceDb: null, slopeDbPerKm: 0.5, isEnd: true, kind: 'nonreflective' }],
+      eventSummary: { totalLossDb: 0, fiberStartM: 0, fiberLengthM: 10530 },
+    });
+    const { f } = await answer(bytes, 20000);
+    assert.equal(f.outcome, 'break');
+    assert.equal(f.confidence, 'low');
   });
 });
