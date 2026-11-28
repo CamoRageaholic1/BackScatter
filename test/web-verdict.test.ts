@@ -126,7 +126,7 @@ describe('page: every pass / fail on the page goes through it', () => {
     assert.match(fn('renderResult'), /syncOpenPf\(\)/);
     assert.doesNotMatch(fn('renderResult'), /gr\.pass && /, 'no private break override in the bar');
     assert.match(fn('renderGradeHint'), /openVerdict\(\)/);
-    assert.match(fn('renderGradeHint'), /v\.pass \? 'Pass'/);
+    assert.match(fn('renderGradeHint'), /verdictLabel\(v\)/, 'the hint says what the bar says, Cannot tell and Not graded included');
     assert.match(fn('renderGrade'), /renderGradeHint\(\)/);
     assert.match(fn('renderResult'), /renderGradeHint\(\)/, 'a new finding redraws the hint too');
     assert.doesNotMatch(fn('renderGrade'), /g\.grade\.pass \? 'Pass'/);
