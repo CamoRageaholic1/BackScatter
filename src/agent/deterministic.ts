@@ -71,6 +71,8 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
   const farText = farR === null || posR === null || !(farR > posR + 1e-6) ? ''
     : floorR !== null ? ` The trace does not fall to the noise floor until ${dist(floorR, true)}${basisTxt}: the fiber may run on as far as ${dist(farR, true)}${basisTxt}.`
     : ` The reflection's tail hides the next ${dist(farR - posR, true)}: the fiber may run on as far as ${dist(farR, true)}${basisTxt}.`;
+  // the far side alone, for words that already say the tail hides fiber (a second "hides the next" would repeat it)
+  const farOnlyText = farText && floorR === null ? ` The fiber may run on as far as ${dist(farR, true)}${basisTxt}.` : farText;
   // cannot tell because the pulse cannot resolve the shortfall (src/trace/continuity.ts)
   const pulseNs = typeof d.pulse_ns === 'number' ? d.pulse_ns : null;
   const pulse = pulseNs === null ? 'this' : pulseNs >= 1000 ? `a ${+(pulseNs / 1000).toFixed(1)} us` : `a ${pulseNs} ns`;
@@ -93,7 +95,7 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
     ? `, ${dist(d.short_of_expected_m, true)} short of it: inside the ${dist(d.records_allowance_m, true)} allowed for records that are a little off (2 % of the expected length, at least ${dist(50)})` : '';
   // cannot tell because a strong reflection's receiver tail hides the fiber after it (src/trace/continuity.ts)
   const hiddenTail = cannot && typeof d.hidden_from_past_launch_m === 'number' && typeof d.hidden_length_m === 'number'
-    ? `hides the next ${dist(d.hidden_length_m, true)} of fiber under its receiver tail at ${pulse === 'this' ? 'this pulse width' : pulse + ' pulse'}, so this trace cannot show whether the fiber goes on to its expected length (${dist(exp, true)}) or breaks there. Shoot a shorter pulse or from the far end.`
+    ? `hides the next ${dist(d.hidden_length_m, true)} of fiber under its receiver tail at ${pulse === 'this' ? 'this pulse width' : pulse + ' pulse'}, so this trace cannot show whether the fiber goes on to its expected length (${dist(exp, true)}) or breaks there.${farOnlyText} Shoot a shorter pulse or from the far end.`
     : null;
   const hiddenText = hiddenTail ? `the reflection at ${dist(d.hidden_from_past_launch_m as number, true)}${launch ? ' past the end of the launch cable' : ''} ${hiddenTail}` : null;
   // reaching shown by the far end's reflection alone, past where the backscatter is lost in the noise
@@ -109,7 +111,7 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
   const reached = reached0 && byRecords && seenM !== null && !byReflection ? `No break found: the fiber reaches its expected length (${dist(exp, true)}); the light ends at ${seenAt}${named}${byRecords}. ` : reached0;
   const notConfirmed = hiddenText ? `The far end is not confirmed: ${hiddenText} `
     : unresolved && fe ? `The light ends at ${seenAt}${named}, ${unresolved} `
-    : cannot && fe ? `The far end is not confirmed: this trace shows no light past ${fe}, short of the expected length (${dist(exp, true)}), and that is not proof of a break either. ` : '';
+    : cannot && fe ? `The far end is not confirmed: this trace shows no light past ${fe}, short of the expected length (${dist(exp, true)}), and that is not proof of a break either.${farText} ` : '';
   switch (outcomeFrom(d)) {
     case 'break': {
       const short = exp !== null && typeof f.past_launch_m === 'number' ? `, ${dist(exp - f.past_launch_m, true)} short of the expected length (${dist(exp, true)})` : '';
@@ -126,7 +128,7 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
           ? `The light ends at ${seenAt}, event ${id}${named}, ${unresolved}`
         : d.far_end_not_confirmed === true
           ? `The far end is not confirmed: this trace shows no light past ${at}, event ${id}, short of the expected length (${dist(exp, true)}). This is not proof of a break.${rangeText}`
-          : `The light fades into the noise at ${at}, event ${id}, short of the expected length (${dist(exp, true)}). This is not proof of a break: the shot may not reach that far.`;
+          : `The light fades into the noise at ${at}, event ${id}, short of the expected length (${dist(exp, true)}). This is not proof of a break: the shot may not reach that far.${farText}`;
     case 'reaches_expected':
       return type === 'end'
         ? byReflection
