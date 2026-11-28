@@ -1,0 +1,179 @@
+/**
+ * Run the real page (src/web/static/app.js) against the real server in-process, with a small stand-in for the browser: enough
+ * of the DOM for the page's own code to build its elements, and fetch() bound to app.inject. The tests then read what the page
+ * put on screen (textContent), not how the code is written. PAGE_JS points at another copy of app.js (to prove a mutation is
+ * caught). No dependency: the stand-in is below.
+ */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+type Listener = (e: any) => void;
+
+class FakeText {
+  parentNode: FakeEl | null = null;
+  constructor(public data: string) {}
+  get textContent(): string { return this.data; }
+  set textContent(v: string) { this.data = String(v); }
+}
+type Node = FakeEl | FakeText;
+
+/** One compound selector: tag, #id, .class, [attr] and [attr="value"]; :checked and the like are ignored. */
+function matches(el: FakeEl, compound: string): boolean {
+  const re = /([a-zA-Z][\w-]*)|#([\w-]+)|\.([\w-]+)|\[([\w-]+)(?:="([^"]*)")?\]|:[\w-]+/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(compound))) {
+    if (m[1] && el.tagName !== m[1].toUpperCase()) return false;
+    if (m[2] && el.getAttribute('id') !== m[2]) return false;
+    if (m[3] && !el.className.split(/\s+/).includes(m[3])) return false;
+    if (m[4] !== undefined && m[4]) {
+      const v = el.getAttribute(m[4]);
+      if (v === null) return false;
+      if (m[5] !== undefined && v !== m[5]) return false;
+    }
+  }
+  return true;
+}
+function matchSel(el: FakeEl, sel: string): boolean {
+  return sel.split(',').some((part) => { const p = part.trim().split(/\s+/); return matches(el, p[p.length - 1]); });
+}
+
+export class FakeEl {
+  tagName: string;
+  children: Node[] = [];
+  parentNode: FakeEl | null = null;
+  attrs: Record<string, string> = {};
+  listeners: Record<string, Listener[]> = {};
+  style: Record<string, string> = {};
+  dataset: Record<string, string> = {};
+  hidden = false; disabled = false; checked = false; open = false; tabIndex = 0; scrollTop = 0; width = 0; height = 0;
+  clientWidth = 0; clientHeight = 0; offsetTop = 0; offsetHeight = 0; max = ''; title = '';
+  private _value = '';
+  constructor(tag: string) { this.tagName = tag.toUpperCase(); }
+  get className(): string { return this.attrs['class'] ?? ''; }
+  set className(v: string) { this.attrs['class'] = String(v); }
+  get id(): string { return this.attrs['id'] ?? ''; }
+  get classList() {
+    const self = this;
+    const list = () => self.className.split(/\s+/).filter(Boolean);
+    return {
+      add: (...c: string[]) => { self.className = [...new Set([...list(), ...c])].join(' '); },
+      remove: (...c: string[]) => { self.className = list().filter((x) => !c.includes(x)).join(' '); },
+      toggle: (c: string, on?: boolean) => { const has = list().includes(c); const want = on === undefined ? !has : on; if (want && !has) self.className = [...list(), c].join(' '); if (!want && has) self.className = list().filter((x) => x !== c).join(' '); return want; },
+      contains: (c: string) => list().includes(c),
+    };
+  }
+  setAttribute(k: string, v: string) { if (k === 'class') this.className = v; else this.attrs[k] = String(v); if (k === 'hidden') this.hidden = true; }
+  getAttribute(k: string): string | null { return k === 'class' ? this.className || null : Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+  hasAttribute(k: string) { return this.getAttribute(k) !== null; }
+  removeAttribute(k: string) { delete this.attrs[k]; }
+  get value(): string {
+    if (this.tagName === 'SELECT' && !this._value) { const o = this.options[0]; return o ? o.value : ''; }
+    return this._value;
+  }
+  set value(v: string) { this._value = String(v); }
+  get options(): FakeEl[] { return this.children.filter((c): c is FakeEl => c instanceof FakeEl && c.tagName === 'OPTION'); }
+  get selectedIndex(): number { const i = this.options.findIndex((o) => o.value === this.value); return i < 0 ? 0 : i; }
+  get firstChild(): Node | null { return this.children[0] ?? null; }
+  appendChild<T extends Node>(c: T): T { if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = this; this.children.push(c); return c; }
+  removeChild<T extends Node>(c: T): T { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); c.parentNode = null; return c; }
+  get textContent(): string { return this.children.map((c) => c.textContent).join(''); }
+  set textContent(v: string) { this.children.forEach((c) => { c.parentNode = null; }); this.children = []; if (v !== '' && v !== null && v !== undefined) this.appendChild(new FakeText(String(v))); }
+  addEventListener(type: string, fn: Listener) { (this.listeners[type] ||= []).push(fn); }
+  removeEventListener() { /* not needed */ }
+  dispatch(type: string, extra: Record<string, unknown> = {}) {
+    const ev = { type, target: this, currentTarget: this, key: '', preventDefault() {}, stopPropagation() {}, ...extra };
+    for (const fn of this.listeners[type] ?? []) fn(ev);
+  }
+  click() { this.dispatch('click'); }
+  focus() {} blur() {} scrollIntoView() {} setPointerCapture() {} showModal() { this.open = true; } close() { this.open = false; }
+  getBoundingClientRect() { return { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 }; }
+  contains(x: unknown): boolean { let n = x as Node | null; while (n) { if (n === this) return true; n = n.parentNode; } return false; }
+  closest(sel: string): FakeEl | null { let n: FakeEl | null = this; while (n) { if (matchSel(n, sel)) return n; n = n.parentNode; } return null; }
+  all(): FakeEl[] { const out: FakeEl[] = []; const walk = (e: FakeEl) => { for (const c of e.children) if (c instanceof FakeEl) { out.push(c); walk(c); } }; walk(this); return out; }
+  querySelectorAll(sel: string): FakeEl[] { return this.all().filter((e) => matchSel(e, sel)); }
+  querySelector(sel: string): FakeEl | null { return this.querySelectorAll(sel)[0] ?? null; }
+  getContext() {
+    return new Proxy({}, { get: (_t, k) => (k === 'measureText' ? (s: string) => ({ width: String(s).length * 7 }) : () => undefined), set: () => true });
+  }
+}
+
+export interface Page {
+  byId: (id: string) => FakeEl;
+  settle: () => Promise<void>;
+  /** The text of the trace list row of a file: its badge. */
+  listBadge: (file: string) => string;
+  /** The badge of the open trace's row in the cable table. */
+  cableBadge: () => string;
+}
+
+/** Load the page against an app (buildApp), with every request sent as the given key and meters as the unit. */
+export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string): Page {
+  const js = readFileSync(process.env.PAGE_JS || join(process.cwd(), 'src/web/static/app.js'), 'utf8');
+  const ids = new Map<string, FakeEl>();
+  const docListeners: Record<string, Listener[]> = {};
+  const byId = (id: string) => {
+    let e = ids.get(id);
+    if (!e) {
+      const tag = /^(gr-profile|gr-conn|gr-launch|gr-recv|cmp-with)$/.test(id) ? 'select' : /^(expected|apikey|file|cur-a|cur-b|gr-launch-m|gr-recv-m|t-sor|t-eng|t-ai|gr-ref)$/.test(id) ? 'input' : id === 'note' ? 'textarea' : 'div';
+      e = new FakeEl(tag);
+      e.setAttribute('id', id);
+      ids.set(id, e);
+      if (id === 'gr-launch-mw' || id === 'gr-recv-mw') e.appendChild(new FakeEl('label'));
+    }
+    return e;
+  };
+  const root = new FakeEl('html');
+  const body = new FakeEl('body');
+  const document = {
+    getElementById: byId,
+    createElement: (t: string) => new FakeEl(t),
+    createTextNode: (s: string) => new FakeText(s),
+    querySelector: (sel: string) => [...ids.values()].flatMap((e) => [e, ...e.all()]).find((e) => matchSel(e, sel)) ?? null,
+    querySelectorAll: (sel: string) => [...ids.values()].flatMap((e) => [e, ...e.all()]).filter((e) => matchSel(e, sel)),
+    documentElement: root,
+    body,
+    activeElement: null,
+    addEventListener: (t: string, fn: Listener) => { (docListeners[t] ||= []).push(fn); },
+  };
+  let pending = 0;
+  const fetch = async (url: string, opts: any = {}) => {
+    pending++;
+    try {
+      const headers = { ...(opts.headers || {}), authorization: `Bearer ${key}` };
+      const r = await app.inject({ method: opts.method || 'GET', url, headers, payload: opts.body });
+      return {
+        ok: r.statusCode >= 200 && r.statusCode < 300, status: r.statusCode, type: 'basic',
+        headers: { get: (n: string) => r.headers[n.toLowerCase()] ?? null },
+        json: async () => JSON.parse(r.body), blob: async () => r.rawPayload,
+      };
+    } finally {
+      pending--;
+    }
+  };
+  const store: Record<string, string> = { 'bs-units': 'm' };
+  const localStorage = { getItem: (k: string) => store[k] ?? null, setItem: (k: string, v: string) => { store[k] = v; } };
+  const window = { matchMedia: () => ({ matches: false, addEventListener() {}, addListener() {} }), devicePixelRatio: 1, addEventListener() {} };
+  const getComputedStyle = () => ({ getPropertyValue: () => '' });
+  const location = { hash: '', pathname: '/', search: '', href: 'http://localhost/', reload() {} };
+  const history = { replaceState() {} };
+  new Function('window', 'document', 'fetch', 'localStorage', 'getComputedStyle', 'location', 'history', js)(window, document, fetch, localStorage, getComputedStyle, location, history);
+  const settle = async () => {
+    let quiet = 0;
+    for (let i = 0; i < 200 && quiet < 4; i++) { await new Promise((r) => setTimeout(r, 50)); quiet = pending === 0 ? quiet + 1 : 0; }
+  };
+  const find = (el: FakeEl, pred: (e: FakeEl) => boolean) => el.all().find(pred) ?? null;
+  return {
+    byId, settle,
+    listBadge: (file) => {
+      const li = byId('session-list').children.find((c) => c instanceof FakeEl && c.textContent.includes(file)) as FakeEl | undefined;
+      const b = li ? find(li, (e) => e.className.split(/\s+/).includes('badge')) : null;
+      return b ? b.textContent : '(no row)';
+    },
+    cableBadge: () => {
+      const row = find(byId('cable-out'), (e) => e.tagName === 'TR' && e.className.split(/\s+/).includes('is-sel'));
+      const td = row ? find(row, (e) => e.className.split(/\s+/).includes('k-pf')) : null;
+      return td ? td.textContent : '(no row)';
+    },
+  };
+}

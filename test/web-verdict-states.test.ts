@@ -15,7 +15,8 @@ import { defaultDeps } from '../src/tools/deps.js';
 import { allGridCases } from './end-grid-cases.js';
 import { KEY, testConfig } from './service-doubles.js';
 
-const js = readFileSync(join(process.cwd(), 'src/web/static/app.js'), 'utf8');
+// PAGE_JS: another copy of app.js, to prove a mutation is caught (as in test/page-dom.ts).
+const js = readFileSync(process.env.PAGE_JS || join(process.cwd(), 'src/web/static/app.js'), 'utf8');
 const src = /\/\/ <verdict>([\s\S]*?)\/\/ <\/verdict>/.exec(js)?.[1] ?? '';
 
 type Finding = { trace_id: string; event_id: string; outcome: string; reaches_expected?: boolean | null; continuity?: string };
@@ -112,10 +113,10 @@ describe('page: Cannot tell never reads Pass or Fail, and is not Not graded', ()
     assert.equal(api.effectivePass(false, true, true, true), false);
   });
 
-  it('from the finding, the grade or both, over a passing or a failing grade: Cannot tell in the bar, the list and the tally', () => {
+  it('from the finding, the grade or both, over a passing grade or none: Cannot tell in the bar, the list and the tally', () => {
     const cases: Array<Partial<State>> = [
       { finding: cannotTellFinding() }, { grade: cannotTellGrade() }, { grade: cannotTellGrade(), finding: cannotTellFinding() },
-      { grade: grade(true), finding: cannotTellFinding() }, { grade: grade(false), finding: cannotTellFinding() },
+      { grade: grade(true), finding: cannotTellFinding() },
     ];
     for (const st of cases) {
       const r = rig(st, { pf: true, gp: true });
@@ -132,6 +133,23 @@ describe('page: Cannot tell never reads Pass or Fail, and is not Not graded', ()
     const l = rig().api.entryLabel({ pf: false, ct: true, ng: true });
     assert.equal(l.word, 'Cannot tell', 'not Not graded');
     assert.ok(neither(l));
+  });
+
+  it('a failing grade stays Fail when the far end cannot be told too, and says both', () => {
+    const failingCannotTell: GradeReply = { trace_id: 't1', grade: { pass: false, continuity: 'cannot_tell', checks: [{ pass: false }, { pass: true }] } };
+    for (const st of [{ grade: grade(false), finding: cannotTellFinding() }, { grade: failingCannotTell }, { grade: failingCannotTell, finding: cannotTellFinding() }] as Array<Partial<State>>) {
+      const r = rig(st, { pf: true, gp: true });
+      const v = r.api.openVerdict();
+      assert.equal(v.pass, false, JSON.stringify(st));
+      assert.equal(v.cannotTell, true);
+      assert.deepEqual(r.api.verdictLabel(v), { word: 'Fail, far end not confirmed', tone: 'bad' });
+      r.api.syncOpenPf();
+      assert.equal(r.entry.pf, false);
+      assert.deepEqual(r.api.entryLabel(r.entry), { word: 'Fail, far end not confirmed', tone: 'bad' });
+    }
+    const { api } = rig();
+    assert.equal(api.effectivePass(false, false, false, true), false, 'a failing grade is not replaced');
+    assert.equal(api.effectivePass(true, false, false, true), null, 'only a Pass is');
   });
 
   it('an out-of-date cannot-tell finding is not taken as current', () => {
