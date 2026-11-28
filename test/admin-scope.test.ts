@@ -124,6 +124,62 @@ describe('the admin scope is never a default', () => {
     refused({ ...GATE_ENV.oidc, AUTH_ADMIN_ROLE: 'has space' }, /AUTH_ADMIN_ROLE must be/);
   });
 
+  it('google:<email> needs Google to vouch for the domain: a consumer account with the admin address stays a member', async () => {
+    // An ALB signing in with Google, the admin's address allowed, and a consumer account (no hd) using that address.
+    const env = { ...GATE_ENV.albGoogle, AUTH_ALLOWED_DOMAINS: '', AUTH_ALLOWED_EMAILS: 'boss@example.net', AUTH_ADMINS: 'google:boss@example.net' };
+    const c = config(env);
+    const who = async (payload: object) => {
+      const r = await new Gate(c.auth.gate!, { fetchText }).verify({ 'x-amzn-oidc-data': albTok({ iss: 'https://accounts.google.com' }, payload) });
+      assert.ok(r.ok, r.ok ? '' : r.reason);
+      return roleOf(personIdentity(r.user), c.auth.gate!.roles);
+    };
+    assert.equal(await who({ sub: 'consumer-1', email: 'boss@example.net', email_verified: true }), 'member', 'no hd: Google does not vouch for a Workspace domain');
+    assert.equal(await who({ sub: 'workspace-1', email: 'boss@example.net', email_verified: true, hd: 'example.net' }), 'admin', 'the same address in a verified Workspace domain');
+  });
+
+  it('IAP: google:<email> counts only for a Google account (subject accounts.google.com:...), not an Identity Platform user', async () => {
+    const c = config({ ...GATE_ENV.iap, AUTH_ADMINS: 'google:boss@example.net' });
+    const who = async (sub: string) => {
+      const r = await new Gate(c.auth.gate!, { fetchText }).verify({ 'x-goog-iap-jwt-assertion': iapTok({ sub, email: 'boss@example.net', hd: 'example.net' }) });
+      assert.ok(r.ok, r.ok ? '' : r.reason);
+      return roleOf(personIdentity(r.user), c.auth.gate!.roles);
+    };
+    assert.equal(await who('accounts.google.com:1077'), 'admin');
+    assert.equal(await who('securetoken.google.com/my-project:uid-1077'), 'member');
+  });
+
+  it('an Entra app role is compared exactly: another case is another role', async () => {
+    const roles = config({ ...GATE_ENV.oidc, AUTH_ADMIN_ROLE: 'BackScatteR.Admin' }).auth.gate!.roles;
+    const gate = new Gate(config(GATE_ENV.oidc).auth.gate!, { fetchText });
+    const who = async (r: string[]) => {
+      const v = await gate.verify(bearer(entraTok({ oid: 'oid-case', preferred_username: 'tech@example.net', roles: r })));
+      assert.ok(v.ok);
+      return roleOf(personIdentity(v.user), roles);
+    };
+    assert.equal(await who(['BackScatteR.Admin']), 'admin');
+    for (const r of ['backscatter.admin', 'BACKSCATTER.ADMIN', 'BackScatteR.Admin ', 'BackScatteR.Admins']) assert.equal(await who([r]), 'member', JSON.stringify(r));
+  });
+
+  it('a role setting that can never take effect is refused at startup, by name', () => {
+    refused({ AUTH_MODE: 'apikey', API_KEYS, AUTH_ADMINS: `${ENTRA_V2}|oid-1` }, /AUTH_ADMINS is read only with AUTH_MODE=proxy/);
+    refused({ AUTH_MODE: 'local', AUTH_ADMIN_ROLE: 'BackScatteR.Admin' }, /AUTH_ADMIN_ROLE is read only with AUTH_MODE=proxy/);
+    refused({ AUTH_MODE: 'lan', LAN_HOSTS: 'otdr.lan', AUTH_DEFAULT_ROLE: 'viewer' }, /AUTH_DEFAULT_ROLE is read only with AUTH_MODE=proxy/);
+    // an entry for another Entra tenant, or an issuer this gate never signs anyone in with
+    refused({ ...GATE_ENV.oidc, AUTH_ADMINS: 'https://login.microsoftonline.com/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee/v2.0|oid-1' }, /another Entra tenant \(aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\)/);
+    refused({ ...GATE_ENV.alb, AUTH_ADMINS: 'https://login.microsoftonline.com/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee/v2.0|sub-1' }, /another Entra tenant/);
+    refused({ ...GATE_ENV.cloudflare, AUTH_ADMINS: `${ENTRA_V2}|oid-1` }, /an issuer this gate never signs anyone in with.*gwi-test\.cloudflareaccess\.com/);
+    refused({ ...GATE_ENV.iap, AUTH_ADMINS: 'https://accounts.google.com|42' }, /never signs anyone in with/);
+    // a google: entry where no Google sign-in happens
+    refused({ ...GATE_ENV.cloudflare, AUTH_ADMINS: 'google:boss@example.net' }, /"google:boss@example.net" can never take effect/);
+    refused({ ...GATE_ENV.alb, AUTH_ADMINS: 'google:boss@example.net' }, /signs nobody in with Google/);
+    refused({ AUTH_MODE: 'proxy', AUTH_PROXY: 'oidc', AUTH_ENTRA_TENANT_ID: GATE_ENV.oidc.AUTH_ENTRA_TENANT_ID, AUTH_ENTRA_CLIENT_ID: GATE_ENV.oidc.AUTH_ENTRA_CLIENT_ID, AUTH_ADMINS: 'google:boss@example.net' }, /signs nobody in with Google/);
+    // accepted: what the gate can sign in with, and anything behind an ALB that pins no issuer (outside production)
+    assert.equal(config({ ...GATE_ENV.cloudflare, AUTH_ADMINS: 'https://gwi-test.cloudflareaccess.com|cf-sub' }).auth.gate!.roles.admins.length, 1);
+    assert.equal(config({ ...GATE_ENV.iap, AUTH_ADMINS: 'google:boss@example.net,https://cloud.google.com/iap|accounts.google.com:1' }).auth.gate!.roles.admins.length, 2);
+    assert.equal(config({ ...GATE_ENV.albAny, AUTH_ADMINS: 'google:boss@example.net,https://idp.example.org|okta-7' }).auth.gate!.roles.admins.length, 2);
+    assert.equal(config({ ...GATE_ENV.albGoogle, AUTH_ADMINS: 'google:boss@example.net' }).auth.gate!.roles.admins.length, 1);
+  });
+
   it('roles give scopes from the member scopes: viewer read only, admin member plus admin, never twice', () => {
     const member = ['read', 'locate', 'ask'] as const;
     assert.deepEqual(scopesForRole('viewer', member), ['read']);

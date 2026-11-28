@@ -6,7 +6,7 @@ import http from 'node:http';
 import { describe, it } from 'node:test';
 import { createAnthropicClient } from '../src/agent/anthropic.js';
 import { createModelClient } from '../src/agent/client.js';
-import { aiEndpointAllowed, ConfigError, loadConfig } from '../src/config.js';
+import { aiEndpointAllowed, ConfigError, keyIdOf, loadConfig } from '../src/config.js';
 import { isGoogleIssuer } from '../src/http/gate.js';
 import { logStartupNotices, startupNotices } from '../src/http/startup.js';
 import { KEY } from './service-doubles.js';
@@ -199,9 +199,19 @@ describe('startup notices', () => {
   });
 
   it('say nothing about protections on a normal configuration, and name the host with the AI off', () => {
-    assert.deepEqual(startupNotices(loadConfig({ ...prod })), []);
-    const n = startupNotices(loadConfig({ ...prod, ...bedrock }));
-    assert.deepEqual(n, [{ level: 'info', msg: 'AI endpoint: bedrock_mantle at bedrock-mantle.us-east-1.api.aws' }]);
+    // A normal production configuration names an admin key; without one the only line is the no-admin warning (below).
+    const withAdmin = { ...prod, API_KEYS: `${KEY},${KEY}-admin:admin` };
+    const adminLine = { level: 'info', msg: `API keys with the admin scope: ${keyIdOf(`${KEY}-admin`)}` };
+    assert.deepEqual(startupNotices(loadConfig({ ...withAdmin })), [adminLine]);
+    const n = startupNotices(loadConfig({ ...withAdmin, ...bedrock }));
+    assert.deepEqual(n, [{ level: 'info', msg: 'AI endpoint: bedrock_mantle at bedrock-mantle.us-east-1.api.aws' }, adminLine]);
+  });
+
+  it('name the admin keys by key id only, and warn in production when nobody is an admin', () => {
+    const msgs = startupNotices(loadConfig({ ...prod, API_KEYS: `${KEY}:read+admin` })).map((x) => x.msg).join('\n');
+    assert.ok(msgs.includes(keyIdOf(KEY)) && !msgs.includes(KEY), 'the key id, never the key');
+    assert.deepEqual(startupNotices(loadConfig({ ...prod })), [{ level: 'warn', msg: 'No admin is configured: nobody can use /v1/admin. Give an API key :admin in API_KEYS (docs/auth.md, Roles)' }]);
+    assert.deepEqual(startupNotices(loadConfig({ ...dev })), [], 'not outside production');
   });
 
   it('flag the test-double switch outside production', () => {

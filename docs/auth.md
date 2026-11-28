@@ -120,10 +120,15 @@ An Entra token whose `idp` names another identity provider is a guest from elsew
 
 Everyone signed in is a **member** and gets `AUTH_USER_SCOPES`. `AUTH_DEFAULT_ROLE=viewer` makes them read only instead. An **admin** gets the member scopes plus `admin`, which everything under `/v1/admin` needs (there are no admin routes yet). Nobody is an admin by default, and neither `AUTH_USER_SCOPES` nor `AUTH_DEFAULT_ROLE` can make everyone one. A person is an admin when:
 
-- `AUTH_ADMINS` names them as `<issuer>|<subject>`, with the issuer and the id from the table above (for example `https://login.microsoftonline.com/<tenant>/v2.0|<oid>`), or, for a Google account in a verified Workspace domain, as `google:<email>`. An Entra email is never used: Microsoft's guidance is that email must not decide access, and an address can pass to a new hire.
-- or, with `oidc` and Entra ID, their token carries the app role named in `AUTH_ADMIN_ROLE` (create an app role such as `BackScatteR.Admin` and assign it).
+- `AUTH_ADMINS` names them as `<issuer>|<subject>`, with the issuer and the id from the table above, or, for a Google account in a verified Workspace domain, as `google:<email>` (behind IAP, only a Google account, whose subject starts `accounts.google.com:`). An Entra email is never used: Microsoft's guidance is that email must not decide access, and an address can pass to a new hire. Examples:
+  - `oidc` with Entra ID: `https://login.microsoftonline.com/<tenant>/v2.0|<oid>`, the person's object ID (Entra admin center, Users, the user, Object ID).
+  - `alb` with Entra ID: `https://login.microsoftonline.com/<tenant>/v2.0|<sub>`. Here the subject is the pairwise `sub` Entra issues to the load balancer's app registration, not the `oid`, and the Entra admin center does not show it: it is in the ID token Entra issues to that app (sign in to the app and decode the token, or read the sign-in from the identity provider's side). The service does not yet show a signed-in person their own subject; that is planned before the admin routes exist.
+  - `cloudflare`: `https://<team>.cloudflareaccess.com|<sub>`. An admin named by a Cloudflare identity is reached through every login method the Access application allows, so restrict the Access application to the login methods you trust before you name an admin.
+- or, with `oidc` and Entra ID, their token carries the app role named in `AUTH_ADMIN_ROLE` (create an app role such as `BackScatteR.Admin` and assign it). The value is compared exactly, case included.
 
-The role is worked out again on every request from the signed token. An API key is an admin only with an explicit `:admin` in `API_KEYS`.
+The role is worked out again on every request from the signed token. An API key is an admin only with an explicit `:admin` in `API_KEYS`, and at startup the service logs which keys those are, by key id (never the key). In production it warns when nobody is an admin.
+
+A role setting that can never take effect stops startup with a message that names it: any of `AUTH_ADMINS`, `AUTH_ADMIN_ROLE` and `AUTH_DEFAULT_ROLE` without `AUTH_MODE=proxy`, an `AUTH_ADMINS` entry whose issuer this gate never signs anyone in with (another Entra tenant, for example), and a `google:` entry where nobody signs in with Google.
 
 ## Troubleshooting
 
@@ -162,7 +167,7 @@ it on a network guests share unless that is what you want.
 
 ## Keys (`AUTH_MODE=apikey`)
 
-`API_KEYS=key1,key2:read+locate`, 16+ characters each. A key without a suffix gets `read`, `locate` and `ask`, never `admin`; only `key:...+admin` has it (`openssl rand -hex 24`), compared as sha256 digests in constant time. The page asks for one and keeps it in memory for the tab only.
+`API_KEYS=key1,key2:read+locate`, 16+ characters each. A key without a suffix gets `read`, `locate` and `ask`, never `admin`; only `key:...+admin` has it. **Upgrade note:** up to version 2.3.2, an entry that ended in `:admin` (or `:read+admin` and the like) was a key with every scope whose text included that suffix. It is now the key before the colon with the scopes it names: the full text no longer works as a key (401), and the shorter one is an admin key. Check `API_KEYS` for such an entry before upgrading; the startup log names the admin keys by key id (`openssl rand -hex 24`), compared as sha256 digests in constant time. The page asks for one and keeps it in memory for the tab only.
 
 **Keys from a mounted file.** `API_KEYS_FILE` names a file that holds the same list (comma separated, or one entry per line; a trailing newline is ignored). It is read at startup, only when `API_KEYS` is empty: when both are set, `API_KEYS` wins and the file is not opened. Startup fails with `API_KEYS_FILE is empty` or `API_KEYS_FILE cannot be read`; the message never contains the keys or the path.
 

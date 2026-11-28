@@ -51,6 +51,16 @@ export function startupNotices(config: Config): StartupNotice[] {
     out.push({ level: 'warn', msg: `SHUTDOWN_DEADLINE_MS=${config.shutdownDeadlineMs} is below the longest request (${config.longestRequestMs} ms): a running ask can be ended at shutdown before it would have finished` });
   }
 
+  // Who holds the admin scope (src/roles.ts): the API keys by the key id the logs already use, never a key or part of one.
+  const adminKeys = config.auth.keyIds.filter((_, i) => (config.auth.keyScopes[i] ?? []).includes('admin'));
+  if (adminKeys.length) out.push({ level: 'info', msg: `API keys with the admin scope: ${adminKeys.join(', ')}` });
+  const roles = config.auth.gate?.roles;
+  const adminPeople = !!roles && (roles.admins.length > 0 || !!roles.adminAppRole);
+  if (config.environment === 'production' && (mode === 'apikey' || mode === 'proxy') && !adminKeys.length && !adminPeople) {
+    const how = mode === 'proxy' ? 'Name one in AUTH_ADMINS or AUTH_ADMIN_ROLE, or give an API key :admin in API_KEYS' : 'Give an API key :admin in API_KEYS';
+    out.push({ level: 'warn', msg: `No admin is configured: nobody can use /v1/admin. ${how} (docs/auth.md, Roles)` });
+  }
+
   if (config.ai.allowNonAws) out.push(off('AGENT_ALLOW_NON_AWS=true: the model client may talk to any host, including over plain http (test doubles only)'));
   if (config.environment !== 'production') {
     if (bound) out.push(off(`ENVIRONMENT=development with HOST=${config.host}: the production refusals and the Strict-Transport-Security header are off on a reachable address; set ENVIRONMENT=production on a server`));

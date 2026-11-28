@@ -3,7 +3,7 @@
  * Secrets (API_KEYS, BEDROCK_API_KEY, ANTHROPIC_API_KEY; each also from a mounted file via its _FILE twin) are never logged: use redactedConfig() for anything printed.
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { albKeysBase, cloudflareIssuer, cloudflareJwks, ENTRA_ISSUER, ENTRA_JWKS, ENTRA_JWKS_V1, entraTenantOf, GATE_HEADERS, GOOGLE_JWKS, isGoogleIssuer, IAP_JWKS, type GatePreset, type GateSettings } from './http/gate.js';
+import { albKeysBase, cloudflareIssuer, cloudflareJwks, ENTRA_ISSUER, ENTRA_JWKS, ENTRA_JWKS_V1, entraTenantOf, GATE_HEADERS, GOOGLE_JWKS, IAP_ISSUER, isGoogleIssuer, IAP_JWKS, type GatePreset, type GateSettings } from './http/gate.js';
 import { ADMIN_SCOPE, type AdminRule, type RoleSettings } from './roles.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { isIP } from 'node:net';
@@ -449,6 +449,12 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       if (k.length < 16) issues.push(`API_KEYS entry ${i + 1} is shorter than 16 characters`);
       if (/\s/.test(k)) issues.push(`API_KEYS entry ${i + 1} contains whitespace`);
       if (k.startsWith('eyJ')) issues.push(`API_KEYS entry ${i + 1} looks like a JWT; use a random key (openssl rand -hex 24)`);
+    }
+  }
+  // The role settings are read only behind a gate: anywhere else they could never take effect, so they are refused.
+  if (!opts.local && e.AUTH_MODE !== 'proxy') {
+    for (const [name, set] of [['AUTH_ADMINS', e.AUTH_ADMINS.length > 0], ['AUTH_ADMIN_ROLE', !!e.AUTH_ADMIN_ROLE], ['AUTH_DEFAULT_ROLE', !!e.AUTH_DEFAULT_ROLE]] as const) {
+      if (set) issues.push(`${name} is read only with AUTH_MODE=proxy (people signed in through a gate); with AUTH_MODE=${e.AUTH_MODE} it would never take effect. Remove it; an API key gets the admin scope with :admin in API_KEYS`);
     }
   }
   const gate = e.AUTH_MODE === 'proxy' && !opts.local ? gateSettings(e, prod, issues) : null;
@@ -904,7 +910,33 @@ function gateSettings(e: z.infer<typeof EnvSchema>, prod: boolean, issues: strin
     }
     if (!t && !c && !g) issues.push('AUTH_PROXY=oidc needs AUTH_ENTRA_TENANT_ID + AUTH_ENTRA_CLIENT_ID, and/or AUTH_GOOGLE_CLIENT_ID + AUTH_ALLOWED_DOMAINS');
   }
+  if (issues.length === n) adminsReachable(s, issues);
   return issues.length > n ? null : s;
+}
+
+/**
+ * An AUTH_ADMINS entry this gate can never match would start without a word and never make anyone an admin: refused, with
+ * the issuers this gate does sign people in with. An ALB with no issuer pinned (outside production) may sign in with any.
+ */
+function adminsReachable(s: GateSettings, issues: string[]): void {
+  const GOOGLE = 'https://accounts.google.com';
+  // null: any issuer (an ALB that pins none)
+  const issuers: string[] | null =
+    s.alb ? (s.alb.issuers.length ? s.alb.issuers.map(personIssuer) : null)
+    : s.cloudflare ? [s.cloudflare.issuer]
+    : s.iap ? [IAP_ISSUER]
+    : [...(s.entra ? [ENTRA_ISSUER(s.entra.tenant)] : []), ...(s.google ? [GOOGLE] : [])];
+  const google = issuers === null || issuers.includes(GOOGLE) || issuers.includes(IAP_ISSUER);
+  const names = (issuers ?? []).join(', ');
+  for (const a of s.roles.admins) {
+    if (a.kind === 'google' && !google) {
+      issues.push(`AUTH_ADMINS entry "google:${a.email}" can never take effect: this gate (AUTH_PROXY=${s.preset}) signs nobody in with Google (it signs in with ${names}). Name the admin by issuer and subject instead`);
+    } else if (a.kind === 'person' && issuers !== null && !issuers.includes(a.issuer)) {
+      const tenant = entraTenantOf(a.issuer);
+      const why = tenant && issuers.some((i) => entraTenantOf(i)) ? `another Entra tenant (${tenant})` : `an issuer this gate never signs anyone in with`;
+      issues.push(`AUTH_ADMINS entry "${a.issuer.slice(0, 120)}|..." names ${why}; this gate (AUTH_PROXY=${s.preset}) signs people in with ${names}, so the entry can never take effect`);
+    }
+  }
 }
 
 export type AuthResult = { ok: true; keyId: string; scopes: Scope[] } | { ok: false };
