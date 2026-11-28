@@ -1,0 +1,66 @@
+# Changelog
+
+All notable changes to BackScatteR (`backscatter-api`) are written here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions are numbered like [Semantic Versioning](https://semver.org/). There is no written compatibility or deprecation policy yet, and some releases below added features in a patch number, so read "Changed" before upgrading ([docs/operations.md](docs/operations.md#upgrade-and-rollback)).
+
+Entries come from `git log` and the tag messages. Upgrade notes are marked **Upgrade note**.
+
+## [Unreleased]
+
+## [2.3.2] - 2026-10-31
+
+### Added
+
+- `AUTH_MODE=lan`: no key and no sign-in, for a server on a trusted private network such as a home network. It answers only private peer addresses (a public address gets `403 not_lan`), only the names in the new `LAN_HOSTS` setting or `localhost` in the `Host` header (anything else gets `421 host_not_allowed`, naming the addresses to use, which also blocks DNS rebinding), and no cross-site writes. Rate limits count per device address. The page says "Home network" and the Legal dialog says who can get in. See [docs/auth.md](docs/auth.md).
+- `LAN_HOSTS`: plain host names or IPv4 addresses, checked one label at a time. With `lan`, the service refuses `TRUST_PROXY=true` and any `CORS_ORIGINS` outside `localhost` and `LAN_HOSTS`.
+
+## [2.3.1] - 2026-10-31
+
+### Added
+
+- A Legal and Security dialog in the page, opened from the footer or `/#legal` and `/#security`: terms, privacy notice, security summary, open-source credits and copyright. Its privacy text is filled from the running settings (how long traces are kept, whether they go to disk, which AI service gets data, who can get in). `LICENSE` and `THIRD-PARTY-NOTICES.txt` ship in the repository and in the image.
+- `/.well-known/security.txt` (RFC 9116), public without sign-in, and the `PUBLIC_URL` setting for its `Canonical` line.
+- The AI second opinion: an advisory read of two code-drawn pictures of the trace by a Claude model, off by default (`REVIEW_ENABLED`), Anthropic only. It never changes the fault, the verdict or the next steps. `POST /v1/traces/:id/review`, a page section, `bsx review`, and the settings `ANTHROPIC_REVIEW_MODEL` (default `claude-opus-5-5`), `REVIEW_EFFORT` and `REVIEW_DEADLINE_MS`.
+- Trace pictures drawn by code, with no model call: `GET /v1/traces/:id/plot.png`, `bsx plot` and the MCP tool `trace_plot`.
+- Feet or meters for everything the server writes in words: the answer, next steps, grading text, CSV headers, PDF reports and CLI output. `DEFAULT_UNITS` (feet by default) and `units=ft|m` on any request. JSON numbers stay in meters.
+- Parallel upload of many files on the page, with retries, a cancel button and the per-key limit of 200 traces. `GET /v1/traces` lists the caller's own traces so the page can rebuild its list after a reload.
+- `deterministic_only` on `POST /v1/ask`: the code's answer alone, with no model call, to re-read it in another unit.
+- `offset_m` in `GET /v1/traces/:id/samples`, saying where sample 0 sits on the display scale.
+- Reports and exports (PDF, CSV) take `expected_length_m`, so they carry the same finding and grade as the answer.
+- `Retry-After` on every `429` and `503`, honored by the page.
+
+### Changed
+
+- **Upgrade note:** `TRACE_MAX_PER_KEY` now defaults to 200 (it was 50).
+- **Upgrade note:** `RATE_LIMIT_BURST` must be at least 6, the cost of the dearest request. The service refuses to start below it.
+- **Upgrade note:** the Docker image now runs as user `bsapi`, uid and gid 10001 (it was uid 1000). A `PERSIST_DIR` volume written by an older image must be made owned by 10001. The runtime image no longer contains `npm`, `npx`, `corepack` or `yarn`, and the EKS manifests are hardened.
+- Every distance in the answer text is measured past the launch cable, and says which basis it uses. With no launch cable there is one plain distance.
+- A healthy fiber gets "No break found", never an invented break. A break is claimed only when the light ends short of an expected length you gave, and a marginal event is not called a break.
+- When the AI cross-check fails, the verdict and next steps are never taken from the model.
+- The page names the distance basis wherever it shows a distance, fingerprints its brand and font URLs, and keeps one source of truth for the fault.
+
+### Fixed
+
+- Listing persisted traces no longer analyzes them: it reads only their stored metadata, and the number of files read is bounded.
+- Exports no longer fail on a trace with no end event. Positions in the second opinion are labeled past the launch cable.
+- The second opinion handles an empty first answer from the model, and rendered trace pictures are cached and encoded more cheaply.
+- The gainer check now also runs on events described by `describe_event`.
+- The audit record for a second opinion keeps its count, kinds and status. Deterministic asks are audited.
+- Several quality fixes from static analysis (linear-time regular expressions, small code smells).
+
+## [2.3.0] - 2026-10-31
+
+The first tagged release. `package.json` said `0.1.0` until this version, so the history before it has no version numbers. What follows is what a 2.3.0 install contains that earlier snapshots did not.
+
+### Added
+
+- Fault answers along the fiber: which event, the distance on the instrument's display, the distance past the launch cable, the plus or minus, the loss and reflectance, the pass or fail verdict and next steps.
+- A possible-gainer flag on one-way shots: low confidence, the gainer named, and the next step to shoot from the other end and use the two-way average.
+- Claude Sonnet 5.5 (`claude-sonnet-5-5`) as the default model on the Anthropic API.
+- An enterprise redesign of the page: a result bar, a trace list, tabs, unit and theme switches, brand assets, favicons and self-hosted fonts.
+- The OTDR workbench: event labels and hand-added events ([docs/labels.md](docs/labels.md)), cursor measurements ([docs/measurements.md](docs/measurements.md)), span and pass / fail against cited limit profiles with shot-quality checks ([docs/pass-fail.md](docs/pass-fail.md)), bidirectional, two-wavelength and baseline comparison and the whole-cable batch ([docs/multi-trace.md](docs/multi-trace.md)), multimode 850 / 1300 nm ([docs/multimode.md](docs/multimode.md)), and PDF, CSV and `.sor` exports ([docs/reports.md](docs/reports.md)), with the REST routes, MCP tools and page to match.
+- Sign-in through Entra ID or Google behind a gate (`AUTH_MODE=proxy`: AWS load balancer, Cloudflare Access, Google IAP, oauth2-proxy), and `AUTH_MODE=local` for Docker on your own computer ([docs/auth.md](docs/auth.md)). An EKS deployment behind an Application Load Balancer ([docs/eks.md](docs/eks.md)).
+
+### Changed
+
+- When the model's pick agrees with the code, the answer, verdict, next steps and warnings are the code's own, and the model can only lower the confidence.
+- The evaluation scores the distance along the fiber (display distance and distance past the launch cable).
