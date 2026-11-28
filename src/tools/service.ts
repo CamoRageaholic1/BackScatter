@@ -267,10 +267,12 @@ export async function clearLabels(ctx: ServiceCtx, traceId: string): Promise<Sto
  * uploaded after a delete, or a replace with another launch)? A trace id is the file's sha256, so it comes back; createdAt
  * does not: the store sets it only when it stores an analysis (an upload or a replace), keeps it on every change of the
  * labels, events or length and on a same-bytes reuse, and reloads it from the metadata file after an eviction or a restart
- * on the same PERSIST_DIR (src/store.ts). Null `now` (deleted or expired) is never the same.
+ * on the same PERSIST_DIR (src/store.ts). The database driver also sets `gen`, a number its row gets whenever an analysis
+ * is stored, so a delete and a re-upload within one millisecond are told apart too; the memory store leaves it unset on
+ * both sides. Null `now` (deleted or expired) is never the same.
  */
 export function sameStoredTrace(pinned: StoredTrace, now: StoredTrace | null): now is StoredTrace {
-  return !!now && now.id === pinned.id && now.sha256 === pinned.sha256 && now.createdAt === pinned.createdAt;
+  return !!now && now.id === pinned.id && now.sha256 === pinned.sha256 && now.createdAt === pinned.createdAt && now.gen === pinned.gen;
 }
 
 /**

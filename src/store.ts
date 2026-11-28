@@ -64,6 +64,12 @@ export interface StoredTrace {
    * bumped in each UPDATE and compared per row (src/trace-repo.ts).
    */
   rev: number;
+  /**
+   * Which stored trace this is, when the driver keeps it apart from createdAt (the database driver: set when an analysis is
+   * stored, kept by every other change; the same bytes stored again after a delete get another). Unset in memory, where
+   * createdAt alone says it (src/tools/service.ts, sameStoredTrace).
+   */
+  gen?: number;
 }
 
 /** A hand-added event as stored (and persisted): the measured values, never recomputed on reload. */
@@ -117,11 +123,12 @@ export function headerOf(e: StoredTrace): RowHeader {
 }
 
 /** An expected length as stored: 1 to 400000 m past the launch cable (the routes' range), else undefined. */
-function cleanExpected(v: unknown): number | undefined {
+export function cleanExpected(v: unknown): number | undefined {
   return typeof v === 'number' && Number.isFinite(v) && v >= 1 && v <= 400000 ? v : undefined;
 }
 
-function headerFromMeta(h: unknown): RowHeader {
+/** A stored header (persisted metadata, or a database row), cleaned as it is read. */
+export function headerFromMeta(h: unknown): RowHeader {
   const o = h && typeof h === 'object' ? (h as Record<string, unknown>) : {};
   const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
   const str = (v: unknown, max: number) => (typeof v === 'string' ? cleanText(v, max) : null);
@@ -230,7 +237,7 @@ function writeAtomic(path: string, data: string | Uint8Array): void {
  * Freeze every plain object and array under `v`, once each. Typed arrays and other array buffer views are left as they are:
  * the language cannot freeze one that has elements.
  */
-function deepFreeze(v: unknown): void {
+export function deepFreeze(v: unknown): void {
   const todo: unknown[] = [v];
   const seen = new Set<object>();
   while (todo.length) {
