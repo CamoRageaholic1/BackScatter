@@ -122,7 +122,8 @@ export function cableReportPdf(input: CableReportInput): Uint8Array {
   } else head();
   for (const f of fibers) {
     const reasons = (Array.isArray(f.reasons) ? f.reasons : []).map((r) => pdfText(r, 200)).filter(Boolean);
-    const reason = reasons.length ? reasons.slice(0, 3).join('; ') : '';
+    // (a reason that is a full sentence is followed by a space, the others by "; ")
+    const reason = reasons.slice(0, 3).reduce((acc, r) => (acc ? acc + (/[.!?]$/.test(acc) ? ' ' : '; ') + r : r), '');
     const h = reason ? 20 : 11.5;
     if (pdf.ensure(h)) {
       pdf.text('Fibers (continued)', PAGE.left, pdf.y, { size: 8, bold: true, color: INK.muted });
