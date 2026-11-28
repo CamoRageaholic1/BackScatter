@@ -2276,7 +2276,7 @@
   }
 
   // ───────────────────────── cursors ─────────────────────────
-  var measTimer = null, measSeq = 0, measCache = {};
+  var measTimer = null, measSeq = 0, measCache = {}, measCtl = null;
   var TOOLS = [['two_point', '2-point loss A to B'], ['section', 'Section A to B (LSA)'], ['splice', 'Splice loss at A (5-point)'], ['reflectance', 'Reflectance at A'], ['orl', 'ORL A to B']];
   // <samples>
   // Where the samples sit on the OTDR scale. GET /v1/traces/:id/samples gives offset_m, the distance of sample 0 (negative when the
@@ -2402,8 +2402,12 @@
       state.meas[j[0]] = { pending: true };
       todo.push({ name: j[0], key: key, body: j[1] });
     });
+    // A new readout replaces the one still on its way: cancel it, so the server drops its measurements not yet started.
+    if (measCtl) measCtl.abort();
+    measCtl = null;
     if (todo.length) {
-      api('/v1/traces/' + id + '/measure', { json: { tools: todo.map(function (x) { return x.body; }) } }).then(function (r) {
+      measCtl = typeof AbortController === 'function' ? new AbortController() : null;
+      api('/v1/traces/' + id + '/measure', { json: { tools: todo.map(function (x) { return x.body; }) }, signal: measCtl ? measCtl.signal : undefined }).then(function (r) {
         (r.results || []).forEach(function (res, i) {
           var t = todo[i];
           if (!t) return;

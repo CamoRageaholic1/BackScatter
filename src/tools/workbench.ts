@@ -80,7 +80,7 @@ function checkMeasure(sor: SorFile, a: MeasureArgs): CheckedMeasure {
  */
 async function measureCalls(ctx: ServiceCtx, s: StoredTrace, calls: CheckedMeasure[]): Promise<CallOutcome[]> {
   const job: SampleJob = { op: 'measure', neighbors: s.trace.events.filter((e) => e.type !== 'front').map((e) => e.xM), calls };
-  const out = ctx.deps.sampleJob ? await ctx.deps.sampleJob(s.sor, s.sha256, job, { owner: ctx.principal.ownerKey, units: currentUnits() }) : runSampleJob(s.sor, job);
+  const out = ctx.deps.sampleJob ? await ctx.deps.sampleJob(s.sor, s.sha256, job, { owner: ctx.principal.ownerKey, units: currentUnits(), signal: ctx.signal }) : runSampleJob(s.sor, job);
   if (out.op !== 'measure' || out.outcomes.length !== calls.length) throw new Error('measure: the job returned a different number of results');
   return out.outcomes;
 }
