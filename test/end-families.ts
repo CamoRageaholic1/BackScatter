@@ -292,5 +292,12 @@ export const FAMILY_GATES: Array<{ term: string; family: string; name: string }>
   // window sits on the trailing edge past the break, and the range read off the tail must still reach back to it
   { term: 'proof window', family: 'echo on the expected end', name: '20000 ns, -45 dB break at 40000 m, port -35 dB, -20 dB connector at 27749 m, expected 2B +2 allowance, end on the echo' },
   { term: 'proof window', family: 'echo on the expected end', name: '20000 ns, -45 dB break at 40000 m, port -35 dB, -20 dB connector at 27749 m, expected A + B -2 allowance, end on the break' },
+  // a reflection on an echo position of the reflections before it is no proof of light (reflectionProof's skip,
+  // echoTable): without it the connector's double bounce proves light past the break and the range misses it
+  { term: 'echo skip', family: 'probe A', name: '1000 ns, 3 dB -20 dB connector 3 W before a -20 dB break at 3000 m, table end 10.0 W (1021 m) past' },
+  { term: 'echo skip', family: 'connector before the break', name: '1000 ns, 3 dB -20 dB connector 3 W before a -20 dB break at 3000 m, table end 12.0 W (1225 m) past' },
+  // a reflection proves light at its rise, half a pulse width before its half-height edge and never past the
+  // listed position: at the listed position a broken fiber reads reaches
+  { term: 'rise at the edge', family: 'two or three events before the break', name: '100 ns, two 0.3 dB -35 dB connectors 4 W and 1.5 W before a -30 dB break, table end 6.5 W (66 m) past' },
 ];
 
