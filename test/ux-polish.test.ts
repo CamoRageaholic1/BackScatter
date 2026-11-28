@@ -215,6 +215,30 @@ describe('page: the answer comes first', () => {
     }
   });
 
+  it('the chart scales to the fiber, not the noise floor past its end', () => {
+    const m = /\/\/ <yrange>([\s\S]*?)\/\/ <\/yrange>/.exec(pageJs);
+    assert.ok(m, 'yrange markers in app.js');
+    const levelRange = new Function(`${m[1]}\nreturn levelRange;`)() as (mn: number[], mx: number[], i0: number, i1: number, end: number | null) => { lo: number; hi: number };
+    // a fiber from -25 to -35 dB over bins 0..79, then noise around -55 dB to bin 99
+    const mn = Array.from({ length: 100 }, (_, i) => (i < 80 ? -25 - i / 8 - 0.2 : -58));
+    const mx = Array.from({ length: 100 }, (_, i) => (i < 80 ? -25 - i / 8 + 0.2 : -52));
+    const r = levelRange(mn, mx, 0, 99, 79);
+    assert.ok(r.hi > -25 && r.lo > -45 && r.lo < -35, JSON.stringify(r));
+    assert.ok((r.hi - -35) / (r.hi - r.lo) > 0.5, 'the fiber takes more than half the height');
+    assert.deepEqual(levelRange(mn, mx, 85, 99, 79), { lo: -58, hi: -52 }, 'a view past the end shows the noise as it is');
+    assert.equal(levelRange(mn, mx, 0, 99, null).lo, -58, 'no end of the light: the whole range');
+    assert.equal(levelRange(mn, mx, 0, 60, 79).lo, mn[60], 'a view inside the fiber: as it is');
+  });
+
+  it('chart colours mean one thing: the AI has its own, the span and the selection are not green or amber, the legend follows the finding', () => {
+    assert.match(pageJs, /ai: tok\('--ai'\)/);
+    assert.match(pageJs, /span: tok\('--span'\)/);
+    assert.match(pageJs, /selected: tok\('--ink-2'\)/);
+    assert.match(pageCss, /\.lg-fault\.calm \{ color: var\(--ink\); \}/);
+    assert.match(fnSrc('renderLegend'), /isProblem\(state\.finding\)/);
+    assert.match(pageJs, /function markGroups\(marks\)/, 'marks a few pixels apart share one label');
+  });
+
   it('the verdict word is small beside the headline: the distance is the largest type in the result area', () => {
     assert.match(pageCss, /\.ans-num \{ font: 500 clamp\(34px/);
     assert.match(pageCss, /\.verdict-word \{[^}]*font: 600 var\(--fs-3\)/);
