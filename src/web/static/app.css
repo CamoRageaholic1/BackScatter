@@ -549,6 +549,7 @@ dialog.legal::backdrop { background: rgba(10, 16, 24, .55); }
 #restore-msg:not(:empty) { margin-top: var(--sp-2); }
 .callout.restore { border-left-color: var(--accent); }
 .callout.restore .btn-row { margin: 0; }
+#restore-msg .callout .btn-row { margin: 0; }
 
 /* AI second opinion: advisory, set apart by a dashed border, neutral badges (no pass / fail colors, no status dots) */
 .b-ai { color: var(--accent); background: transparent; border-color: var(--accent-line); }

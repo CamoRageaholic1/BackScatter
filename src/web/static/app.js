@@ -39,6 +39,7 @@
     gradeStale: false,                     // grade settings changed after the last grade
     forms: {},                             // trace id -> { note, expM }: the tech note and expected length per trace
     restored: {},                          // trace id -> what a re-upload brought back (hand-added events, labels)
+    dropped: {},                           // trace id -> labels the server could not keep when the file was stored again
     ask: null,                             // last /v1/ask answer, kept so a unit change can redraw it
     review: null,                          // last AI second opinion for the open trace (advisory; nothing reads it back)
     reviewBusy: false, reviewCtl: null, reviewErr: null, reviewNote: null, reviewGone: false, reviewExpected: undefined,
@@ -700,6 +701,7 @@
         // The first trace to arrive opens by itself; a single file always opens.
         if (it.open || !state.traceId) { it.open = false; openLoaded(r, null).catch(function () { /* the panels show their own errors */ }); }
         noteRestored(r);
+        noteDropped(r);
         return r;
       });
     },
@@ -1165,8 +1167,30 @@
     if (x.labels) parts.push(plural(x.labels, 'label') + ' you set');
     return 'Restored ' + parts.join(' and ') + ' earlier on ' + x.fileName + '.';
   }
+  // <carried>
+  // What to tell the person when storing a file again could not keep some of their labels: the file, and each label by event id
+  // and role. Null when nothing was dropped. Built from ids and role names only (the server's reason text is not shown).
+  function carriedNote(r, roleWord) {
+    var c = r && r.carried, d = c && Array.isArray(c.labels_dropped) ? c.labels_dropped : [];
+    if (!d.length) return null;
+    var what = d.slice(0, 20).map(function (x) { return x.event_id + ' (' + ((roleWord && roleWord[x.role]) || x.role) + ')'; }).join(', ');
+    return (r.trace && r.trace.fileName ? r.trace.fileName + ': ' : '') + d.length + (d.length === 1 ? ' label was' : ' labels were') + ' not kept when this file was stored again: ' + what + (d.length > 20 ? ', and more' : '') + '. The rest were kept. Set ' + (d.length === 1 ? 'it' : 'them') + ' again if still needed.';
+  }
+  // </carried>
+  function noteDropped(r) {
+    if (!r || !r.id) return;
+    delete state.dropped[r.id];
+    var text = carriedNote(r, ROLE_WORD);
+    if (text) state.dropped[r.id] = text;
+    renderRestored();
+  }
   function renderRestored() {
     var box = clear($('restore-msg'));
+    Object.keys(state.dropped).forEach(function (id) {
+      box.appendChild(h('div', { class: 'callout warn', role: 'status' },
+        h('p', { text: state.dropped[id] }),
+        h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn btn-quiet small', text: 'Dismiss', onclick: function () { delete state.dropped[id]; renderRestored(); } }))));
+    });
     Object.keys(state.restored).forEach(function (id) {
       var x = state.restored[id];
       box.appendChild(h('div', { class: 'callout restore', role: 'status' },
