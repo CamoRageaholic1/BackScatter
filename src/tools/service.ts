@@ -66,21 +66,40 @@ export interface CarriedReport {
 
 /**
  * Which of the earlier entry's labels and hand-added events the new analysis of the same bytes can hold. A label is
- * kept when it is still valid against the new analysis together with the labels already kept (validateLabels, the same
- * rules as setting one by hand); the one-of roles (launch, end, fault) go last so a plain label is never lost to them.
- * Nothing is set here: this only decides what of a person's earlier work still applies.
+ * kept only when all of this holds:
+ *  - its event is on the new analysis, at the position it had (within two sample spacings): an id that now names a
+ *    different place is not the same event, whatever the id says;
+ *  - a launch label matches the launch length given with the replace (within a pulse width), when one is given;
+ *  - it is valid with the labels already kept (validateLabels, the same rules as setting one by hand, which include
+ *    "the fault and the far end are past the end of the launch cable" for the new analysis's launch).
+ * The launch label is decided first, then the far end, then the fault, so those checks see the launch the answer will
+ * use. Nothing is set here: this only decides what of a person's earlier work still applies.
  */
-export function carryOver(prev: StoredTrace, analysis: Analysis): { labels: Labels; added: NonNullable<StoredTrace['added']>; report: CarriedReport } {
+export function carryOver(prev: StoredTrace, analysis: Analysis, given: { launchM?: number } = {}): { labels: Labels; added: NonNullable<StoredTrace['added']>; report: CarriedReport } {
   const added = prev.added ?? [];
   const merged = withManual({ ...prev, trace: analysis.trace, added });
-  const single = (r: EventRole) => r === 'launch' || r === 'end' || r === 'fault';
-  const entries = Object.entries(prev.labels ?? {}).sort((x, y) => Number(single(x[1])) - Number(single(y[1])));
+  const was = new Map(allEvents(withManual(prev)).map((e) => [e.id, e.xM]));
+  const now = new Map(allEvents(merged).map((e) => [e.id, e.xM]));
+  const tol = Math.max(2 * (analysis.trace.meta?.spacingM || 0), 1);
+  const launchTol = Math.max(tol, resolutionM(analysis.trace) ?? 0);
+  const rank = (r: EventRole) => (r === 'launch' ? 1 : r === 'end' ? 2 : r === 'fault' ? 3 : 0);
+  const entries = Object.entries(prev.labels ?? {}).sort((x, y) => rank(x[1]) - rank(y[1]));
   const kept: Labels = {};
   const report: CarriedReport = { labels_kept: [], labels_dropped: [], events_kept: added.map((r) => r.id) };
+  const drop = (id: string, role: EventRole, reason: string) => report.labels_dropped.push({ event_id: id, role, reason });
   for (const [id, role] of entries) {
-    const trial: Labels = { ...kept, [id]: role };
-    const problems = validateLabels(merged, trial);
-    if (problems.length) report.labels_dropped.push({ event_id: id, role, reason: problems.join(' ') });
+    const x0 = was.get(id);
+    const x1 = now.get(id);
+    if (x0 !== undefined && x1 !== undefined && Math.abs(x1 - x0) > tol) {
+      drop(id, role, `${id} is at a different place on the new analysis than it was, so it may not be the same event.`);
+      continue;
+    }
+    if (role === 'launch' && given.launchM !== undefined && x1 !== undefined && Math.abs(x1 - given.launchM) > launchTol) {
+      drop(id, role, `${id} is labeled as the end of the launch cable, but the launch length given does not match it.`);
+      continue;
+    }
+    const problems = validateLabels(merged, { ...kept, [id]: role });
+    if (problems.length) drop(id, role, problems.join(' '));
     else {
       kept[id] = role;
       report.labels_kept.push({ event_id: id, role });
@@ -124,7 +143,7 @@ export async function analyzeBytes(ctx: ServiceCtx, bytes: Uint8Array, fileName:
   let carried: CarriedReport | undefined;
   const putOpts: PutOptions = { launchM: opts.launchM };
   putOpts.inherit = (prev, analysis) => {
-    const c = carryOver(prev, analysis);
+    const c = carryOver(prev, analysis, { launchM: opts.launchM });
     if (c.report.labels_dropped.length && !opts.allowLabelLoss) {
       throw new ServiceError(
         409,

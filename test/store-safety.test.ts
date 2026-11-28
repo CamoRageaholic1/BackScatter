@@ -4,28 +4,35 @@
  * push another owner's traces out of the global cap.
  */
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { TraceStore } from '../src/store.js';
 import { analyzeBytes, getStored, makeAnalyzer, ServiceError, setEventLabel } from '../src/tools/service.js';
+import { findFault } from '../src/tools/finding.js';
+import { defaultDeps } from '../src/tools/deps.js';
+import { simShot } from '../src/multi/sim.js';
 import { addManualEvent } from '../src/tools/workbench.js';
 import { callTool } from '../src/tools/defs.js';
-import type { Deps } from '../src/tools/types.js';
-import { fakeAnalyzeTrace, fakeDeps, fakeSor, testCtx } from './service-doubles.js';
+import type { Deps, ServiceCtx } from '../src/tools/types.js';
+import { fakeAnalyzeTrace, fakeDeps, fakeSor, testConfig, testCtx } from './service-doubles.js';
 
 const roleOf = (t: { events: Array<{ id: string; role?: string }> }, id: string) => t.events.find((e) => e.id === id)?.role;
 
-/** The fake analysis, except that launch_m=300 no longer finds the engine's eng-1 event. */
-function depsWithoutEngEventAt300(): Deps {
+/**
+ * Events stay where the file puts them, as the real engine's do; only the launch the analysis reports follows launch_m.
+ * With `dropEng1At300`, launch_m=300 no longer finds the engine's eng-1 event.
+ */
+function stableDeps(dropEng1At300 = false): Deps {
   const d = fakeDeps();
   return {
     ...d,
     analyzeTrace: (sor, o) => {
-      const t = fakeAnalyzeTrace(sor, o);
-      if (o?.launchM !== 300) return t;
-      return { ...t, events: t.events.filter((e) => e.id !== 'eng-1'), engineEvents: [] };
+      let t = fakeAnalyzeTrace(sor, { ...o, launchM: undefined });
+      if (o?.launchM !== undefined) t = { ...t, launch: { detected: o.launchM > 0, xM: o.launchM > 0 ? o.launchM : null, note: 'given' } };
+      if (dropEng1At300 && o?.launchM === 300) t = { ...t, events: t.events.filter((e) => e.id !== 'eng-1'), engineEvents: [] };
+      return t;
     },
   };
 }
@@ -38,7 +45,7 @@ function ctxWith(deps: Deps) {
 
 describe('storing the same file again keeps labels and hand-added events', () => {
   it('another launch_m: valid labels and hand-added events come along (this failed before the fix)', async () => {
-    const ctx = testCtx();
+    const ctx = ctxWith(stableDeps());
     const bytes = fakeSor({ comment: 'keep' });
     const first = await analyzeBytes(ctx, bytes, 'a.sor');
     setEventLabel(ctx, first.stored.id, 'sor-2', 'splice');
@@ -63,7 +70,7 @@ describe('storing the same file again keeps labels and hand-added events', () =>
   });
 
   it('a label the new analysis cannot hold is refused by default, and nothing changes', async () => {
-    const ctx = ctxWith(depsWithoutEngEventAt300());
+    const ctx = ctxWith(stableDeps(true));
     const bytes = fakeSor({ comment: 'drop' });
     const first = await analyzeBytes(ctx, bytes, 'a.sor');
     setEventLabel(ctx, first.stored.id, 'sor-2', 'splice');
@@ -81,7 +88,7 @@ describe('storing the same file again keeps labels and hand-added events', () =>
   });
 
   it('the MCP analyze_trace tool cannot remove a label, and a replace that loses nothing keeps them all', async () => {
-    const ctx = ctxWith(depsWithoutEngEventAt300());
+    const ctx = ctxWith(stableDeps(true));
     const bytes = fakeSor({ comment: 'mcp' });
     const first = await analyzeBytes(ctx, bytes, 'a.sor');
     setEventLabel(ctx, first.stored.id, 'sor-2', 'splice');
@@ -103,7 +110,7 @@ describe('storing the same file again keeps labels and hand-added events', () =>
   });
 
   it("with allowLabelLoss (a person's own upload) the rest is kept and the dropped label is reported", async () => {
-    const ctx = ctxWith(depsWithoutEngEventAt300());
+    const ctx = ctxWith(stableDeps(true));
     const bytes = fakeSor({ comment: 'allow' });
     const first = await analyzeBytes(ctx, bytes, 'a.sor');
     setEventLabel(ctx, first.stored.id, 'sor-2', 'splice');
@@ -121,23 +128,108 @@ describe('storing the same file again keeps labels and hand-added events', () =>
     ctx.store.close();
   });
 
-  it('labels that conflict on the new analysis: the plain ones stay, the report accounts for every label', async () => {
-    const ctx = testCtx();
-    const bytes = fakeSor({ comment: 'order' });
+  it('a launch label that does not match the launch length given cannot be kept; one that matches is', async () => {
+    const ctx = ctxWith(stableDeps());
+    const bytes = fakeSor({ comment: 'launch' });
+    const first = await analyzeBytes(ctx, bytes, 'a.sor');
+    setEventLabel(ctx, first.stored.id, 'sor-1', 'launch'); // at 1000 m
+    await assert.rejects(analyzeBytes(ctx, bytes, 'a.sor', { launchM: 1200 }), (e: unknown) => e instanceof ServiceError && e.code === 'labels_would_be_lost' && /sor-1/.test(e.message));
+    assert.equal(getStored(ctx, first.stored.id).launchM, undefined, 'nothing changed');
+    const near = await analyzeBytes(ctx, bytes, 'a.sor', { launchM: 1005 });
+    assert.equal(near.carried?.labels_dropped.length, 0, 'within a pulse width of the labeled event');
+    assert.equal(roleOf(near.stored.trace, 'sor-1'), 'launch');
+    const far = await analyzeBytes(ctx, bytes, 'a.sor', { launchM: 1200, allowLabelLoss: true });
+    assert.deepEqual(far.carried?.labels_dropped.map((d) => [d.event_id, d.role]), [['sor-1', 'launch']]);
+    assert.match(far.carried!.labels_dropped[0].reason, /launch length given/);
+    ctx.store.close();
+  });
+
+  it('a far end or fault label that falls inside the new launch cable cannot be kept', async () => {
+    const ctx = ctxWith(stableDeps());
+    const bytes = fakeSor({ comment: 'inside' });
     const first = await analyzeBytes(ctx, bytes, 'a.sor');
     setEventLabel(ctx, first.stored.id, 'sor-2', 'splice');
     setEventLabel(ctx, first.stored.id, 'sor-1', 'launch');
-    setEventLabel(ctx, first.stored.id, 'sor-3', 'end');
-    // launch_m 1500 moves sor-1 past the far end (1400 m): launch must come before end
+    setEventLabel(ctx, first.stored.id, 'sor-3', 'end'); // 1400 m
+    // launch_m 1500: the launch label (1000 m) no longer matches, and the far end (1400 m) is inside the launch cable
     const again = await analyzeBytes(ctx, bytes, 'a.sor', { launchM: 1500, allowLabelLoss: true });
-    assert.ok(again.carried);
+    assert.deepEqual(again.carried!.labels_dropped.map((d) => d.event_id), ['sor-1', 'sor-3']);
+    assert.match(again.carried!.labels_dropped[1].reason, /inside the launch cable/);
     assert.equal(roleOf(again.stored.trace, 'sor-2'), 'splice');
-    assert.equal(again.carried!.labels_kept.length + again.carried!.labels_dropped.length, 3);
-    assert.deepEqual(again.carried!.labels_dropped.map((d) => d.event_id), ['sor-3'], 'the far end cannot sit before the launch end');
-    assert.match(again.carried!.labels_dropped[0].reason, /must come before the far end/);
+    ctx.store.close();
+  });
+
+  it('an id that now names a different place is not kept (the double moves sor-2 with the launch)', async () => {
+    const ctx = testCtx(); // the plain double: its sor-2 sits 150 m past whatever launch is given
+    const bytes = fakeSor({ comment: 'moved' });
+    const first = await analyzeBytes(ctx, bytes, 'a.sor');
+    setEventLabel(ctx, first.stored.id, 'sor-2', 'splice');
+    await assert.rejects(analyzeBytes(ctx, bytes, 'a.sor', { launchM: 300 }), (e: unknown) => e instanceof ServiceError && e.code === 'labels_would_be_lost' && /sor-2/.test(e.message));
+    const again = await analyzeBytes(ctx, bytes, 'a.sor', { launchM: 300, allowLabelLoss: true });
+    assert.equal(again.carried!.labels_kept.length, 0);
+    assert.match(again.carried!.labels_dropped[0].reason, /different place/);
+    assert.equal(roleOf(again.stored.trace, 'sor-2'), undefined);
     ctx.store.close();
   });
 });
+
+describe('storing the same file again, with the real engine', () => {
+  // Fiber 1000 m, a connector, 2000 m more, a 0.9 dB splice at 3000 m, 2000 m more, the far end.
+  const link = { elements: [
+    { t: 'fiber', len: 1000 }, { t: 'connector', loss: 0.3, refl: -50 },
+    { t: 'fiber', len: 2000 }, { t: 'splice', loss: 0.9 },
+    { t: 'fiber', len: 2000 }, { t: 'end', refl: -14.7 },
+  ] };
+
+  async function withReal<T>(fn: (ctx: ServiceCtx, bytes: Uint8Array) => Promise<T>): Promise<T> {
+    const config = testConfig();
+    const deps = defaultDeps(config);
+    const store = new TraceStore({ ttlMs: 1e9, maxEntries: 100, maxBytes: 1 << 29, analyze: makeAnalyzer(deps), sweepIntervalMs: 0 });
+    try {
+      return await fn({ config, store, deps, owner: 'test' }, new Uint8Array(simShot(link, { lambda: 1550, seed: 5 }).bytes));
+    } finally {
+      store.close();
+      await deps.close?.();
+    }
+  }
+  const faultId = async (ctx: ServiceCtx, id: string) => (await findFault(ctx, { traceId: id })).point.event.id;
+
+  it('a fault label that the MCP launch_m would put inside the launch cable is refused, and find_fault keeps its answer', async () => {
+    await withReal(async (ctx, bytes) => {
+      const first = await analyzeBytes(ctx, bytes, 'sim.sor');
+      const at3000 = first.stored.trace.events.find((e) => Math.abs(e.xM - 3000) <= 30)!;
+      assert.ok(at3000, 'the splice is in the event table');
+      setEventLabel(ctx, first.stored.id, at3000.id, 'fault');
+      assert.equal(await faultId(ctx, first.stored.id), at3000.id);
+
+      const r = await callTool('analyze_trace', { sor_base64: Buffer.from(bytes).toString('base64'), launch_m: 4500 }, ctx, 'mcp');
+      assert.equal(r.ok, false);
+      assert.equal(!r.ok && r.code, 'labels_would_be_lost');
+      assert.equal(getStored(ctx, first.stored.id).launchM, undefined, 'the stored trace is as it was');
+      assert.equal(await faultId(ctx, first.stored.id), at3000.id, 'the answer still rests on the label');
+
+      // A person's own upload may replace it; the label is then reported as dropped, not shown as kept.
+      const again = await analyzeBytes(ctx, bytes, 'sim.sor', { launchM: 4500, allowLabelLoss: true });
+      assert.deepEqual(again.carried!.labels_dropped.map((d) => d.event_id), [at3000.id]);
+      assert.match(again.carried!.labels_dropped[0].reason, /inside the launch cable/);
+      assert.equal(again.carried!.labels_kept.length, 0);
+      // and setting it by hand on that analysis is refused the same way
+      assert.throws(() => setEventLabel(ctx, first.stored.id, at3000.id, 'fault'), (e: unknown) => e instanceof ServiceError && e.code === 'invalid_label' && /inside the launch cable/.test(e.message));
+    });
+  });
+
+  it('a launch_m that leaves the labeled events where they are keeps the labels', async () => {
+    await withReal(async (ctx, bytes) => {
+      const first = await analyzeBytes(ctx, bytes, 'sim.sor');
+      const at3000 = first.stored.trace.events.find((e) => Math.abs(e.xM - 3000) <= 30)!;
+      setEventLabel(ctx, first.stored.id, at3000.id, 'splice');
+      const again = await analyzeBytes(ctx, bytes, 'sim.sor', { launchM: 1500 });
+      assert.equal(again.carried?.labels_dropped.length, 0);
+      assert.equal(roleOf(again.stored.trace, at3000.id), 'splice');
+    });
+  });
+});
+
 
 describe('persisted traces are written atomically', () => {
   const mk = (dir: string, ttlMs = 1e9) => new TraceStore({ ttlMs, maxEntries: 100, maxBytes: 1 << 30, analyze: makeAnalyzer(fakeDeps()), persistDir: dir, sweepIntervalMs: 0 });
@@ -260,5 +352,104 @@ describe('the global cap takes from the owner holding the most traces', () => {
     assert.ok(s.get('carol', c.id));
     assert.equal(s.stats().entries, 2);
     s.close();
+  });
+});
+
+describe('the byte cap takes from the owner holding the most bytes', () => {
+  const mk = (maxBytes: number) => new TraceStore({ ttlMs: 1e9, maxEntries: 1000, maxBytes, analyze: makeAnalyzer(fakeDeps()), sweepIntervalMs: 0 });
+  const scenario = (s: TraceStore) => {
+    for (let i = 0; i < 5; i++) {
+      s.put('bob', fakeSor({ comment: `bob-${i}` }), 'b.sor');
+      s.put('carol', fakeSor({ comment: `carol-${i}` }), 'c.sor');
+    }
+    s.put('alice', fakeSor({ comment: 'alice-0', pad: 40_000 }), 'a0.sor');
+    s.put('alice', fakeSor({ comment: 'alice-1', pad: 40_000 }), 'a1.sor');
+  };
+
+  it('three large traces from one owner do not cost two other owners their small ones (this failed before the fix)', () => {
+    const probe = mk(1 << 30);
+    scenario(probe);
+    const cap = probe.stats().bytes + 1000; // room for what is held now, not for a third large trace
+    probe.close();
+
+    const s = mk(cap);
+    scenario(s);
+    assert.equal(s.stats().entries, 12);
+    const third = s.put('alice', fakeSor({ comment: 'alice-2', pad: 40_000 }), 'a2.sor');
+    assert.equal(s.heldBy('bob'), 5);
+    assert.equal(s.heldBy('carol'), 5);
+    assert.equal(s.heldBy('alice'), 2, 'alice gave up her own oldest');
+    assert.ok(s.get('alice', third.id), 'the trace just stored stays');
+    assert.ok(s.stats().bytes <= cap);
+    s.close();
+  });
+});
+
+describe('files a crash leaves behind, and damaged metadata', () => {
+  const mk = (dir: string, ttlMs = 1e9) => new TraceStore({ ttlMs, maxEntries: 100, maxBytes: 1 << 30, analyze: makeAnalyzer(fakeDeps()), persistDir: dir, sweepIntervalMs: 0 });
+
+  it('a .sor with no .json (a crash between the two renames) is removed once it is old, not before', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bsx-orphan-'));
+    try {
+      const s = mk(dir);
+      const keep = s.put('k', fakeSor({ comment: 'whole' }), 'a.sor');
+      const orphan = join(dir, 'k', 'aaaaaaaaaaaaaaaa.sor');
+      writeFileSync(orphan, fakeSor({ comment: 'orphan' }));
+      s.sweep();
+      assert.ok(existsSync(orphan), 'a fresh one may be a write in progress');
+      const old = new Date(Date.now() - 3600_000);
+      utimesSync(orphan, old, old);
+      s.sweep();
+      assert.ok(!existsSync(orphan));
+      assert.ok(existsSync(join(dir, 'k', `${keep.id}.sor`)) && existsSync(join(dir, 'k', `${keep.id}.json`)), 'a whole trace is untouched');
+      s.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('storing the same bytes over damaged metadata says so (ids only)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bsx-damaged-'));
+    const warn = console.warn;
+    const warnings: string[] = [];
+    console.warn = (...a: unknown[]) => void warnings.push(a.join(' '));
+    try {
+      const s = mk(dir);
+      const bytes = fakeSor({ comment: 'again' });
+      const e = s.put('k', bytes, 'a.sor');
+      s.setLabels('k', e.id, { 'sor-2': 'splice' });
+      s.close();
+      writeFileSync(join(dir, 'k', `${e.id}.json`), '{"labels":{"sor-2":"spl');
+      const fresh = mk(dir);
+      warnings.length = 0;
+      fresh.put('k', bytes, 'a.sor');
+      assert.ok(warnings.some((w) => w.includes(`k/${e.id}`) && /replacing unreadable metadata/.test(w)));
+      assert.ok(!warnings.some((w) => /spl/.test(w)), 'no file text in the log');
+      fresh.close();
+    } finally {
+      console.warn = warn;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('many damaged files are named at most a bounded number of times, and a second sweep adds none', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bsx-many-'));
+    const warn = console.warn;
+    let n = 0;
+    console.warn = () => void n++;
+    try {
+      const s = mk(dir);
+      mkdirSync(join(dir, 'k'), { recursive: true });
+      for (let i = 0; i < 1100; i++) writeFileSync(join(dir, 'k', `${i.toString(16).padStart(16, '0')}.json`), '{');
+      s.sweep();
+      const first = n;
+      assert.ok(first <= 1001, `${first} warnings`);
+      s.sweep();
+      assert.equal(n, first, 'a second sweep is quiet');
+      s.close();
+    } finally {
+      console.warn = warn;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
