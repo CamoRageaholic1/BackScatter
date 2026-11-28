@@ -41,12 +41,26 @@ describe('cleanReviewText: what the model may not say', () => {
     ]) assert.equal(cleanReviewText(bad, 200, FB), FB, bad);
   });
 
+  it('paraphrases of in spec, and o. k. with a space', () => {
+    for (const bad of [
+      'This splice meets the spec',
+      'The loss here is within limits',
+      'The event exceeds the limit',
+      'This span is ready for service',
+      'All good here',
+      'The fiber is o. k. here',
+    ]) assert.equal(cleanReviewText(bad, 200, FB), FB, bad);
+    for (const ok of ['Send a technician to shoot it from the far end.', 'A weak ghost can be ignored when you compare the two shots.']) assert.equal(cleanReviewText(ok, 200, FB), ok, 'next steps are not verdicts');
+  });
+
   it('digits and number words that are not a distance with a unit', () => {
     for (const bad of ['The fault is at 4500nm.', 'The fault is at four five zero zero.']) {
       const t = cleanReviewText(bad, 200, FB);
       assert.ok(!/4500|four five/i.test(t), t);
       assert.match(t, /\[number removed\]/);
     }
+    const c = cleanReviewText('The fault is at four, five, zero, zero.', 200, FB);
+    assert.ok(!/four|five|zero/i.test(c), c);
     assert.match(cleanReviewText('Look at 1300 nm and 4500nm.', 200, FB), /1300 nm and \[number removed\]\./);
   });
 
@@ -91,7 +105,7 @@ describe('cleanReviewText: what still passes', () => {
 describe('cleanReviewText: hostile input runs in linear time', () => {
   it('long runs of quantity words, number words, digits and brackets', () => {
     const N = 50_000;
-    for (const unit of ['a ', 'one ', 'twenty-', '1 ', '1,', '( ', 'about ', 'no ', 'and ', '- ', 'is ', 'looks very ', 'o.k. ', 'event ', 'one two ', 'fiber ', 'criteria is ']) {
+    for (const unit of ['a ', 'one ', 'twenty-', '1 ', '1,', '( ', 'about ', 'no ', 'and ', '- ', 'is ', 'looks very ', 'o.k. ', 'event ', 'one two ', 'fiber ', 'criteria is ', 'meets the ', 'within the ', 'all ', 'o. ', 'four, ']) {
       const t0 = performance.now();
       cleanReviewText(unit.repeat(N), 4000, FB);
       cleanReviewText(unit.repeat(N) + 'x', 4000, FB);
