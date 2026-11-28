@@ -29,7 +29,7 @@ const dialogOf = (html: string) => html.slice(html.indexOf('<dialog class="legal
 describe('Legal dialog', () => {
   it('is in the public page shell, closed, behind two footer links', async () => {
     const html = await pageWith();
-    assert.match(html, /<a href="#legal" id="legal-open">Legal<\/a> &middot; <a href="#security" id="security-open">Security<\/a><\/footer>/);
+    assert.match(html, /<footer class="foot"><p class="foot-line">[^\n]*<a href="#legal" id="legal-open">Legal<\/a> &middot; <a href="#security" id="security-open">Security<\/a><\/p>/);
     const d = dialogOf(html);
     assert.match(d, /^<dialog class="legal" id="legal" aria-labelledby="legal-h">/, 'closed: no open attribute');
     const heads = [...d.matchAll(/<h3 id="([^"]+)">([^<]+)<\/h3>/g)].map((m) => `${m[1]} ${m[2]}`);
@@ -45,6 +45,26 @@ describe('Legal dialog', () => {
     assert.match(d, /Verify before you dig, cut or dispatch\./);
     assert.match(d, /&copy; 2026 David Osisek\. All rights reserved\./);
     assert.match(d, /governed by the laws of the State of Maine/);
+  });
+
+  it('ends the page with the product signature, drawn inline, and keeps the legal name in the dialog', async () => {
+    const html = await pageWith();
+    const foot = html.slice(html.indexOf('<footer class="foot">'), html.indexOf('</footer>') + 9);
+    // The four lines of the signature, in order, as the last thing in the footer: by-line, mark, name, line.
+    assert.match(
+      foot,
+      /<div class="sig-block"><span class="sig-by">Engineered by<\/span><svg class="sig" viewBox="0 0 340 85" aria-hidden="true" focusable="false">.*<\/svg><span class="sig-name">CamoZeroDay<\/span><span class="sig-tag">Engineered with intent\.<\/span><\/div><\/footer>$/,
+    );
+    assert.ok(!foot.includes('David Osisek'), 'the footer no longer prints the name');
+    assert.ok(!foot.includes('&copy;'), 'the copyright line lives in the Legal dialog, not beside the signature');
+    const sig = foot.slice(foot.indexOf('<svg'), foot.indexOf('</svg>') + 6);
+    // The policy allows only the hashed stylesheet: an inline style attribute or block would be dropped by the browser.
+    assert.ok(!/\sstyle=|<style|<script|href=|<image|<foreignObject|\son[a-z]+=/.test(sig), 'no inline style, script, link or embedded image');
+    assert.match(sig, /<g class="sig-letters" fill-rule="evenodd">/, 'the letters take their colour from the stylesheet');
+    // Inline, so no new public path: the allowlisted asset set is unchanged.
+    assert.ok(!/src="[^"]*[Ss]ignature/.test(html));
+    // The legal party stays a named person where the terms need one.
+    assert.match(dialogOf(html), /David Osisek is not liable/);
   });
 
   it('says what the browser stores, and that there are no cookies', async () => {
