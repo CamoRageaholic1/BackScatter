@@ -15,7 +15,11 @@ import { findFault, type FaultFinding } from '../src/tools/finding.js';
 import { analyzeBytes } from '../src/tools/service.js';
 import { allGridCases, sweepCases, type GridCase, type OutcomeClass } from './end-grid-cases.js';
 import { endAllowance, pulseWidthOf, unresolvedShortfall } from '../src/trace/continuity.js';
-import { testConfig, testCtx } from './service-doubles.js';
+import { ctxOver, testConfig, testCtx } from './service-doubles.js';
+import { parseSor } from '../src/sor/parse.js';
+import { analyzeTrace, pickFaultEvent } from '../src/trace/analyze.js';
+import { TraceStore } from '../src/store.js';
+import { makeAnalyzer } from '../src/tools/service.js';
 import { FAMILIES, UNBROKEN_BASE_BREAKS, type FamilyCase } from './end-families.js';
 
 /** A distance as the answer writes it in meters ("9,797.5 m", "10.000 km"), in meters. */
@@ -192,8 +196,13 @@ describe('end-of-fiber grid', () => {
  * never reaches and never PASS); the true break lies in a break answer's stated range; no +/- is wider than the
  * shot's own; an unbroken fiber reads break only where a864fd0 does.
  */
+const FAMILY_CONFIG = testConfig({});
+const FAMILY_DEPS = { parseSor, analyzeTrace, pickFaultEvent };
+
 async function familyViolation(c: FamilyCase): Promise<string | null> {
-  const ctx = testCtx({}, defaultDeps(testConfig({})));
+  // (in process, as the reviewer's judge: a store over the real parser and analysis, no worker pool)
+  const store = new TraceStore({ ttlMs: 600000, maxEntries: 4, maxBytes: 4e9, analyze: makeAnalyzer(FAMILY_DEPS), sweepIntervalMs: 0 });
+  const ctx = ctxOver(FAMILY_CONFIG, store, FAMILY_DEPS, 'local');
   const st = (await analyzeBytes(ctx, c.bytes(), 'family.sor')).stored;
   const launchM = st.trace.launch.detected && st.trace.launch.xM !== null ? st.trace.launch.xM : 0;
   const f = await findFault(ctx, { traceId: st.id, expectedLengthM: Math.max(1, c.expectedEndM - launchM) });
