@@ -31,7 +31,7 @@ COPY scripts/check-licenses.mjs ./scripts/
 # The SBOM (CycloneDX JSON) is made by `npm sbom` on the pruned tree with devDependencies taken out of package.json: on a
 # tree that still names dev packages `npm sbom` refuses (ESBOMPROBLEMS), and `npm sbom --omit=dev` on the full tree leaves
 # out runtime packages that dev tools also use (semver, debug, cross-spawn: 10 of 167 at 2.3.2). The same package.json goes
-# into the image; the runtime never reads devDependencies. scripts/check-sbom.mjs (run by CI) compares the SBOM with
+# into the image; the runtime never reads devDependencies. scripts/check-sbom.mjs (the CI workflow runs it, once Actions is on) compares the SBOM with
 # /app/node_modules. It covers the npm packages only: the Alpine and Node layers come from the base digest above, except the three
 # Alpine packages that float (runtime stage), and `apk info -v` on the built image lists what the OS layer really carries.
 RUN npx tsc -p tsconfig.json \

@@ -2,7 +2,7 @@
 
 What BackScatteR holds, where, and for how long; what it sends to an AI provider and when; what its logs keep; and how to delete a trace. Everything here is read from the code and from [SECURITY.md](../SECURITY.md). This page is a technical description, not a legal agreement; the terms and privacy notice shown in the page's Legal dialog are filled in from the running settings.
 
-**The short version.** Uploaded traces live in the memory of one process for `TRACE_TTL_MIN` minutes (60 by default) and are gone after a restart, unless you set `PERSIST_DIR`. Nothing leaves the process unless you switch on an AI provider. Even then, the raw file and its full sample data never leave. Logs hold no file text, file names, keys or client addresses.
+**The short version.** Uploaded traces live in the memory of one process for `TRACE_TTL_MIN` minutes (60 by default) and are gone after a restart, unless you set `PERSIST_DIR`. Nothing leaves the process unless you switch on an AI provider. Even then, the raw file and its full sample data never leave. The service log holds no file text, file names, keys or client addresses; the audit log records client addresses on writes and on refused requests.
 
 ## What it holds
 
@@ -22,7 +22,7 @@ What BackScatteR holds, where, and for how long; what it sends to an AI provider
 | Rate-limit and failed-sign-in counters | Process memory, keyed by key id, account id or client address | Dropped after 10 idle minutes; reset on restart | The service only |
 | Audit records | The `AUDIT_LOG` file, or standard output as JSON lines marked `"log":"audit"` if it is not set (never through the log level) | Until you delete them. The service never prunes them | Whoever can read that file or output |
 | Service log | Standard output | Whatever your platform keeps | Whoever can read your logs |
-| In the browser: the terms version agreed to (`bs-terms`), that the storage notice was closed (`bs-notice`), the display unit and theme (`bs-units`, `bs-theme`, optional), and an API key typed into the page | `localStorage` for the four keys; a JavaScript variable for the key | Until cleared (the Legal dialog's **Reset saved choices** clears the unit, theme and notice; clearing the site's data clears all four); the key until the tab closes. The page and the server set no cookies and the page has no analytics, ads or third-party content. Behind a sign-in gate, the gate and the account service (for example Microsoft or Google) set their own cookies | The person at that browser |
+| In the browser: the terms version agreed to (`bs-terms`), that the storage notice was closed (`bs-notice`), the display unit and theme (`bs-units`, `bs-theme`, optional), and an API key typed into the page | `localStorage` for the four keys; a JavaScript variable for the key | Until cleared (the Legal dialog's **Reset saved choices** clears the unit, theme and notice; clearing the site's data clears all four); the key until the page is reloaded or the tab closes. The page and the server set no cookies and the page has no analytics, ads or third-party content. Behind a sign-in gate, the gate and the account service (for example Microsoft or Google) set their own cookies | The person at that browser |
 
 Not held anywhere: passwords or payment data. No log holds the trace's samples. A model's reply is returned to the caller and not stored (the second opinion included).
 
@@ -36,7 +36,7 @@ What that is, today, without a database:
 - **Not enforced by the server.** The server checks the version on the agreement call, but it does not refuse other requests from a caller that never agreed. A person who removes the dialog with the browser's developer tools can use the page without a record.
 - **API and MCP clients are not asked.** Scripts, integrations and AI tools that call the API or `/mcp` with a key never see the dialog: their organization's agreement for that access covers them.
 
-The planned database changes this: the agreement becomes a row per person (per signed-in account or key) and version, and the server refuses requests from a person who has not agreed to the current version, instead of relying on the page.
+The database changes this once the service uses it. Its driver and schema are built but nothing uses them yet. When it is wired, the agreement becomes a row per person (per signed-in account or key) and version, and the server refuses requests from a person who has not agreed to the current version, instead of relying on the page.
 
 ## What a trace file can contain
 
@@ -150,7 +150,7 @@ One table of how long each kind of data is kept today, which setting controls it
 - **Anthropic** says it deletes API inputs and outputs within 30 days by default and does not train on them: <https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data> and <https://www.anthropic.com/legal/commercial-terms>.
 - **Amazon Bedrock** says it does not use inputs or outputs to train models: <https://aws.amazon.com/bedrock/faqs/>. This page states nothing about how long Bedrock keeps them.
 
-**Planned with the database (not built).** When the planned database exists, the plan is to state a number of days for how long traces and statistics are kept, and to delete a customer's data when the contract ends. Today there is no stated number of days apart from `TRACE_TTL_MIN`, and no contract-end deletion beyond deleting traces one by one.
+**Planned with the database (built, not yet used by the service).** The database driver and schema exist but the service does not use them yet. When it is wired, the plan is to state a number of days for how long traces and statistics are kept, and to delete a customer's data when the contract ends. Today there is no stated number of days apart from `TRACE_TTL_MIN`, and no contract-end deletion beyond deleting traces one by one.
 
 ## Telecom customer network information
 
@@ -174,6 +174,6 @@ The service keeps the file text with the trace, returns it to the caller who own
 | Tool summaries (MCP and agent) | File text goes only into a field labelled as untrusted data, never into the one-paragraph `summary` | `test/service.test.ts`, "wraps .sor text as untrusted data and keeps outputs compact" |
 | Parser warnings | Text from the file is quoted only when it is a plain identifier | `test/sor-warning-text.test.ts` |
 | Cable batch notes, warnings and steps | Built from numbers and fixed words | `test/multi-cable.test.ts`, "no file text in notes, warnings or steps" |
-| The planned statistics | Planned, not built. They are meant to hold counts and numbers only. No test holds that line yet, and one should come with the database | none yet |
+| The planned statistics | The tables exist in the schema (`migrations/0001_init.sql`, with a check on the action names) but nothing writes to them yet. They are meant to hold counts and numbers only. No test holds that line yet, and one should come with the database | none yet |
 
 The one exception to the first two rows is the client-chosen request id above. What these tests check is the line above, not that the text is harmless: file text still sits in the trace, the exports and, with the AI on, the provider's side.

@@ -4,7 +4,7 @@
 #   sh scripts/test-split.sh main       every test file except the timing ones, in parallel as `npm test` does
 #   sh scripts/test-split.sh timing     the timing files, one process at a time, so nothing else competes for the CPU
 #   sh scripts/test-split.sh coverage   `main` with Node's built-in coverage of src/ (a threshold is not set)
-# `npm test` still runs every file together. CI runs `main`, then `timing`, as two steps; both fail the build.
+# `npm test` still runs every file together. The CI workflow runs `main`, then `timing`, as two steps once Actions is on; both fail the build.
 set -eu
 cd "$(dirname "$0")/.."
 
