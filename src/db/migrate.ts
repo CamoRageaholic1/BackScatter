@@ -11,6 +11,7 @@
  *    instances starting at once apply each file once; a rerun applies nothing.
  *  - A file that fails rolls back entirely, and the ones after it are not tried.
  * The checksum is of the file's text with CRLF line ends read as LF, so a checkout on Windows is not a changed file.
+ * A file holding a transaction statement or CONCURRENTLY is refused before anything runs (forbiddenStatement).
  */
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -36,15 +37,79 @@ export class MigrationError extends Error {
 
 const FILE_RE = /^(\d{4})_[a-z0-9_]{1,60}\.sql$/;
 
-/** The migrations folder: the nearest `migrations` with 0001_init.sql in it, walking up from this module. */
+/**
+ * The migrations folder: one fixed place, two levels up from this module. From the source tree (src/db/migrate.ts)
+ * that is the repository's migrations/; from the build (dist/src/db/migrate.js) it is dist/migrations, where the image
+ * copies it. Never a search: a stray migrations/ further up (/app, /) must not be taken for this build's.
+ */
 export function migrationsDir(): string {
-  let dir = dirname(fileURLToPath(import.meta.url));
-  for (let i = 0; i < 5; i++) {
-    const cand = join(dir, 'migrations');
-    if (existsSync(join(cand, '0001_init.sql'))) return cand;
-    dir = dirname(dir);
+  const dir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'migrations');
+  if (!existsSync(join(dir, '0001_init.sql'))) {
+    throw new MigrationError('The migrations folder was not found where this build keeps it (migrations/ next to src/, or dist/migrations next to dist/src/; the Docker image copies it there). Copy the repository\'s migrations/ folder to that place.');
   }
-  throw new MigrationError('The migrations folder (migrations/0001_init.sql) was not found next to the service.');
+  return dir;
+}
+
+/**
+ * Statements a migration file must not hold. The runner runs each file inside its own transaction, holding the migration
+ * lock: a BEGIN, COMMIT, ROLLBACK, END, ABORT, START TRANSACTION, SAVEPOINT, RELEASE or PREPARE TRANSACTION in the file
+ * would end or split that transaction early (and drop the lock), so a later failure would leave the file half applied
+ * and unrecorded; CONCURRENTLY (CREATE INDEX CONCURRENTLY and the like) cannot run in a transaction at all. Comments,
+ * quoted strings and identifiers and dollar-quoted bodies (a DO block's BEGIN ... END) are not read.
+ */
+export function forbiddenStatement(sql: string): string | null {
+  // Blank out what is not SQL keywords: comments, '...' and E'...' strings, "..." identifiers, $tag$...$tag$ bodies.
+  let out = '';
+  let i = 0;
+  while (i < sql.length) {
+    const c = sql[i];
+    const two = sql.slice(i, i + 2);
+    if (two === '--') {
+      const end = sql.indexOf('\n', i);
+      i = end < 0 ? sql.length : end;
+    } else if (two === '/*') {
+      let depth = 1;
+      i += 2;
+      while (i < sql.length && depth > 0) {
+        if (sql.startsWith('/*', i)) {
+          depth++;
+          i += 2;
+        } else if (sql.startsWith('*/', i)) {
+          depth--;
+          i += 2;
+        } else {
+          i++;
+        }
+      }
+      out += ' ';
+    } else if (c === "'" || c === '"') {
+      i++;
+      while (i < sql.length) {
+        if (sql[i] === c && sql[i + 1] === c) i += 2;
+        else if (sql[i] === c) break;
+        else i++;
+      }
+      i++;
+      out += ' x ';
+    } else if (c === '$' && /^\$[A-Za-z_]?[A-Za-z0-9_]*\$/.test(sql.slice(i))) {
+      const tag = /^\$[A-Za-z_]?[A-Za-z0-9_]*\$/.exec(sql.slice(i))![0];
+      const end = sql.indexOf(tag, i + tag.length);
+      i = end < 0 ? sql.length : end + tag.length;
+      out += ' x ';
+    } else {
+      out += c;
+      i++;
+    }
+  }
+  for (const stmt of out.split(';')) {
+    const words = stmt.trim().split(/\s+/).map((w) => w.toUpperCase());
+    const first = words[0] ?? '';
+    if (['BEGIN', 'COMMIT', 'ROLLBACK', 'END', 'ABORT', 'SAVEPOINT', 'RELEASE'].includes(first)) return first;
+    if (first === 'START' && words[1] === 'TRANSACTION') return 'START TRANSACTION';
+    if (first === 'PREPARE' && words[1] === 'TRANSACTION') return 'PREPARE TRANSACTION';
+    if (words.includes('CONCURRENTLY')) return 'CONCURRENTLY';
+  }
+  return null;
 }
 
 export function checksumOf(sql: string): string {
@@ -59,6 +124,10 @@ export function loadMigrations(dir: string = migrationsDir()): Migration[] {
     const m = FILE_RE.exec(name);
     if (!m) throw new MigrationError(`Migration file ${JSON.stringify(name)} is not named NNNN_name.sql (lower-case letters, digits and _).`);
     const sql = readFileSync(join(dir, name), 'utf8');
+    const bad = forbiddenStatement(sql);
+    if (bad) {
+      throw new MigrationError(`Migration file ${name} holds ${bad}, which a migration may not: the runner runs each file in one transaction of its own, and ${bad === 'CONCURRENTLY' ? 'CONCURRENTLY cannot run inside a transaction' : 'a transaction statement in the file would end or split it, leaving the file half applied'}. Take it out (use a plain CREATE INDEX; one file is one transaction).`);
+    }
     out.push({ version: Number(m[1]), name, sql, checksum: checksumOf(sql) });
   }
   out.sort((a, b) => a.version - b.version);
