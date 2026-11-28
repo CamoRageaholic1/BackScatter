@@ -80,6 +80,16 @@ function blobFiles(root: string): string[] {
   return out.sort();
 }
 
+/** The blob invariants over the whole schema (a test's own SQL, across owners): each count is a thing that must not be. */
+async function invariants(k: DatabaseKitRepo) {
+  const q = async (sql: string) => Number((await k.db.query<{ n: number }>(sql)).rows[0].n);
+  const refMismatch = await q(`SELECT count(*)::int AS n FROM blobs b WHERE b.refs <> (SELECT count(*) FROM traces t WHERE t.org_id = b.org_id AND t.sha256 = b.sha256)`);
+  const traceWithoutBlob = await q(`SELECT count(*)::int AS n FROM traces t WHERE NOT EXISTS (SELECT 1 FROM blobs b WHERE b.org_id = t.org_id AND b.sha256 = t.sha256)`);
+  const rows = new Set((await k.db.query<{ k: string }>(`SELECT org_id::text || '/' || sha256 AS k FROM blobs`)).rows.map((r) => r.k));
+  const files = new Set(blobFiles(k.root).map((f) => f.replace(/\/[0-9a-f]{2}\//, '/')));
+  return { refMismatch, rowWithoutFile: [...rows].filter((r) => !files.has(r)).length, fileWithoutRow: [...files].filter((f) => !rows.has(f)).length, traceWithoutBlob };
+}
+
 /** A Db that runs `hook` once a statement with this SQL has returned (and before its caller goes on). */
 function hookDb(db: Db, sql: string, hook: () => Promise<void>): Db {
   let fired = false;
@@ -303,6 +313,106 @@ describe(`the database driver (${tdb.kind})`, () => {
     await k.repo.delete(me, a.id);
     await analyzeBytes(k.ctx, fakeSor({ comment: 'q3' }), 'q3.sor');
     assert.equal(await k.repo.heldBy(me), 2);
+  });
+
+  it("a committed row has its bytes: a delete's release that removes them between the upload's write and its lock is undone before the upload commits", async () => {
+    const k = await open();
+    const bob = principalFor('k0000000bob', { kind: 'key' });
+    const bytes = fakeSor({ comment: 'window' });
+    const mine = (await analyzeBytes(k.ctx, bytes, 'mine.sor')).stored;
+    // Bob's upload has written the bytes and read its row; then my delete, the last reference, commits and releases them.
+    const racing = k.another({ db: hookDb(k.db, SQL.TRACE_PEEK, async () => {
+      await k.side.delete(me, mine.id);
+      assert.deepEqual(blobFiles(k.root), [], 'the release removed the file the upload had just written');
+    }) });
+    const his = (await analyzeBytes(k.ctxOf(racing, bob), bytes, 'his.sor')).stored;
+    assert.equal(blobFiles(k.root).length, 1, 'the upload wrote the bytes back before it committed: no after-commit step');
+    const warn = console.warn;
+    const said: string[] = [];
+    console.warn = (m: string) => said.push(m);
+    try {
+      assert.ok(await k.another().get(bob, his.id), 'another instance reads it at once');
+    } finally {
+      console.warn = warn;
+    }
+    assert.deepEqual(said, []);
+    assert.deepEqual(await invariants(k), { refMismatch: 0, rowWithoutFile: 0, fileWithoutRow: 0, traceWithoutBlob: 0 });
+  });
+
+  it(
+    'on a real server: a release waits for an uncommitted upload of the same bytes, sees its row and keeps the file',
+    { skip: tdb.kind !== 'server' && 'needs TEST_DATABASE_URL: PGlite runs one transaction at a time, so the release cannot wait on the upload' },
+    async () => {
+      const k = await open();
+      const bob = principalFor('k0000000bob', { kind: 'key' });
+      const bytes = fakeSor({ comment: 'gated window' });
+      const gate = () => {
+        let release!: () => void;
+        const p = new Promise<void>((r) => (release = r));
+        return { p, release };
+      };
+      const pending = async (p: Promise<unknown>, ms = 400) => (await Promise.race([p.then(() => 'done', () => 'done'), new Promise((r) => setTimeout(() => r('waiting'), ms))])) as string;
+      const gRelease = gate();
+      const gCommit = gate();
+      let rTx = 0;
+      let uTx = 0;
+      const R = k.another({ db: { ...k.db, query: (s, p) => k.db.query(s, p), exec: (s) => k.db.exec(s), close: async () => undefined, transaction: async (fn) => (++rTx === 2 ? (await gRelease.p, k.db.transaction(fn)) : k.db.transaction(fn)) } });
+      const U = k.another({ db: { ...k.db, query: (s, p) => k.db.query(s, p), exec: (s) => k.db.exec(s), close: async () => undefined, transaction: (fn) => (++uTx === 1 ? k.db.transaction(async (tx) => { const v = await fn(tx); await gCommit.p; return v; }) : k.db.transaction(fn)) } });
+      const mine = (await analyzeBytes(k.ctx, bytes, 'mine.sor')).stored;
+      const del = R.delete(me, mine.id); // commits the drop of the last reference, then waits before its release
+      await new Promise((r) => setTimeout(r, 150));
+      const up = analyzeBytes(k.ctxOf(U, bob), bytes, 'his.sor'); // counts its reference and takes the blob's lock, then waits before COMMIT
+      await new Promise((r) => setTimeout(r, 300));
+      gRelease.release();
+      assert.equal(await pending(del), 'waiting', "the release waits for the upload's lock");
+      gCommit.release();
+      const his = (await up).stored;
+      assert.equal(await del, true);
+      assert.equal(blobFiles(k.root).length, 1, 'the release saw the committed row and kept the file');
+      assert.ok(await k.another().get(bob, his.id));
+      assert.deepEqual(await invariants(k), { refMismatch: 0, rowWithoutFile: 0, fileWithoutRow: 0, traceWithoutBlob: 0 });
+    },
+  );
+
+  it('many instances, owners and shared files at once: every reference counted, no row without a file, no file without a row', async () => {
+    const k = await open();
+    const inst = [k.repo, k.another(), k.another()];
+    const owners = ['k00000own01', 'k00000own02', 'k00000own03'].map((x) => principalFor(x, { kind: 'key' }));
+    const files = [0, 1, 2, 3].map((i) => fakeSor({ comment: `churn-${i}` }));
+    const ids = files.map((f) => sha256Of(f).slice(0, 16));
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32);
+    const pick = <T,>(a: readonly T[]): T => a[Math.floor(rnd() * a.length)];
+    const warn = console.warn;
+    const said: string[] = [];
+    console.warn = (m: string) => said.push(m);
+    const errors: string[] = [];
+    try {
+      const worker = async () => {
+        for (let n = 0; n < 40; n++) {
+          const r = pick(inst);
+          const p = pick(owners);
+          const i = Math.floor(rnd() * files.length);
+          const op = Math.floor(rnd() * 6);
+          try {
+            if (op === 0) await r.put(p, files[i], 'f.sor', { launchM: pick([undefined, 300, 900]) });
+            else if (op === 1) await r.delete(p, ids[i]);
+            else if (op === 2) await r.mutate(p, ids[i], (e) => ({ write: { labels: { ...(e.labels ?? {}), 'sor-2': pick(['splice', 'patch'] as const) } }, result: 1 }));
+            else if (op === 3) await r.setExpected(p, ids[i], pick([null, 1300, 2000]));
+            else if (op === 4) await r.reuse(p, sha256Of(files[i]), undefined);
+            else await r.get(p, ids[i]);
+          } catch (e) {
+            errors.push((e as Error).message);
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: 12 }, worker));
+    } finally {
+      console.warn = warn;
+    }
+    assert.deepEqual(errors, []);
+    assert.deepEqual(said.filter((m) => /missing/.test(m)), [], 'no read found a row without its file');
+    assert.deepEqual(await invariants(k), { refMismatch: 0, rowWithoutFile: 0, fileWithoutRow: 0, traceWithoutBlob: 0 });
   });
 
   it('hostile file names stay text in the row: the bytes are stored by digest only', async () => {
