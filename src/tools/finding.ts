@@ -27,7 +27,7 @@ import { cleanList, cleanText, round } from './sanitize.js';
 import { allEvents, findEvent, getStored, launchOf, refinePick, resolutionM, ServiceError, undetectedLaunchCandidate } from './service.js';
 import type { ServiceCtx } from './types.js';
 import { fmtDist, reunitText } from '../units.js';
-import { continuityOf, continuityOfEnd, endAllowance, endUnconfirmed, hiddenShortfall, lightEndOf, notSeenOnTrace, pulseWidthOf, seenToM, traceEndOf, unresolvedShortfall, type Continuity } from '../trace/continuity.js';
+import { continuityOf, continuityOfEnd, endAllowance, endInterval, reachesByReflectionAlone, endUnconfirmed, hiddenShortfall, lightEndOf, notSeenOnTrace, seenToM, traceEndOf, unresolvedShortfall, type Continuity } from '../trace/continuity.js';
 import { gradeTrace, traceQuality } from './workbench.js';
 import { DIG_SAFE_LINE } from '../report/text.js';
 
@@ -48,6 +48,15 @@ export interface FindingPoint {
   traceEndM?: number;
   /** the +/- before it was widened to cover traceEndM (absent when not widened) */
   narrowPlusMinusM?: number;
+  /**
+   * For an end the trace cannot place closer than a stretch (display m, without the +/-): the earliest the
+   * break can be (the rise of a reflection merged just before the end) and the latest (the end of a
+   * reflection's tail that hides the fiber after it, or a stronger reflection merged just after). The position
+   * stays where the light is seen to end and the +/- stays the shot's own; the stretch is one-sided (review 10).
+   * Absent when the range is the plain +/-.
+   */
+  rangeNearM?: number;
+  rangeFarM?: number;
 }
 
 export type FindingOutcome = 'break' | 'end_of_fiber' | 'reaches_expected' | 'event_of_concern' | 'marked_fault' | 'no_clear_fault';
@@ -112,36 +121,38 @@ function pointOf(stored: StoredTrace, e: TraceEvent, expectedEndM: number | null
   const t = stored.trace;
   const launchM = launchOf(t);
   const narrow = Math.max(resolutionM(t) ?? 0, t.meta.spacingM || 0, 1);
+  // The +/- is always the shot's own. Where the trace cannot place the end closer than a stretch, the stretch
+  // is one-sided and given apart (rangeNearM, rangeFarM), never as a wider symmetric figure (review 10).
   const p: FindingPoint = { event: e, displayM: e.xM, launchM, pastLaunchM: e.xM - launchM, plusMinusM: narrow };
   // (a marker the samples show light reaching is where the trace shows the light, too)
   if (e.type !== 'end' || e.flags.includes('light-reaches-marker')) return p;
-  // (a stronger reflection merged just after the end: the end can be anywhere up to its rise; and where the
-  // expected far end lies past a tail that hides more than the reflection's own response, three pulse widths,
-  // the break can be anywhere from the reflection to the tail's end, so the range reaches the tail's end)
-  const h = t.endTail && Math.abs(t.endTail.reflectionM - e.xM) < 1 ? t.endTail : null;
-  const W = pulseWidthOf(t);
-  const hiddenTo = h && expectedEndM !== null && expectedEndM > h.tailEndM && h.tailEndM - h.reflectionM > 3 * W ? h.tailEndM : undefined;
-  const reach = Math.max(h?.lastReflectionM ?? -Infinity, hiddenTo ?? -Infinity);
-  // (an end at the foot of a fall from a reflection the analysis did not list: the break can be anywhere back to
-  // that reflection's rise)
-  const from = t.endFrom && Math.abs(t.endFrom.endM - e.xM) < 1 ? t.endFrom.fromM : undefined;
-  const traceEnd = from !== undefined ? from : Number.isFinite(reach) ? reach : traceEndOf(t);
-  if (traceEnd === null) return p;
-  p.traceEndM = traceEnd;
-  // (from half the shot's +/- on: the trace's own end is itself only good to about half a pulse width)
-  const gap = Math.abs(traceEnd - e.xM);
-  if (gap > 0.5 * narrow) {
-    p.plusMinusM = gap + narrow;
+  // The end's interval (src/trace/continuity.ts endInterval): back to the rise of a reflection merged just
+  // before; forward to a stronger reflection merged just after, or to the end of a reflection's tail that hides
+  // the fiber after it when the expected far end lies past that tail.
+  const iv = endInterval(t, e);
+  const hid = t.endTail && Math.abs(t.endTail.reflectionM - e.xM) < 1 ? t.endTail : null;
+  const farOk = !hid || (hid.lastReflectionM !== undefined && iv.toM <= hid.lastReflectionM + 1) || (expectedEndM !== null && expectedEndM > hid.tailEndM);
+  let near = iv.fromM < e.xM - narrow ? iv.fromM : undefined;
+  let far = farOk && iv.toM > e.xM + narrow ? iv.toM : undefined;
+  // (and where the analysis' own end of the light and the named event disagree by more than half the shot's
+  // +/-, the end can be anywhere between them: on that side)
+  const traceEnd = traceEndOf(t);
+  if (traceEnd !== null && Math.abs(traceEnd - e.xM) > 0.5 * narrow) {
+    p.traceEndM = traceEnd;
     p.narrowPlusMinusM = narrow;
+    if (traceEnd < e.xM) near = Math.min(near ?? Infinity, traceEnd);
+    else far = Math.max(far ?? -Infinity, traceEnd);
   }
+  if (near !== undefined) p.rangeNearM = near;
+  if (far !== undefined) p.rangeFarM = far;
   return p;
 }
 
-/** The warning when the +/- was widened: the two places, and how far apart they are. */
+/** The warning when the named place and the trace's end of the light disagree: the two places, and how far apart. */
 function widenedWarning(t: AnalyzedTrace, p: FindingPoint): string | null {
   if (p.narrowPlusMinusM === undefined || p.traceEndM === undefined) return null;
   const lm = p.launchM, basis = lm > 0 ? ' past the end of the launch cable' : '';
-  return `The answer's position (${fmtDist(p.displayM - lm, true)}${basis}) and where this trace shows the light ending (${fmtDist(p.traceEndM - lm, true)}) are ${fmtDist(Math.abs(p.traceEndM - p.displayM))} apart, against this shot's +/- ${fmtDist(p.narrowPlusMinusM)}: the end can be anywhere between them, so the range is +/- ${fmtDist(p.plusMinusM)}. Shoot a shorter pulse, or from the far end, to place it.`;
+  return `The answer's position (${fmtDist(p.displayM - lm, true)}${basis}) and where this trace shows the light ending (${fmtDist(p.traceEndM - lm, true)}) are ${fmtDist(Math.abs(p.traceEndM - p.displayM))} apart, against this shot's +/- ${fmtDist(p.narrowPlusMinusM)}: the end can be anywhere between them. Shoot a shorter pulse, or from the far end, to place it.`;
 }
 
 /** Confidence one step lower. */
@@ -399,7 +410,12 @@ export function nextStepsFor(f: Pick<FaultFinding, 'point' | 'fault' | 'quality'
   const steps: string[] = [];
   if (e.role === 'fault') steps.push('A person marked this event as the fault; the answer uses that label.');
   if (e.type === 'end' && (f.outcome === 'break' || f.outcome === 'marked_fault')) {
-    steps.push(`Look for a break about ${past}${from}${reads}, within +/- ${pm}.`);
+    // (a one-sided stretch: start at its near end, and go on to its far end only if the fiber is whole there)
+    const nearM = f.point.rangeNearM, farM = f.point.rangeFarM, lm = f.point.launchM;
+    if (nearM !== undefined || farM !== undefined) {
+      const start = nearM ?? f.point.displayM;
+      steps.push(`Look for the break at ${fmtDist(start - lm, true)}${from}${nearM !== undefined ? '' : reads}; if the fiber is whole there, on to ${fmtDist((farM ?? f.point.displayM) - lm, true)}${from}.`);
+    } else steps.push(`Look for a break about ${past}${from}${reads}, within +/- ${pm}.`);
     steps.push('Shoot the fiber from the far end too: the two distances should add up to the fiber length, which confirms the spot before anyone digs.');
   } else if (e.type === 'end' && f.outcome === 'end_of_fiber') {
     if (f.expectedLengthM === null) steps.push(`Enter the expected fiber length from the records: if the light should go further than ${past}${from}, that is a break; if not, the loss events are checked instead.`);
@@ -454,6 +470,8 @@ export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<Faul
   if (pick.lowSignal || quality?.severity === 'fail' || gainers.length || unconfirmedShort(t, expectedEndM) || unresolvedShortfall(t, expectedEndM) || hiddenShortfall(t, expectedEndM)) confidence = 'low';
   // the named place and the trace's end disagree by more than the shot's +/-: one step less sure
   if (ww) confidence = lower(confidence);
+  // reaching shown by a reflection alone, past where the backscatter is lost: low, as a864fd0 gave such traces
+  if (reachesByReflectionAlone(t, expectedEndM)) confidence = 'low';
   const alts = (fault.alternatives ?? []).filter((x) => x.event.id !== fault.event.id).slice(0, 3);
   // The gainer itself is a candidate: the splice where the fiber type changes may be the bad one.
   const g0 = gainers.find((g) => g.event.id !== fault.event.id && !alts.some((x) => x.event.id === g.event.id));

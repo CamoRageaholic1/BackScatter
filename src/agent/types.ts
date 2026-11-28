@@ -29,6 +29,9 @@ export interface AskFinding {
   launch_m: number | null;
   /** +/- of the distance: the pulse width in meters or the sample spacing */
   plus_minus_m: number | null;
+  /** a one-sided stretch the break can be in, display m, with the +/- at each side (absent when it is the plain +/-) */
+  range_from_m?: number;
+  range_to_m?: number;
   loss_db: number | null;
   refl_db: number | null;
   confidence: 'high' | 'medium' | 'low';
