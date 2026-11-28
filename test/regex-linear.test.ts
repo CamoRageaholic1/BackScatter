@@ -151,7 +151,7 @@ describe('settings text (src/config.ts)', () => {
 describe('sign-in token text (src/http/gate.ts)', () => {
   const settings: GateSettings = {
     preset: 'alb', headers: ['x-amzn-oidc-data'], cloudflare: null, iap: null, entra: null, google: null, allowedDomains: [], allowedEmails: [], scopes: ['read'], skewS: 60,
-    alb: { arn: 'arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/backscatter/0123456789abcdef', region: 'us-east-1', issuers: ['https://issuer.example.net'], keysBase: 'https://keys.example.net' },
+    alb: { arn: 'arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/backscatter/0123456789abcdef', region: 'us-east-1', issuers: ['https://issuer.example.net'], clients: [], keysBase: 'https://keys.example.net' },
   };
   const gate = new Gate(settings, { fetchText: async () => { throw new Error('no network in this test'); } });
   const verify = (token: string) => gate.verify({ 'x-amzn-oidc-data': token });

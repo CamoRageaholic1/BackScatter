@@ -8,7 +8,8 @@
  *   alb         AWS Application Load Balancer, authenticate-oidc (Entra ID or Google as the IdP).
  *               Header x-amzn-oidc-data, ES256, base64url WITH padding. Key per kid, PEM, from
  *               https://public-keys.auth.elb.<region>.amazonaws.com/<kid> (GovCloud: the S3 bucket per region).
- *               The JWT header's `signer` must be this ALB's ARN, and its `iss` (the IdP) may be pinned. With Google
+ *               The JWT header's `signer` must be this ALB's ARN, its `iss` (the IdP) and `client` (the listener rule's
+ *               OIDC client ID) are pinned (required in production, src/config.ts). With Google
  *               as the IdP, the claims come from Google's userinfo: email_verified, and hd for the domain check.
  *   cloudflare  Cloudflare Access (any IdP, including Entra ID and Google together). Header
  *               cf-access-jwt-assertion, RS256, keys from https://<team>.cloudflareaccess.com/cdn-cgi/access/certs,
@@ -38,8 +39,11 @@ export interface GateSettings {
   preset: GatePreset;
   /** Lowercase request header names the token may arrive in, in order. */
   headers: string[];
-  /** issuers: the identity providers the ALB may sign in with (empty: any the ALB is configured for). */
-  alb: { arn: string; region: string; issuers: string[]; keysBase: string } | null;
+  /**
+   * issuers: the identity providers the ALB may sign in with; clients: the OIDC client IDs of its listener rules, checked
+   * against the token's `client`. Both are required in production; empty outside it means "any the ALB is configured for".
+   */
+  alb: { arn: string; region: string; issuers: string[]; clients: string[]; keysBase: string } | null;
   cloudflare: { issuer: string; aud: string; jwks: string } | null;
   iap: { aud: string; jwks: string } | null;
   entra: { tenant: string; clientId: string; jwks: string; jwksV1: string } | null;
@@ -205,35 +209,83 @@ class JwksSource {
   }
 }
 
-/** ALB: one PEM per kid. Found keys are kept for a day, missing ones remembered for 30 s. */
+/** What an unauthenticated caller can make the ALB key source hold or fetch (the numbers a test pins). */
+export const ALB_KEY_LIMITS = {
+  /** keys kept (one per kid; a day each) */
+  keys: 32,
+  /** unknown kids remembered (30 s each) */
+  misses: 32,
+  /** outbound key fetches in any 60 s window, for all kids together */
+  fetchesPerWindow: 8,
+  windowMs: 60_000,
+} as const;
+
+/**
+ * ALB: one PEM per kid. Found keys are kept for a day. A token names its own kid before it is trusted, so every
+ * bound below is on what an unsigned token can cause: at most ALB_KEY_LIMITS.fetchesPerWindow outbound fetches per
+ * minute in total (a kid beyond that is refused, not fetched), a bounded cache of keys, and a bounded memory of
+ * unknown kids. An unknown kid is the caller's failure (401, counted by the failed sign-in throttle); only a key
+ * server that cannot be reached is a 503.
+ */
 class AlbKeySource {
-  private keys = new Map<string, { key: KeyObject | null; at: number }>();
+  private keys = new Map<string, { key: KeyObject; at: number }>();
+  private misses = new Map<string, { at: number; status: 401 | 503; reason: string }>();
+  private inflight = new Map<string, Promise<KeyObject>>();
+  private fetchedAt: number[] = [];
   constructor(
     private base: string,
     private get: FetchText,
     private now: () => number,
   ) {}
 
+  /** Entries held and fetches in the current window (for tests and diagnostics). */
+  stats(): { keys: number; misses: number; fetchesInWindow: number } {
+    const t = this.now();
+    return { keys: this.keys.size, misses: this.misses.size, fetchesInWindow: this.fetchedAt.filter((x) => t - x < ALB_KEY_LIMITS.windowMs).length };
+  }
+
   async key(kid: string): Promise<KeyObject | null> {
     if (!/^[A-Za-z0-9-]{1,128}$/.test(kid)) return null;
     const t = this.now();
     const c = this.keys.get(kid);
-    if (c && (c.key ? t - c.at < 86400_000 : t - c.at < 30_000)) return c.key;
-    let key: KeyObject | null = null;
+    if (c && t - c.at < 86400_000) return c.key;
+    const m = this.misses.get(kid);
+    if (m && t - m.at < 30_000) throw new Reject(m.reason, m.status);
+    const running = this.inflight.get(kid);
+    if (running) return running;
+    this.fetchedAt = this.fetchedAt.filter((x) => t - x < ALB_KEY_LIMITS.windowMs);
+    if (this.fetchedAt.length >= ALB_KEY_LIMITS.fetchesPerWindow) throw new Reject('too many unknown signing keys; try again shortly');
+    this.fetchedAt.push(t);
+    const run = this.fetchKey(kid, t, c?.key ?? null).finally(() => this.inflight.delete(kid));
+    this.inflight.set(kid, run);
+    return run;
+  }
+
+  private async fetchKey(kid: string, t: number, stale: KeyObject | null): Promise<KeyObject> {
+    let key: KeyObject;
     try {
       const pem = await this.get(`${this.base}/${kid}`);
       if (!pem.includes('-----BEGIN PUBLIC KEY-----')) throw new Error('not a PEM public key');
       key = createPublicKey(pem);
     } catch (e) {
-      if (!c?.key) {
-        this.keys.set(kid, { key: null, at: t });
-        throw new Reject(`signing key unavailable (${(e as Error).message.slice(0, 60)})`, 503);
-      }
-      return c.key;
+      if (stale) return stale; // keep serving the key we have
+      const msg = (e as Error).message;
+      // The key server answered "no such key": the token is wrong. Anything else (timeout, refused, 5xx) is an outage.
+      const unknown = /^HTTP (400|403|404)$/.test(msg) || msg === 'not a PEM public key';
+      const miss = unknown ? { at: t, status: 401 as const, reason: 'token is signed with an unknown key' } : { at: t, status: 503 as const, reason: `signing key unavailable (${msg.slice(0, 60)})` };
+      this.remember(this.misses, kid, miss, ALB_KEY_LIMITS.misses);
+      throw new Reject(miss.reason, miss.status);
     }
-    if (this.keys.size > 64) this.keys.clear();
-    this.keys.set(kid, { key, at: t });
+    this.misses.delete(kid);
+    this.remember(this.keys, kid, { key, at: t }, ALB_KEY_LIMITS.keys);
     return key;
+  }
+
+  /** Insert into a Map that may hold at most `max` entries: the oldest goes first. */
+  private remember<V>(map: Map<string, V>, k: string, v: V, max: number): void {
+    map.delete(k);
+    while (map.size >= max) map.delete(map.keys().next().value as string);
+    map.set(k, v);
   }
 }
 
@@ -249,6 +301,11 @@ export class Gate {
     private opts: { fetchText?: FetchText; now?: () => number } = {},
   ) {
     if (s.alb) this.alb = new AlbKeySource(s.alb.keysBase, this.fetch, this.now);
+  }
+
+  /** What the ALB key source holds and has fetched (null for other gates). For tests and diagnostics. */
+  albKeyStats(): { keys: number; misses: number; fetchesInWindow: number } | null {
+    return this.alb ? this.alb.stats() : null;
   }
 
   private get fetch(): FetchText {
@@ -350,10 +407,15 @@ export class Gate {
       if (header.signer !== a.arn) throw new Reject('token was not signed by this load balancer');
       const iss = str(header.iss);
       if (a.issuers.length && (!iss || !a.issuers.includes(iss))) throw new Reject('token is from an identity provider this service does not trust');
+      // The listener rule's OIDC client: the ALB writes it into the signed header as `client`.
+      const client = str(header.client);
+      if (a.clients.length && (!client || !a.clients.includes(client))) throw new Reject('token is for another sign-in client');
       const sub = str(payload.sub);
       if (!sub) throw new Reject('token has no subject');
       if (iss && GOOGLE_ISSUERS.includes(iss)) {
         google = true;
+        // Any Google account can sign in to a Google OAuth client; only the domain or address list says which ones may use this service.
+        if (!s.allowedDomains.length && !s.allowedEmails.length) throw new Reject('Google sign-in is not allowed here without AUTH_ALLOWED_DOMAINS or AUTH_ALLOWED_EMAILS', 403);
         if (payload.email_verified !== true && payload.email_verified !== 'true') throw new Reject('Google account email is not verified');
         hd = lc(str(payload.hd));
       }

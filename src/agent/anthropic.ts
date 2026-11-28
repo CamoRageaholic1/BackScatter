@@ -21,12 +21,14 @@
  * included) and connection errors with jitter and Retry-After, inside the run's deadline.
  */
 import Anthropic from '@anthropic-ai/sdk';
-import type { Config } from '../config.js';
+import { aiEndpointAllowed, type Config } from '../config.js';
 import { SYSTEM_PROMPT } from './prompt.js';
 import { withBudget, type Driver, type DriverOpts, type ModelCall, type ModelTurn } from './driver.js';
 
 export function createAnthropicClient(config: Config): Anthropic {
   if (!config.ai.apiKey) throw new Error('AI_PROVIDER=anthropic needs ANTHROPIC_API_KEY');
+  // api.anthropic.com, a host in AI_ALLOWED_HOSTS, or (outside production) any https host or a test double.
+  if (!aiEndpointAllowed(config.ai)) throw new Error('Refusing to call a base URL outside api.anthropic.com and AI_ALLOWED_HOSTS');
   return new Anthropic({
     // Passing the key makes it the client's only credential: no other env variable or profile is read.
     apiKey: config.ai.apiKey,

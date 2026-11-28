@@ -38,6 +38,8 @@ export interface Config {
   host: string;
   environment: Environment;
   allowInsecure: boolean;
+  /** AUTH_KEYS_URL is in effect: the gate fetches signing keys from a test double (never in production). */
+  testEndpoints: boolean;
   trustProxy: TrustProxy;
   logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
   auth: {
@@ -84,6 +86,10 @@ export interface Config {
     timeoutMs: number;
     retries: number;
     allowNonAws: boolean;
+    /** AI_ALLOWED_HOSTS: the only hosts besides the provider's own that the model client may reach (https only). */
+    allowedHosts: string[];
+    /** Production: the Anthropic base URL must be api.anthropic.com or an allowed host. Bedrock Mantle is always pinned. */
+    pinHost: boolean;
     reasoningEffort: 'low' | 'medium' | 'high';
     maxOutputTokens: number;
     /**
@@ -107,6 +113,7 @@ export class ConfigError extends Error {
 }
 
 export const DEFAULT_ANTHROPIC_BASE_URL = 'https://api.anthropic.com';
+export const ANTHROPIC_HOST = 'api.anthropic.com';
 export const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-5-5';
 export const DEFAULT_BEDROCK_BASE_URL = 'https://bedrock-mantle.us-east-1.api.aws/v1';
 /** https://bedrock-mantle.<region>.api.aws/v1 (the SDK's /openai/v1 alias on the same host is also accepted). */
@@ -194,7 +201,8 @@ const listStr = z
 const EnvSchema = z.object({
   PORT: intStr(8080, 1, 65535),
   HOST: z.string().trim().optional().transform((v) => v || '127.0.0.1'),
-  ENVIRONMENT: z.enum(['development', 'production']).optional().default('development'),
+  // Unset is not the same as development: with a HOST that is not loopback, an unset ENVIRONMENT is refused (see loadConfig).
+  ENVIRONMENT: z.enum(['development', 'production']).optional(),
   AUTH_MODE: z.enum(['apikey', 'disabled', 'proxy', 'local', 'lan']).optional().default('apikey'),
   LAN_HOSTS: listStr,
   AUTH_PROXY: z.enum(['alb', 'cloudflare', 'iap', 'oidc']).optional(),
@@ -204,6 +212,7 @@ const EnvSchema = z.object({
   AUTH_USER_SCOPES: optStr,
   AUTH_ALB_ARN: optStr,
   AUTH_ALB_ISSUER: listStr,
+  AUTH_ALB_CLIENT_ID: listStr,
   AUTH_CF_TEAM: optStr,
   AUTH_CF_AUD: optStr,
   AUTH_IAP_AUDIENCE: optStr,
@@ -250,6 +259,7 @@ const EnvSchema = z.object({
   AGENT_TIMEOUT_MS: intStr(30000, 1000, 600000),
   AGENT_RETRIES: intStr(3, 0, 8),
   AGENT_ALLOW_NON_AWS: boolStr(false),
+  AI_ALLOWED_HOSTS: listStr,
   AGENT_REASONING_EFFORT: z.enum(['low', 'medium', 'high']).optional().default('low'),
   AGENT_MAX_OUTPUT_TOKENS: intStr(4096, 256, 65536),
   REVIEW_ENABLED: boolStr(false),
@@ -333,6 +343,19 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const e = parsed.data;
   const issues: string[] = [];
   const prod = e.ENVIRONMENT === 'production';
+  const environment: Environment = e.ENVIRONMENT ?? 'development';
+
+  // ENVIRONMENT unset means development, which has no production refusals and no HSTS. On a loopback bind that is
+  // right for a laptop. On any other address it is how a server ends up unprotected without anyone choosing it, so
+  // it stops here: say production, or say development to mean it (that still logs a warning at startup).
+  if (!opts.local && e.ENVIRONMENT === undefined && !isLoopbackHost(e.HOST)) {
+    issues.push(`HOST=${e.HOST} is not a loopback address and ENVIRONMENT is not set. Set ENVIRONMENT=production on a server (the Docker image, Compose and the EKS manifests already do), or ENVIRONMENT=development to run without the production protections on purpose, or bind to 127.0.0.1`);
+  }
+  // The two test-only gate switches are refused in production in every auth mode, not only where the gate reads them.
+  if (!opts.local && prod && e.AUTH_ALLOW_TEST_ENDPOINTS) issues.push('AUTH_ALLOW_TEST_ENDPOINTS=true is for test doubles and is refused in production');
+  if (!opts.local && prod && e.AUTH_KEYS_URL) issues.push('AUTH_KEYS_URL is for test doubles and is refused in production');
+  // The hosts the model client may reach besides the provider's own.
+  const allowedHosts = aiAllowedHosts(e.AI_ALLOWED_HOSTS, issues);
 
   // Auth
   // API keys: the plain variable is parsed in every network mode (duplicates are reported as before); the
@@ -405,9 +428,11 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const gate = e.AUTH_MODE === 'proxy' && !opts.local ? gateSettings(e, prod, issues) : null;
 
   // AI
-  if (e.AGENT_ALLOW_NON_AWS && prod && !e.ALLOW_INSECURE) issues.push('AGENT_ALLOW_NON_AWS=true is for local test doubles and is refused in production');
-  if (!e.AGENT_ALLOW_NON_AWS && !BEDROCK_MANTLE_URL_RE.test(e.BEDROCK_MANTLE_BASE_URL)) {
-    issues.push('BEDROCK_MANTLE_BASE_URL must be https://bedrock-mantle.<region>.api.aws/v1 (set AGENT_ALLOW_NON_AWS=true only for a local test double)');
+  // No other switch (ALLOW_INSECURE included) unlocks this one: in production the model client reaches the provider's
+  // own host, or a host named in AI_ALLOWED_HOSTS over https, and nothing else.
+  if (e.AGENT_ALLOW_NON_AWS && prod) issues.push('AGENT_ALLOW_NON_AWS=true is for local test doubles and is refused in production (to reach a gateway, name its host in AI_ALLOWED_HOSTS)');
+  if (!e.AGENT_ALLOW_NON_AWS && !BEDROCK_MANTLE_URL_RE.test(e.BEDROCK_MANTLE_BASE_URL) && !allowlistedHttps(e.BEDROCK_MANTLE_BASE_URL, allowedHosts)) {
+    issues.push('BEDROCK_MANTLE_BASE_URL must be https://bedrock-mantle.<region>.api.aws/v1, or an https address on a host named in AI_ALLOWED_HOSTS (AGENT_ALLOW_NON_AWS=true is for a local test double outside production)');
   }
   if (e.AGENT_ALLOW_NON_AWS) {
     try {
@@ -423,7 +448,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     if (!e.BEDROCK_API_KEY && !e.BEDROCK_API_KEY_FILE) issues.push('AI_PROVIDER=bedrock_mantle needs BEDROCK_API_KEY (or BEDROCK_API_KEY_FILE, a file holding the key)');
   }
   if (!/^[A-Za-z0-9._:\-/]{1,128}$/.test(e.BEDROCK_MODEL)) issues.push('BEDROCK_MODEL has unexpected characters');
-  const anthropic = anthropicSettings(e, issues);
+  const anthropic = anthropicSettings(e, issues, prod, allowedHosts);
   const reviewModel = e.ANTHROPIC_REVIEW_MODEL || DEFAULT_REVIEW_MODEL;
   if (!/^[A-Za-z0-9._:\-/]{1,128}$/.test(reviewModel)) issues.push('ANTHROPIC_REVIEW_MODEL has unexpected characters');
 
@@ -491,8 +516,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     version: readVersion(),
     port: e.PORT,
     host: e.HOST,
-    environment: e.ENVIRONMENT,
+    environment,
     allowInsecure: e.ALLOW_INSECURE,
+    testEndpoints: !!gate && !!e.AUTH_KEYS_URL && !prod,
     trustProxy: e.TRUST_PROXY,
     logLevel: e.LOG_LEVEL,
     auth: {
@@ -526,6 +552,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       timeoutMs: e.AGENT_TIMEOUT_MS,
       retries: e.AGENT_RETRIES,
       allowNonAws: e.AGENT_ALLOW_NON_AWS,
+      allowedHosts,
+      pinHost: prod,
       reasoningEffort: e.AGENT_REASONING_EFFORT,
       maxOutputTokens: e.AGENT_MAX_OUTPUT_TOKENS,
       review: { enabled: e.REVIEW_ENABLED, model: reviewModel, deadlineMs: e.REVIEW_DEADLINE_MS, effort: e.REVIEW_EFFORT },
@@ -598,7 +626,7 @@ function fromFirstSlashOnLine(s: string): string {
  * URL must be https; plain http is accepted only on a loopback address with AGENT_ALLOW_NON_AWS=true
  * (local test doubles, refused in production).
  */
-function anthropicSettings(e: z.infer<typeof EnvSchema>, issues: string[]): { baseUrl: string; apiKey: string | null; model: string } {
+function anthropicSettings(e: z.infer<typeof EnvSchema>, issues: string[], prod: boolean, allowedHosts: string[]): { baseUrl: string; apiKey: string | null; model: string } {
   const selected = e.AI_PROVIDER === 'anthropic';
   let key = e.ANTHROPIC_API_KEY;
   if (!key && e.ANTHROPIC_API_KEY_FILE && selected) key = secretFromFile('ANTHROPIC_API_KEY_FILE', e.ANTHROPIC_API_KEY_FILE, issues);
@@ -610,7 +638,9 @@ function anthropicSettings(e: z.infer<typeof EnvSchema>, issues: string[]): { ba
       const u = new URL(e.ANTHROPIC_BASE_URL);
       const loopback = isLoopbackHost(u.hostname.replace(/^\[|\]$/g, ''));
       if (u.username || u.password) issues.push('ANTHROPIC_BASE_URL must not embed credentials');
-      else if (u.protocol === 'https:' || (u.protocol === 'http:' && loopback && e.AGENT_ALLOW_NON_AWS)) baseUrl = withoutTrailingSlashes(e.ANTHROPIC_BASE_URL);
+      else if (u.protocol === 'https:' && prod && selected && u.host !== ANTHROPIC_HOST && !allowedHosts.includes(u.host)) {
+        issues.push(`ANTHROPIC_BASE_URL host ${u.host} is not ${ANTHROPIC_HOST} and is not named in AI_ALLOWED_HOSTS; production sends the API key and file text only to ${ANTHROPIC_HOST} unless you name another host there`);
+      } else if (u.protocol === 'https:' || (u.protocol === 'http:' && loopback && e.AGENT_ALLOW_NON_AWS)) baseUrl = withoutTrailingSlashes(e.ANTHROPIC_BASE_URL);
       else issues.push('ANTHROPIC_BASE_URL must be https (plain http only on a loopback address with AGENT_ALLOW_NON_AWS=true, for a local test double)');
     } catch {
       issues.push('ANTHROPIC_BASE_URL is not a URL');
@@ -618,6 +648,60 @@ function anthropicSettings(e: z.infer<typeof EnvSchema>, issues: string[]): { ba
   }
   if (!/^[A-Za-z0-9._:\-/]{1,128}$/.test(e.ANTHROPIC_MODEL)) issues.push('ANTHROPIC_MODEL has unexpected characters');
   return { baseUrl, apiKey: selected ? key : null, model: e.ANTHROPIC_MODEL };
+}
+
+/**
+ * AI_ALLOWED_HOSTS: host names (or host:port) the model client may reach in addition to the provider's own, always
+ * over https. Entries are lower-cased and a default :443 is dropped, so they compare equal to URL.host.
+ * No scheme, path, user or wildcard.
+ */
+function aiAllowedHosts(list: string[], issues: string[]): string[] {
+  const out: string[] = [];
+  for (const raw of list) {
+    const h = raw.toLowerCase();
+    let host: string | null = null;
+    if (/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$/.test(h)) {
+      try {
+        host = new URL(`https://${h}`).host;
+      } catch {
+        host = null;
+      }
+    }
+    if (host === null) issues.push(`AI_ALLOWED_HOSTS entry "${raw}" must be a host name or host:port (no scheme, path, user or wildcard)`);
+    else if (!out.includes(host)) out.push(host);
+  }
+  return out;
+}
+
+/** True when url is https, has no credentials and sits on one of the allowed hosts. */
+function allowlistedHttps(url: string, allowedHosts: string[]): boolean {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' && !u.username && !u.password && allowedHosts.includes(u.host);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * May the model client talk to ai.baseUrl? The same rule loadConfig applies at startup, checked again where the
+ * client is built, so a Config assembled another way cannot reach a host the settings would have refused.
+ * AGENT_ALLOW_NON_AWS (never set in production) is the test-double switch; otherwise https to the provider's own
+ * host (Bedrock Mantle's address, or api.anthropic.com), to a host in AI_ALLOWED_HOSTS, or, outside production,
+ * to any https host for the Anthropic provider.
+ */
+export function aiEndpointAllowed(ai: Pick<Config['ai'], 'provider' | 'baseUrl' | 'allowNonAws' | 'allowedHosts' | 'pinHost'>): boolean {
+  if (ai.allowNonAws) return true;
+  let u: URL;
+  try {
+    u = new URL(ai.baseUrl);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== 'https:' || u.username || u.password) return false;
+  if (ai.allowedHosts.includes(u.host)) return true;
+  if (ai.provider === 'anthropic') return u.host === ANTHROPIC_HOST || !ai.pinHost;
+  return BEDROCK_MANTLE_URL_RE.test(ai.baseUrl);
 }
 
 const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -641,9 +725,9 @@ function gateSettings(e: z.infer<typeof EnvSchema>, prod: boolean, issues: strin
     if (UNSIGNED_IDENTITY_HEADERS.includes(h)) issues.push(`AUTH_PROXY_HEADER "${h}" is not a signed token header and cannot be trusted`);
   }
   let testKeys: string | null = null;
-  if (e.AUTH_KEYS_URL) {
+  if (e.AUTH_KEYS_URL && !prod) {
+    // (In production both test switches are refused for every auth mode, in loadConfig.)
     if (!e.AUTH_ALLOW_TEST_ENDPOINTS) issues.push('AUTH_KEYS_URL is for test doubles: it needs AUTH_ALLOW_TEST_ENDPOINTS=true');
-    else if (prod) issues.push('AUTH_ALLOW_TEST_ENDPOINTS / AUTH_KEYS_URL are refused in production');
     else {
       try {
         const u = new URL(e.AUTH_KEYS_URL);
@@ -674,8 +758,12 @@ function gateSettings(e: z.infer<typeof EnvSchema>, prod: boolean, issues: strin
       if (!/^https:\/\/\S+$/.test(i)) issues.push(`AUTH_ALB_ISSUER "${i}" must be an identity provider issuer URL, e.g. https://login.microsoftonline.com/<tenant id>/v2.0`);
       if (/^https:\/\/login\.microsoftonline\.com\/(common|organizations|consumers)\//i.test(i)) issues.push('AUTH_ALB_ISSUER: "common", "organizations" and "consumers" are refused; use https://login.microsoftonline.com/<tenant id>/v2.0');
     }
-    if (e.AUTH_ALB_ISSUER.some((i) => GOOGLE_ISSUERS.includes(i)) && !allowedDomains.length) issues.push('AUTH_ALB_ISSUER includes Google: set AUTH_ALLOWED_DOMAINS to your Google Workspace domain(s) (checked against the signed hd claim), or any Google account could sign in');
-    if (m) s.alb = { arn: e.AUTH_ALB_ARN!, region: m[2], issuers: e.AUTH_ALB_ISSUER, keysBase: testKeys ?? albKeysBase(m[2]) };
+    for (const c of e.AUTH_ALB_CLIENT_ID) if (!/^[\x21-\x7e]{1,256}$/.test(c)) issues.push('AUTH_ALB_CLIENT_ID must be the OIDC client ID set on the listener rule (printable characters, no spaces)');
+    if (e.AUTH_ALB_ISSUER.some((i) => GOOGLE_ISSUERS.includes(i)) && !allowedDomains.length && !allowedEmails.length) issues.push('AUTH_ALB_ISSUER includes Google: set AUTH_ALLOWED_DOMAINS to your Google Workspace domain(s) (checked against the signed hd claim) or AUTH_ALLOWED_EMAILS, or any Google account could sign in');
+    // In production the ALB preset does not run on the ARN alone: the identity provider and the OIDC client are pinned too.
+    if (prod && !e.AUTH_ALB_ISSUER.length) issues.push('AUTH_PROXY=alb in production needs AUTH_ALB_ISSUER, the identity provider the load balancer signs in with (e.g. https://login.microsoftonline.com/<tenant id>/v2.0)');
+    if (prod && !e.AUTH_ALB_CLIENT_ID.length) issues.push("AUTH_PROXY=alb in production needs AUTH_ALB_CLIENT_ID, the OIDC client ID set on the listener rule (the signed token's client value is checked against it)");
+    if (m) s.alb = { arn: e.AUTH_ALB_ARN!, region: m[2], issuers: e.AUTH_ALB_ISSUER, clients: e.AUTH_ALB_CLIENT_ID, keysBase: testKeys ?? albKeysBase(m[2]) };
   } else if (preset === 'cloudflare') {
     const team = fromFirstSlashOnLine((e.AUTH_CF_TEAM ?? '').replace(/^https:\/\//, '')).toLowerCase();
     const host = team.includes('.') ? team : team ? `${team}.cloudflareaccess.com` : '';

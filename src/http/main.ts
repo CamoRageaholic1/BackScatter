@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { ConfigError, loadConfig, loadDotEnv } from '../config.js';
 import { defaultDeps } from '../tools/deps.js';
 import { buildApp } from './app.js';
+import { logStartupNotices } from './startup.js';
 
 export async function serve(): Promise<void> {
   loadDotEnv();
@@ -28,6 +29,7 @@ export async function serve(): Promise<void> {
   process.on('SIGINT', () => void close('SIGINT'));
   process.on('SIGTERM', () => void close('SIGTERM'));
   await app.listen({ port: config.port, host: config.host });
+  logStartupNotices(app.log, config);
   app.log.info(
     { version: config.version, environment: config.environment, auth: config.auth.mode, ai: config.ai.provider, persist: config.persistDir ? 'disk' : 'memory' },
     'backscatter-api listening',
