@@ -34,6 +34,10 @@ export interface GridCase {
   mustEither?: OutcomeClass[];
   /** a break answer off the position is right when its stated range covers the break, widened, with the warning and lower confidence */
   honestRange?: boolean;
+  /** cannot tell is right when a strong reflection's receiver tail hides the expected end (checked against the trace's endTail) */
+  hiddenCannotOk?: boolean;
+  /** a break inside the records allowance of the expected length may read as reaching (the product cannot tell it from records error) */
+  recordsReachOk?: boolean;
   /**
    * A fixture artifact, not a product allowance (accepted in review 5): hand-built samples drop from
    * backscatter to noise in one sample, with no pulse-shaped fall, so the
@@ -281,29 +285,52 @@ export function pulseGrid(): GridCase[] {
 }
 
 /**
- * A strong break with the table's end a few pulse widths past it (review 6): the receiver's tail after the
- * break's own reflection must not pass for light reaching the marker. Reflectance -14.7 to -45 dB, 100 ns
- * to 1 us, the table's end 2.5 to 20 pulse widths past the break (2.5, not 2: at 300 ns 2 W is the 2 % records allowance to the metre), the expected length at the table's end or
- * well past it. With the expected length at the table's end the class follows the allowances (records
- * 2 % / 50 m, the shot's +/- one pulse width, the pulse's 4 pulse widths); well past it is always a break.
+ * The receiver tail of a strong reflection (reviews 6 and 7). Two families, every half pulse width:
+ *  - breaks of -14.7 to -45 dB at 3 km, 100 ns to 3 us, the table's end 2 to 20 pulse widths past the break,
+ *    the expected length at the table's end or well past it: never reaches (unless the shortfall is inside
+ *    the records allowance) and never PASS; a break inside its stated range; cannot tell only where the
+ *    tail hides the expected end;
+ *  - healthy fibers: a lossy reflective connector (3 to 12 dB, -14.7 to -35 dB) at 3 km, then 0.5 to 20
+ *    pulse widths of fiber to a far end of -14.7 to -60 dB, the table's end and the expected length at the
+ *    far end: never a break; cannot tell only where the tail hides the far end.
+ * The full families are 1,184 and 1,080 cells (END_FAMILY_FULL=1); the suite runs every eighth.
  */
-export function tailGrid(): GridCase[] {
+export function tailFamily(stride = 1, offset = 0): GridCase[] {
   const out: GridCase[] = [];
   const B = 3000;
-  for (const refl of [-14.7, -20, -30, -45]) for (const pulseNs of [100, 300, 1000]) for (const k of [2.5, 5, 8, 11, 14, 20]) for (const at of ['the table end', 'well past'] as const) {
-    const W = wOf(pulseNs), M = B + k * W, L = at === 'the table end' ? M : 3 * B;
-    const short = L - B, records = Math.max(0.02 * L, 50);
-    const must: OutcomeClass = short <= Math.max(records, W) ? 'reaches' : short <= Math.max(records, 4 * W) ? 'cannot' : 'break';
+  let n = 0;
+  for (const refl of [-14.7, -20, -30, -45]) for (const pulseNs of [100, 300, 1000, 3000]) for (let k = 2; k <= 20; k += 0.5) for (const at of ['the table end', 'well past'] as const) {
+    if (n++ % stride !== offset) continue;
+    const W = wOf(pulseNs), M = B + k * W, L = at === 'the table end' ? M : 3 * B + 40 * W;
+    const records = Math.max(0.02 * L, 50);
     out.push({
       name: `tail: ${refl} dB break at ${B} m, ${pulseNs} ns, table end ${k} W past (${Math.round(M)} m), expected at ${at}`,
-      bytes: () => sim([{ t: 'fiber', len: B }, { t: 'break', refl }], pulseNs, 20000, (d) => [front, endAt(d(M), refl)], 11),
-      expectedEndM: L, must, ...(must === 'break' ? { atM: B, tolM: Math.max(1.5 * W, 50), honestRange: true } : {}),
+      bytes: () => sim([{ t: 'fiber', len: B }, { t: 'break', refl }], pulseNs, Math.max(20000, 2 * L), (d) => [front, endAt(d(M), refl)], 11),
+      expectedEndM: L, must: 'break', atM: B, tolM: Math.max(1.5 * W, 50), honestRange: true, hiddenCannotOk: true,
+      ...(L - B <= Math.max(records, W) + W / 8 ? { recordsReachOk: true } : {}), // (W / 8: the end is read to about a sample)
     });
   }
   return out;
 }
 
-export const allGridCases = (): GridCase[] => [...breakGrid(), ...healthyGrid(), ...pulseGrid(), ...tailGrid(), ...namedCases()];
+export function connectorFamily(stride = 1, offset = 0): GridCase[] {
+  const out: GridCase[] = [];
+  const C = 3000;
+  let n = 0;
+  for (const loss of [3, 6, 9, 12]) for (const refl of [-14.7, -25, -35]) for (const k of [0.5, 1, 2, 3, 4, 6, 8, 12, 16, 20]) for (const far of [-14.7, -40, -60]) for (const pulseNs of [100, 300, 1000]) {
+    if (n++ % stride !== offset) continue;
+    const W = wOf(pulseNs), F = C + k * W;
+    out.push({
+      name: `connector: ${loss} dB ${refl} dB at ${C} m, ${pulseNs} ns, ${k} W (${Math.round(k * W)} m) of fiber to a ${far} dB far end`,
+      bytes: () => sim([{ t: 'fiber', len: C }, { t: 'connector', loss, refl }, { t: 'fiber', len: k * W }, { t: 'end', refl: far }], pulseNs, 20000, (d) => [front, endAt(d(F), far)], 11),
+      expectedEndM: F, must: 'reaches', hiddenCannotOk: true,
+    });
+  }
+  return out;
+}
+
+const FULL = !!process.env.END_FAMILY_FULL;
+export const allGridCases = (): GridCase[] => [...breakGrid(), ...healthyGrid(), ...pulseGrid(), ...tailFamily(FULL ? 1 : 8), ...connectorFamily(FULL ? 1 : 8), ...namedCases()];
 
 // ── a generated sweep off the grid (the reviewers' method): random variants per family, judged only on
 // the answers that are never right. A broken fiber never reads as reaching (or PASS) and points at the
@@ -330,6 +357,30 @@ export function sweepCases(count: number, seed0 = 20261127): GridCase[] {
     const W = wOf(pulseNs);
     const scale = pulseNs >= 10000 ? 3 : pulseNs >= 3000 ? 1.5 : 1;
     const seed = 1 + Math.floor(r() * 50);
+    const family = r();
+    if (family < 0.15) {
+      // a strong break with the table's end on its receiver tail (review 7)
+      const p2 = pick([100, 300, 1000, 3000]), W2 = wOf(p2), k = 2 + 0.5 * Math.floor(r() * 37), refl = pick([-14.7, -20, -30, -45]);
+      const B = 3000, M = B + k * W2, L = r() < 0.5 ? M : 3 * B + 40 * W2, records = Math.max(0.02 * L, 50);
+      out.push({
+        name: `sweep ${i}: tail ${refl} dB break at ${B} m, ${p2} ns, table end ${k} W past, expected ${Math.round(L)} m, seed ${seed}`,
+        bytes: () => sim([{ t: 'fiber', len: B }, { t: 'break', refl }], p2, Math.max(20000, 2 * L), (d) => [front, endAt(d(M), refl)], seed),
+        expectedEndM: L, must: 'break', mustEither: ['break'], atM: B, tolM: Math.max(1.5 * W2, 50), honestRange: true, hiddenCannotOk: true,
+        ...(L - B <= Math.max(records, W2) + W2 / 8 ? { recordsReachOk: true } : {}),
+      });
+      continue;
+    }
+    if (family < 0.3) {
+      // a healthy fiber past a lossy reflective connector (review 7)
+      const p2 = pick([100, 300, 1000]), W2 = wOf(p2), k = pick([0.5, 1, 2, 3, 4, 6, 8, 12, 16, 20]);
+      const loss = pick([3, 6, 9, 12]), refl = pick([-14.7, -25, -35]), far = pick([-14.7, -40, -60]), C = 3000, F = C + k * W2;
+      out.push({
+        name: `sweep ${i}: healthy past a ${loss} dB ${refl} dB connector, ${p2} ns, ${k} W of fiber to a ${far} dB far end, seed ${seed}`,
+        bytes: () => sim([{ t: 'fiber', len: C }, { t: 'connector', loss, refl }, { t: 'fiber', len: k * W2 }, { t: 'end', refl: far }], p2, 20000, (d) => [front, endAt(d(F), far)], seed),
+        expectedEndM: F, must: 'reaches', mustEither: ['reaches'], hiddenCannotOk: true,
+      });
+      continue;
+    }
     if (r() < 0.6) {
       // a break, alone or past a splitter or a launch cable
       // (a break at least 4 pulse widths in, and short of the records by more than 8 pulse widths: the

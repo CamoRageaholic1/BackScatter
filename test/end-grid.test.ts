@@ -14,6 +14,7 @@ import { defaultDeps } from '../src/tools/deps.js';
 import { findFault, type FaultFinding } from '../src/tools/finding.js';
 import { analyzeBytes } from '../src/tools/service.js';
 import { allGridCases, sweepCases, type GridCase, type OutcomeClass } from './end-grid-cases.js';
+import { endAllowance, pulseWidthOf, unresolvedShortfall } from '../src/trace/continuity.js';
 import { testConfig, testCtx } from './service-doubles.js';
 
 /** A distance as the answer writes it in meters ("9,797.5 m", "10.000 km"), in meters. */
@@ -29,8 +30,11 @@ export function arithmeticOf(answer: string): string | null {
   const p = new RegExp('\\+/- ' + DIST).exec(answer.slice(a ? a.index : 0));
   const e = new RegExp('expected length \\(' + DIST).exec(answer);
   if (!s || !a || !p || !e) return null;
-  const [A, P, S, E] = [meters(a[1], a[2]), meters(p[1], p[2]), meters(s[1], s[2]), meters(e[1], e[2])];
-  return Math.abs(E - A - S) <= P + 1 + 0.0005 * E ? null : `the answer's numbers disagree: ${E} - ${A} != ${S} (+/- ${P})`;
+  const [A, S, E] = [meters(a[1], a[2]), meters(s[1], s[2]), meters(e[1], e[2])];
+  // to display rounding, not to the +/-: half a unit of the last digit shown, for each of the three numbers
+  const half = (num: string, unit: string) => 0.5 * 10 ** -((num.split('.')[1] ?? '').length) * (unit === 'km' ? 1000 : 1);
+  const tol = half(a[1], a[2]) + half(s[1], s[2]) + half(e[1], e[2]) + 1e-6;
+  return Math.abs(E - A - S) <= tol ? null : `the answer's numbers disagree: ${E} - ${A} != ${S} (display rounding ${tol.toFixed(2)} m)`;
 }
 
 export function classOf(f: FaultFinding): OutcomeClass | 'pass-without-reaching' | 'other' {
@@ -47,6 +51,16 @@ async function judge(c: GridCase): Promise<{ got: string; ok: boolean; line: str
   const f = await findFault(ctx, { traceId: st.id, expectedLengthM: Math.max(1, c.expectedEndM - launchM) });
   const got = classOf(f);
   let ok = c.mustEither ? (c.mustEither as string[]).includes(got) : got === c.must;
+  // cannot tell is allowed in the stretch a strong reflection's tail hides (the expected end at or before
+  // the tail's end plus the end tolerance), and never outside it
+  if (!ok && got === 'cannot') {
+    const h = st.trace.endTail, X = c.expectedEndM;
+    if (h && X > h.reflectionM && X <= h.tailEndM + endAllowance(st.trace, X).toleranceM) { ok = true; hiddenCannot.push({ name: c.name, offsetW: (X - h.reflectionM) / pulseWidthOf(st.trace) }); }
+    // (and in the round-five band: a shortfall past the shot's +/- inside what the pulse cannot resolve)
+    else if (unresolvedShortfall(st.trace, X)) { ok = true; bandCannot.push(c.name); }
+  }
+  // a break so close to the expected length that it is inside the records allowance reads as reaching, by design
+  if (!ok && c.recordsReachOk && got === 'reaches') ok = true;
   let got2 = '';
   // every answer's stated end, shortfall and expected length agree arithmetically within its stated range
   {
@@ -77,6 +91,19 @@ async function judge(c: GridCase): Promise<{ got: string; ok: boolean; line: str
   return { got, ok, line: `${ok ? 'ok  ' : 'FAIL'} ${c.name.padEnd(86)} must ${(c.mustEither ? c.mustEither.join('|') : c.must).padEnd(7)} got ${got}${where}${got2} (conf ${f.confidence})` };
 }
 
+/** Healthy or broken fibers that read cannot tell because a reflection's tail hides the expected end (for the report). */
+export const hiddenCannot: Array<{ name: string; offsetW: number }> = [];
+/** Cells that read cannot tell in the pulse band instead of their strict class (for the report). */
+export const bandCannot: string[] = [];
+const hiddenSummary = (label: string) => {
+  const healthy = hiddenCannot.filter((h) => /connector|healthy/.test(h.name));
+  const offs = healthy.map((h) => h.offsetW).sort((a, b) => a - b);
+  const bandHealthy = bandCannot.filter((n) => /connector|healthy/.test(n)).length;
+  const out = `${label}: ${hiddenCannot.length} cannot tell in a tail's hidden stretch (${healthy.length} healthy, at ${offs.length ? offs[0].toFixed(1) + ' to ' + offs[offs.length - 1].toFixed(1) : '-'} pulse widths past the reflection); ${bandCannot.length} in the pulse band (${bandHealthy} healthy)`;
+  hiddenCannot.length = 0;
+  bandCannot.length = 0;
+  return out;
+};
 /** How many answers stated a shortfall the arithmetic check read (it must not be vacuous). */
 const arithmeticRead = { n: 0 };
 /** Answers whose +/- was widened to cover the trace's end (counted for the report). */
@@ -98,7 +125,7 @@ describe('end-of-fiber grid', () => {
       lines.push(r.line);
       if (!r.ok) bad.push(r.line);
     }
-    if (process.env.GRID_PRINT) console.log(lines.join('\n') + `\n${cases.length - bad.length} / ${cases.length} cells pass\n` + widenedSummary('grid') + `\narithmetic read on ${arithmeticRead.n} answers`);
+    if (process.env.GRID_PRINT) console.log(lines.join('\n') + `\n${cases.length - bad.length} / ${cases.length} cells pass\n` + widenedSummary('grid') + `\narithmetic read on ${arithmeticRead.n} answers\n` + hiddenSummary('grid'));
     assert.ok(arithmeticRead.n > 50, 'the arithmetic check read the answers: ' + arithmeticRead.n);
     widened.length = 0;
     assert.deepEqual(bad, [], `${bad.length} of ${cases.length} cells give the wrong answer`);
@@ -112,7 +139,7 @@ describe('end-of-fiber grid', () => {
       const r = await judge(c);
       if (!r.ok) bad.push(r.line);
     }
-    if (process.env.GRID_PRINT) console.log(`sweep: ${cases.length - bad.length} / ${cases.length} pass\n` + widenedSummary('sweep'));
+    if (process.env.GRID_PRINT) console.log(`sweep: ${cases.length - bad.length} / ${cases.length} pass\n` + widenedSummary('sweep') + '\n' + hiddenSummary('sweep'));
     assert.deepEqual(bad, [], `${bad.length} of ${cases.length} generated variants give a wrong answer`);
   });
 
