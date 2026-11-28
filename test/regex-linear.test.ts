@@ -6,6 +6,7 @@ import { describe, it } from 'node:test';
 import { Gate, type GateSettings } from '../src/http/gate.js';
 import { fmtTrim, safeDownloadName } from '../src/report/text.js';
 import { fiberClassOf, fiberTypeKey } from '../src/trace/fiber.js';
+import { DEFAULT_ROLE_SETTINGS } from '../src/roles.js';
 import { reunitText, withUnits } from '../src/units.js';
 import { testConfig } from './service-doubles.js';
 
@@ -149,7 +150,7 @@ describe('settings text (src/config.ts)', () => {
 
 describe('sign-in token text (src/http/gate.ts)', () => {
   const settings: GateSettings = {
-    preset: 'alb', headers: ['x-amzn-oidc-data'], cloudflare: null, iap: null, entra: null, google: null, allowedDomains: [], allowedEmails: [], scopes: ['read'], skewS: 60,
+    preset: 'alb', headers: ['x-amzn-oidc-data'], cloudflare: null, iap: null, entra: null, google: null, allowedDomains: [], allowedEmails: [], scopes: ['read'], roles: DEFAULT_ROLE_SETTINGS, skewS: 60,
     alb: { arn: 'arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/backscatter/0123456789abcdef', region: 'us-east-1', issuers: ['https://issuer.example.net'], clients: [], keysBase: 'https://keys.example.net' },
   };
   const gate = new Gate(settings, { fetchText: async () => { throw new Error('no network in this test'); } });

@@ -17,7 +17,8 @@ import { reviewTrace } from '../agent/review.js';
 import type { Config, Scope } from '../config.js';
 import { agentApi, describeTrustProxy, RATE_COST, redactedConfig, reviewAvailable, verifyApiKey } from '../config.js';
 import { createMcpServer } from '../mcp/server.js';
-import { personPrincipal, principalFor, type Principal } from '../principal.js';
+import { personIdentity, personPrincipal, principalFor, type Principal } from '../principal.js';
+import { ADMIN_SCOPE, roleOf, scopesForRole } from '../roles.js';
 import { TraceStore } from '../store.js';
 import { MemoryTraceRepo, type TraceRepo } from '../trace-repo.js';
 import { cleanFileName, cleanText } from '../tools/sanitize.js';
@@ -120,11 +121,13 @@ const WRITE_ACTIONS = new Set<string>(['upload', 'delete', 'label', 'event_add',
 
 /**
  * The scope a route needs: read (status, own traces, measuring, grading, exports), locate (upload, labels,
- * hand-added events, delete, MCP; the name is kept so existing keys keep working), ask (AI).
+ * hand-added events, delete, MCP; the name is kept so existing keys keep working), ask (AI), admin (everything under
+ * /v1/admin, decided first so no admin route can fall through to the read default below).
  * `path` is the route pattern the router matched (`/v1/traces/:id/review`), never the raw request URL: the
  * router decodes `%74races` to `traces`, so only the matched route says what the request will reach.
  */
 export function scopeFor(method: string, path: string): Scope {
+  if (path === '/v1/admin' || path.startsWith('/v1/admin/')) return ADMIN_SCOPE;
   if (path === '/v1/ask') return 'ask';
   // The AI second opinion holds a model call like /v1/ask.
   if (method === 'POST' && path === '/v1/traces/:id/review') return 'ask';
@@ -434,11 +437,14 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
           if (g.status === 403) return fail(403, 'account_not_allowed', 'This account is signed in but not allowed to use this service. Ask the administrator to add it.');
           return fail(401, 'signin_required', g.present ? `Your sign-in could not be verified (${g.reason}). Reload the page to sign in again.` : 'Not signed in. Open this service through its sign-in page.');
         }
-        auth = { keyId: g.user.id, scopes: config.auth.gate!.scopes };
+        // The role is worked out on every request from the signed token (src/roles.ts): a member by default, an admin
+        // only when AUTH_ADMINS or AUTH_ADMIN_ROLE names them.
+        const role = roleOf(personIdentity(g.user), config.auth.gate!.roles);
+        auth = { keyId: g.user.id, scopes: scopesForRole(role, config.auth.gate!.scopes) };
         req.user = { email: g.user.email, name: g.user.name };
         req.via = 'gate';
         // Keyed by the signed issuer and subject, never by the email (src/principal.ts).
-        principal = personPrincipal(g.user);
+        principal = personPrincipal(g.user, { role });
       }
     } else {
       const a = verifyApiKey(config, presentedKey(req.headers));

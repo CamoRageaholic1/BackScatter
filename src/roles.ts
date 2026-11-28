@@ -1,0 +1,55 @@
+/**
+ * Roles for people signed in through the gate, and the scopes each gives (the backbone plan, section C).
+ *
+ *   viewer   read only
+ *   member   the gate's scopes (AUTH_USER_SCOPES, by default read, locate and ask): the default for everyone
+ *   admin    member plus `admin`
+ *
+ * `admin` is never in SCOPES (src/config.ts): that list is what an unscoped API key, the no-key modes and a signed-in
+ * person get by default, so putting it there would make everyone an admin. A person is an admin only when
+ * AUTH_ADMINS names them by the token's issuer and subject (or, for Google, by an email in a verified Workspace domain),
+ * or when an Entra ID token carries the app role AUTH_ADMIN_ROLE. An API key is one only with an explicit `:admin`
+ * (src/config.ts, parseKeyEntry). The role is worked out on every request from the signed token; nothing is cached.
+ */
+import type { Scope } from './config.js';
+import type { PersonIdentity } from './principal.js';
+
+export const ROLES = ['viewer', 'member', 'admin'] as const;
+export type Role = (typeof ROLES)[number];
+
+/** The scope only an admin holds. Never part of SCOPES, the default list. */
+export const ADMIN_SCOPE = 'admin' as const;
+
+/** Who AUTH_ADMINS names: a person by issuer and subject, or a Google account by its email (only with a verified Workspace domain). */
+export type AdminRule = { kind: 'person'; issuer: string; subject: string } | { kind: 'google'; email: string };
+
+export interface RoleSettings {
+  admins: AdminRule[];
+  /** The Entra app role (its value) that makes a person an admin; read from Entra ID tokens only (AUTH_PROXY=oidc). */
+  adminAppRole: string | null;
+  /** The role of everyone else. Never admin. */
+  defaultRole: Exclude<Role, 'admin'>;
+}
+
+export const DEFAULT_ROLE_SETTINGS: RoleSettings = Object.freeze({ admins: [], adminAppRole: null, defaultRole: 'member' as const });
+
+/** The issuers whose `email` and `hd` claims Google itself vouches for. */
+const GOOGLE_VOUCHED = new Set(['https://accounts.google.com', 'https://cloud.google.com/iap']);
+
+/** This person's role, from the signed token and the configuration. */
+export function roleOf(person: PersonIdentity, s: RoleSettings): Role {
+  for (const a of s.admins) {
+    if (a.kind === 'person' && a.issuer === person.issuer && a.subject === person.subject) return 'admin';
+    // An email names a Google account only when Google vouches for both the email and the Workspace domain (hd).
+    if (a.kind === 'google' && GOOGLE_VOUCHED.has(person.issuer) && person.org.kind === 'google_domain' && person.email === a.email) return 'admin';
+  }
+  if (s.adminAppRole && person.roles.includes(s.adminAppRole)) return 'admin';
+  return s.defaultRole;
+}
+
+/** The scopes a role gives, from the scopes a member has (AUTH_USER_SCOPES). A viewer never gets more than a member. */
+export function scopesForRole(role: Role, member: readonly Scope[]): Scope[] {
+  if (role === 'viewer') return member.filter((x) => x === 'read');
+  if (role === 'admin') return [...member.filter((x) => x !== ADMIN_SCOPE), ADMIN_SCOPE];
+  return member.filter((x) => x !== ADMIN_SCOPE);
+}

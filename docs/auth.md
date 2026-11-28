@@ -116,6 +116,15 @@ Every preset reads the same few things from the signed token, and nothing from a
 
 An Entra token whose `idp` names another identity provider is a guest from elsewhere; that is recorded too. Recreating the Entra app registration changes every pairwise `sub` an ALB sees, so every person would start again with no traces.
 
+### Roles
+
+Everyone signed in is a **member** and gets `AUTH_USER_SCOPES`. `AUTH_DEFAULT_ROLE=viewer` makes them read only instead. An **admin** gets the member scopes plus `admin`, which everything under `/v1/admin` needs (there are no admin routes yet). Nobody is an admin by default, and neither `AUTH_USER_SCOPES` nor `AUTH_DEFAULT_ROLE` can make everyone one. A person is an admin when:
+
+- `AUTH_ADMINS` names them as `<issuer>|<subject>`, with the issuer and the id from the table above (for example `https://login.microsoftonline.com/<tenant>/v2.0|<oid>`), or, for a Google account in a verified Workspace domain, as `google:<email>`. An Entra email is never used: Microsoft's guidance is that email must not decide access, and an address can pass to a new hire.
+- or, with `oidc` and Entra ID, their token carries the app role named in `AUTH_ADMIN_ROLE` (create an app role such as `BackScatteR.Admin` and assign it).
+
+The role is worked out again on every request from the signed token. An API key is an admin only with an explicit `:admin` in `API_KEYS`.
+
 ## Troubleshooting
 
 `/v1/status` answers `401 signin_required` with the reason in the message (for example "token is for another Access application", "sign-in expired", "token was not signed by this load balancer"), and the service logs the same reason at warn level (never the token). `403 account_not_allowed`: signed in, but not in `AUTH_ALLOWED_DOMAINS` / `AUTH_ALLOWED_EMAILS` (for Google and IAP, by the `hd` claim). `503 auth_unavailable`: the vendor's key endpoint could not be reached and no key is cached yet. `403 cross_site`: a page on another site tried to post to the service.
@@ -153,7 +162,7 @@ it on a network guests share unless that is what you want.
 
 ## Keys (`AUTH_MODE=apikey`)
 
-`API_KEYS=key1,key2:read+locate`, 16+ characters each (`openssl rand -hex 24`), compared as sha256 digests in constant time. The page asks for one and keeps it in memory for the tab only.
+`API_KEYS=key1,key2:read+locate`, 16+ characters each. A key without a suffix gets `read`, `locate` and `ask`, never `admin`; only `key:...+admin` has it (`openssl rand -hex 24`), compared as sha256 digests in constant time. The page asks for one and keeps it in memory for the tab only.
 
 **Keys from a mounted file.** `API_KEYS_FILE` names a file that holds the same list (comma separated, or one entry per line; a trailing newline is ignored). It is read at startup, only when `API_KEYS` is empty: when both are set, `API_KEYS` wins and the file is not opened. Startup fails with `API_KEYS_FILE is empty` or `API_KEYS_FILE cannot be read`; the message never contains the keys or the path.
 

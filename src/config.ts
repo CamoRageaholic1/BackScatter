@@ -3,7 +3,8 @@
  * Secrets (API_KEYS, BEDROCK_API_KEY, ANTHROPIC_API_KEY; each also from a mounted file via its _FILE twin) are never logged: use redactedConfig() for anything printed.
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { albKeysBase, cloudflareIssuer, cloudflareJwks, ENTRA_JWKS, ENTRA_JWKS_V1, GATE_HEADERS, GOOGLE_JWKS, isGoogleIssuer, IAP_JWKS, type GatePreset, type GateSettings } from './http/gate.js';
+import { albKeysBase, cloudflareIssuer, cloudflareJwks, ENTRA_ISSUER, ENTRA_JWKS, ENTRA_JWKS_V1, entraTenantOf, GATE_HEADERS, GOOGLE_JWKS, isGoogleIssuer, IAP_JWKS, type GatePreset, type GateSettings } from './http/gate.js';
+import { ADMIN_SCOPE, type AdminRule, type RoleSettings } from './roles.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { isAbsolute, resolve } from 'node:path';
@@ -13,9 +14,15 @@ import type { Units } from './units.js';
 
 export type Environment = 'development' | 'production';
 
-/** Per-key scopes: read (status, own traces, grading, exports), locate (upload, labels, hand-added events, MCP tools; the name is kept so existing keys keep working), ask (the AI agent). */
+/**
+ * Per-key scopes: read (status, own traces, grading, exports), locate (upload, labels, hand-added events, MCP tools; the name
+ * is kept so existing keys keep working), ask (the AI agent). This list is the DEFAULT: an unscoped key, the no-key modes and
+ * a signed-in member get all of it. So `admin` is not in it and must never be (src/roles.ts): it is granted only explicitly.
+ */
 export const SCOPES = ['read', 'locate', 'ask'] as const;
-export type Scope = (typeof SCOPES)[number];
+/** Every scope there is: the defaults plus `admin`, which an API key gets only with an explicit `:admin`. */
+export const ALL_SCOPES = [...SCOPES, ADMIN_SCOPE] as const;
+export type Scope = (typeof ALL_SCOPES)[number];
 
 /**
  * TRUST_PROXY: false (read nothing from X-Forwarded-*), true (trust every hop: the client address is the
@@ -216,6 +223,9 @@ const EnvSchema = z.object({
   AUTH_ALLOWED_DOMAINS: listStr,
   AUTH_ALLOWED_EMAILS: listStr,
   AUTH_USER_SCOPES: optStr,
+  AUTH_ADMINS: listStr,
+  AUTH_ADMIN_ROLE: optStr,
+  AUTH_DEFAULT_ROLE: optStr,
   AUTH_ALB_ARN: optStr,
   AUTH_ALB_ISSUER: listStr,
   AUTH_ALB_CLIENT_ID: listStr,
@@ -299,12 +309,15 @@ export function isLoopbackHost(host: string): boolean {
   return !!m && m.slice(1).every((o) => Number(o) <= 255);
 }
 
-/** "key" or "key:scope1+scope2". A suffix that is not all known scopes is part of the key. */
+/**
+ * "key" or "key:scope1+scope2". A suffix that is not all known scopes is part of the key. A key without a suffix gets the
+ * default scopes (SCOPES), never `admin`; `admin` comes only from a suffix that names it (`key:read+locate+ask+admin`).
+ */
 export function parseKeyEntry(entry: string): { key: string; scopes: Scope[] } {
   const i = entry.lastIndexOf(':');
   if (i > 0) {
     const tail = entry.slice(i + 1).split('+').map((x) => x.trim().toLowerCase());
-    if (tail.length && tail.every((x) => (SCOPES as readonly string[]).includes(x))) {
+    if (tail.length && tail.every((x) => (ALL_SCOPES as readonly string[]).includes(x))) {
       return { key: entry.slice(0, i), scopes: [...new Set(tail)] as Scope[] };
     }
   }
@@ -758,6 +771,54 @@ const HEADER_NAME_RE = /^[a-z0-9-]{1,64}$/;
 /** Headers a gate token may never be read from: unsigned identity headers any client could send. */
 const UNSIGNED_IDENTITY_HEADERS = ['x-forwarded-email', 'x-forwarded-user', 'x-forwarded-preferred-username', 'x-auth-request-email', 'x-auth-request-user', 'x-goog-authenticated-user-email', 'x-goog-authenticated-user-id', 'x-amzn-oidc-identity', 'x-amzn-oidc-accesstoken', 'x-ms-client-principal', 'x-ms-client-principal-name', 'x-ms-client-principal-id', 'x-ms-token-aad-access-token', 'x-ms-token-google-access-token', 'x-forwarded-access-token', 'cookie', 'x-api-key'];
 
+/** local@domain.tld with no spaces, '|' or second '@', checked without a backtracking regex (S8786). */
+function isPlainEmail(v: string): boolean {
+  const at = v.indexOf('@');
+  if (at <= 0 || at !== v.lastIndexOf('@') || /[\s|]/.test(v)) return false;
+  const labels = v.slice(at + 1).split('.');
+  return labels.length >= 2 && labels.every((l) => /^[a-z0-9-]{1,63}$/.test(l)) && /^[a-z]{2,}$/.test(labels[labels.length - 1]);
+}
+
+/** The issuer as the gate writes it for a person (src/http/gate.ts, GateUser.issuer): one spelling for Google, the v2 form for an Entra tenant. */
+function personIssuer(iss: string): string {
+  if (isGoogleIssuer(iss)) return 'https://accounts.google.com';
+  const tenant = entraTenantOf(iss);
+  return tenant ? ENTRA_ISSUER(tenant) : iss;
+}
+
+/**
+ * AUTH_ADMINS, AUTH_ADMIN_ROLE and AUTH_DEFAULT_ROLE (src/roles.ts). An admin is named by the token's issuer and subject
+ * (`<issuer>|<subject>`, as docs/auth.md lists them per gate), or, for Google, `google:<email>` (it counts only with a
+ * verified Workspace domain). An Entra email is never accepted: Entra's guidance is that email must not decide access.
+ */
+function roleSettings(e: z.infer<typeof EnvSchema>, preset: GatePreset, issues: string[]): RoleSettings {
+  const admins: AdminRule[] = [];
+  for (const entry of e.AUTH_ADMINS) {
+    const g = entry.toLowerCase().startsWith('google:') ? entry.slice(7).toLowerCase() : null;
+    const bar = entry.indexOf('|');
+    if (g !== null && isPlainEmail(g)) admins.push({ kind: 'google', email: g });
+    else if (bar > 0 && /^https:\/\/[\x21-\x7e]+$/.test(entry.slice(0, bar)) && /^[\x21-\x7e]{1,512}$/.test(entry.slice(bar + 1))) {
+      admins.push({ kind: 'person', issuer: personIssuer(entry.slice(0, bar)), subject: entry.slice(bar + 1) });
+    } else {
+      issues.push(`AUTH_ADMINS entry "${entry.slice(0, 80)}" must be <issuer>|<subject> (the signed token's issuer and its subject or, for an Entra ID token, oid; see docs/auth.md) or google:<email>. An Entra email is never used: Entra's guidance is that email must not decide access`);
+    }
+  }
+  let adminAppRole: string | null = null;
+  if (e.AUTH_ADMIN_ROLE) {
+    if (!/^[A-Za-z0-9._:-]{1,128}$/.test(e.AUTH_ADMIN_ROLE)) issues.push('AUTH_ADMIN_ROLE must be the value of an Entra app role, e.g. BackScatteR.Admin');
+    else if (preset !== 'oidc' || !e.AUTH_ENTRA_TENANT_ID) issues.push('AUTH_ADMIN_ROLE needs AUTH_PROXY=oidc with Entra ID (AUTH_ENTRA_TENANT_ID): only Entra ID tokens carry app roles here');
+    else adminAppRole = e.AUTH_ADMIN_ROLE;
+  }
+  let defaultRole: RoleSettings['defaultRole'] = 'member';
+  if (e.AUTH_DEFAULT_ROLE) {
+    const r = e.AUTH_DEFAULT_ROLE.toLowerCase();
+    if (r === 'member' || r === 'viewer') defaultRole = r;
+    else if (r === 'admin') issues.push('AUTH_DEFAULT_ROLE=admin is refused: it would make everyone signed in an admin. Name the admins in AUTH_ADMINS or AUTH_ADMIN_ROLE');
+    else issues.push('AUTH_DEFAULT_ROLE must be member or viewer');
+  }
+  return { admins, adminAppRole, defaultRole };
+}
+
 /** AUTH_MODE=proxy settings, validated. See src/http/gate.ts and docs/auth.md. */
 function gateSettings(e: z.infer<typeof EnvSchema>, prod: boolean, issues: string[]): GateSettings | null {
   const n = issues.length;
@@ -793,10 +854,11 @@ function gateSettings(e: z.infer<typeof EnvSchema>, prod: boolean, issues: strin
   let scopes: Scope[] = [...SCOPES];
   if (e.AUTH_USER_SCOPES) {
     const parts = e.AUTH_USER_SCOPES.split('+').map((x) => x.trim().toLowerCase());
-    if (!parts.every((x) => (SCOPES as readonly string[]).includes(x))) issues.push('AUTH_USER_SCOPES must be scopes joined by +, e.g. read+locate (read | locate | ask)');
+    if (!parts.every((x) => (SCOPES as readonly string[]).includes(x))) issues.push('AUTH_USER_SCOPES must be scopes joined by +, e.g. read+locate (read | locate | ask). admin is never given to everyone signed in: name the admins in AUTH_ADMINS or AUTH_ADMIN_ROLE');
     else scopes = [...new Set(parts)] as Scope[];
   }
-  const s: GateSettings = { preset, headers, alb: null, cloudflare: null, iap: null, entra: null, google: null, allowedDomains, allowedEmails, scopes, skewS: 60 };
+  const roles = roleSettings(e, preset, issues);
+  const s: GateSettings = { preset, headers, alb: null, cloudflare: null, iap: null, entra: null, google: null, allowedDomains, allowedEmails, scopes, roles, skewS: 60 };
 
   if (preset === 'alb') {
     const m = e.AUTH_ALB_ARN ? ALB_ARN_RE.exec(e.AUTH_ALB_ARN) : null;
@@ -896,6 +958,7 @@ export function redactedConfig(c: Config): Record<string, unknown> {
             allowedDomains: c.auth.gate.allowedDomains,
             allowedEmails: c.auth.gate.allowedEmails.length,
             userScopes: c.auth.gate.scopes,
+            roles: { admins: c.auth.gate.roles.admins.length, adminAppRole: c.auth.gate.roles.adminAppRole, defaultRole: c.auth.gate.roles.defaultRole },
           }
         : {}),
     },
