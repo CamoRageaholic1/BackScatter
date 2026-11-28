@@ -131,6 +131,10 @@ export interface Page {
   upload: (name: string, bytes: Uint8Array) => void;
   /** Press the Feet or Meters switch. */
   setUnit: (u: 'ft' | 'm') => void;
+  /** How many listeners the page has on window for an event type. */
+  windowListeners: (type: string) => number;
+  /** Fire an event at window (as the browser does for beforeunload or focus); returns the event the listeners saw. */
+  dispatchWindow: (type: string) => { defaultPrevented: boolean; returnValue: unknown; results: unknown[] };
 }
 
 /** One request the page sent (see Page.requests). */
@@ -272,7 +276,12 @@ export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string,
       })();
     }
   }
-  const window = { matchMedia: () => ({ matches: false, addEventListener() {}, addListener() {} }), devicePixelRatio: 1, addEventListener() {} };
+  const winListeners: Record<string, Listener[]> = {};
+  const window = {
+    matchMedia: () => ({ matches: false, addEventListener() {}, addListener() {} }), devicePixelRatio: 1,
+    addEventListener: (t: string, fn: Listener) => { (winListeners[t] ||= []).push(fn); },
+    removeEventListener: (t: string, fn: Listener) => { winListeners[t] = (winListeners[t] ?? []).filter((x) => x !== fn); },
+  };
   const getComputedStyle = () => ({ getPropertyValue: () => '' });
   const location = { hash: '', pathname: '/', search: '', href: 'http://localhost/', reload() {} };
   const history = { replaceState() {} };
@@ -326,5 +335,11 @@ export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string,
       input.dispatch('change', { target: Object.assign(input, { files: [{ name, size: bytes.length, bytes }] }) });
     },
     setUnit: (u) => byId('u-' + u).click(),
+    windowListeners: (type) => (winListeners[type] ?? []).length,
+    dispatchWindow: (type) => {
+      const ev = { type, defaultPrevented: false, returnValue: undefined as unknown, results: [] as unknown[], preventDefault() { ev.defaultPrevented = true; }, stopPropagation() {} };
+      for (const fn of winListeners[type] ?? []) ev.results.push(fn(ev as never));
+      return ev;
+    },
   };
 }

@@ -411,3 +411,92 @@ describe('page: a tab seen again reads the open trace', () => {
     });
   });
 });
+
+describe('page: leaving while a length is not saved', () => {
+  it('the browser asks before the page is left while a length is unsaved, and stops asking once it is saved; nothing is stored', async () => {
+    await withApp(async (a) => {
+      const { idA } = await twoTraces(a);
+      let down = true;
+      const page = loadPage(a, KEY, { link: (method, url) => (down && method === 'PUT' && url === `/v1/traces/${idA}/expected-length` ? { status: 500 } : undefined) });
+      await page.settle();
+      const keysBefore = Object.keys(page.storage).sort();
+      assert.equal(page.windowListeners('beforeunload'), 0, 'nothing unsaved: no leave warning');
+      setBox(page, '4000');
+      await page.settle();
+      assert.equal(await kept(a, idA), null, 'the write failed');
+      assert.equal(page.windowListeners('beforeunload'), 1, 'a length is unsaved: the leave warning is on');
+      const ev = page.dispatchWindow('beforeunload');
+      assert.equal(ev.defaultPrevented, true, 'the browser is asked to confirm leaving');
+      assert.equal(ev.returnValue, '');
+      assert.deepEqual(Object.keys(page.storage).sort(), keysBefore, 'the unsaved length is kept in no browser storage');
+      down = false;
+      page.byId('tl-cable').click();
+      await page.settle();
+      assert.equal(await kept(a, idA), 4000, 'sent before the summary');
+      assert.equal(page.windowListeners('beforeunload'), 0, 'saved: the leave warning is off');
+      assert.equal(page.dispatchWindow('beforeunload').defaultPrevented, false);
+    });
+  });
+});
+
+describe('page: the refresh when the tab is seen again is rationed', () => {
+  const reads = (page: Page, id: string, from: number) => page.requests.slice(from).filter((r) => r.said === `GET /v1/traces/${id}`).length;
+
+  it('30 events 30 ms apart make one read; an event after the gap makes another', async () => {
+    await withApp(async (a) => {
+      const { idA } = await twoTraces(a);
+      const page = loadPage(a, KEY);
+      await page.settle();
+      const n = page.requests.length;
+      for (let i = 0; i < 30; i++) {
+        page.dispatchDoc('visibilitychange');
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      await page.settle();
+      assert.equal(reads(page, idA, n), 1, 'one read for the burst');
+      await new Promise((r) => setTimeout(r, 3100));
+      const m = page.requests.length;
+      page.dispatchDoc('visibilitychange');
+      await page.settle();
+      assert.equal(reads(page, idA, m), 1, 'after the gap, another read');
+    });
+  });
+
+  it('one read at a time: events while a slow read is on its way make no second read', async () => {
+    await withApp(async (a) => {
+      const { idA } = await twoTraces(a);
+      let slow = false;
+      const page = loadPage(a, KEY, { link: (method, url) => (slow && method === 'GET' && url === `/v1/traces/${idA}` ? { delayMs: 600 } : undefined) });
+      await page.settle();
+      slow = true;
+      const n = page.requests.length;
+      for (let i = 0; i < 10; i++) {
+        page.dispatchDoc('visibilitychange');
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      assert.equal(reads(page, idA, n), 1, 'the first read is still on its way, and it is the only one');
+      await page.settle();
+      assert.equal(reads(page, idA, n), 1);
+    });
+  });
+
+  it('a refresh does not overwrite a box the person is editing: their number stays, and is what gets saved', async () => {
+    await withApp(async (a) => {
+      const { idA } = await twoTraces(a);
+      const page = loadPage(a, KEY);
+      await page.settle();
+      await keepOnServer(a, idA, 4000);
+      const ex = page.byId('expected');
+      ex.value = '1990';
+      ex.dispatch('input');
+      const n = page.requests.length;
+      page.dispatchDoc('visibilitychange');
+      await page.settle();
+      assert.equal(reads(page, idA, n), 1, 'the refresh read the trace');
+      assert.equal(ex.value, '1990', 'the person\'s number stays in the box');
+      ex.dispatch('change');
+      await page.settle();
+      assert.equal(await kept(a, idA), 1990, 'and it is what the server keeps');
+    });
+  });
+});
