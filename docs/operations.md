@@ -77,6 +77,7 @@ One JSON object per line, written when the action happens:
 | `role` | `label`: the role set, `cleared`, or `cleared-all` |
 | `format` | `export`: `pdf`, `csv`, `sor`, `cable-pdf`, `cable-csv`, `plot-overview` or `plot-ends` |
 | `count`, `kinds`, `status` | `review`: how many observations, of which kinds, and the result status |
+| `launch_m`, `labels_kept`, `events_kept`, `labels_dropped` | `upload` that replaced a trace holding labels or hand-added events: the launch length given, how many labels were kept, the hand-added event ids kept, and each dropped label as `event_id` and `role`. A replace a tool tried and was refused is an `upload` with `ok: false` and `status: "labels_would_be_lost"` and the same fields. Ids and role names only, never the reason text. |
 | `tool`, `ok` | `mcp_tool`: which tool and whether it succeeded |
 
 An example, the first two lines of a real run:
@@ -210,6 +211,7 @@ Every error is JSON: `{"error": {"code", "message", "request_id"}}`, and validat
 | `not_found` | 404 | No such route. | Check the path against [api.md](api.md). |
 | (JSON-RPC error) | 405 | `GET` or `DELETE` on `/mcp`; it is stateless. | Use `POST`. |
 | `review_unavailable` | 409 | The second opinion is off: needs `AI_PROVIDER=anthropic`, a key and `REVIEW_ENABLED=true`. The message says which is missing. | Turn it on, or ignore it. |
+| `labels_would_be_lost` | 409 | `POST /v1/ask` with a file, or MCP `analyze_trace`, stored a file again with another `launch_m` and a label or more on it could not be kept. Nothing was changed. The audit log has an `upload` line with `ok: false` naming the labels. | Upload the file through `POST /v1/traces` or the page (a person's upload keeps what it can and reports the rest in `carried`), or change those labels first. |
 | `payload_too_large` | 413 | The file or body is over `MAX_UPLOAD_MB` (or 1 MB for JSON). | Send a smaller file, or raise `MAX_UPLOAD_MB` (at most 200). |
 | `unsupported_media_type` | 415 | Wrong `Content-Type`. | `multipart/form-data` with a `file` field, or `application/octet-stream`. |
 | `not_sor` | 415 | The bytes do not look like an OTDR `.sor` file. | Use a file saved by the instrument. |

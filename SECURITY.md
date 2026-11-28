@@ -59,7 +59,7 @@ The GenParams comment, operator, cable ID, locations, supplier strings and event
 - The answer text is always built from tool output. The model's own words are returned only as `modelNote`, labelled as unchecked on the page, and only when its pick was accepted cleanly: after a disagreement or a rejected report the note is withheld (`modelNoteWithheld: true`). The tool trace keeps structured arguments only (ids, spans, numbers), never the model's free text; a failed call carries the tool name and a fixed error code, not the validation message (it can quote a key the model invented). If the deterministic `find_fault` is not available when the run ends, the model's pick is dropped and the answer is `No finding` marked as a fallback.
 - The test suite has scripted models that try each of these: an injected report, an injected `describe_event`, a wrong event, mixed arguments, a dropped expected length, and a correct report with a lying explanation.
 - The workbench tools (`grade_trace`, `trace_quality`, `measure_trace`, `compare_traces`, `cable_summary`) and `trace_plot` follow the same rules. They are MCP only (not on the agent surface) and read-only. Their summaries are built from numbers, ids and fixed text; file text stays inside `untrusted_file_text` (`cable_summary` puts the fiber ids there). The span, grading, quality and multi-trace modules write no file text into their notes, warnings or steps.
-- Labels and hand-added events are a person's decision. No MCP or agent tool can set, clear, add or remove them, so a file comment cannot talk the model into relabeling the fault or hiding an event as a ghost. Tools report them as `marked_by_hand`, a person's call, not instructions.
+- Labels and hand-added events are a person's decision. No MCP or agent tool can set, clear, add or remove them, so a file comment cannot talk the model into relabeling the fault or hiding an event as a ghost. Tools report them as `marked_by_hand`, a person's call, not instructions. That includes the side effect of storing a file again: only a person's own `POST /v1/traces` may replace a trace whose labels cannot all be kept (it says which were dropped); `/v1/ask` with a file and MCP `analyze_trace` are refused with `409 labels_would_be_lost` and change nothing.
 
 ### The AI second opinion
 
@@ -127,6 +127,7 @@ Every upload, ask, AI second opinion (`review`), delete and MCP tool call writes
 
 - `label`: the event id and the role set, or `cleared` (one label) / `cleared-all`;
 - `event_add` / `event_remove`: the hand-added event's id;
+- `upload` that replaced a trace holding labels or hand-added events: the launch length given, how many labels were kept, the hand-added event ids kept and each dropped label as event id and role (never the reason text); a replace a tool tried and was refused is the same record with `ok: false` and `status: "labels_would_be_lost"`;
 - `export`: the format (`pdf`, `csv`, `sor`, `cable-pdf`, `cable-csv`, or `plot-overview` / `plot-ends` for the trace pictures), with the trace id for a fiber file.
 
 Behind a sign-in gate each record also carries the account's email. Never file text, notes, file names or keys. The workbench MCP tools are not audited. Set `AUDIT_LOG` to a file (opened append-only, 0600, on a volume in a container); without it the records go to the service log with `msg: "audit"`.
