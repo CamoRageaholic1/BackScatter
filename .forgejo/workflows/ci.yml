@@ -86,6 +86,10 @@ jobs:
         run: |
           npm run --silent sbom > sbom.cdx.json
           node scripts/check-sbom.mjs sbom.cdx.json node_modules
+      # Permissive licenses require their notices to travel with copies, and the image and the web fonts are copies. Fails when
+      # a runtime package or a shipped font has no license text, or a runtime package is AGPL, SSPL or a GPL variant.
+      - name: License texts travel with the runtime packages and fonts
+        run: npm run --silent check:licenses
 
   # Trivy on the repository: vulnerabilities, secrets and misconfigurations (scripts/scan.sh, `npm run scan`). The version is
   # pinned in `env` above, and the archive is checked against the sha256 recorded in scripts/install-trivy.sh for that version
