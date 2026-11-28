@@ -89,6 +89,8 @@ export interface FindFaultArgs {
   traceId: string;
   /** expected length of the fiber under test past the launch cable, display m (from records) */
   expectedLengthM?: number;
+  /** The caller's own read of this trace (getStored), so the answer rests on the entry it already holds; else read here. */
+  stored?: StoredTrace;
 }
 
 const SEV = { fail: 2, warn: 1, info: 0 } as Record<string, number>;
@@ -383,7 +385,7 @@ export function nextStepsFor(f: Pick<FaultFinding, 'point' | 'fault' | 'quality'
 
 /** The one-shot answer: the deterministic fault pick, along the fiber. */
 export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<FaultFinding> {
-  const stored = await getStored(ctx, a.traceId);
+  const stored = a.stored ?? (await getStored(ctx, a.traceId));
   const t = stored.trace;
   // The caller's length, else the one a person last gave for this trace (src/store.ts expectedM).
   const expectedLengthM = checkExpected(a.expectedLengthM ?? stored.expectedM);
