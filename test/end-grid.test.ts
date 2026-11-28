@@ -20,7 +20,7 @@ import { parseSor } from '../src/sor/parse.js';
 import { analyzeTrace, pickFaultEvent } from '../src/trace/analyze.js';
 import { TraceStore } from '../src/store.js';
 import { makeAnalyzer } from '../src/tools/service.js';
-import { FAMILIES, UNBROKEN_BASE_BREAKS, type FamilyCase } from './end-families.js';
+import { FAMILIES, FAMILY_GATES, UNBROKEN_BASE_BREAKS, type FamilyCase } from './end-families.js';
 
 /** A distance as the answer writes it in meters ("9,797.5 m", "10.000 km"), in meters. */
 const meters = (num: string, unit: string) => Number(num.replace(/,/g, '')) * (unit === 'km' ? 1000 : 1);
@@ -175,12 +175,23 @@ describe('end-of-fiber grid', () => {
           const v = await familyViolation(c);
           if (v) bad.push(v);
         }
-        if (process.env.END_FAMILY_FULL || process.env.GRID_PRINT) console.log(`family ${family}: ${n} runs, ${bad.length} wrong`);
         if (process.env.END_FAMILY_FULL || process.env.GRID_PRINT) console.log(`family ${family}: ${n} runs, ${bad.length} wrong${bad.length ? '\n  ' + bad.slice(0, 20).join('\n  ') : ''}`);
         assert.ok(n > 0, 'the family ran');
         assert.deepEqual(bad, [], `${bad.length} of ${n} ${family} runs break a property`);
       });
     }
+  });
+
+  it('the family gate cases (FAMILY_GATES): each term\'s case holds every family property', async () => {
+    const bad: string[] = [];
+    for (const g of FAMILY_GATES) {
+      let found: FamilyCase | null = null;
+      for (const c of FAMILIES[g.family]()) if (c.name === g.name) { found = c; break; }
+      assert.ok(found, `the gate case exists: ${g.name}`);
+      const v = await familyViolation(found);
+      if (v) bad.push(`${g.term}: ${v}`);
+    }
+    assert.deepEqual(bad, []);
   });
 
   it('the cells marked unsure are few and named (the owner decides them)', () => {

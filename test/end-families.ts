@@ -282,3 +282,15 @@ export const FAMILIES: Record<string, () => Generator<FamilyCase>> = {
   'probe A': probeA, 'probe B': probeB, 'connector before the break': connectorBeforeBreak, 'two or three events before the break': eventsBeforeBreak,
   '10 and 30 ns, 3, 10 and 20 us': pulseEnds, unbroken, 'echo on the expected end': echoOnExpected, noise: noiseExpected,
 };
+
+/**
+ * Family cases the default suite always runs (the sampled stride misses them), each the gate for one term of the
+ * rule: the term's name, the family and the case's name.
+ */
+export const FAMILY_GATES: Array<{ term: string; family: string; name: string }> = [
+  // the backscatter proof shows light at its last window's start, not its end (lastProofAtOrBefore): at 20 us the
+  // window sits on the trailing edge past the break, and the range read off the tail must still reach back to it
+  { term: 'proof window', family: 'echo on the expected end', name: '20000 ns, -45 dB break at 40000 m, port -35 dB, -20 dB connector at 27749 m, expected 2B +2 allowance, end on the echo' },
+  { term: 'proof window', family: 'echo on the expected end', name: '20000 ns, -45 dB break at 40000 m, port -35 dB, -20 dB connector at 27749 m, expected A + B -2 allowance, end on the break' },
+];
+

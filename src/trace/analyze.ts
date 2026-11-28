@@ -15,6 +15,7 @@ import { timeToM } from '../sor/parse.js';
 import { writeSor } from '../sor/write.js';
 import { estimateBackscatterStart, estimateDetectionNoise, estimateEndTail, estimateFloor, estimateSaturation, floorClip, median, paddingAtEnd, type DetectionNoise, type TailEstimate } from './levels.js';
 import { fmtDist as fm } from '../units.js';
+import { proofWindowM } from './continuity.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -599,7 +600,7 @@ const LEVEL_READ_DB = 0.03;
  * proof. Null when no fiber is seen at all.
  */
 function lightProvenTo(res: SorEngineResult, fiber: FiberSlope): number | null {
-  const W = res.pulseWidthM, dx = res.dx, Lw = Math.max(0.5 * W, 6 * dx), step = Lw / 2;
+  const W = res.pulseWidthM, dx = res.dx, Lw = proofWindowM(W, dx), step = Lw / 2;
   if (!Number.isFinite(res.floorDb)) return null;
   const recEnd = res.x0M + (res.n - res.levels.padSamples) * dx;
   const gate = res.floorDb + 2 * END_STEP_DB, slopeTol = fiber.maxDbKm / 3;

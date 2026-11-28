@@ -99,11 +99,21 @@ export function unresolvedShortfall(t: AnalyzedTrace, expectedEndM: number | nul
 }
 
 /**
+ * The length of one level window of the backscatter proof (src/trace/analyze.ts lightProvenTo, display m): half
+ * a pulse width, at least six samples.
+ */
+export function proofWindowM(pulseWidthM: number, spacingM: number): number {
+  return Math.max(0.5 * pulseWidthM, 6 * spacingM);
+}
+
+/**
  * The furthest place at or before display x where the samples prove light: the end of the backscatter proof
- * (lightProvenToM), or a reflection's rise (lightRisesM). Null when there is none.
+ * (lightProvenToM, less its last window), or a reflection's rise (lightRisesM). Null when there is none.
  */
 export function lastProofAtOrBefore(t: AnalyzedTrace, x: number): number | null {
-  let p = t.lightProvenToM !== undefined && t.lightProvenToM <= x ? t.lightProvenToM : null;
+  // (the backscatter proof ends with a level read over one window: it shows light at that window's start, not
+  // to its end, which on a long pulse can sit on the trailing edge past a break)
+  let p = t.lightProvenToM !== undefined && t.lightProvenToM <= x ? t.lightProvenToM - proofWindowM(pulseWidthOf(t), t.meta.spacingM || 0) : null;
   for (const r of t.lightRisesM ?? []) if (r <= x && (p === null || r > p)) p = r;
   return p;
 }
