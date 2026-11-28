@@ -158,17 +158,32 @@ describe('shutdown', () => {
     const proc = new EventEmitter();
     let reopened = 0;
     const app = { lifecycle: { reopenAudit: () => (++reopened, true) }, log: { info: () => undefined, warn: () => undefined, error: () => undefined } } as never;
-    const without = installSignalHandlers(app, {}, { deadlineMs: 1000, auditFile: false, proc });
+    const without = installSignalHandlers(app, {}, { deadlineMs: 1000, auditFile: false, proc, tty: false });
     assert.equal(proc.listenerCount('SIGHUP'), 1);
     proc.emit('SIGHUP');
     assert.equal(reopened, 0);
     without.dispose();
-    const withFile = installSignalHandlers(app, {}, { deadlineMs: 1000, auditFile: true, proc });
+    const withFile = installSignalHandlers(app, {}, { deadlineMs: 1000, auditFile: true, proc, tty: false });
     proc.emit('SIGHUP');
     assert.equal(reopened, 1);
     withFile.dispose();
     assert.equal(proc.listenerCount('SIGHUP'), 0);
     assert.equal(proc.listenerCount('SIGTERM'), 0);
+  });
+
+  it('SIGHUP in a terminal stops the service like SIGTERM; with standard output not a terminal it reopens the audit file', async () => {
+    const deps = slowDeps(0);
+    const { app } = await listening({}, deps);
+    const proc = new EventEmitter();
+    const exits: number[] = [];
+    const h = installSignalHandlers(app, deps, { deadlineMs: 10_000, auditFile: false, proc, tty: true, exit: (c) => void exits.push(c) });
+    try {
+      proc.emit('SIGHUP');
+      await h.done();
+      assert.deepEqual(exits, [0], 'the terminal closed: shut down');
+    } finally {
+      h.dispose();
+    }
   });
 
   it('a repeat of the same signal within a second (one Ctrl-C under npm start) does not skip the drain', async () => {

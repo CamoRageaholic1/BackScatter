@@ -46,6 +46,8 @@ export interface AuditStats {
   /** ISO time of the first failure of the current streak, or null */
   failing_since: string | null;
   reopened: number;
+  /** records that standard output would not take (closed pipe, a pipe nobody reads) */
+  stdout_failed: number;
 }
 
 export interface AuditIo {
@@ -67,6 +69,8 @@ export interface AuditOptions {
   /** Where records go without AUDIT_LOG, and where a record goes when the file cannot take it. Default: file descriptor 1,
    *  written synchronously, so a closed pipe is an error here (caught) and not an event later. null: nowhere (tests). */
   stdout?: { write(s: string): void } | null;
+  /** Where the report of a failed standard-output write goes (default file descriptor 2, so a blocked standard output cannot hide it). */
+  stderr?: { write(s: string): void };
   /** Called for a failed write or reopen (rate limited to one per `errorEveryMs` while it keeps failing). */
   onError?: (info: { message: string; code: string | null; consecutive: number; failed: number }) => void;
   io?: Partial<AuditIo>;
@@ -131,7 +135,7 @@ function clean(e: AuditEvent): Record<string, unknown> {
   put('http_status', int(e.http_status, 100, 599));
   put('suppressed', int(e.suppressed, 1, 1e9));
   // The summary of refusals the bound left out: the busiest addresses and reasons, each with a count.
-  if (Array.isArray(e.left_out) && e.left_out.length <= 10) {
+  if (Array.isArray(e.left_out) && e.left_out.length <= SUMMARY_ROWS) {
     const rows = e.left_out.map((r) => (r && typeof r === 'object' ? { ip: typeof r.ip === 'string' && isIP(r.ip) ? r.ip : undefined, status: str(r.status, TOKEN), count: int(r.count, 1, 1e9) } : null));
     if (rows.every((r) => r && r.status !== undefined && r.count !== undefined)) out.left_out = rows.map((r) => ({ ...(r!.ip ? { ip: r!.ip } : {}), status: r!.status, count: r!.count }));
   }
@@ -157,8 +161,8 @@ function writeFd1(s: string): void {
     try {
       off += writeSync(1, buf, off);
     } catch (err) {
-      if ((err as { code?: string }).code === 'EAGAIN' && spins++ < 200) {
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); // a non-blocking pipe is full: wait for the reader
+      if ((err as { code?: string }).code === 'EAGAIN' && spins++ < 20) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); // a non-blocking pipe is full: wait up to 100 ms for the reader
         continue;
       }
       throw err;
@@ -166,15 +170,45 @@ function writeFd1(s: string): void {
   }
 }
 
+/** Write to standard error, synchronously, never throwing. */
+function writeFd2(s: string): void {
+  try {
+    writeSync(2, s);
+  } catch {
+    /* nowhere left to say it */
+  }
+}
+
+/** How long standard output is left alone after a write to it gave up on a full pipe: records in that time are counted as failed at once. */
+const STDOUT_BACKOFF_MS = 5_000;
+
 export function openAudit(path: string | null, opts: AuditOptions = {}): AuditSink {
   const io: AuditIo = { ...realIo, ...opts.io };
   const now = opts.now ?? Date.now;
   const sustainedMs = opts.sustainedMs ?? 30_000;
   const probeEveryMs = opts.probeEveryMs ?? 2_000;
   const errorEveryMs = opts.errorEveryMs ?? 30_000;
-  const out = opts.stdout === undefined ? { write: writeFd1 } : opts.stdout;
+  const stderr = opts.stderr ?? { write: writeFd2 };
+  let blockedUntil = 0;
+  const out =
+    opts.stdout === undefined
+      ? {
+          // File descriptor 1. A write that gives up on a full pipe (about 100 ms at most) puts standard output on a 5 s back-off,
+          // so a pipe nobody reads costs the event loop 100 ms per 5 s, not per record.
+          write(line: string) {
+            const t = now();
+            if (t < blockedUntil) throw Object.assign(new Error('standard output is full: record dropped during the back-off'), { code: 'EAGAIN' });
+            try {
+              writeFd1(line);
+            } catch (err) {
+              if ((err as { code?: string }).code === 'EAGAIN') blockedUntil = t + STDOUT_BACKOFF_MS;
+              throw err;
+            }
+          },
+        }
+      : opts.stdout;
 
-  const stats = { written: 0, failed: 0, fell_back: 0, consecutive: 0, reopened: 0 };
+  const stats = { written: 0, failed: 0, fell_back: 0, consecutive: 0, reopened: 0, stdoutFailed: 0 };
   let fd: number | null = null;
   let closed = false;
   let needReopen = false;
@@ -195,6 +229,23 @@ export function openAudit(path: string | null, opts: AuditOptions = {}): AuditSi
       opts.onError?.({ message, code: typeof e?.code === 'string' ? e.code : null, consecutive: stats.consecutive, failed: stats.failed });
     } catch {
       /* the reporter must not break the write */
+    }
+  };
+
+  /** A record that standard output would not take: counted, and said once per errorEveryMs on standard error. */
+  let lastOutReport = -Infinity;
+  const stdoutFailed = (err: unknown) => {
+    stats.stdoutFailed++;
+    const t = now();
+    if (t - lastOutReport < errorEveryMs) return;
+    lastOutReport = t;
+    const e = err as { message?: unknown; code?: unknown };
+    try {
+      stderr.write(
+        JSON.stringify({ level: 50, time: Date.now(), msg: 'audit record could not be written to standard output and was dropped; further drops are counted, and reported at most every ' + Math.round(errorEveryMs / 1000) + ' s', audit_error: { message: String(e?.message ?? err).slice(0, 200), code: typeof e?.code === 'string' ? e.code : null }, stdout_failed: stats.stdoutFailed }) + '\n',
+      );
+    } catch {
+      /* the report must not break the write */
     }
   };
 
@@ -266,8 +317,9 @@ export function openAudit(path: string | null, opts: AuditOptions = {}): AuditSi
         try {
           out?.write(stdoutLine(rec));
           stats.written++;
-        } catch {
+        } catch (err) {
           stats.failed++;
+          stdoutFailed(err);
         }
         return;
       }
@@ -280,8 +332,8 @@ export function openAudit(path: string | null, opts: AuditOptions = {}): AuditSi
         fellBackInStreak++;
         try {
           out?.write(stdoutLine(rec, { audit_degraded: true }));
-        } catch {
-          /* nowhere left to put it: counted in failed */
+        } catch (err2) {
+          stdoutFailed(err2); // nowhere left to put it: counted, and said once
         }
       }
     },
@@ -336,6 +388,7 @@ export function openAudit(path: string | null, opts: AuditOptions = {}): AuditSi
       consecutive_failures: stats.consecutive,
       failing_since: failingSince === null ? null : new Date(failingSince).toISOString(),
       reopened: stats.reopened,
+      stdout_failed: stats.stdoutFailed,
     }),
     close() {
       if (closed) return;
@@ -358,15 +411,21 @@ export function openAudit(path: string | null, opts: AuditOptions = {}): AuditSi
  * (one record per address and reason per minute), and never more than `globalMax` per window in all. The ones left out
  * are counted per address and reason, and `takeSummary()` hands over, once per window, the total and the busiest
  * (address, reason) pairs with their counts, to be written as one summary record: an address that fills no record of its
- * own still appears there. The count is never attached to another address's record. With the defaults (60 s, 20 records,
- * 1 summary of 10 rows) the refusals cannot write more than about 21 lines a minute whatever an attacker sends.
+ * own still appears there: the rows go first to pairs whose address had no record of its own in the window, then to the
+ * rest, each by count, up to SUMMARY_ROWS (50). The total is always the honest one. The count is never attached to another
+ * address's record. With the defaults (60 s, 20 records, 1 summary of 50 rows) the refusals cannot write more than about
+ * 21 lines a minute whatever an attacker sends. What it cannot do: name more than 50 pairs, or more than 1000 distinct pairs
+ * a window (the first 1000 are tracked; the rest are only in the total).
  */
 export interface RefusalSummary {
-  /** refusals left out in the window */
+  /** refusals left out (the honest total, however many rows are listed) */
   total: number;
-  /** the busiest (address, reason) pairs, most first */
+  /** (address, reason) pairs, at most SUMMARY_ROWS: those whose address got no record of its own in the window first, then the rest, each by count */
   top: Array<{ ip: string; status: string; count: number }>;
 }
+
+/** Rows in one summary record: about 90 bytes each, so a record stays under about 5 KB. */
+export const SUMMARY_ROWS = 50;
 
 export class RefusalBound {
   private readonly windowMs: number;
@@ -378,8 +437,10 @@ export class RefusalBound {
   private inWindow = 0;
   private left = new Map<string, number>();
   private leftOther = 0;
-  /** left-out counts of windows that have ended and not been taken yet */
-  private pending = new Map<string, number>();
+  /** addresses that got a record of their own in the current window */
+  private wroteIps = new Set<string>();
+  /** left-out counts of windows that have ended and not been taken yet; `hidden`: the address had no record of its own in a window it was left out of */
+  private pending = new Map<string, { n: number; hidden: boolean }>();
   private pendingOther = 0;
 
   constructor(opts: { windowMs?: number; globalMax?: number; maxKeys?: number; now?: () => number } = {}) {
@@ -391,15 +452,19 @@ export class RefusalBound {
 
   private roll(t: number): void {
     if (t - this.windowStart < this.windowMs) return;
+    this.fold();
     this.windowStart = t;
     this.inWindow = 0;
+    this.wroteIps.clear();
     for (const [k, at] of this.seen) if (t - at >= this.windowMs) this.seen.delete(k);
-    this.fold();
   }
 
   private fold(): void {
     for (const [k, n] of this.left) {
-      if (this.pending.has(k) || this.pending.size < this.maxKeys) this.pending.set(k, (this.pending.get(k) ?? 0) + n);
+      const hidden = !this.wroteIps.has(k.slice(0, k.lastIndexOf('|')));
+      const p = this.pending.get(k);
+      if (p) this.pending.set(k, { n: p.n + n, hidden: p.hidden || hidden });
+      else if (this.pending.size < this.maxKeys) this.pending.set(k, { n, hidden });
       else this.pendingOther += n;
     }
     this.pendingOther += this.leftOther;
@@ -421,6 +486,7 @@ export class RefusalBound {
     if (at !== undefined && t - at < this.windowMs) return this.leave(key);
     if (this.inWindow >= this.globalMax) return this.leave(key);
     this.inWindow++;
+    this.wroteIps.add(key.slice(0, key.lastIndexOf('|')));
     this.seen.set(key, t);
     // Bounded memory: past maxKeys the oldest entry goes.
     if (this.seen.size > this.maxKeys) this.seen.delete(this.seen.keys().next().value as string);
@@ -432,14 +498,15 @@ export class RefusalBound {
     this.roll(this.now());
     if (force) this.fold();
     let total = this.pendingOther;
-    for (const n of this.pending.values()) total += n;
+    for (const p of this.pending.values()) total += p.n;
     if (total === 0) return null;
+    // Addresses that never got a record of their own come first (the log would not name them otherwise), then the rest; each by count.
     const top = [...this.pending.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 10)
-      .map(([k, count]) => {
+      .sort((a, b) => Number(b[1].hidden) - Number(a[1].hidden) || b[1].n - a[1].n)
+      .slice(0, SUMMARY_ROWS)
+      .map(([k, p]) => {
         const i = k.lastIndexOf('|');
-        return { ip: k.slice(0, i), status: k.slice(i + 1), count };
+        return { ip: k.slice(0, i), status: k.slice(i + 1), count: p.n };
       });
     this.pending = new Map();
     this.pendingOther = 0;
