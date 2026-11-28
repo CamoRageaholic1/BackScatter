@@ -262,8 +262,8 @@ Everything is an environment variable, validated at startup (the service refuses
 | `DEFAULT_UNITS` | `ft` (default) or `m` for server-written text, CSV headers and reports |
 | `TRACE_TTL_MIN`, `TRACE_MAX`, `TRACE_MAX_MB`, `TRACE_MAX_PER_KEY` | how long traces live (memory, unless `PERSIST_DIR` is set) and how many are kept; `TRACE_MAX_PER_KEY` defaults to 200 |
 | `MAX_UPLOAD_MB`, `ANALYZE_WORKERS`, `ANALYZE_PER_KEY` | upload size and how many files are analyzed at once |
-| `REQUEST_TIMEOUT_MS`, `CONNECTION_TIMEOUT_MS` | how long a whole request may take to arrive (default 5 min) and how long an idle connection stays open (default: the longest AI deadline plus 30 s, at least 2 min) |
-| `TRUST_PROXY` | `false` (default), the number of reverse proxies in front (`1`), or their addresses or ranges (`10.0.0.0/8`); `true` trusts the client's own `X-Forwarded-For` ([docs/auth.md](docs/auth.md)) |
+| `REQUEST_TIMEOUT_MS`, `CONNECTION_TIMEOUT_MS` | how long a whole request may take to arrive (default 5 min; Node checks about every 30 s, so a small value is not honoured to the second) and how long an idle connection stays open (default: the longest AI deadline plus the analysis queue and time plus 30 s, 210 s with the defaults; a smaller value is refused at startup) |
+| `TRUST_PROXY` | `false` (default), the number of reverse proxies in front (`1`), or their addresses or ranges (`10.0.0.0/8`, the stricter form); `true` trusts the client's own `X-Forwarded-For`. A hop count assumes the service is reachable only through the proxy. **Upgrade note:** `TRUST_PROXY=1` used to mean `true`; it now means one hop ([docs/auth.md](docs/auth.md)) |
 | `AI_PROVIDER`, `REVIEW_ENABLED` | the AI agent and the second opinion (both off by default) |
 | `CORS_ORIGINS` | exact origins only |
 | `PUBLIC_URL` | the https origin people open, e.g. `https://backscatter.example.com`; adds the Canonical line to `/.well-known/security.txt` (the EKS deploy sets it) |

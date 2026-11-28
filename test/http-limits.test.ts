@@ -29,11 +29,12 @@ describe('request and connection timeouts', () => {
     assert.equal(config.http.requestTimeoutMs, 300000);
     // 20 MB in 300 s is about 0.55 Mbit/s.
     assert.ok((20 * 1024 * 1024 * 8) / (config.http.requestTimeoutMs / 1000) < 0.6e6);
-    assert.equal(config.http.connectionTimeoutMs, 120000);
+    // The longest AI deadline (90 s), the analysis queue and time (10 s x (16 / 2 + 1) = 90 s) and 30 s.
+    assert.equal(config.http.connectionTimeoutMs, 210000);
     const app = await buildApp({ config, deps: fakeDeps(), logger: false });
     try {
       assert.equal(app.server.requestTimeout, 300000);
-      assert.equal(app.server.timeout, 120000);
+      assert.equal(app.server.timeout, 210000);
     } finally {
       await app.close();
     }
@@ -50,11 +51,17 @@ describe('request and connection timeouts', () => {
     }
   });
 
-  it('an idle connection outlives the longest model call: the default follows AGENT_DEADLINE_MS and REVIEW_DEADLINE_MS', () => {
-    assert.equal(testConfig({ AGENT_DEADLINE_MS: '300000' }).http.connectionTimeoutMs, 330000);
-    assert.equal(testConfig({ REVIEW_DEADLINE_MS: '600000' }).http.connectionTimeoutMs, 630000);
-    assert.throws(() => testConfig({ CONNECTION_TIMEOUT_MS: '60000' }), /CONNECTION_TIMEOUT_MS=60000 would close the connection of a running ask/);
-    assert.equal(testConfig({ CONNECTION_TIMEOUT_MS: '95000' }).http.connectionTimeoutMs, 95000);
+  it('an idle connection outlives the longest ask: the default and the floor follow the AI deadlines and the analysis queue', () => {
+    // deadline + ANALYZE_TIMEOUT_MS x (ceil(ANALYZE_QUEUE / ANALYZE_WORKERS) + 1) + 30 s
+    assert.equal(testConfig({ AGENT_DEADLINE_MS: '300000' }).http.connectionTimeoutMs, 300000 + 90000 + 30000);
+    assert.equal(testConfig({ REVIEW_DEADLINE_MS: '600000' }).http.connectionTimeoutMs, 600000 + 90000 + 30000);
+    assert.equal(testConfig({ ANALYZE_TIMEOUT_MS: '30000' }).http.connectionTimeoutMs, 90000 + 30000 * 9 + 30000);
+    assert.equal(testConfig({ ANALYZE_QUEUE: '40', ANALYZE_WORKERS: '4' }).http.connectionTimeoutMs, 90000 + 10000 * 11 + 30000);
+    // a smaller explicit value is refused, down to the floor (deadline + analysis + 5 s = 185 s)
+    assert.throws(() => testConfig({ CONNECTION_TIMEOUT_MS: '95000' }), /CONNECTION_TIMEOUT_MS=95000 would close the connection of a running ask.*ANALYZE_QUEUE=16/);
+    assert.throws(() => testConfig({ CONNECTION_TIMEOUT_MS: '184999' }), /CONNECTION_TIMEOUT_MS/);
+    assert.equal(testConfig({ CONNECTION_TIMEOUT_MS: '185000' }).http.connectionTimeoutMs, 185000);
+    assert.throws(() => testConfig({ CONNECTION_TIMEOUT_MS: '200000', ANALYZE_TIMEOUT_MS: '30000' }), /CONNECTION_TIMEOUT_MS/);
   });
 
   it('rejects values that are not numbers in range', () => {
@@ -136,6 +143,35 @@ describe('/v1/ask takes its ask slot only after the request body has arrived', (
         await new Promise((r2) => setTimeout(r2, 50));
       }
     } finally {
+      ac.abort();
+      await app.close();
+    }
+  });
+
+  it('a multipart ask that finds no free slot is refused before its upload is read, and the connection is closed', async () => {
+    const { app, port } = await appWith({ ANTHROPIC_MODEL: 'mock-slow' });
+    const ac = new AbortController();
+    let s: Socket | null = null;
+    try {
+      const first = fetch(`http://127.0.0.1:${port}/v1/ask`, { method: 'POST', headers: auth, body: form(fakeSor()), signal: ac.signal }).catch(() => null);
+      await new Promise((r) => setTimeout(r, 400));
+      // 20 MB announced, a few bytes sent: the answer must come without the rest.
+      const boundary = 'early0123456789';
+      s = connect(port, '127.0.0.1');
+      s.on('error', () => undefined);
+      let got = '';
+      s.on('data', (d) => (got += d.toString('latin1')));
+      s.write(`POST /v1/ask HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${KEY}\r\nContent-Type: multipart/form-data; boundary=${boundary}\r\nContent-Length: 20971520\r\n\r\n--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.sor"\r\n\r\nabc`);
+      const t0 = Date.now();
+      while (!got.includes('\r\n\r\n') && Date.now() - t0 < 2000) await new Promise((r) => setTimeout(r, 20));
+      assert.match(got, /^HTTP\/1\.1 429 /, got.slice(0, 200));
+      assert.match(got, /retry-after: 5/i);
+      assert.match(got, /connection: close/i);
+      assert.match(got, /too_many_asks/);
+      ac.abort();
+      await first;
+    } finally {
+      s?.destroy();
       ac.abort();
       await app.close();
     }
