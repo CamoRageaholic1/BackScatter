@@ -156,6 +156,7 @@ details.status[open] > summary svg { transform: rotate(180deg); }
 .v-fail { color: var(--bad); background: var(--bad-bg); border: 1px solid color-mix(in srgb, var(--bad) 35%, transparent); }
 .v-pass { color: var(--ok); background: var(--ok-bg); border: 1px solid color-mix(in srgb, var(--ok) 35%, transparent); }
 .v-none { color: var(--ink-2); background: var(--surface-2); border: 1px solid var(--line); font-size: var(--fs-4); text-transform: none; letter-spacing: 0; }
+.v-stale { color: var(--warn); background: var(--warn-bg); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); font-size: var(--fs-4); text-transform: none; letter-spacing: 0; }
 .verdict-main { display: grid; gap: var(--sp-2); min-width: 0; }
 .verdict-main h2 { font-size: var(--fs-4); font-weight: 600; overflow-wrap: anywhere; }
 .verdict-main .file { font: 500 var(--fs-1) var(--mono); color: var(--ink-3); overflow-wrap: anywhere; }
