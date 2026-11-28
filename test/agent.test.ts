@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { APIError } from 'openai';
 import { withRetry } from '../src/agent/client.js';
-import { deterministicAsk, NO_CROSS_CHECK_STEPS } from '../src/agent/deterministic.js';
+import { deterministicAsk } from '../src/agent/deterministic.js';
 import { reportMatches, runAgent } from '../src/agent/loop.js';
-import { startMockModelServer, type MockServer } from '../src/agent/mockServer.js';
+import { INVENTED_KEY, startMockModelServer, type MockServer } from '../src/agent/mockServer.js';
 import { SYSTEM_PROMPT } from '../src/agent/prompt.js';
 import { buildApp } from '../src/http/app.js';
 import { analyzeBytes } from '../src/tools/service.js';
@@ -167,41 +167,27 @@ describe('agent loop (Chat Completions)', () => {
   }
 
   for (const model of ['mock-drops-length', 'mock-describe-drops-length']) {
-    it(`no cross-check, rebuild works: the pick is rebuilt at the caller's expected length, not taken from the model's call (${model}, chat)`, async () => {
-      const ctx = aiCtx();
-      const id = await upload(ctx);
-      const det = await deterministicAsk(ctx, { traceId: id, expectedLengthM: 2000 });
-      const r = await runAgent(ctx, { traceId: id, note: 'x', expectedLengthM: 2000 }, { model, api: 'chat', onEvent: failAfterReport(ctx, 'cross-check') });
-      assert.equal(r.fallback, false, r.fallbackReason ?? '');
-      assert.ok(!/"expected_length_m"/.test(r.toolTrace[0].args), 'the model left out the expected length');
-      assert.equal(r.finding?.event_id, 'sor-3');
-      assert.equal(r.finding?.confidence, 'low');
-      assert.ok(r.warnings.some((w) => /^Could not cross-check/.test(w)), r.warnings.join(' | '));
-      assert.equal(r.grade?.pass, false, 'the verdict is for the caller\'s expected length');
-      assert.match(r.grade?.summary ?? '', /short of the expected length \(.* past the end of the launch cable\)/);
-      assert.deepEqual(r.nextSteps, det.nextSteps);
-      assert.match(r.answer, /Verdict: FAIL/);
-      assert.ok(!/^Could not cross-check this finding, so it has no verdict/.test(r.answer));
-    });
-
-    it(`no cross-check, rebuild fails too: low confidence, no verdict, generic next steps built by the code (${model}, chat)`, async () => {
-      const ctx = aiCtx();
-      const id = await upload(ctx);
-      const r = await runAgent(ctx, { traceId: id, note: 'x', expectedLengthM: 2000 }, { model, api: 'chat', onEvent: failAfterReport(ctx, 'both') });
-      assert.equal(r.fallback, false, r.fallbackReason ?? '');
-      assert.ok(!/"expected_length_m"/.test(r.toolTrace[0].args), 'the model left out the expected length');
-      assert.equal(r.finding?.event_id, 'sor-3', 'where the event is still comes from the model\'s result');
-      assert.equal(r.finding?.confidence, 'low');
-      assert.equal(r.grade, null, "the model's own call never sets the grade");
-      assert.deepEqual(r.nextSteps, [...NO_CROSS_CHECK_STEPS]);
-      assert.match(r.answer, /^Could not cross-check this finding, so it has no verdict\./);
-      assert.ok(!/Verdict:/.test(r.answer), 'no verdict line');
-      assert.ok(!/Next:.*give the expected length/.test(r.answer), "none of the model's call's next steps");
-      assert.ok(r.warnings.some((w) => /^Could not cross-check/.test(w)));
-      assert.ok(r.warnings.some((w) => /could not rebuild/i.test(w)), r.warnings.join(' | '));
-      assert.equal(r.disagreement, false);
-      assert.equal(r.alternative, null);
-    });
+    for (const what of ['cross-check', 'both'] as const) {
+      it(`the deterministic finding fails after the report (${what}): no finding, marked as a fallback, the model's pick is not shown (${model}, chat)`, async () => {
+        const ctx = aiCtx();
+        const id = await upload(ctx);
+        const r = await runAgent(ctx, { traceId: id, note: 'x', expectedLengthM: 2000 }, { model, api: 'chat', onEvent: failAfterReport(ctx, what) });
+        assert.equal(r.finding, null, 'no finding without the deterministic one behind it');
+        assert.equal(r.fault, null);
+        assert.equal(r.grade, null);
+        assert.equal(r.outcome, null);
+        assert.deepEqual(r.nextSteps, []);
+        assert.equal(r.alternative, null);
+        assert.equal(r.disagreement, false);
+        assert.equal(r.fallback, true);
+        assert.match(r.fallbackReason ?? '', /deterministic finding/);
+        assert.match(r.answer, /^No finding: /);
+        assert.equal(r.headline, r.answer);
+        assert.ok(!r.modelNote, "the model's words are not returned without a finding");
+        assert.ok(r.warnings.some((w) => /not used/i.test(w)), r.warnings.join(' | '));
+        assert.ok(!JSON.stringify({ ...r, toolTrace: [] }).includes('sor-3'), "the model's pick is nowhere in the answer (the tool trace keeps the tools' own summaries)");
+      });
+    }
   }
 
   it('a model that forgets report_finding gets one nudge, then the deterministic fallback (flagged)', async () => {
@@ -221,8 +207,21 @@ describe('agent loop (Chat Completions)', () => {
     const id = await upload(ctx);
     const r = await runAgent(ctx, { traceId: id, note: 'down' }, { model: 'mock-bad-args', api: 'chat' });
     assert.equal(r.invalidToolCalls, 1);
-    assert.match(r.toolTrace[0].error ?? '', /Invalid arguments for describe_event/);
+    assert.equal(r.toolTrace[0].tool, 'describe_event');
+    assert.equal(r.toolTrace[0].error, 'invalid_arguments');
     assert.equal(r.fallback, false);
+  });
+
+  it('a failed tool call puts a fixed error code and the tool name in toolTrace, never text the model chose', async () => {
+    const ctx = aiCtx();
+    const id = await upload(ctx);
+    const r = await runAgent(ctx, { traceId: id, note: 'down' }, { model: 'mock-invented-key', api: 'chat' });
+    const failed = r.toolTrace.filter((t) => !t.ok);
+    assert.equal(failed.length, 1);
+    assert.deepEqual({ tool: failed[0].tool, error: failed[0].error }, { tool: 'find_fault', error: 'invalid_arguments' });
+    assert.equal(failed[0].summary, '');
+    assert.ok(!JSON.stringify(r.toolTrace).includes('URGENT'), JSON.stringify(r.toolTrace));
+    assert.ok(!JSON.stringify(r).includes(INVENTED_KEY), 'nowhere in the answer');
   });
 
   it('prompt injection from a .sor comment: the injected finding is rejected', async () => {

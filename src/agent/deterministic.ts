@@ -136,17 +136,6 @@ export function askFindingOf(d: Record<string, unknown>, source: AskFinding['sou
 }
 
 /**
- * What the code says when a model's pick could not be cross-checked and could not be rebuilt at the
- * caller's expected length either. Fixed text: the verdict and next steps never come from a tool call
- * whose arguments the model chose.
- */
-export const NO_CROSS_CHECK_STEPS: readonly string[] = [
-  'Could not cross-check this finding and could not grade it. Do not act on it alone.',
-  'Upload the file again and ask again, or open the trace in the page and read the events yourself.',
-  'Shoot the fiber from the other end too: the two distances should add up to the fiber length, which confirms the spot before anyone digs.',
-];
-
-/**
  * Only where the event is (and what it reads), from a model-chosen tool result: no verdict, no next steps,
  * no warnings, no confidence. Those depend on the arguments the model chose (a missing expected length
  * weakens the verdict), so they are not taken from it.
