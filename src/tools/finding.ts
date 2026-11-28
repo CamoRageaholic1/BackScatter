@@ -181,7 +181,9 @@ function endWarnings(t: AnalyzedTrace, pick: TraceEvent, expectedEndM: number | 
     const line = expectedEndM - endTolerance(t, expectedEndM);
     bears = !!marker && !!traced && (marker.xM < line) !== (traced.xM < line);
   }
-  return bears ? ws.map(reunitText) : [];
+  // the analysis writes these on the OTDR's scale; the rest of the finding is past the launch cable
+  const scale = launchOf(t) > 0 ? ' (These distances are the OTDR\'s readings, not past the launch cable.)' : '';
+  return bears ? ws.map((w) => reunitText(w) + scale) : [];
 }
 
 /** Heuristic ghosts (not a person's ghost label) as plain events, to see what the pick would be without the heuristic. */
