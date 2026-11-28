@@ -27,7 +27,7 @@ import { cleanList, cleanText, round } from './sanitize.js';
 import { allEvents, findEvent, getStored, launchOf, refinePick, resolutionM, ServiceError, undetectedLaunchCandidate } from './service.js';
 import type { ServiceCtx } from './types.js';
 import { fmtDist, reunitText } from '../units.js';
-import { continuityOf, continuityOfEnd, endAllowance, endUnconfirmed, hiddenShortfall, lightEndOf, notSeenOnTrace, seenToM, traceEndOf, unresolvedShortfall, type Continuity } from '../trace/continuity.js';
+import { continuityOf, continuityOfEnd, endAllowance, endUnconfirmed, hiddenShortfall, lightEndOf, notSeenOnTrace, pulseWidthOf, seenToM, traceEndOf, unresolvedShortfall, type Continuity } from '../trace/continuity.js';
 import { gradeTrace, traceQuality } from './workbench.js';
 import { DIG_SAFE_LINE } from '../report/text.js';
 
@@ -108,16 +108,24 @@ const SEV = { fail: 2, warn: 1, info: 0 } as Record<string, number>;
  * cover both: the distance between them plus the shot's own +/-. A crew digging inside the stated range
  * then finds the break, whichever of the two is right.
  */
-function pointOf(stored: StoredTrace, e: TraceEvent): FindingPoint {
+function pointOf(stored: StoredTrace, e: TraceEvent, expectedEndM: number | null = null): FindingPoint {
   const t = stored.trace;
   const launchM = launchOf(t);
   const narrow = Math.max(resolutionM(t) ?? 0, t.meta.spacingM || 0, 1);
   const p: FindingPoint = { event: e, displayM: e.xM, launchM, pastLaunchM: e.xM - launchM, plusMinusM: narrow };
   // (a marker the samples show light reaching is where the trace shows the light, too)
   if (e.type !== 'end' || e.flags.includes('light-reaches-marker')) return p;
-  // (a stronger reflection merged just after the end: the end can be anywhere up to its rise)
-  const merged = t.endTail?.lastReflectionM;
-  const traceEnd = merged !== undefined && Math.abs(t.endTail!.reflectionM - e.xM) < 1 ? merged : traceEndOf(t);
+  // (a stronger reflection merged just after the end: the end can be anywhere up to its rise; and where the
+  // expected far end lies past a tail that hides more than the reflection's own response, three pulse widths,
+  // the break can be anywhere from the reflection to the tail's end, so the range reaches the tail's end)
+  const h = t.endTail && Math.abs(t.endTail.reflectionM - e.xM) < 1 ? t.endTail : null;
+  const W = pulseWidthOf(t);
+  const hiddenTo = h && expectedEndM !== null && expectedEndM > h.tailEndM && h.tailEndM - h.reflectionM > 3 * W ? h.tailEndM : undefined;
+  const reach = Math.max(h?.lastReflectionM ?? -Infinity, hiddenTo ?? -Infinity);
+  // (an end at the foot of a fall from a reflection the analysis did not list: the break can be anywhere back to
+  // that reflection's rise)
+  const from = t.endFrom && Math.abs(t.endFrom.endM - e.xM) < 1 ? t.endFrom.fromM : undefined;
+  const traceEnd = from !== undefined ? from : Number.isFinite(reach) ? reach : traceEndOf(t);
   if (traceEnd === null) return p;
   p.traceEndM = traceEnd;
   // (from half the shot's +/- on: the trace's own end is itself only good to about half a pulse width)
@@ -430,7 +438,7 @@ export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<Faul
   const pick = refinePick(ctx.deps, t, expectedEndM);
   if (!pick) throw new ServiceError(422, 'no_fault', 'No fault event could be picked from this trace (no events and no fiber end).');
   const fault = pick.fault;
-  const point = pointOf(stored, fault.event);
+  const point = pointOf(stored, fault.event, expectedEndM);
   const around0 = await around(ctx, stored, expectedEndM);
   const quality = around0.quality;
   const concern = concernOf(fault.event, around0.checks);
@@ -479,7 +487,7 @@ export async function describeEvent(ctx: ServiceCtx, a: { traceId: string; event
   const launchM = launchOf(t);
   const expectedEndM = expectedLengthM !== null ? launchM + expectedLengthM : null;
   const fault: FaultPick = { event, why: 'The event the caller asked about.', alternatives: [] };
-  const point = pointOf(stored, event);
+  const point = pointOf(stored, event, expectedEndM);
   const around0 = await around(ctx, stored, expectedEndM);
   const quality = around0.quality;
   const concern = concernOf(event, around0.checks);
