@@ -117,15 +117,28 @@ const D = MEASURE_DEFAULTS;
  *
  *  - A meter (src/measure/lsa.ts, `meter`) counts work in units of about a nanosecond. Every LSA
  *    primitive and every loop here that scales with a window or a search length charges its cost to it
- *    before it runs. A search walk (settleFrom, noiseFrom, convergeRight, convergeLeft) stops, with a
- *    warning in the result, when it has spent `walkBudget` or the request has spent `requestBudget`; a
- *    measurement that starts after the request budget is spent is refused (reason, flag `work-limit`).
- *    `measureMany` (one HTTP request or MCP call, up to 8 measurements) shares one request budget; any
- *    other call has one of its own. What it costs: a walk that has not found settled backscatter by
- *    then is reported as not settled, which is what a walk that runs out of search room reports anyway.
- *    An ordinary trace settles within a few steps (a tail clears in a few pulse widths) and a
- *    measurement there costs a few milliseconds, so it never gets near either budget; a trace that
- *    never settles is what the budget is for.
+ *    before it runs. Each measurement has a budget of its own for its tool (`toolBudget`). A search walk
+ *    (settleFrom, noiseFrom, convergeRight, convergeLeft) stops, with a warning in the result, when the
+ *    cost of its next position no longer fits in what the measurement has left, and a scan of a window it
+ *    cannot afford is not started. A walk that has not found settled backscatter by then is reported as
+ *    not settled, which is what a walk that runs out of search room reports anyway.
+ *  - SIZING. The budgets are sized from the real instruments' files in test/fixtures/sor (ten files, 1,140
+ *    measurements at every event and a spread of cursors; test/measure-real-files.test.ts walks them
+ *    and fails on any warning, refusal, changed value or a measurement that needs more than a quarter of
+ *    its budget). What the worst real measurement needs, in millions of units: level 0, two_point 0.1,
+ *    section 17, splice 326, reflectance 326, event 328, orl 338; explicit windows (the page's markers)
+ *    2 to 3; the worst is example5-exfo-rtu2ftbx735c (8 cm spacing, 7 events), whose walks never settle.
+ *    (A default window of 200 m given by a direct call needs 1,200 M there; HTTP and MCP cannot ask for
+ *    it.) Budgets are at least four times the worst: 100 M for level and two_point; 1,400 M for the four
+ *    heavy ones (4.1 x the worst, 1.2 x the 200 m window); 1,000 M for a section, whose cost is linear in
+ *    its length, so it is sized for the longest the parser accepts (a whole 1,048,576-sample trace costs
+ *    about 550 M, and the vendor files are all under 32,000 samples, where it costs 17 M).
+ *  - REQUEST CEILING. One request holds at most 8 measurements (`measureMany`), so it can spend at most
+ *    8 x 1,400 M = 11,200 M units, about 11 s of main-thread time on the machine this was measured on (a
+ *    2024 laptop; the units are nanoseconds there). That is the worst case, reached only by a file whose
+ *    searches never settle on every one of 8 heavy tools; one measurement is at most about 1.4 s. This
+ *    layer is a backstop that stops the 389 s case; it is not the whole answer (moving the work off the
+ *    request path into the analysis worker pool, with its hard timeout, is the real bound).
  *  - maxWindowSamples: an LSA window (default or given) is at most this many samples (never fewer than
  *    the 8 samples or one pulse width the tests already need). The default window is max(4 W, 24 samples,
  *    50 m), so the cap applies only when that is more than 32,768 samples: spacing finer than 1.5 mm, or
@@ -135,13 +148,21 @@ const D = MEASURE_DEFAULTS;
  *    shorter lever arm; the result carries a warning when a window was cut.
  * `measureWork` is the meter, for tests that assert the counted work rather than the clock.
  */
-export const MEASURE_LIMITS = Object.freeze({ maxWindowSamples: 32768, walkBudget: 200_000_000, requestBudget: 700_000_000 });
+export type MeasureToolName = 'level' | 'two_point' | 'section' | 'splice' | 'reflectance' | 'orl' | 'event';
+const LIGHT = 100_000_000, SECTION = 1_000_000_000, HEAVY = 1_400_000_000;
+export const MEASURE_LIMITS = Object.freeze({
+  maxWindowSamples: 32768,
+  toolBudget: Object.freeze({ level: LIGHT, two_point: LIGHT, section: SECTION, splice: HEAVY, reflectance: HEAVY, orl: HEAVY, event: HEAVY } as Record<MeasureToolName, number>),
+  /** the most measurements one request holds (`measureMany`): the request ceiling is this times the largest tool budget */
+  requestMeasurements: 8,
+});
 export const measureWork = meter;
 
 let scopeDepth = 0;
 /**
  * Run `fn` under one work budget (`limit` units). Measurements made inside share it; a scope inside a
- * scope joins the outer one. Synchronous code only (the meter is a module-level counter).
+ * scope joins the outer one (each measurement opens its own scope with its tool's budget unless a caller
+ * has opened one). Synchronous code only (the meter is a module-level counter).
  */
 export function withWorkBudget<T>(limit: number, fn: () => T): T {
   if (scopeDepth > 0) return fn();
@@ -149,11 +170,11 @@ export function withWorkBudget<T>(limit: number, fn: () => T): T {
   meter.units = 0; meter.limit = limit; meter.stops = 0;
   try { return fn(); } finally { scopeDepth = 0; meter.limit = Infinity; }
 }
-const WORK_STOPPED = 'The work limit for this request was reached while searching: the search stopped early, so the result may be missing or less certain (a trace that never settles onto clean backscatter, or a very fine sample spacing). Measure fewer things at a time or on a coarser trace.';
-const WORK_REFUSED = 'Not measured: the work limit for this request was reached by the measurements before it. Measure fewer things per request.';
-/** Run one measurement under the request's budget (or its own) and say so in its warnings when a search was cut short. */
-function metered<T extends Measured>(fn: () => T): T {
-  return withWorkBudget(MEASURE_LIMITS.requestBudget, () => {
+const WORK_STOPPED = 'The work limit for this measurement was reached while searching: the search stopped early, so the result may be missing or less certain (a trace that never settles onto clean backscatter, or a very fine sample spacing). Place the windows by hand, or measure a coarser trace.';
+const WORK_REFUSED = 'Not measured: the work limit was already reached by the measurements before it in this scope.';
+/** Run one measurement under its tool's budget (or the caller's scope) and say so in its warnings when a search was cut short. */
+function metered<T extends Measured>(tool: MeasureToolName, fn: () => T): T {
+  return withWorkBudget(MEASURE_LIMITS.toolBudget[tool], () => {
     const s0 = meter.stops;
     const r = fn();
     if (meter.stops > s0 && r.warnings.indexOf(WORK_STOPPED) < 0) r.warnings.push(WORK_STOPPED);
@@ -330,11 +351,10 @@ function settleFrom(c: Ctx, j0: number, kRoomEnd: number, LwS = 0, searchM?: num
   const searchS = searchLenS(c, searchM);
   const step = Math.max(1, Math.round(c.wS / 4));
   const minWin = minWinS(c);
-  const w0 = meter.units;
   for (let j = j0; j <= j0 + searchS; j += step) {
     const len = Math.min(lenT, kRoomEnd - j + 1);
     if (len < minWin) break;
-    if (walkOver(w0, settlePositionCost(c, len, LwS))) break;
+    if (walkOver(settlePositionCost(c, len, LwS))) break;
     if (!settledAt(c, j, len)) continue;
     if (LwS > 0) {
       const e = Math.min(kRoomEnd, j + LwS - 1);
@@ -362,9 +382,8 @@ function settleFrom(c: Ctx, j0: number, kRoomEnd: number, LwS = 0, searchM?: num
 /** First window (LwS samples, half-window steps) in the noise at or after j0, before kLimit; -1 if none. */
 function noiseFrom(c: Ctx, j0: number, kLimit: number, LwS: number): number {
   const L = Math.max(minWinS(c), LwS);
-  const w0 = meter.units;
   for (let j = Math.max(0, j0); j + L - 1 <= Math.min(kLimit, c.n - 1); j += Math.max(1, L >> 1)) {
-    if (walkOver(w0, 4 * L + 2 * medianCost(L))) break;
+    if (walkOver(4 * L + 2 * medianCost(L))) break;
     const f = fitLine(c.y, j, j + L - 1);
     if (f && inNoise(c, f)) return j;
   }
@@ -378,9 +397,9 @@ function capWindowS(c: Ctx, LwS: number): number { return Math.min(LwS, Math.max
 function defaultWindowS(c: Ctx): number { return Math.max(minWinS(c), Math.round(Math.max(D.windowPulses * c.W, D.windowSamples * c.dx, D.windowMinM) / c.dx)); }
 /** Search length (samples) of the settle and converge walks: max(20 W, 100 m) / spacing. */
 function searchLenS(c: Ctx, searchM?: number): number { return Math.ceil((searchM ?? Math.max(D.settleSearchPulses * c.W, D.settleSearchMinM)) / c.dx); }
-/** Is this search walk (which began when the meter read w0) out of work budget? Counts the stop, so the result says so. */
-function walkOver(w0: number, next: number): boolean {
-  if (meter.units - w0 + next > MEASURE_LIMITS.walkBudget || meter.units + next > meter.limit) { meter.stops++; return true; }
+/** Does the next position of a search walk (cost `next`) no longer fit in the budget? Counts the stop, so the result says so. */
+function walkOver(next: number): boolean {
+  if (meter.units + next > meter.limit) { meter.stops++; return true; }
   return false;
 }
 /** The most one position of the settle walk can cost (the short test, then the whole-window test with its scan). */
@@ -404,12 +423,11 @@ function convergeRight(c: Ctx, j0: number, roomEnd: number, LwS: number, kE: num
   const step = Math.max(1, Math.round(c.wS / 4));
   const half = Math.max(4, Math.floor(LwS / 2));
   const minWin = minWinS(c);
-  const w0 = meter.units;
   for (let j = j0; j <= j0 + searchS; j += step) {
     const e1 = Math.min(roomEnd, j + LwS - 1), j2 = j + half, e2 = Math.min(roomEnd, j2 + LwS - 1);
     if (e1 - j + 1 < minWin) break;
     if (e2 - j2 + 1 < minWin) return { j, moved: j - j0, converged: true }; // no room to compare: accept
-    if (walkOver(w0, 2 * robustCost(LwS))) break;
+    if (walkOver(2 * robustCost(LwS))) break;
     // (trimmed fits: a reflection near the far end of either window must not drag the start past it)
     const fa = fitLineRobust(c.y, j, e1)!, fb = fitLineRobust(c.y, j2, e2)!;
     const d = fitValue(fa, kE) - fitValue(fb, kE);
@@ -421,10 +439,9 @@ function convergeRight(c: Ctx, j0: number, roomEnd: number, LwS: number, kE: num
 function convergeLeft(c: Ctx, s0: number, e: number, kE: number): number {
   const step = Math.max(1, Math.round(c.wS / 4));
   const minWin = minWinS(c);
-  const w0 = meter.units;
   for (let s = s0; e - s + 1 >= 2 * minWin; s += step) {
     const half = Math.floor((e - s + 1) / 2);
-    if (walkOver(w0, 2 * robustCost(e - s + 1))) break;
+    if (walkOver(2 * robustCost(e - s + 1))) break;
     const fa = fitLineRobust(c.y, s, e)!, fb = fitLineRobust(c.y, s + half, e)!;
     const d = fitValue(fa, kE) - fitValue(fb, kE);
     if (Math.abs(d) <= 3 * Math.hypot(fitValueSe(fa, kE), fitValueSe(fb, kE)) + 0.001) return s;
@@ -493,7 +510,7 @@ function levelCore(c: Ctx, x: number, halfM: number | undefined, log: Log, label
 
 /** Trace level at a distance: interpolated, and from a local LSA line (robust to noise). */
 export function levelAt(sor: SorFile, xM: number, opts: LevelOptions = {}): LevelResult {
-  return metered(() => levelAtCore(sor, xM, opts));
+  return metered('level', () => levelAtCore(sor, xM, opts));
 }
 function levelAtCore(sor: SorFile, xM: number, opts: LevelOptions): LevelResult {
   const c = ctxOf(sor), log = new Log(c);
@@ -525,7 +542,7 @@ export interface TwoPointResult extends Measured {
 
 /** Loss between two cursors and the distance between them. */
 export function twoPointLoss(sor: SorFile, aM: number, bM: number, opts: LevelOptions = {}): TwoPointResult {
-  return metered(() => twoPointCore(sor, aM, bM, opts));
+  return metered('two_point', () => twoPointCore(sor, aM, bM, opts));
 }
 function twoPointCore(sor: SorFile, aM: number, bM: number, opts: LevelOptions): TwoPointResult {
   const c = ctxOf(sor), log = new Log(c);
@@ -625,7 +642,7 @@ function sectionCore(c: Ctx, fromM: number, toM: number, allowEvents: boolean, l
 
 /** Least-squares (LSA) attenuation over the samples in [fromM, toM]. Refuses windows that are too short, in the noise, or hold a reflective spike. */
 export function sectionAttenuation(sor: SorFile, fromM: number, toM: number, opts: SectionOptions = {}): SectionResult {
-  return metered(() => {
+  return metered('section', () => {
     const c = ctxOf(sor), log = new Log(c);
     return sectionCore(c, fromM, toM, !!opts.allowEvents, log);
   });
@@ -1111,7 +1128,7 @@ export function isGainerReading(lossDb: number | null | undefined, seDb: number 
  * neighbouring events; overridable. Also the 4-point and 2-point variants.
  */
 export function spliceLoss(sor: SorFile, xM: number, windows: SpliceWindows = {}): SpliceResult {
-  return metered(() => {
+  return metered('splice', () => {
     const c = ctxOf(sor), log = new Log(c);
     const P = plan(c, xM, windows, log);
     return spliceFromPlan(c, xM, P, log);
@@ -1213,7 +1230,7 @@ function reflFromPlan(c: Ctx, x: number, P: Plan, opts: ReflectanceOptions, log:
  * and the backscatter coefficient (Corning WP1281 eq. 1). Saturated (flat-top) peaks give a lower bound.
  */
 export function reflectance(sor: SorFile, xM: number, opts: ReflectanceOptions = {}): ReflectanceResult {
-  return metered(() => {
+  return metered('reflectance', () => {
     const c = ctxOf(sor), log = new Log(c);
     const P = plan(c, xM, opts, log);
     return reflFromPlan(c, xM, P, opts, log);
@@ -1250,7 +1267,7 @@ export interface OrlResult extends Measured {
  * in linear power. Null (with the reason) when that scale cannot be set from the trace.
  */
 export function orl(sor: SorFile, fromM: number, toM: number, opts: OrlOptions = {}): OrlResult {
-  return metered(() => orlCore(sor, fromM, toM, opts));
+  return metered('orl', () => orlCore(sor, fromM, toM, opts));
 }
 function orlCore(sor: SorFile, fromM: number, toM: number, opts: OrlOptions): OrlResult {
   const c = ctxOf(sor), log = new Log(c);
@@ -1373,7 +1390,7 @@ export interface ManualEvent extends Measured {
  * index are left to the caller).
  */
 export function measureEventAt(sor: SorFile, xM: number, opts: EventOptions = {}): ManualEvent {
-  return metered(() => eventCore(sor, xM, opts));
+  return metered('event', () => eventCore(sor, xM, opts));
 }
 function eventCore(sor: SorFile, xM: number, opts: EventOptions): ManualEvent {
   const c = ctxOf(sor);

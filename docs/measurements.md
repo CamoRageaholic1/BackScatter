@@ -263,16 +263,26 @@ cursor, and 389 s for the 8 measurements of one request. The bound is a meter, n
   `measure.ts` that scales with a window or a search length charges its cost to one counter before it runs.
   A unit is about a nanosecond of main-thread time (520 M units took 0.5 s on the 1 M-sample file). The cost
   of a sort (the median helpers) is charged as 12 m log2 m, which is what dominates a window scan.
-- **The search walks** (`settleFrom`, `noiseFrom`, `convergeRight`, `convergeLeft`) check, before each
-  position, that its cost fits in what the walk and the request have left (`walkBudget` 200 M units per
-  walk, `requestBudget` 700 M units per request). When it does not, the walk stops, the result says "the work
-  limit for this request was reached while searching", and what follows is what a walk that ran out of search
-  room reports (not settled, or no loss). A scan of a window the request can no longer afford is not started.
-- **The request.** `measureMany` (one `POST /v1/traces/:id/measure` with up to 8 tools) shares one request
-  budget. Any other call (one MCP `measure_trace`, one `POST /v1/traces/:id/events`, a direct call) has a
-  budget of its own. A measurement that starts after the budget is spent is refused with a reason ("Not
-  measured: the work limit for this request was reached by the measurements before it", flag `work-limit`).
-  Worst request time on the hostile inputs we tried (below): 0.7 s.
+- **The budgets** (`MEASURE_LIMITS.toolBudget`): each measurement has its own, by tool. The search walks
+  (`settleFrom`, `noiseFrom`, `convergeRight`, `convergeLeft`) check, before each position, that its cost
+  fits in what the measurement has left. When it does not, the walk stops, the result says "the work limit for
+  this measurement was reached while searching", and what follows is what a walk that ran out of search room
+  reports (not settled, or no loss). A scan of a window the measurement can no longer afford is not started.
+- **Sized from the vendor files.** `test/measure-real-files.test.ts` runs every tool at every event and a spread
+  of cursors on the ten files in `test/fixtures/sor` (1,320 measurements) and fails on any limit warning,
+  stopped search, changed value, or a measurement that needs more than a quarter of its budget. The worst real
+  measurement needs (millions of units): level 0, two_point 0, section 17, splice 325, reflectance 325, event
+  328, orl 338, all on `example5-exfo-rtu2ftbx735c-sm7r-ea-hrd.sor` (8 cm spacing) except the section, whose
+  searches never settle. Budgets: level and two_point 100 M, section 1,000 M (linear in its length, so sized for
+  the longest the parser accepts: a whole 1,048,576-sample trace costs about 550 M), splice, reflectance, ORL
+  and event 1,400 M (4.1 times the worst real case). The result is identical to the code before the limits on
+  1,500 comparisons (outside the repo); batches of 8 give each measurement the same result as alone.
+- **The request ceiling.** One request holds at most 8 measurements (`measureMany`), so it can spend at most
+  8 x 1,400 M = 11,200 M units: about 11 s of main-thread time on the machine this was measured on (units are
+  about a nanosecond there). That is the worst case, reached by a file whose searches never settle on every one
+  of 8 heavy tools (the 389 s request now takes 11.7 s); one measurement is at most about 1.4 s. This layer is
+  a backstop, not the whole answer: moving the cursor tools into the analysis worker pool, under its hard
+  timeout, is the real bound and a larger change.
 - **The window cap** (`maxWindowSamples`, 32,768 samples). An LSA window, default or given, is cut to this
   (never below the 8 samples or one pulse width the tests need). The default window is max(4 W, 24 samples,
   50 m), so the cap applies only when that is more than 32,768 samples: spacing finer than 1.5 mm, or more than
@@ -284,7 +294,7 @@ cursor, and 389 s for the 8 measurements of one request. The bound is a meter, n
 What an ordinary trace costs: a measurement that settles at its first positions spends a few million units
 (about a millisecond for a splice on the 0.5 m, 100 ns test trace); the budgets are 100 times that or more. A shot that never settles
 (a steep fall, noise, a comb of reflections) is what they are for: 3 ns at 4 cm with 3 dB/km took 2.8 s per
-cursor and now takes 0.4 s, with the same "not settled" result. No test outside `test/measure-limits.test.ts`
+cursor and now takes 1.4 s at most, with the same "not settled" result. No test outside `test/measure-limits.test.ts`
 reaches a limit (checked by trapping the stops, the refusals and the window cut across the full suite).
 Not metered: the one-time per-file estimates in `ctxOf` (noise floor, saturation, cached per file, linear in
 the samples), and loops over the event table (at most 1,000 key events, the parser's cap).
