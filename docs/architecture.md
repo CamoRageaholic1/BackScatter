@@ -138,7 +138,7 @@ There is no database, no cache server and no shared volume. Everything above is 
 
 **Run one instance.** A second instance would not see traces uploaded to the first, so a request for a trace id could answer `404 trace_not_found` depending on which instance a load balancer picked. Rate limits and ask limits would also be per instance. There is no multi-instance support today and no shared store to add one; sticky routing only hides the problem for as long as the instance stays up. The EKS template runs one replica for this reason.
 
-Without `PERSIST_DIR`, a restart, a crash or a new version empties the store. In the EKS template there is no volume for traces, so every rollout does. Technicians upload again. With `PERSIST_DIR` on a local disk, bytes and labels survive a restart, and a persisted trace is analyzed again the first time it is read.
+Without `PERSIST_DIR`, a restart, a crash or a new version empties the store. The EKS template keeps traces on a persistent volume (`PERSIST_DIR=/data/traces`, [eks.md](eks.md#storage)), so a rollout or a restart does not; only the first rollout onto that volume starts empty. Technicians upload again after that one. With `PERSIST_DIR` on a local disk, bytes and labels survive a restart, and a persisted trace is analyzed again the first time it is read.
 
 In the no-key modes (`local`, `lan`, `disabled`) every client is the same owner, so everyone who can reach the service sees the same traces. With `apikey` or a gate, a trace belongs to the key or the signed-in account that uploaded it, and every route answers another owner's trace id with `404 trace_not_found`.
 
