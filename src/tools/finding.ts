@@ -27,7 +27,7 @@ import { cleanList, cleanText, round } from './sanitize.js';
 import { allEvents, findEvent, getStored, launchOf, refinePick, resolutionM, ServiceError, undetectedLaunchCandidate } from './service.js';
 import type { ServiceCtx } from './types.js';
 import { fmtDist, reunitText } from '../units.js';
-import { continuityOf, continuityOfEnd, endAllowance, endInterval, reachesByReflectionAlone, splitterBeforeEnd, endUnconfirmed, hiddenShortfall, lightEndOf, notSeenOnTrace, seenToM, traceEndOf, unresolvedShortfall, type Continuity } from '../trace/continuity.js';
+import { continuityOf, continuityOfEnd, endAllowance, endInterval, latestEndM, reachesByReflectionAlone, splitterBeforeEnd, endUnconfirmed, hiddenShortfall, lightEndOf, notSeenOnTrace, seenToM, traceEndOf, unresolvedShortfall, type Continuity } from '../trace/continuity.js';
 import { gradeTrace, traceQuality } from './workbench.js';
 import { DIG_SAFE_LINE } from '../report/text.js';
 
@@ -57,7 +57,12 @@ export interface FindingPoint {
    */
   rangeNearM?: number;
   rangeFarM?: number;
+  /** when rangeFarM is set by where the samples first stand at the noise floor past the end: that place (display m) */
+  rangeFloorM?: number;
 }
+
+/** A side of the range closer to the position than this (m) is the plain +/- (display rounding). */
+const RANGE_SLACK_M = 1;
 
 export type FindingOutcome = 'break' | 'end_of_fiber' | 'reaches_expected' | 'event_of_concern' | 'marked_fault' | 'no_clear_fault';
 export const FINDING_OUTCOMES: readonly FindingOutcome[] = ['break', 'end_of_fiber', 'reaches_expected', 'event_of_concern', 'marked_fault', 'no_clear_fault'];
@@ -144,8 +149,18 @@ function pointOf(stored: StoredTrace, e: TraceEvent, expectedEndM: number | null
   const iv = endInterval(t, e);
   const hid = t.endTail && Math.abs(t.endTail.reflectionM - e.xM) < 1 ? t.endTail : null;
   const farOk = !hid || (hid.lastReflectionM !== undefined && iv.toM <= hid.lastReflectionM + 1) || (expectedEndM !== null && expectedEndM > hid.tailEndM);
-  let near = iv.fromM < e.xM - narrow ? iv.fromM : undefined;
+  // (an end the analysis read off a reflection's tail or off where the proof of fiber stops is placed where the
+  // level falls, which lags the fiber's end by up to the pulse's own fall: its earliest is kept however close, as
+  // the stated range is that less the +/-, and a near side inside the +/- would cut it short)
+  const readOff = e.flags.includes('end-after-tail') || e.flags.includes('end-at-reflection-top');
+  let near = iv.fromM < e.xM - (readOff ? RANGE_SLACK_M : narrow) ? iv.fromM : undefined;
   let far = farOk && iv.toM > e.xM + narrow ? iv.toM : undefined;
+  // (an end that is not shown reaching is judged at the latest it can be, a pulse width before the samples first
+  // stand at the noise floor: the stated range reaches the floor, src/trace/continuity.ts latestEndM)
+  if (farOk && expectedEndM !== null && t.endFloor && continuityOfEnd(t, e, expectedEndM) !== 'reaches') {
+    const late = latestEndM(t, e);
+    if (late > Math.max(far ?? -Infinity, e.xM) + RANGE_SLACK_M) { far = late; p.rangeFloorM = t.endFloor.floorM; }
+  }
   // (and where the analysis' own end of the light and the named event disagree by more than half the shot's
   // +/-, the end can be anywhere between them: on that side)
   const traceEnd = traceEndOf(t);

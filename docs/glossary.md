@@ -21,7 +21,7 @@ Two readers use BackScatteR: people who know fiber and not IT, and people who kn
 | **ORL** (optical return loss) | The total light reflected back from the whole fiber, in dB. |
 | **OTDR** (optical time-domain reflectometer) | The instrument that sends short pulses of light down a fiber and records what comes back, against time and so against distance. It is how a fault is found without cutting the fiber. |
 | **Pulse width** | How long each test pulse is, in nanoseconds. A longer pulse reaches further but blurs events together and lengthens the dead zone. It also sets the plus or minus on a distance. |
-| **Range (one-sided)** | Where the trace cannot place a break closer than a stretch (a reflection's tail hides the fiber after it, or the light is proven only to an earlier point), the answer gives that stretch apart from the plus or minus: `range_from_m` and `range_to_m`, the shot's plus or minus included at each side. The plus or minus itself is always the shot's own. Start digging at the near end of the range. |
+| **Range (one-sided)** | Where the trace cannot place a break closer than a stretch (a reflection's tail hides the fiber after it, the light is proven only to an earlier point, or the trace is still over the noise floor past the end, so the break can be as late as a pulse width before the floor), the answer gives that stretch apart from the plus or minus: `range_from_m` and `range_to_m`, the shot's plus or minus included at each side. The plus or minus itself is always the shot's own. Start digging at the near end of the range. |
 | **Reflectance** | How much of the light an event reflects back, in negative dB. Closer to zero is a stronger reflection. A clean break or an open connector reflects strongly (the end of the sample trace in the [quickstart](quickstart.md) reads -16.7 dB); connector limits are far lower, from -35 dB (UPC) to -55 dB (APC). |
 | **`.sor` file** | The file an OTDR saves: the settings, the samples of the trace and the instrument's own list of events (the SR-4731 format). |
 | **UPC** (ultra physical contact) | A fiber connector with a domed, polished, flat-on end face. It reflects more than an APC connector, so its limit is looser (-35 dB in the default TIA-568.3-E profile). |
@@ -53,7 +53,7 @@ The `outcome` field of a fault answer says what kind of answer it is:
 
 | Outcome | Meaning |
 |---|---|
-| `break` | The trace shows the light ending well short of the expected length, at a clean end (a fall to the noise that stays there): a break. Where the trace cannot place the end closer than a stretch, the answer gives it (`range_from_m`, `range_to_m`) beside the shot's own +/-. |
+| `break` | The trace shows the light ending well short of the expected length, at a clean end (a fall to the noise that stays there, judged at the latest the end can be: a pulse width before the samples first stand at the noise floor): a break. Where the trace cannot place the end closer than a stretch, the answer gives it (`range_from_m`, `range_to_m`) beside the shot's own +/-. |
 | `end_of_fiber` | This is where the light ends, and it is not proof of a break: either no expected length was given, or the trace cannot tell (`continuity: cannot_tell`): the light fades into the noise short of the expected length, a reflection's tail hides the fiber after it, or the shortfall is inside what the pulse can resolve. Never a pass. |
 | `reaches_expected` | The fiber reaches its expected length. No break found. |
 | `event_of_concern` | A loss or reflectance over or near its limit. Not a break. |

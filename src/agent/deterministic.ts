@@ -61,20 +61,25 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
   // cannot tell (src/trace/continuity.ts): the end of the light was found, the far end is not confirmed
   const cannot = exp !== null && d.continuity === 'cannot_tell';
   const fe = typeof d.fiber_end_past_launch_m === 'number' ? `${dist(d.fiber_end_past_launch_m, true)}${launch ? ' past the end of the launch cable' : ''}` : null;
-  // cannot tell because the pulse cannot resolve the shortfall (src/trace/continuity.ts)
-  const pulseNs = typeof d.pulse_ns === 'number' ? d.pulse_ns : null;
-  const pulse = pulseNs === null ? 'this' : pulseNs >= 1000 ? `a ${+(pulseNs / 1000).toFixed(1)} us` : `a ${pulseNs} ns`;
-  const unresolved = cannot && typeof d.unresolved_shortfall_m === 'number' && typeof d.unresolved_last_m === 'number'
-    ? `${dist(d.unresolved_shortfall_m, true)} short of the expected length (${dist(exp, true)}). ${pulse === 'this' ? 'This' : pulse.charAt(0).toUpperCase() + pulse.slice(1)} pulse cannot resolve the last ${dist(d.unresolved_last_m, true)}: this is not proof of a break, and the fiber is not shown reaching its length either. Shoot a shorter pulse or from the far end.`
-    : null;
   // a one-sided stretch the break can be in (src/tools/finding.ts pointOf): never a wider symmetric figure
   const basisTxt = launch ? ' past the end of the launch cable' : '';
   const nearR = typeof f.range_near_past_launch_m === 'number' ? f.range_near_past_launch_m : null;
   const farR = typeof f.range_far_past_launch_m === 'number' ? f.range_far_past_launch_m : null;
   const posR = typeof f.past_launch_m === 'number' ? f.past_launch_m : null;
+  // (the far side set where the samples first stand at the noise floor: the trace is lit by fiber up to a pulse width before)
+  const floorR = typeof f.range_floor_past_launch_m === 'number' ? f.range_floor_past_launch_m : null;
+  const farText = farR === null || posR === null || !(farR > posR + 1e-6) ? ''
+    : floorR !== null ? ` The trace does not fall to the noise floor until ${dist(floorR, true)}${basisTxt}: the fiber may run on as far as ${dist(farR, true)}${basisTxt}.`
+    : ` The reflection's tail hides the next ${dist(farR - posR, true)}: the fiber may run on as far as ${dist(farR, true)}${basisTxt}.`;
+  // cannot tell because the pulse cannot resolve the shortfall (src/trace/continuity.ts)
+  const pulseNs = typeof d.pulse_ns === 'number' ? d.pulse_ns : null;
+  const pulse = pulseNs === null ? 'this' : pulseNs >= 1000 ? `a ${+(pulseNs / 1000).toFixed(1)} us` : `a ${pulseNs} ns`;
+  const unresolved = cannot && typeof d.unresolved_shortfall_m === 'number' && typeof d.unresolved_last_m === 'number'
+    ? `${dist(d.unresolved_shortfall_m, true)} short of the expected length (${dist(exp, true)}).${floorR !== null ? farText : ''} ${pulse === 'this' ? 'This' : pulse.charAt(0).toUpperCase() + pulse.slice(1)} pulse cannot resolve the last ${dist(d.unresolved_last_m, true)}: this is not proof of a break, and the fiber is not shown reaching its length either. Shoot a shorter pulse or from the far end.`
+    : null;
   const rangeText = posR === null ? ''
     : (nearR !== null && nearR < posR - 1e-6 ? ` The trace cannot place this end any closer: the light is proven only to ${dist(nearR, true)}${basisTxt}, so the break may be as near as that.` : '')
-      + (farR !== null && farR > posR + 1e-6 ? ` The reflection's tail hides the next ${dist(farR - posR, true)}: the fiber may run on as far as ${dist(farR, true)}${basisTxt}.` : '')
+      + farText
       + (nearR !== null || farR !== null ? ` Start at ${dist(nearR !== null && nearR < posR ? nearR : posR, true)}${basisTxt}.` : '');
   // the end the shortfall is measured from: where the trace shows the light ending, with the answer's +/-
   const pm = `+/- ${dist(f.plus_minus_m)}`;

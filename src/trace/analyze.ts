@@ -15,7 +15,7 @@ import { timeToM } from '../sor/parse.js';
 import { writeSor } from '../sor/write.js';
 import { estimateBackscatterStart, estimateDetectionNoise, estimateEndTail, estimateFloor, estimateSaturation, floorClip, median, paddingAtEnd, type DetectionNoise, type TailEstimate } from './levels.js';
 import { fmtDist as fm } from '../units.js';
-import { proofWindowM, SPLITTER_STEP_DB } from './continuity.js';
+import { lightEndOf, proofWindowM, seenToM, SPLITTER_STEP_DB } from './continuity.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -1304,7 +1304,9 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
         marker.lossDb = null;
         for (const e of merged0) if (e.type !== 'front' && e !== lightEnd && e !== partner && e.xM > lightEnd.xM + tol) addFlag(e, 'beyond-end');
         if (partner) { partner.type = 'end'; partner.lossDb = null; addFlag(partner, 'end-of-fiber-per-trace'); }
-        warn(`The OTDR's end-of-fiber marker at ${fm(marker.xM)} is past the end of the light: the trace falls to the noise floor at ${fm(lightEnd.xM)}, ${fm(marker.xM - lightEnd.xM)} before the marker, with only noise between them and no reflection or step at the marker. The end is taken at ${fm(lightEnd.xM)}, where the light stops. Files re-saved by PC software can store the end past the real one: check the end threshold on the unit.`);
+        // (where the samples stand at the floor, not where the light is placed: a pulse width or more on, review 11)
+        const fl = Math.min(floorAfter(res, lightEnd.xM).atM, marker.xM);
+        warn(`The OTDR's end-of-fiber marker at ${fm(marker.xM)} is past the end of the light: the light ends at ${fm(lightEnd.xM)} and the trace is at the noise floor from ${fm(fl)}${fl < marker.xM ? `, ${fm(marker.xM - fl)} before the marker` : ''}, with only noise between them and no reflection or step at the marker. The end is taken at ${fm(lightEnd.xM)}, where the light stops. Files re-saved by PC software can store the end past the real one: check the end threshold on the unit.`);
         sorEnd = null;
         endM = lightEnd.xM;
       } else {
@@ -1472,6 +1474,13 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
       rate: sorComparable ? Math.min(1, matchedSor / sorComparable) : null,
     },
   };
+  // Where the samples first stand at the noise floor after the end of the light (design point 3: a break is a fall
+  // to the floor, judged at the latest the end can be; continuity.ts latestEndM)
+  const le = lightEndOf(out);
+  if (le && Number.isFinite(res.floorDb)) {
+    const x = seenToM(out, le);
+    out.endFloor = { endM: x, floorM: floorAfter(res, x).atM };
+  }
   if (opts.keepResult) out.result = Object.assign(res, { analysis: an });
   return out;
 }

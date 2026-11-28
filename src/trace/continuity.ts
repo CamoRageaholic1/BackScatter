@@ -94,8 +94,9 @@ export function unresolvedShortfall(t: AnalyzedTrace, expectedEndM: number | nul
   // (where the trace cannot place the end closer than back to a reflection's rise, the shortfall can be as
   // large as from that rise)
   const most = expectedEndM - earliestEndM(t, end);
-  // (a light seen past the expected end is not short of it, whatever the earliest the end can be)
-  return short > 0 && most > Math.max(a.recordsM, a.plusMinusM) && short <= a.toleranceM ? { shortM: short, pulseM: a.toleranceM } : null;
+  // (a light seen past the expected end is not short of it, whatever the earliest the end can be; and the shortfall
+  // is judged from the latest the end can be, where the samples come down to the floor: latestEndM)
+  return short > 0 && most > Math.max(a.recordsM, a.plusMinusM) && expectedEndM - latestEndM(t, end) <= a.toleranceM ? { shortM: short, pulseM: a.toleranceM } : null;
 }
 
 /**
@@ -210,9 +211,22 @@ function continuityOfEnd0(t: AnalyzedTrace, end: TraceEvent | null, expectedEndM
   }
   // (an end the trace cannot place closer than back to a reflection's rise reaches only from that rise)
   if (expectedEndM - earliestEndM(t, end) <= Math.max(a.recordsM, a.plusMinusM)) return 'reaches';
-  const short = expectedEndM - seenToM(t, end);
-  if (short <= a.toleranceM) return 'cannot_tell';
+  // (a break is judged at the latest the end can be: a pulse width before the samples first stand at the floor)
+  if (expectedEndM - latestEndM(t, end) <= a.toleranceM) return 'cannot_tell';
   return endUnconfirmed(end) ? 'cannot_tell' : 'break';
+}
+
+/**
+ * The latest the end of the light can be, on the samples (display m): where the trace shows it, or a pulse width
+ * (the shot's +/-) before the first place after it where the samples stand at the noise floor
+ * (AnalyzedTrace.endFloor). Light from fiber at a place shows on the trace for a pulse width past it, so a trace
+ * still over the floor further on is still lit by fiber up to there: a fall to the floor is judged here (design
+ * point 3), and a break answer's range, this plus the +/-, reaches the floor.
+ */
+export function latestEndM(t: AnalyzedTrace, end: TraceEvent): number {
+  const seen = seenToM(t, end), f = t.endFloor;
+  if (!f || Math.abs(f.endM - seen) >= 1) return seen;
+  return Math.max(seen, f.floorM - Math.max(pulseWidthOf(t), t.meta.spacingM || 0, 1));
 }
 
 /**

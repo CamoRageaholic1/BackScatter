@@ -140,6 +140,14 @@ export interface AnalyzedTrace {
    */
   endFrom?: { endM: number; fromM: number };
   /**
+   * Where the samples first stand at the noise floor after the end of the light (display m, floorM), for the end
+   * where the trace shows the light ending (endM). The light from fiber at a place shows on the trace for a pulse
+   * width past it, so the end can be as late as a pulse width before floorM: a break is judged there, and a break
+   * answer's range reaches floorM (src/trace/continuity.ts latestEndM). The end of the record when the trace
+   * never comes down to the floor.
+   */
+  endFloor?: { endM: number; floorM: number };
+  /**
    * How far fiber-like backscatter is seen without a gap from the front (display m): over the floor, falling as
    * fiber does, across events only where it resumes at or under its level before them. The positive proof
    * "reaches" needs (src/trace/continuity.ts); a table's end marker, a reflection's tail and any level inside a
