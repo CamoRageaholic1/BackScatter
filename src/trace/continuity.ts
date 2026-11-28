@@ -126,13 +126,22 @@ export function proofWindowM(pulseWidthM: number, spacingM: number): number {
 }
 
 /**
+ * Where the backscatter proof shows light (display m): the start of its last level window (lightProvenToM is that
+ * window's end). Reaching and the earliest the end can be both read the proof here (review 12: reaching read at the
+ * window's end let broken fibers read reaches just past the allowance).
+ */
+export function backscatterProofAtM(t: AnalyzedTrace): number {
+  return (t.lightProvenToM ?? -Infinity) - proofWindowM(pulseWidthOf(t), t.meta.spacingM || 0);
+}
+
+/**
  * The furthest place at or before display x where the samples prove light: the end of the backscatter proof
  * (lightProvenToM, less its last window), or a reflection the proof reads (lightRisesM). Null when there is none.
  */
 export function lastProofAtOrBefore(t: AnalyzedTrace, x: number): number | null {
   // (the backscatter proof ends with a level read over one window: it shows light at that window's start, not
   // to its end, which on a long pulse can sit on the trailing edge past a break)
-  let p = t.lightProvenToM !== undefined && t.lightProvenToM <= x ? t.lightProvenToM - proofWindowM(pulseWidthOf(t), t.meta.spacingM || 0) : null;
+  let p = t.lightProvenToM !== undefined && t.lightProvenToM <= x ? backscatterProofAtM(t) : null;
   for (const r of t.lightRisesM ?? []) if (r <= x && (p === null || r > p)) p = r;
   return p;
 }
@@ -187,7 +196,9 @@ export function continuityOfEnd(t: AnalyzedTrace, end: TraceEvent | null, expect
 
 /** How far the samples prove light: fiber-like backscatter without a gap, or a reflection standing out of the floor (AnalyzedTrace). */
 export function proofOfLightM(t: AnalyzedTrace): number {
-  return Math.max(t.lightProvenToM ?? -Infinity, t.lightReflectedAtM ?? -Infinity);
+  // (the backscatter proof shows light at its last window's start, as lastProofAtOrBefore reads it: reaching is judged
+  // at the earliest the end can be, review 12)
+  return Math.max(t.lightProvenToM !== undefined ? backscatterProofAtM(t) : -Infinity, t.lightReflectedAtM ?? -Infinity);
 }
 
 /** Reaching rests on a reflection alone: the backscatter proof stops more than the allowance short of the expected end. */

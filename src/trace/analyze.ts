@@ -688,8 +688,8 @@ export const REFLECTION_PEAK_MARGIN_DB = END_STEP_DB;
  *   widths (plus the receiver's recovery), so a step up into backscatter is not one;
  * - `skip` does not set it aside (an echo position, a lone reflection past a strong end; flagged ghosts are not
  *   candidates).
- * Its position is the listed one (the table's or the engine's event): round eleven's rise at the half-height edge
- * is out, since the climb to the top covers its gate case (review 11).
+ * Its position is its rise: half a pulse width before its half-height edge, never past the listed position (review 12:
+ * at the listed position broken fibers read reaches just past the allowance).
  */
 function reflectionProof(res: SorEngineResult, xs: number[], noiseFromM: number, skip: (x: number) => boolean): number[] {
   const W = res.pulseWidthM, dx = res.dx, n = res.n - res.levels.padSamples;
@@ -746,7 +746,10 @@ function reflectionProof(res: SorEngineResult, xs: number[], noiseFromM: number,
     let falls = false;
     for (let j = ip + 1; j <= Math.min(n - m, ip + fallBy) && !falls; j++) falls = meanFrom(j, m) <= top - END_STEP_DB;
     if (!falls) continue;
-    rises.push(x);
+    // (reaching is judged at the earliest the reflection can be: its rise, half a pulse width before its half-height
+    // edge, and never later than the listed position; at the listed position a broken fiber reads reaches just past
+    // the allowance, review 12)
+    rises.push(Math.min(x, edge - 0.5 * W));
   }
   return [...new Set(rises)].sort((p, q) => p - q);
 }
