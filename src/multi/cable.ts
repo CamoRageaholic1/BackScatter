@@ -15,7 +15,7 @@ import type { AnalyzedTrace, TraceEvent } from '../contract.js';
 import { cleanText } from '../tools/sanitize.js';
 import { addStep, EPS, f1, f2, fm, isReflective, mad, median, shotInfo, traceRef, usableEvents, type ShotInfo, type Step } from './common.js';
 import { DEFAULTS } from './sources.js';
-import { endUnconfirmed, lightEndOf, seenToM } from '../trace/continuity.js';
+import { continuityOf } from '../trace/continuity.js';
 
 export interface CableOptions {
   /** expected fiber length from the fiber start (display metres), e.g. from the as-built */
@@ -164,11 +164,13 @@ export function cableSummary(traces: AnalyzedTrace[], opts: CableOptions = {}): 
   rows.forEach((r, i) => {
     if (r.lengthM === null || exp === null || tolEnd === null) return;
     r.status = r.lengthM < exp - tolEnd ? 'short' : r.lengthM > exp + tolEnd ? 'long' : 'reaches-end';
-    // Cannot tell (src/trace/continuity.ts): the light is seen short of the far end at an end that is not
-    // proof of a break (a fade, or an OTDR end the trace does not show light reaching). Neither reaches
-    // nor short: status unknown, flagged, and the batch grades it as not graded.
-    const t = traces[i], le = lightEndOf(t);
-    if (le && endUnconfirmed(le) && (seenToM(t, le) - infos[i].startM) * scaleOf(infos[i]) < exp - tolEnd) {
+    // Cannot tell (src/trace/continuity.ts, the decision /v1/ask makes at the same expected end): the trace does not
+    // show the fiber reaching the far end and does not show a break either. Neither reaches nor short: status
+    // unknown, flagged, and the batch grades it as not graded. The expected end is on this trace's own scale: the
+    // fiber start (the launch cable end /v1/ask measures from) plus the expected length.
+    const t = traces[i];
+    const launchM = t.launch?.detected && Number.isFinite(t.launch.xM) && (t.launch.xM as number) > 0 ? (t.launch.xM as number) : 0;
+    if (r.status !== 'long' && continuityOf(t, launchM + exp / scaleOf(infos[i])) === 'cannot_tell') {
       r.status = 'unknown';
       if (!r.flags.includes('far-end-not-confirmed')) r.flags.push('far-end-not-confirmed');
     }
