@@ -5,11 +5,11 @@
  * refused before a path is built, and the folder around the root is byte for byte the same afterwards.
  */
 import assert from 'node:assert/strict';
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { after, describe, it } from 'node:test';
-import { BlobKeyError, FolderBlobStore, sha256Of } from '../src/blob-store.js';
+import { BlobKeyError, BlobLayoutError, FolderBlobStore, sha256Of } from '../src/blob-store.js';
 
 const ORG = '3f2b8a90-1c4d-4e5f-8a6b-7c8d9e0f1a2b';
 const ORG2 = '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
@@ -49,9 +49,13 @@ describe('the folder blob store', () => {
     assert.deepEqual(tree(root), [`${ORG} d 0 700`, `${ORG}/${sha.slice(0, 2)} d 0 700`, `${ORG}/${sha.slice(0, 2)}/${sha} f ${b.byteLength} 600`]);
     assert.deepEqual(await blobs.get(ORG, sha), b);
     assert.equal(await blobs.get(ORG2, sha), null, 'another organization has no such blob');
+    assert.equal(await blobs.has(ORG, sha, b.byteLength), true);
+    assert.equal(await blobs.has(ORG, sha, b.byteLength + 1), false, 'another size is not this blob');
+    assert.equal(await blobs.has(ORG2, sha, b.byteLength), false);
     const ino = statSync(join(root, ORG, sha.slice(0, 2), sha)).ino;
     assert.equal(await blobs.put(ORG, b), sha);
-    assert.equal(statSync(join(root, ORG, sha.slice(0, 2), sha)).ino, ino, 'an intact copy is not written again');
+    assert.notEqual(statSync(join(root, ORG, sha.slice(0, 2), sha)).ino, ino, 'put writes the bytes whole again, never trusting what is there');
+    assert.deepEqual(tree(root).length, 3, 'and leaves no temporary file');
     assert.equal(await blobs.delete(ORG, sha), true);
     assert.equal(await blobs.delete(ORG, sha), false);
     assert.equal(await blobs.get(ORG, sha), null);
@@ -100,8 +104,89 @@ describe('the folder blob store', () => {
     mkdirSync(join(root, ORG), { recursive: true });
     mkdirSync(join(outer, 'elsewhere'));
     symlinkSync(join(outer, 'elsewhere'), join(root, ORG, sha.slice(0, 2)));
-    await assert.rejects(blobs.put(ORG, b), /not a plain folder/);
+    await assert.rejects(blobs.put(ORG, b), (e: unknown) => e instanceof BlobLayoutError);
     assert.deepEqual(readdirSync(join(outer, 'elsewhere')), []);
+  });
+
+  // The reviewers' probe (scratchpad/probe/blob-links.mts): <root>/<org> a link to a folder outside the root that holds
+  // a file under the right name, with matching bytes.
+  it('a linked organization folder: nothing is read, removed or created through it', async () => {
+    const { outer, root, blobs } = fresh();
+    const outside = join(outer, 'outside');
+    const secret = bytes('secret bytes of another place');
+    const sha = sha256Of(secret);
+    mkdirSync(join(outside, sha.slice(0, 2)), { recursive: true });
+    writeFileSync(join(outside, sha.slice(0, 2), sha), secret);
+    mkdirSync(root);
+    symlinkSync(outside, join(root, ORG));
+    const before = tree(outside);
+    const layout = (e: unknown) => e instanceof BlobLayoutError;
+    await assert.rejects(blobs.get(ORG, sha), layout);
+    await assert.rejects(blobs.has(ORG, sha, secret.byteLength), layout);
+    await assert.rejects(blobs.delete(ORG, sha), layout);
+    const other = bytes('other bytes');
+    await assert.rejects(blobs.put(ORG, other), layout);
+    assert.deepEqual(tree(outside), before, 'the file outside is still there and no folder was made outside the root');
+    assert.ok(!existsSync(join(outside, sha256Of(other).slice(0, 2))));
+  });
+
+  it('a linked prefix folder and a blob that is a link: neither is followed', async () => {
+    const { outer, root, blobs } = fresh();
+    const outside = join(outer, 'outside');
+    mkdirSync(outside);
+    const secret = bytes('bytes kept outside the root');
+    const sha = sha256Of(secret);
+    writeFileSync(join(outside, sha), secret);
+    // the prefix folder a link
+    mkdirSync(join(root, ORG), { recursive: true });
+    symlinkSync(outside, join(root, ORG, sha.slice(0, 2)));
+    await assert.rejects(blobs.get(ORG, sha), (e: unknown) => e instanceof BlobLayoutError);
+    await assert.rejects(blobs.delete(ORG, sha), (e: unknown) => e instanceof BlobLayoutError);
+    rmSync(join(root, ORG, sha.slice(0, 2)));
+    // the blob itself a link to a file outside with matching bytes
+    mkdirSync(join(root, ORG, sha.slice(0, 2)));
+    symlinkSync(join(outside, sha), join(root, ORG, sha.slice(0, 2), sha));
+    const warn = console.warn;
+    console.warn = () => undefined;
+    try {
+      assert.equal(await blobs.get(ORG, sha), null, 'a linked blob reads as damaged');
+    } finally {
+      console.warn = warn;
+    }
+    assert.equal(await blobs.has(ORG, sha, secret.byteLength), false);
+    assert.equal(await blobs.delete(ORG, sha), true, 'the link is removed');
+    assert.deepEqual(readFileSync(join(outside, sha)), Buffer.from(secret), 'never what it pointed at');
+  });
+
+  it('a root that is itself a link is used as the root', async () => {
+    const { outer } = fresh();
+    const real = join(outer, 'volume');
+    mkdirSync(real);
+    symlinkSync(real, join(outer, 'linked-root'));
+    const blobs = new FolderBlobStore({ root: join(outer, 'linked-root') });
+    const b = bytes('bytes on a mounted volume');
+    const sha = await blobs.put(ORG, b);
+    assert.deepEqual(await blobs.get(ORG, sha), b);
+    assert.ok(existsSync(join(real, ORG, sha.slice(0, 2), sha)));
+  });
+
+  it('at open, temporary files older than ten minutes are removed; newer ones, blobs and other names stay', async () => {
+    const { root, blobs } = fresh();
+    const b = bytes('a blob beside temporary files');
+    const sha = await blobs.put(ORG, b);
+    const dir = join(root, ORG, sha.slice(0, 2));
+    const old = join(dir, `${sha}.0123456789abcdef.tmp`);
+    const recent = join(dir, `${sha}.fedcba9876543210.tmp`);
+    const notOurs = join(dir, 'notes.tmp');
+    for (const f of [old, recent, notOurs]) writeFileSync(f, 'half');
+    const longAgo = new Date(Date.now() - 11 * 60_000);
+    utimesSync(old, longAgo, longAgo);
+    utimesSync(notOurs, longAgo, longAgo);
+    const reopened = await FolderBlobStore.open({ root });
+    assert.ok(!existsSync(old), 'the stale temporary file is gone');
+    assert.ok(existsSync(recent) && existsSync(notOurs), 'a write that may still be running, and a name that is not ours, stay');
+    assert.deepEqual(await reopened.get(ORG, sha), b);
+    assert.equal(await blobs.removeStaleTemp(0, Date.now() + 1000), 1, 'with no age limit the newer one goes too');
   });
 
   it('an empty or non-byte upload is refused', async () => {
@@ -148,12 +233,12 @@ describe('hostile names (fuzz): nothing a caller supplies chooses a path', () =>
     const names = [...KNOWN, ...hostile(20261128, 3000)];
     let refused = 0;
     for (const h of names) {
-      for (const call of [() => blobs.get(h, SHA), () => blobs.delete(h, SHA), () => blobs.put(h, bytes('y')), () => blobs.get(ORG, h), () => blobs.delete(ORG, h)]) {
+      for (const call of [() => blobs.get(h, SHA), () => blobs.delete(h, SHA), () => blobs.has(h, SHA, 1), () => blobs.put(h, bytes('y')), () => blobs.get(ORG, h), () => blobs.has(ORG, h, 1), () => blobs.delete(ORG, h)]) {
         await assert.rejects(call(), (e: unknown) => e instanceof BlobKeyError, JSON.stringify(h));
         refused++;
       }
     }
-    assert.equal(refused, names.length * 5);
+    assert.equal(refused, names.length * 7);
     assert.deepEqual(tree(outer), before, 'nothing created, changed or removed anywhere around the root');
     assert.equal(readFileSync(join(outer, 'decoy.sor'), 'utf8'), 'outside the root');
     assert.deepEqual(await blobs.get(ORG, SHA), bytes('x'), 'the one real blob is untouched');
