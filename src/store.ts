@@ -161,11 +161,14 @@ const ID_RE = /^[a-f0-9]{16}$/;
 /** A temporary file of an unfinished write: <id>.<sor|json>.<hex>.tmp (never ends in .sor or .json, so no listing sees it). */
 const TMP_RE = /^[a-f0-9]{16}\.(sor|json)\.[a-f0-9]{16}\.tmp$/;
 const TMP_MAX_AGE_MS = 10 * 60_000;
+/** Most damaged metadata files named in the log (each once); the set also shrinks as those files go. */
+const MAX_WARNED_META = 1000;
 
 /** Write to a temporary name beside the target, flush it, set the mode, then rename it into place. */
 function writeAtomic(path: string, data: string | Uint8Array): void {
   const tmp = `${path}.${randomBytes(8).toString('hex')}.tmp`;
   const fd = openSync(tmp, 'wx', 0o600);
+  let open = true;
   try {
     const buf = typeof data === 'string' ? Buffer.from(data, 'utf8') : data;
     let off = 0;
@@ -176,13 +179,17 @@ function writeAtomic(path: string, data: string | Uint8Array): void {
       /* best effort on filesystems without modes */
     }
     fsyncSync(fd);
+    open = false;
     closeSync(fd);
     renameSync(tmp, path);
   } catch (err) {
-    try {
-      closeSync(fd);
-    } catch {
-      /* already closed */
+    // Close only a descriptor that is still ours: a second close could hit an unrelated one.
+    if (open) {
+      try {
+        closeSync(fd);
+      } catch {
+        /* nothing more to do */
+      }
     }
     rmSync(tmp, { force: true });
     throw err;
@@ -213,6 +220,7 @@ export class TraceStore {
   private timer: NodeJS.Timeout | null = null;
   private bytesInUse = 0;
   private readonly warnedMeta = new Set<string>();
+  private warnedMetaFull = false;
 
   constructor(opts: StoreOptions) {
     this.opts = {
@@ -287,9 +295,14 @@ export class TraceStore {
       lastAccess: now,
       expiresAt: now + this.opts.ttlMs,
     };
-    const prev = opts.inherit ? this.get(owner, id) : null;
-    if (prev && prev.sha256 === sha256 && ((prev.labels && Object.keys(prev.labels).length) || prev.added?.length)) {
-      const keep = opts.inherit!(prev, analysis);
+    const prev = this.get(owner, id);
+    if (!prev && this.opts.persistDir && existsSync(this.filePath(owner, id, 'json'))) {
+      // The old metadata could not be read (get() would have returned the entry otherwise), so what it held, labels
+      // included, cannot be carried over. Owner and id only.
+      console.warn(`trace store: replacing unreadable metadata for ${owner}/${id}; any labels or hand-added events in it are lost`);
+    }
+    if (prev && opts.inherit && prev.sha256 === sha256 && ((prev.labels && Object.keys(prev.labels).length) || prev.added?.length)) {
+      const keep = opts.inherit(prev, analysis);
       if (keep.labels && Object.keys(keep.labels).length) entry.labels = { ...keep.labels };
       if (keep.added?.length) entry.added = keep.added.map((r) => ({ ...r, flags: [...r.flags] }));
     }
@@ -310,10 +323,10 @@ export class TraceStore {
     }
     this.map.set(k, entry);
     this.bytesInUse += this.sizeOf(entry);
-    this.evict(entry.owner);
+    this.evict(entry.owner, k);
   }
 
-  private evict(owner?: string): void {
+  private evict(owner?: string, keepKey?: string): void {
     // Per-owner quota first: a key that uploads a lot pushes out its own oldest traces, not other keys'.
     if (owner) {
       const mine = [...this.map.entries()].filter(([, e]) => e.owner === owner);
@@ -325,34 +338,41 @@ export class TraceStore {
         this.removeFiles(e.owner, e.id);
       }
     }
-    // Global caps: take from the owner holding the most traces first (that owner's oldest), so a busy owner pushes
-    // out their own traces before anyone else's. Ties go to the owner whose oldest trace is the oldest overall.
-    // The map's order is the LRU order, so the first entry of an owner is that owner's least recently used.
-    let held: Map<string, number> | null = null;
+    // Global caps. Over the count cap (TRACE_MAX) the owner holding the most traces gives up their oldest; over the byte
+    // cap (TRACE_MAX_MB) the owner holding the most bytes does. So a busy owner pushes out their own traces before anyone
+    // else's. Ties go to the owner whose oldest trace is the oldest overall. The map's order is the LRU order, so an
+    // owner's first entry is their least recently used. The entry just stored (keepKey) is never the one that goes.
+    let nHeld: Map<string, number> | null = null;
+    let bHeld: Map<string, number> | null = null;
     while (this.map.size > this.opts.maxEntries || (this.bytesInUse > this.opts.maxBytes && this.map.size > 1)) {
-      if (!held) {
-        held = new Map();
-        for (const e of this.map.values()) held.set(e.owner, (held.get(e.owner) ?? 0) + 1);
+      if (!nHeld || !bHeld) {
+        nHeld = new Map();
+        bHeld = new Map();
+        for (const e of this.map.values()) {
+          nHeld.set(e.owner, (nHeld.get(e.owner) ?? 0) + 1);
+          bHeld.set(e.owner, (bHeld.get(e.owner) ?? 0) + this.sizeOf(e));
+        }
       }
+      const metric = this.map.size > this.opts.maxEntries ? nHeld : bHeld;
       let victimKey: string | undefined;
-      let victimOwner = '';
-      let most = 0;
+      let most = -1;
       const seen = new Set<string>();
       for (const [k, e] of this.map) {
         if (seen.has(e.owner)) continue;
         seen.add(e.owner);
-        const n = held.get(e.owner) ?? 0;
+        if (k === keepKey) continue;
+        const n = metric.get(e.owner) ?? 0;
         if (n > most) {
           most = n;
           victimKey = k;
-          victimOwner = e.owner;
         }
       }
       if (!victimKey) break;
       const e = this.map.get(victimKey)!;
       this.map.delete(victimKey);
       this.bytesInUse -= this.sizeOf(e);
-      held.set(victimOwner, most - 1);
+      nHeld.set(e.owner, (nHeld.get(e.owner) ?? 1) - 1);
+      bHeld.set(e.owner, (bHeld.get(e.owner) ?? 0) - this.sizeOf(e));
       // Eviction under the global caps drops the memory copy only; a persisted copy stays until its TTL.
     }
   }
@@ -512,6 +532,7 @@ export class TraceStore {
       this.bytesInUse -= this.sizeOf(e);
       this.map.delete(k);
     }
+    this.warnedMeta.delete(k);
     this.removeFiles(owner, id);
   }
 
@@ -602,9 +623,18 @@ export class TraceStore {
         if (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt)) this.unreadableMeta(owner, id, metaPath);
         else if (expiresAt <= now) this.remove(owner, id);
       }
-      // A write that never finished leaves its temporary file behind; remove those once they are clearly dead.
-      for (const f of readdirSync(dir)) {
-        if (!TMP_RE.test(f)) continue;
+      // A write that never finished leaves a temporary file behind; a crash between the two renames of a new trace leaves a
+      // .sor without its .json (nothing lists, counts or expires it). Remove both once they are clearly dead.
+      let all: string[] = [];
+      try {
+        all = readdirSync(dir);
+      } catch {
+        continue;
+      }
+      const names = new Set(all);
+      for (const f of all) {
+        const orphan = f.endsWith('.sor') && isTraceId(f.slice(0, -4)) && !names.has(`${f.slice(0, -4)}.json`);
+        if (!orphan && !TMP_RE.test(f)) continue;
         try {
           if (statSync(join(dir, f)).mtimeMs + TMP_MAX_AGE_MS <= now) rmSync(join(dir, f), { force: true });
         } catch {
@@ -659,7 +689,15 @@ export class TraceStore {
     }
     const k = this.key(owner, id);
     if (this.warnedMeta.has(k)) return;
-    if (this.warnedMeta.size < 1000) this.warnedMeta.add(k);
+    if (this.warnedMeta.size >= MAX_WARNED_META) {
+      // Past the bound the files are not named one by one (that would repeat on every sweep); say so once.
+      if (!this.warnedMetaFull) {
+        this.warnedMetaFull = true;
+        console.warn(`trace store: more than ${MAX_WARNED_META} metadata files are unreadable; further ones are not listed`);
+      }
+      return;
+    }
+    this.warnedMeta.add(k);
     // Owner and id only: never the parser's message (it can quote the file) or the file's text.
     console.warn(`trace store: metadata for ${owner}/${id} is unreadable; leaving the trace in place (it is removed one TTL after it was last written)`);
   }

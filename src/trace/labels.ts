@@ -79,6 +79,17 @@ export function validateLabels(t: AnalyzedTrace, labels: Labels): string[] {
     }
   }
   const { launch, end, fault } = one;
+  // The end of the launch cable: the labeled one, else the analysis's own (unless a person labeled that event as something else).
+  // The fault and the far end must be past it: anything inside the launch cable is not part of the fiber under test and is ignored.
+  if (!launch && t.launch?.detected && typeof t.launch.xM === 'number' && t.launch.xM > 0) {
+    const lx = t.launch.xM;
+    const engineLaunch = [...byId.values()].find((e) => e.type === 'launch' && Math.abs(e.xM - lx) < 1);
+    const relabeled = engineLaunch ? labels[engineLaunch.id] : undefined;
+    if (!(relabeled && relabeled !== 'launch')) {
+      if (fault && !(fault.xM > lx)) problems.push(`The fault (${fault.id}) is inside the launch cable: it must be past the end of it.`);
+      if (end && !(end.xM > lx)) problems.push(`The far end (${end.id}) is inside the launch cable: it must be past the end of it.`);
+    }
+  }
   if (launch && end && !(launch.xM < end.xM)) problems.push(`The launch cable end (${launch.id}) must come before the far end (${end.id}).`);
   if (launch && fault && !(fault.xM > launch.xM)) problems.push(`The fault (${fault.id}) must be past the end of the launch cable (${launch.id}).`);
   if (end && fault && fault.xM > end.xM + 0.5) problems.push(`The fault (${fault.id}) is past the far end (${end.id}).`);
