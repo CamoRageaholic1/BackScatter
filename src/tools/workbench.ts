@@ -198,7 +198,15 @@ function farEndSentence(expectedM: number, seen: string | null, basis: string): 
 
 /** Define the span and grade the fiber against a limit profile, with the shot-quality findings. */
 export async function gradeTrace(ctx: ServiceCtx, traceId: string, a: GradeArgs = {}): Promise<GradeOutcome> {
-  const s = await getStored(ctx, traceId);
+  return gradeStored(await getStored(ctx, traceId), a);
+}
+
+/**
+ * gradeTrace on an entry the caller already read (a labeled view, getStored or viewOf). A route that records the grade
+ * grades the very entry it records against (its `rev`), so a change made by another request in between is never
+ * graded under this request's length and recorded as if it were current.
+ */
+export async function gradeStored(s: StoredTrace, a: GradeArgs = {}): Promise<GradeOutcome> {
   const t = s.trace;
   const nm = a.wavelength_nm ?? t.meta.wavelengthNm;
   let profile;
@@ -325,7 +333,12 @@ export function cablePass(g: CableGrade | { error: string } | undefined): boolea
 }
 
 /** Many fibers of one cable: a row per fiber (graded against the profile), clusters where several fibers break or lose light at the same place, and outliers. */
-export async function cable(ctx: ServiceCtx, a: CableArgs): Promise<{ summary: ReturnType<typeof cableSummary>; grades: Record<string, CableGrade | { error: string }>; stored: StoredTrace[] }> {
+/**
+ * Many fibers of one cable. `read` holds entries the caller already read (labeled views, by id), such as the ones its own
+ * expected length change returned: those are graded as read, the others are read here. Every fiber is graded on the one
+ * entry the batch holds for it, so the grade it records rests on that entry's `rev`.
+ */
+export async function cable(ctx: ServiceCtx, a: CableArgs, read: ReadonlyMap<string, StoredTrace> = new Map()): Promise<{ summary: ReturnType<typeof cableSummary>; grades: Record<string, CableGrade | { error: string }>; stored: StoredTrace[] }> {
   const ids = [...new Set(a.trace_ids)];
   if (ids.length < 2) throw new ServiceError(400, 'invalid_request', 'Give at least two trace ids of the same cable.');
   if (ids.length > 432) throw new ServiceError(400, 'invalid_request', 'At most 432 traces at once.');
@@ -337,13 +350,13 @@ export async function cable(ctx: ServiceCtx, a: CableArgs): Promise<{ summary: R
   }
   // One at a time, in order, as before: the first id that is not there stops the batch before the rest are read.
   const stored: StoredTrace[] = [];
-  for (const id of ids) stored.push(await getStored(ctx, id));
+  for (const id of ids) stored.push(read.get(id) ?? (await getStored(ctx, id)));
   const summary = cableSummary(stored.map((s) => s.trace), a.expected_length_m !== undefined ? { expectedLengthM: a.expected_length_m } : {});
   const grades: Record<string, CableGrade | { error: string }> = {};
   for (const s of stored) {
     try {
       // Each fiber at the batch's length when it gives one, else at the one a person last gave for that fiber.
-      const g = await gradeTrace(ctx, s.id, { profile: a.profile, ...(a.expected_length_m !== undefined ? { expected_length_m: a.expected_length_m } : {}) });
+      const g = await gradeStored(s, { profile: a.profile, ...(a.expected_length_m !== undefined ? { expected_length_m: a.expected_length_m } : {}) });
       grades[s.id] = { pass: g.grade.pass, ...(g.grade.notGraded ? { notGraded: true as const } : {}), ...(g.grade.continuity ? { continuity: g.grade.continuity } : {}), summary: g.grade.summary, reasons: g.grade.reasons.slice(0, 5), expected_length_m: a.expected_length_m ?? s.expectedM ?? null };
     } catch (e) {
       grades[s.id] = { error: cleanText((e as Error).message, 200) };
@@ -434,7 +447,8 @@ export async function fiberFile(ctx: ServiceCtx, traceId: string, format: FiberF
   const expectedM = a.expected_length_m ?? s.expectedM;
   let g: GradeOutcome | null = null;
   try {
-    g = await gradeTrace(ctx, traceId, { profile: a.profile, launch_end: a.launch_end, receive_start: a.receive_start, receive_cable_m: a.receive_cable_m, connector_kind: a.connector_kind, ...(expectedM !== undefined ? { expected_length_m: expectedM } : {}) });
+    // The grade and the finding rest on the read above, so the file says one version of the trace.
+    g = await gradeStored(s, { profile: a.profile, launch_end: a.launch_end, receive_start: a.receive_start, receive_cable_m: a.receive_cable_m, connector_kind: a.connector_kind, ...(expectedM !== undefined ? { expected_length_m: expectedM } : {}) });
   } catch (e) {
     if (!(e instanceof ServiceError) || e.code === 'invalid_profile') throw e;
   }
@@ -445,7 +459,7 @@ export async function fiberFile(ctx: ServiceCtx, traceId: string, format: FiberF
   if (expectedM !== undefined) {
     let f: Awaited<ReturnType<typeof findFault>> | null = null;
     try {
-      f = await findFault(ctx, { traceId, expectedLengthM: expectedM });
+      f = await findFault(ctx, { traceId, expectedLengthM: expectedM, stored: s });
     } catch (e) {
       // No events and no end: nothing to check the expected length against. Export anyway, with a plain note.
       if (!(e instanceof ServiceError) || e.code !== 'no_fault') throw e;

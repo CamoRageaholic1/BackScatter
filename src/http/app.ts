@@ -19,7 +19,7 @@ import { agentApi, describeTrustProxy, RATE_COST, redactedConfig, reviewAvailabl
 import { createMcpServer } from '../mcp/server.js';
 import { personIdentity, personPrincipal, principalFor, type Principal } from '../principal.js';
 import { ADMIN_SCOPE, roleOf, scopesForRole } from '../roles.js';
-import { TraceStore } from '../store.js';
+import { TraceStore, type StoredTrace } from '../store.js';
 import { MemoryTraceRepo, type TraceRepo } from '../trace-repo.js';
 import { cleanFileName, cleanText } from '../tools/sanitize.js';
 import {
@@ -33,9 +33,11 @@ import {
   ServiceError,
   clearLabels,
   setEventLabel,
+  traceNotFound,
+  viewOf,
 } from '../tools/service.js';
 import { tracePlot } from '../tools/plot.js';
-import { addManualEvent, cable, cableFile, compareTraces, fiberFile, gradeTrace, listProfiles, measure, measureMany, removeManualEvent, traceQuality, type FileOut } from '../tools/workbench.js';
+import { addManualEvent, cable, cableFile, compareTraces, fiberFile, gradeStored, listProfiles, measure, measureMany, removeManualEvent, traceQuality, type FileOut } from '../tools/workbench.js';
 import { DEFAULT_PROFILE_ID } from '../span/profiles.js';
 import { badUnitsMessage, parseUnits, withUnits } from '../units.js';
 import type { AuditEvent, Deps, ServiceCtx } from '../tools/types.js';
@@ -681,24 +683,29 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   const traceOut = (s: Awaited<ReturnType<typeof getStored>>) => ({ id: s.id, trace: publicTrace(s.trace), fault: safePick(deps, s.trace), labels: s.trace.labels ?? [], expected_length_m: s.expectedM ?? null });
   /**
    * The expected length a person gives in a request: a number is kept for the trace (replacing the old one), null forgets
-   * it, and no field leaves it as it is. A change is audited like a label. Returns the length every verdict then uses
-   * (the kept one), or undefined for none. Only these REST routes set it (ask, grade, the cable batch); no tool does.
-   * The change and the length it returns are one step (TraceRepo.setExpected): another request's length set at the same
-   * time cannot be the one this request then grades with.
+   * it, and no field leaves it as it is. A change is audited like a label. Only these REST routes set it (ask, grade, the
+   * cable batch); no tool does.
+   * Returns the entry as it is right after this request's own change (TraceRepo.setExpected: one step), or as read when the
+   * request gives no length; null when the trace is not there. Its expectedM is the length every verdict of this request
+   * uses. A route that records a grade grades this very entry and records against its rev: reading the trace again would
+   * pick up another request's length set in between, and its rev, and record this request's grade under it.
    */
-  const takeExpected = async (req: FastifyRequest, traceId: string, v: number | null | undefined): Promise<number | undefined> => {
-    if (v === undefined) return (await repo.get(principalOf(req), traceId))?.expectedM;
+  const takeExpected = async (req: FastifyRequest, traceId: string, v: number | null | undefined): Promise<StoredTrace | null> => {
+    if (v === undefined) return repo.get(principalOf(req), traceId);
     const r = await repo.setExpected(principalOf(req), traceId, v);
     if (r?.changed) auditFor(req)({ action: 'expected_length', trace_id: traceId, trace_sha: r.entry.sha256, expected_length_m: v });
-    return r?.entry.expectedM;
+    return r?.entry ?? null;
   };
   /**
    * The trace list keeps the latest outcome: a pass or a fail is recorded; a grade with no verdict (not graded, or cannot
    * tell whether the fiber reaches its expected length) clears the one before, so a reloaded page never shows a stale Pass.
-   * Recorded only against the entry the grade read (`rev`): a label, event or length changed meanwhile already cleared it.
+   * Recorded only against the entry the grade was computed on (`rev`): a label, event or length changed meanwhile already
+   * cleared it. A refusal (false: changed or gone) is not an error and is not reported: the field is memory only, and the
+   * answer the caller gets is the grade it asked for; the list simply keeps no grade until the next one.
    */
-  const recordGrade = (req: FastifyRequest, s: { id: string; rev: number }, g: { pass: boolean; notGraded?: boolean }) =>
-    repo.recordGrade(principalOf(req), s.id, g.notGraded ? null : !!g.pass, s.rev);
+  const recordGrade = async (req: FastifyRequest, s: { id: string; rev: number }, g: { pass: boolean; notGraded?: boolean }): Promise<void> => {
+    await repo.recordGrade(principalOf(req), s.id, g.notGraded ? null : !!g.pass, s.rev);
+  };
   const sendFile = (reply: FastifyReply, f: FileOut) => {
     // A fiber file says which expected length it used (meters, or none), so the page can show the same one.
     if (f.expectedLengthM !== undefined) reply.header('x-expected-length-m', f.expectedLengthM === null ? 'none' : String(f.expectedLengthM));
@@ -745,19 +752,25 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     const b = parse(GradeBody, req.body ?? {});
     await getStored(ctxFor(req), id);
     const { expected_length_m: given, ...rest } = b;
-    // Graded at the kept length (this request's, when it gives one), so what the list records is never length-blind.
-    const exp = await takeExpected(req, id, given);
-    const g = await gradeTrace(ctxFor(req), id, { ...rest, ...(exp !== undefined ? { expected_length_m: exp } : {}) });
-    await recordGrade(req, g.stored, g.grade);
-    return { trace_id: g.stored.id, profile: g.grade.profile, span: g.span, grade: g.grade, quality: g.quality, expected_length_m: exp ?? null };
+    // Graded at the kept length (this request's, when it gives one), so what the list records is never length-blind, and
+    // on the entry that length change returned, so the grade, the record and the length the reply names rest on one
+    // version of the trace.
+    const entry = await takeExpected(req, id, given);
+    if (!entry) throw traceNotFound(ctxFor(req), id);
+    const s = viewOf(entry);
+    const g = await gradeStored(s, { ...rest, ...(s.expectedM !== undefined ? { expected_length_m: s.expectedM } : {}) });
+    await recordGrade(req, s, g.grade);
+    return { trace_id: g.stored.id, profile: g.grade.profile, span: g.span, grade: g.grade, quality: g.quality, expected_length_m: s.expectedM ?? null };
   });
   // The expected length a person gave for a trace, and nothing else: no grade, no ask, no model, one audit record. The page
   // sends each change of its length box here when no grade is on screen. REST only: no MCP or agent tool sets it.
+  // One atomic change; the reply is the entry that change returned (another owner's trace is the same 404 as a missing one).
   app.put('/v1/traces/:id/expected-length', async (req) => {
     const { id } = parse(TraceIdParam, req.params);
     const b = parse(ExpectedLengthBody, req.body ?? {});
-    await getStored(ctxFor(req), id);
-    return { trace_id: id, expected_length_m: (await takeExpected(req, id, b.expected_length_m)) ?? null };
+    const entry = await takeExpected(req, id, b.expected_length_m);
+    if (!entry) throw traceNotFound(ctxFor(req), id);
+    return { trace_id: id, expected_length_m: entry.expectedM ?? null };
   });
   app.get('/v1/traces/:id/quality', async (req) => {
     const { id } = parse(TraceIdParam, req.params);
@@ -781,20 +794,29 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   app.post('/v1/cable', async (req) => {
     const b = parse(CableBody, req.body);
     const { expected_length_m: given, ...rest } = b;
-    // A length given for the batch is kept for each fiber; without one, each fiber is graded at its own kept length.
-    if (given !== undefined) for (const tid of new Set(b.trace_ids)) if (await repo.get(principalOf(req), tid)) await takeExpected(req, tid, given);
+    // A length given for the batch is kept for each fiber; without one, each fiber is graded at its own kept length. Each
+    // fiber whose length this request changed is graded on the entry that change returned (see takeExpected).
+    const read = new Map<string, StoredTrace>();
+    if (given !== undefined) {
+      for (const tid of new Set(b.trace_ids)) {
+        if (!(await repo.get(principalOf(req), tid))) continue;
+        const entry = await takeExpected(req, tid, given);
+        if (entry) read.set(tid, viewOf(entry));
+      }
+    }
     let c: Awaited<ReturnType<typeof cable>>;
     try {
-      c = await cable(ctxFor(req), { ...rest, ...(given !== undefined && given !== null ? { expected_length_m: given } : {}) });
+      c = await cable(ctxFor(req), { ...rest, ...(given !== undefined && given !== null ? { expected_length_m: given } : {}) }, read);
     } catch (err) {
       auditFor(req)({ action: 'cable', tool: 'cable_summary', ok: false, count: new Set(b.trace_ids).size, source: 'deterministic' });
       throw err;
     }
     auditFor(req)({ action: 'cable', tool: 'cable_summary', ok: true, count: new Set(b.trace_ids).size, source: 'deterministic' });
-    // Each fiber was graded at its kept length: record its pass or fail, or clear the old one when it has none.
-    const read = new Map(c.stored.map((s) => [s.id, s]));
+    // Each fiber was graded at its kept length: record its pass or fail, or clear the old one when it has none, against the
+    // entry it was graded on.
+    const graded = new Map(c.stored.map((s) => [s.id, s]));
     for (const [tid, gr] of Object.entries(c.grades)) {
-      const s = read.get(tid);
+      const s = graded.get(tid);
       if ('error' in gr || !s) continue;
       await recordGrade(req, s, gr);
     }
@@ -883,7 +905,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     if (!req.isMultipart() && (req.body as { deterministic_only?: unknown } | null)?.deterministic_only === true) {
       const b = parse(AskJsonBody, req.body);
       await getStored(ctx, b.trace_id);
-      const used = await takeExpected(req, b.trace_id, b.expected_length_m);
+      const used = (await takeExpected(req, b.trace_id, b.expected_length_m))?.expectedM;
       const result = await deterministicAsk(ctx, { traceId: b.trace_id, expectedLengthM: used });
       const st = await repo.get(principalOf(req), b.trace_id);
       auditFor(req)({
@@ -927,13 +949,13 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
           if (!Number.isFinite(expectedLengthM) || expectedLengthM < 1 || expectedLengthM > 400000) throw new ServiceError(400, 'invalid_request', 'expected_length_m must be 1 to 400000 meters.');
         }
         traceId = (await analyzeBytes(ctx, up.bytes, up.fileName, { launchM: launchFrom({}, up.fields.launch_m) })).stored.id;
-        expectedLengthM = await takeExpected(req, traceId, expectedLengthM);
+        expectedLengthM = (await takeExpected(req, traceId, expectedLengthM))?.expectedM;
       } else {
         const b = parse(AskJsonBody, req.body);
         traceId = b.trace_id;
         note = b.note;
         await getStored(ctx, traceId);
-        expectedLengthM = await takeExpected(req, traceId, b.expected_length_m);
+        expectedLengthM = (await takeExpected(req, traceId, b.expected_length_m))?.expectedM;
       }
       const run = () => ask(ctx, { traceId, note, expectedLengthM }, { ...(opts.modelClient ? { client: opts.modelClient } : {}), signal });
       // A multipart form can carry units too; it is read after the hook, so it applies here.
