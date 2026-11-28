@@ -7,7 +7,7 @@ import type { StoredTrace } from '../store.js';
 import type { FaultFinding } from './finding.js';
 import { fmtDist, reunitText } from '../units.js';
 import { cleanList, cleanText, round, untrustedBlock } from './sanitize.js';
-import { endAllowance, hiddenShortfall, lightEndOf, notSeenOnTrace, seenToM, unresolvedShortfall } from '../trace/continuity.js';
+import { endAllowance, hiddenShortfall, lightEndOf, notSeenOnTrace, seenToM, unresolvedShortfall, reachesByReflectionAlone } from '../trace/continuity.js';
 
 export const MAX_EVENTS = 24;
 
@@ -91,6 +91,13 @@ export function findingNumbers(f: FaultFinding): Record<string, unknown> {
     past_launch_m: round(f.point.pastLaunchM, 1),
     launch_m: round(f.point.launchM, 1),
     plus_minus_m: round(f.point.plusMinusM, 1),
+    // a one-sided stretch the break can be in, with the shot's +/- at each side (absent when it is the plain +/-)
+    ...(f.point.rangeNearM !== undefined || f.point.rangeFarM !== undefined ? {
+      range_from_m: round((f.point.rangeNearM ?? f.point.displayM) - f.point.plusMinusM, 1),
+      range_to_m: round((f.point.rangeFarM ?? f.point.displayM) + f.point.plusMinusM, 1),
+      range_near_past_launch_m: round((f.point.rangeNearM ?? f.point.displayM) - f.point.launchM, 1),
+      range_far_past_launch_m: round((f.point.rangeFarM ?? f.point.displayM) - f.point.launchM, 1),
+    } : {}),
     loss_db: round(e.lossDb, 2),
     refl_db: round(e.reflDb, 1),
   };
@@ -147,9 +154,21 @@ export function compactFinding(f: FaultFinding): { summary: string; data: Record
   if (f.expectedLengthM !== null && le) {
     const expEnd = f.point.launchM + f.expectedLengthM, seen = seenToM(t, le);
     data.light_ends_past_launch_m = round(seen - f.point.launchM, 1);
-    const a = endAllowance(t, expEnd);
-    if (f.continuity === 'reaches' && expEnd - seen > a.plusMinusM) {
-      data.short_of_expected_m = round(expEnd - seen, 1);
+    // the event table's own end of fiber, for the sentence that names it beside where the light ends (review 10:
+    // the named event is not always the table's end)
+    const tableEnd = t.events.find((e) => e.source === 'sor' && (e.type === 'end' || e.flags.includes('otdr-end-marker')));
+    if (tableEnd) data.table_end_past_launch_m = round(tableEnd.xM - f.point.launchM, 1);
+    // reaching shown by a reflection alone, past where the backscatter is lost (and a splitter on the path)
+    // (and the allowance is measured from the reflection's rise, not from where the trace's end is placed)
+    const byRefl = reachesByReflectionAlone(t, expEnd) && t.lightReflectedAtM !== undefined;
+    if (byRefl) {
+      data.reached_by_reflection_past_launch_m = round(t.lightReflectedAtM! - f.point.launchM, 1);
+      if (t.lightProvenToM !== undefined) data.backscatter_seen_to_past_launch_m = round(t.lightProvenToM - f.point.launchM, 1);
+      data.splitter_on_path = t.events.some((e) => (e.type === 'splitter' || e.role === 'splitter') && e.xM < t.lightReflectedAtM!);
+    }
+    const a = endAllowance(t, expEnd), from = byRefl ? t.lightReflectedAtM! : seen;
+    if (f.continuity === 'reaches' && expEnd - from > a.plusMinusM) {
+      data.short_of_expected_m = round(expEnd - from, 1);
       data.records_allowance_m = round(a.recordsM, 1);
     }
   }
