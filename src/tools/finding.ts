@@ -108,7 +108,8 @@ async function around(ctx: ServiceCtx, stored: StoredTrace, expectedEndM: number
   let checks: GradeCheck[] = [];
   try {
     const g = await gradeTrace(ctx, stored.id, {});
-    grade = { pass: g.grade.pass, profile: g.grade.profile.name, summary: cleanText(g.grade.summary, 300) };
+    // nothing graded: no verdict (null), as when the trace cannot be graded at all; the ends-short check still applies
+    grade = g.grade.notGraded ? null : { pass: g.grade.pass, profile: g.grade.profile.name, summary: cleanText(g.grade.summary, 300) };
     checks = g.grade.events.flatMap((e) => e.checks.map((c) => ({ ...c, eventId: c.eventId ?? e.eventId })));
   } catch {
     grade = null;
