@@ -369,9 +369,13 @@ export async function cable(ctx: ServiceCtx, a: CableArgs, read: ReadonlyMap<str
   const grades: Record<string, CableGrade | { error: string }> = {};
   for (const s of stored) {
     try {
-      // Each fiber at the batch's length when it gives one, else at the one a person last gave for that fiber.
-      const g = await gradeStored(s, { profile: a.profile, ...(a.expected_length_m !== undefined ? { expected_length_m: a.expected_length_m } : {}) });
-      grades[s.id] = { pass: g.grade.pass, ...(g.grade.notGraded ? { notGraded: true as const } : {}), ...(g.grade.continuity ? { continuity: g.grade.continuity } : {}), summary: g.grade.summary, reasons: g.grade.reasons.slice(0, 5), expected_length_m: a.expected_length_m ?? s.expectedM ?? null };
+      // Each fiber at the batch's length when it gives one, else at the one a person last gave for that fiber. A fiber shot at
+      // another IOR setting shows other distances, so the batch's length is graded on that fiber's own scale (its row's expected end
+      // less its launch cable end): the length /v1/ask is given for it, and the one the grade records.
+      const row = summary.rows.find((q) => q.traceId === s.id);
+      const atM = a.expected_length_m === undefined ? undefined : row?.expectedEndM !== undefined ? Math.round((row.expectedEndM - launchOf(s.trace)) * 1000) / 1000 : a.expected_length_m;
+      const g = await gradeStored(s, { profile: a.profile, ...(atM !== undefined ? { expected_length_m: atM } : {}) });
+      grades[s.id] = { pass: g.grade.pass, ...(g.grade.notGraded ? { notGraded: true as const } : {}), ...(g.grade.continuity ? { continuity: g.grade.continuity } : {}), summary: g.grade.summary, reasons: g.grade.reasons.slice(0, 5), expected_length_m: atM ?? s.expectedM ?? null };
     } catch (e) {
       grades[s.id] = { error: cleanText((e as Error).message, 200) };
     }

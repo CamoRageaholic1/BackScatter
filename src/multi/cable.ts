@@ -173,9 +173,14 @@ export function cableSummary(traces: AnalyzedTrace[], opts: CableOptions = {}): 
     const t = traces[i];
     const launchM = t.launch?.detected && Number.isFinite(t.launch.xM) && (t.launch.xM as number) > 0 ? (t.launch.xM as number) : 0;
     r.expectedEndM = launchM + exp / scaleOf(infos[i]);
-    if (r.status !== 'long' && continuityOf(t, r.expectedEndM) === 'cannot_tell') {
+    const c = continuityOf(t, r.expectedEndM);
+    if (r.status !== 'long' && c === 'cannot_tell') {
       r.status = 'unknown';
       if (!r.flags.includes('far-end-not-confirmed')) r.flags.push('far-end-not-confirmed');
+    } else if (c === 'break') {
+      // A break the way /v1/ask decides it is short, whatever the batch's tolerance says (it is widened by the widest pulse
+      // in the batch, so a narrow-pulse fiber among wide ones would read as reaching).
+      r.status = 'short';
     }
   });
 
