@@ -1041,20 +1041,20 @@
   }
   // The words and the tone for a pass / fail (from effectivePass) that the page can stand behind. A current break is Fail even
   // with a grade out of date; anything else out of date says so instead of a verdict. A pass with the length never checked is
-  // not shown as a green Pass. Tones: ok (the only green), bad, stale, neutral.
+  // not shown as a green Pass. Cannot tell is a caution, never a verdict. Tones: ok (the only green), bad, stale, caution, neutral.
   function verdictLabel(v) {
     if (v.pass === false && v.broke) return { word: 'Fail', tone: 'bad' };
     if (v.stale) return { word: 'Out of date', tone: 'stale' };
     if (v.pass === false && v.cannotTell && !v.notGraded) return { word: 'Fail, far end not confirmed', tone: 'bad' };
-    if (v.cannotTell) return { word: 'Cannot tell', tone: 'neutral' };
+    if (v.cannotTell) return { word: 'Cannot tell', tone: 'caution' };
     if (v.notGraded) return { word: 'Not graded', tone: 'neutral' };
     if (v.pass === false) return { word: 'Fail', tone: 'bad' };
     if (v.pass === true) return v.lenChecked ? { word: 'Pass', tone: 'ok' } : { word: 'Pass, length not checked', tone: 'neutral' };
     return { word: 'Not graded', tone: 'neutral' };
   }
-  // A list entry ({ pf, brk, lc, stale, ng }) read the same way as the bar.
+  // A list entry ({ pf, brk, lc, stale, ng, ct }) read the same way as the bar.
   function entryLabel(x) { return verdictLabel({ pass: x.pf, broke: !!x.brk, lenChecked: !!x.lc, stale: !!x.stale, notGraded: !!x.ng, cannotTell: !!x.ct }); }
-  var TONE_BADGE = { ok: 'b-ok', bad: 'b-bad', stale: 'b-warn', neutral: 'b-neutral' };
+  var TONE_BADGE = { ok: 'b-ok', bad: 'b-bad', stale: 'b-warn', caution: 'b-warn', neutral: 'b-neutral' };
   // The list entry of the open trace follows the bar, so the badge and the tally never say what the bar does not. While the
   // trace is still loading (nothing graded, no finding yet) the entry keeps its last result.
   function syncOpenPf() {
@@ -1117,7 +1117,7 @@
         // The same words as the result bar: Pass only when the length was checked, Out of date while it is.
         var vl = entryLabel(x);
         if (vl.tone === 'stale') n.stale++;
-        else if (vl.word === 'Cannot tell') n.ct++;
+        else if (vl.tone === 'caution') n.ct++;
         else if (x.pf === true && vl.tone === 'ok') n.pass++;
         else if (x.pf === true) n.unchecked++;
         else if (x.pf === false) n.fail++;
@@ -1692,6 +1692,7 @@
   // </calm>
   // The length check in words: the one thing that decides whether a Pass can be trusted.
   function lengthWord(f) {
+    if (isCannotTell(f)) return 'cannot tell: the far end is not confirmed';
     if (f.outcome === 'break' || f.reaches_expected === false) return 'ends short of the expected length';
     if (f.reaches_expected === true) return 'reaches the expected length';
     return 'not checked: no expected length given';
@@ -1702,7 +1703,7 @@
   function cardVerdict(f) {
     var g = gradeNow();
     if (f.outcome === 'break') return h('span', null, pfBadge(false), ' the light ends short of the expected length (no continuity)' + (g && !g.grade.pass ? '; the grade fails too' : ''));
-    if (isCannotTell(f) && !state.findingStale && !g) return h('span', null, h('span', { class: 'badge b-neutral', text: 'Cannot tell' }), ' ' + CANNOT_TELL_DETAIL);
+    if (isCannotTell(f) && !state.findingStale && !g) return h('span', null, h('span', { class: 'badge b-warn', text: 'Cannot tell' }), ' ' + CANNOT_TELL_DETAIL);
     if (g) { var vl = verdictLabel(openVerdict()); return h('span', null, h('span', { class: 'badge ' + TONE_BADGE[vl.tone], text: vl.word }), ' ' + g.grade.profile.name); }
     return h('span', null, pfBadge(null), ' press Grade to check it against the limits');
   }
@@ -2092,13 +2093,15 @@
     });
   }
   var GRADE_CHECK_CLASS = { pass: 'b-ok', fail: 'b-bad', check: 'b-warn' };
-  var VERDICT_CLASS = { ok: 'v-pass', bad: 'v-fail', stale: 'v-stale', neutral: 'v-none' };
-  // Why a grade with no graded check is neither pass nor fail, in one sentence.
-  var NOT_GRADED_WHY = 'No graded check applies at this wavelength with these limits, so there is no pass or fail.';
+  var VERDICT_CLASS = { ok: 'v-pass', bad: 'v-fail', stale: 'v-stale', caution: 'v-stale', neutral: 'v-none' };
+  // Three states with no pass or fail, three sentences: cannot tell (the trace cannot show whether the fiber reaches its far end),
+  // not graded (no check applies) and a pass with no length check (no expected length was given).
   var CANNOT_TELL_DETAIL = 'this trace cannot separate a break from a healthy far end, so there is no pass or fail. Confirm the far end before calling it either.';
   var CANNOT_TELL_WHY = 'Cannot tell: ' + CANNOT_TELL_DETAIL;
   // Said beside a Fail when the trace also cannot show the far end: neither is hidden.
   var FAR_END_WHY = 'The far end is not confirmed: this trace cannot show whether the fiber reaches its expected length.';
+  // Why a grade with no graded check is neither pass nor fail, in one sentence.
+  var NOT_GRADED_WHY = 'No graded check applies at this wavelength with these limits, so there is no pass or fail.';
   function notGradedWhy(gr) { return gr && gr.profile && gr.wavelengthNm ? 'No check in ' + gr.profile.name + ' applies at ' + gr.wavelengthNm + ' nm, so there is no pass or fail.' : NOT_GRADED_WHY; }
   // Text the server wrote for the last answer (its deterministic next steps and warnings, never the model's words), in the unit now.
   function askText(t) { return convertText(t, state.askDetUnit || state.askUnit, state.unit); }
@@ -2119,7 +2122,7 @@
     $('res-file').textContent = t ? t.fileName : '';
     // The verdict word: what effectivePass decided, in words the page can stand behind (verdictLabel).
     word.hidden = !t;
-    if (t && (g || broke || v.stale || v.cannotTell)) {
+    if (t && (g || broke || v.stale)) {
       var vl = verdictLabel(v);
       word.textContent = vl.word;
       word.className = 'verdict-word ' + VERDICT_CLASS[vl.tone];
@@ -2132,6 +2135,7 @@
     // The answer.
     renderAnswer(f, ask);
     if (!t) h2.textContent = 'No trace loaded';
+    else if (f && isCannotTell(f) && !state.findingStale && ask && ask.headline) h2.textContent = idText(askText(ask.headline));
     else if (f) h2.textContent = outcomeLine(f, isCalm(f, ask));
     else if (state.busy) h2.textContent = 'Finding the fault';
     else if (g && v.cannotTell && v.pass !== false) h2.textContent = 'Cannot tell whether the fiber reaches its far end';
@@ -2159,7 +2163,7 @@
     if (stale) bar.classList.add('is-stale');
     // What to do from here, in the order a tech would: find, give the length, grade.
     var showFind = !!t && canAsk() && !state.busy && (!f || state.findingStale);
-    var showExp = !!f && !state.findingStale && !v.lenChecked && f.outcome !== 'break' && (f.reaches_expected === null || f.reaches_expected === undefined);
+    var showExp = !!f && !state.findingStale && !v.lenChecked && !v.cannotTell && f.outcome !== 'break' && (f.reaches_expected === null || f.reaches_expected === undefined);
     var showGrade = !!t && (!g || state.gradeStale);
     $('res-find').hidden = !showFind;
     $('res-find').textContent = f ? 'Find the fault again' : 'Find the fault';
@@ -2827,7 +2831,7 @@
       if (rowPass === false && g.pass) rowWhy = BREAK_WHY + (rowWhy ? ' ' + rowWhy : '');
       // The same words as the bar and the list: a pass whose length was never checked is not a green Pass.
       var rvl = ov !== null ? verdictLabel(ovv) : verdictLabel({ pass: rowPass, broke: !!(ce && ce.brk), lenChecked: !!(ce && ce.lc), stale: !!(ce && ce.stale), cannotTell: rct });
-      var pf = rowPass === null && rct ? h('span', { class: 'badge b-neutral', text: 'Cannot tell', title: CANNOT_TELL_WHY }) : rowPass === false && rct ? h('span', { class: 'badge b-bad', text: rvl.word, title: FAR_END_WHY }) : rowPass === null ? h('span', { class: 'badge b-neutral', text: 'Not graded', title: g && g.error ? g.error : isNotGraded(g) ? NOT_GRADED_WHY : null }) : h('span', { class: 'badge ' + TONE_BADGE[rvl.tone], text: rvl.word, title: rowWhy });
+      var pf = rowPass === null && rct ? h('span', { class: 'badge b-warn', text: 'Cannot tell', title: CANNOT_TELL_WHY }) : rowPass === false && rct ? h('span', { class: 'badge b-bad', text: rvl.word, title: FAR_END_WHY }) : rowPass === null ? h('span', { class: 'badge b-neutral', text: 'Not graded', title: g && g.error ? g.error : isNotGraded(g) ? NOT_GRADED_WHY : null }) : h('span', { class: 'badge ' + TONE_BADGE[rvl.tone], text: rvl.word, title: rowWhy });
       if (ce && ov === null) { ce.gp = !!g.pass; ce.pf = rowPass; }
       if (rowPass === false) fails.push(row.fiberId + ': ' + rowWhy);
       if (ce && ov === null) ce.ct = rct;
