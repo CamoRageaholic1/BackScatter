@@ -71,6 +71,11 @@ export type ReplyAction<R> = { done: R } | { fail: Error } | { post: Record<stri
 export interface Exchange<R> {
   message: Record<string, unknown>;
   reply(m: Record<string, unknown>): ReplyAction<R>;
+  /**
+   * Called once when the job settles, before its owner's in-flight count drops and before the caller hears of it, so
+   * whatever the job costs is booked before the slot it frees can be taken (the measure kind charges its work budget).
+   */
+  settled?(outcome: { ok: true; value: R } | { ok: false; error: Error }): void;
 }
 
 interface Job<R> {
@@ -269,6 +274,11 @@ export class WorkerPool<R> {
    * the call's.
    */
   runEach(owner: string, exchanges: Array<() => Exchange<R>>, opts: EachOptions = {}): Promise<Array<PromiseSettledResult<R>>> {
+    // a caller already gone starts nothing
+    if (opts.signal?.aborted) {
+      const err = opts.withdrawn ? opts.withdrawn('gone') : this.o.errors.busy();
+      return Promise.resolve(exchanges.map((): PromiseSettledResult<R> => ({ status: 'rejected', reason: err })));
+    }
     const refused = this.admit(owner, exchanges.length);
     if (refused) return Promise.reject(refused);
     const jobs: Array<Job<R>> = [];
@@ -322,18 +332,22 @@ export class WorkerPool<R> {
   private enqueue(owner: string, exchange: () => Exchange<R>, track?: Array<Job<R>>): Promise<R> {
     this.count(this.inflight, owner, 1);
     return new Promise<R>((resolve, reject) => {
-      const done = <T>(f: (v: T) => void) => (v: T) => {
-        this.count(this.inflight, owner, -1);
-        f(v);
+      let ex: Exchange<R> | undefined;
+      const done = <T>(f: (v: T) => void, ok: boolean) => (v: T) => {
+        try {
+          ex?.settled?.(ok ? { ok: true, value: v as unknown as R } : { ok: false, error: v as unknown as Error });
+        } finally {
+          this.count(this.inflight, owner, -1);
+          f(v);
+        }
       };
-      let ex: Exchange<R>;
       try {
         ex = exchange();
       } catch (e) {
-        done(reject)(e instanceof Error ? e : new Error(String(e)));
+        done(reject, false)(e instanceof Error ? e : new Error(String(e)));
         return;
       }
-      const job: Job<R> = { id: ++this.seq, owner, exchange: ex, resolve: done(resolve), reject: done(reject) };
+      const job: Job<R> = { id: ++this.seq, owner, exchange: ex, resolve: done(resolve, true), reject: done(reject, false) };
       track?.push(job);
       const q = this.queues.get(owner);
       if (q) q.push(job);

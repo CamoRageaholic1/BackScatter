@@ -331,6 +331,19 @@ describe('measure pool: limits', () => {
     }
   });
 
+  it('a request whose client has already gone starts nothing', async () => {
+    const p = new MeasurePool({ size: 2, timeoutMs: 5000, queue: 16, perOwner: 16, workerFactory: scripted });
+    try {
+      const gone = new AbortController();
+      gone.abort();
+      const out = await p.run(TINY, 'g', { op: 'measure', neighbors: [], calls: Array.from({ length: 3 }, () => ({ tool: 'level', x_m: 100 })) }, { units: 'm', owner: 'page', signal: gone.signal });
+      assert.deepEqual(out.outcomes.map((o) => (o.ok ? 'ok' : (o.error as { code?: string }).code)), ['measure_busy', 'measure_busy', 'measure_busy']);
+      assert.deepEqual(p.stats(), { workers: 0, busy: 0, waiting: 0 }, 'no worker was started');
+    } finally {
+      await p.close();
+    }
+  });
+
   it('a request whose client has gone: its tools not started leave the queue (the running one ends as usual)', async () => {
     const p = new MeasurePool({ size: 1, timeoutMs: 5000, queue: 16, perOwner: 16, runningPerOwner: 1, workerFactory: scripted });
     try {
@@ -549,31 +562,61 @@ describe('measure pool: no-key modes and the work budget, by auth mode', () => {
     }
   });
 
-  it('the work budget: an honest session on the slowest vendor file never meets it; one key flooding heavy requests gets two thirds of a worker at most, sustained', () => {
-    // example5, the page's readout at 60 cursor pairs (in process): median 332 M, at most 706 M. The request limit allows 120
-    // a minute; the page also sends nothing while a cursor is dragged (app.js: live moves only redraw; one readout 150 ms
-    // after release). At the request limit (120 readouts a minute), every readout the worst one, for 2 minutes: the key never
-    // goes below zero and keeps a quarter of its saved work; every readout the median one: for ever (10 minutes here).
-    const session = (perReadout: number, minutes: number) => {
-      let left: number = MEASURE_WORK.burstUnits, low = left;
-      for (let i = 0; i < 120 * minutes; i++) {
-        left = Math.min(MEASURE_WORK.burstUnits, left + MEASURE_WORK.perMinUnits / 120);
-        assert.ok(left > 0, `readout ${i} (${Math.floor(i / 120)} min in) would be refused`);
-        left -= perReadout;
-        low = Math.min(low, left);
+  it('the work budget: completed readouts on the worst example5 distribution meet no 429 for 30 minutes every 1.5 s and 3 minutes every 1 s; one key flooding gets two thirds of a worker, sustained', () => {
+    // example5, the page's 5 tools with the trace's events as neighbours, A uniform over 5 to 55 % of the last event and B
+    // over 60 to 95 % (the reviewer's e5.mts, in process): median 948 M, at most 1,035 M; A anywhere with B at the end: at
+    // most 1,074 M. Every readout here is the worst, 1,074 M. A key is refused only once its bucket is at or below zero.
+    const minutesUntilRefused = (paceS: number, cap: number) => {
+      let left: number = MEASURE_WORK.burstUnits;
+      for (let i = 0; i * paceS < cap * 60; i++) {
+        left = Math.min(MEASURE_WORK.burstUnits, left + (MEASURE_WORK.perMinUnits * paceS) / 60);
+        if (left <= 0) return (i * paceS) / 60;
+        left -= 1_074e6;
       }
-      return low;
+      return Infinity;
     };
-    assert.ok(session(706e6, 2) > MEASURE_WORK.burstUnits / 4);
-    session(332e6, 10);
-    // the flood: 8 heavy tools a request (11,200 M), sent whenever the key is above zero, with at most perOwner (20) tools
-    // in flight: over T minutes it spends at most the saved work and the overdraft of 20 tools once (152 G, about 2.5
-    // minutes of one worker) and the refill; over an hour that is under three quarters of one worker
+    assert.ok(minutesUntilRefused(1.5, 30) > 30, 'a readout every 1.5 s for 30 minutes');
+    const everySecond = minutesUntilRefused(1, 30);
+    assert.ok(everySecond >= 3 && everySecond < 6, `a readout every second lasts ${everySecond.toFixed(1)} minutes`);
+    // the flood: 8 heavy tools a request (11,200 M), let in whenever the key is above zero, each tool charged as it ends,
+    // at most perOwner (20) tools in flight: once its saved work and an overdraft of at most 20 tools, then the refill
     const overdraft = 20 * Math.ceil(MEASURE_LIMITS.toolBudget.splice * 1.15);
     assert.equal(Math.round((MEASURE_WORK.burstUnits + overdraft) / 1e9), 152);
     const hour = MEASURE_WORK.burstUnits + overdraft + 60 * MEASURE_WORK.perMinUnits;
     assert.ok(hour / 3600e9 < 0.72, `${(hour / 3600e9).toFixed(2)} of a worker over an hour`);
     assert.ok(MEASURE_WORK.perMinUnits / 60e9 <= 2 / 3, 'at most two thirds of one worker per key, sustained');
+  });
+
+  it('the overdraft is at most perOwner tools: twelve clients of one key flooding 8-tool requests from just above zero never take it further below', async () => {
+    const TOOL = Math.ceil(MEASURE_LIMITS.toolBudget.splice * 1.15);
+    const fake = () => {
+      const w = new EventEmitter() as EventEmitter & Record<string, unknown>;
+      w.postMessage = (m: { id: number }) => setTimeout(() => w.emit('message', { id: m.id, ok: true, out: { op: 'measure', outcomes: [{ ok: true, value: {}, units: TOOL }] } }), 10);
+      w.ref = w.unref = () => undefined;
+      w.terminate = () => Promise.resolve(0);
+      return w as unknown as Worker;
+    };
+    const p = new MeasurePool({ size: 2, timeoutMs: 500, queue: 48, perOwner: 20, work: { perMinUnits: 1, burstUnits: 1e6 }, workerFactory: fake });
+    let stop = false, lowest = Infinity;
+    try {
+      const full = { op: 'measure', neighbors: [], calls: Array.from({ length: 8 }, () => ({ tool: 'splice', x_m: 1 })) } as SampleJob;
+      const one = { op: 'measure', neighbors: [], calls: [{ tool: 'splice', x_m: 1 }] } as SampleJob;
+      const clients = Array.from({ length: 12 }, (_, i) => (async () => {
+        for (let k = 0; !stop; k++) {
+          await p.run(TINY, 's', (i + k) % 2 ? full : one, { units: 'm', owner: 'a' }).catch(() => sleep(1));
+          lowest = Math.min(lowest, p.workLeft('a')!);
+        }
+      })());
+      await sleep(800);
+      stop = true;
+      await Promise.all(clients);
+      lowest = Math.min(lowest, p.workLeft('a')!);
+      assert.ok(lowest < 0, 'the flood went below zero');
+      assert.ok(-lowest <= 20 * TOOL + 1e6, `the overdraft reached ${(-lowest / TOOL).toFixed(1)} tools (at most 20)`);
+    } finally {
+      stop = true;
+      await p.close();
+    }
   });
 
   it('the HTTP answer to a spent work budget is 429 rate_limited with the Retry-After it names', async () => {
