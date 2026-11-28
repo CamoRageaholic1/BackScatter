@@ -92,6 +92,39 @@ describe('the migration runner', () => {
     assert.deepEqual((await migrate(db, loadMigrations(d))).applied, [2]);
   });
 
+  it('the two files that slipped past the first filter are refused before anything runs (a $ in a name, an escaped quote)', async () => {
+    const db = await tdb.scratch();
+    const slips: Array<[string, string]> = [
+      ['CREATE TABLE slip_t (a$x$ int);\nCOMMIT;\nCREATE TABLE slip_u (b$x$ int);\n', 'COMMIT'],
+      ["CREATE TABLE slip_t (a text DEFAULT E'\\'');\nCOMMIT;\nCREATE TABLE slip_u (b text DEFAULT '');\n", 'COMMIT'],
+      ["CREATE TABLE slip_t (a text DEFAULT e'\\'');\nCREATE INDEX CONCURRENTLY slip_i ON slip_t (a);\nCREATE TABLE slip_u (b text DEFAULT '');\n", 'CONCURRENTLY'],
+    ];
+    for (const [sql, stmt] of slips) {
+      const d = folder({ '0002_slip.sql': sql });
+      assert.throws(() => loadMigrations(d), (e: unknown) => e instanceof MigrationError && e.message.startsWith(`Migration file 0002_slip.sql holds ${stmt}`), sql);
+    }
+    await migrate(db);
+    assert.ok(!(await tables(db)).some((t) => t.startsWith('slip_')));
+  });
+
+  it('a file that ends its transaction anyway (past the text check) stops the run, names the file and is not recorded', async () => {
+    const db = await tdb.scratch();
+    const files = loadMigrations();
+    const sql = 'CREATE TABLE half_one (a int);\nCOMMIT;\nCREATE TABLE half_two (a int);\n';
+    // Built by hand, so the text check in loadMigrations is not in the way: this is the runner's own check.
+    const bad = { version: 2, name: '0002_half.sql', sql, checksum: checksumOf(sql) };
+    await assert.rejects(migrate(db, [...files, bad]), (e: unknown) => e instanceof MigrationError && /^Migration 2 \(0002_half\.sql\) ended its transaction while it ran/.test(e.message));
+    assert.deepEqual((await recorded(db)).map((r) => r.version), [1], 'not recorded');
+    // What was committed cannot be undone: the point is that it is loud, and named.
+    assert.ok((await tables(db)).includes('half_one'));
+  });
+
+  it('REFRESH MATERIALIZED VIEW CONCURRENTLY, which runs in a transaction, is allowed and applies', async () => {
+    const db = await tdb.scratch();
+    const d = folder({ '0002_view.sql': 'CREATE MATERIALIZED VIEW org_count AS SELECT 1 AS one;\nCREATE UNIQUE INDEX org_count_one ON org_count (one);\nREFRESH MATERIALIZED VIEW CONCURRENTLY org_count;\n' });
+    assert.deepEqual((await migrate(db, loadMigrations(d))).applied, [1, 2]);
+  });
+
   it('refuses badly named and out-of-sequence files before touching the database', () => {
     assert.throws(() => loadMigrations(folder({ '0002_Bad-Name.sql': 'SELECT 1;' })), (e: unknown) => e instanceof MigrationError && /not named NNNN_name\.sql/.test(e.message));
     assert.throws(() => loadMigrations(folder({ '0003_gap.sql': 'SELECT 1;' })), (e: unknown) => e instanceof MigrationError && /out of sequence: expected number 2/.test(e.message));
