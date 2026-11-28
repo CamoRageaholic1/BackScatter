@@ -606,6 +606,15 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
   const lightReaches = (marker: TraceEvent, lightEnd: TraceEvent): boolean => {
     if (lit(marker)) return true;
     if (merged0.some((e) => e !== marker && e.source !== 'engine' && e.type !== 'front' && e.xM > lightEnd.xM + tol && e.xM < marker.xM - tol && lit(e))) return true;
+    // A receiver tail after the end's own reflection is not light arriving at the marker: after a -15 dB
+    // break at 300 ns it falls about 140 dB/km and still stands 10 dB over the floor 8 pulse widths on,
+    // far longer than the recovery constant says. Fiber falls under 1 dB/km. A stretch that falls more than
+    // the end step (plus 1 dB/km) between just past the end's dead zone and just before the marker is that
+    // tail: only a reflection at the marker, or at a table event on the way, then shows light reaching it.
+    const Lt = Math.max(16 * dx, 2 * W), a0 = lightEnd.xM + 3 * W + 4 * dx;
+    const early = levelBetween(res, a0, a0 + Lt, false), late = levelBetween(res, marker.xM - W - Lt, marker.xM - W, false);
+    const spanM = marker.xM - W - Lt / 2 - (a0 + Lt / 2);
+    if (early !== null && late !== null && spanM > 0 && early - late >= END_STEP_DB + spanM / 1000) return false;
     // (light arriving at the marker is looked for past the end of the light's dead zone and tail)
     const past = lightEnd.xM + 3 * W + 4 * dx + 5 * res.rx.tauRecM;
     if (stepDownAt(res, marker.xM, past) === true) return true;
