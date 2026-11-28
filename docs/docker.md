@@ -24,6 +24,8 @@ open http://127.0.0.1:8080      # no key: Compose runs AUTH_MODE=local, which an
 
 `docker compose ps` should show the service healthy. Logs: `docker compose logs -f`. Stop: `docker compose down`.
 
+**Stopping.** On `SIGTERM` the service stops taking requests, lets running ones finish and ends what is left at `SHUTDOWN_DEADLINE_MS` (200 s by default, [operations.md](operations.md#stopping)). `docker stop` waits only 10 s before it kills the container, which would cut a running ask with no answer and no audit record. The Compose file sets `stop_grace_period: 240s` (the deadline plus 40 s). With plain Docker use `docker stop -t 240 <container>` (or `docker run --stop-timeout 240`). If you raise `AGENT_DEADLINE_MS`, `REVIEW_DEADLINE_MS` or `ANALYZE_*`, use the new deadline plus 40 s in both. With nothing running, it stops in well under a second.
+
 ## The CLI in the container
 
 ```sh
