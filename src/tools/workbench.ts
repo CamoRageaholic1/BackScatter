@@ -13,7 +13,7 @@
  * are changed only through the REST API (the page), never through the model's tools.
  */
 import type { AnalyzedTrace, SorFile, TraceEvent } from '../contract.js';
-import { levelAt, measureEventAt, orl, reflectance, sectionAttenuation, spliceLoss, twoPointLoss } from '../measure/measure.js';
+import { levelAt, measureEventAt, MEASURE_LIMITS, orl, reflectance, sectionAttenuation, spliceLoss, twoPointLoss, withWorkBudget } from '../measure/measure.js';
 import { bendCheck, bidirectional, cableSummary, compareBaseline } from '../multi/index.js';
 import { shotQuality, worstSeverity, type Finding } from '../quality/quality.js';
 import { cableCsv, cableReportPdf, CONTENT_TYPES, eventsCsv, fiberInputFromTrace, fiberReportPdf, safeDownloadName, sorWithEvents } from '../report/index.js';
@@ -61,14 +61,16 @@ export interface MeasureArgs {
 /** Several cursor measurements in one call (at most 8), in order; a failing one is an error entry, not a failed call. */
 export function measureMany(ctx: ServiceCtx, traceId: string, list: MeasureArgs[]): { trace_id: string; results: Array<Record<string, unknown>> } {
   if (!list.length || list.length > 8) throw new ServiceError(400, 'invalid_request', 'tools: 1 to 8 measurements per call.');
-  const results = list.map((m) => {
+  // the whole call shares one work budget (about a second of main-thread time): the cursor tools stop their
+  // searches, and later measurements are refused with a reason, once it is spent (src/measure/measure.ts, MEASURE_LIMITS)
+  const results = withWorkBudget(MEASURE_LIMITS.requestBudget, () => list.map((m) => {
     try {
       return measure(ctx, traceId, m);
     } catch (e) {
       if (e instanceof ServiceError && e.status === 404) throw e;
       return { tool: m.tool, error: { code: e instanceof ServiceError ? e.code : 'measure_failed', message: cleanText((e as Error).message, 200) } };
     }
-  });
+  }));
   return { trace_id: getStored(ctx, traceId).id, results };
 }
 
