@@ -11,7 +11,7 @@ Two readers use BackScatteR: people who know fiber and not IT, and people who kn
 | **Dead zone** | The stretch right after a strong reflection (the first connector, for example) where the instrument's receiver is blinded and cannot measure anything. A shorter pulse gives a shorter dead zone. This is why a launch cable is used. |
 | **Display distance** | The distance as the instrument shows it, counted from its own port, using the IOR set on the unit. BackScatteR also gives the **distance past the launch cable**, counted from where the launch cable ends. |
 | **Event** | A point on the trace where the light changes: a connector, a splice, a bend, a break, or the end of the fiber. BackScatteR picks the one that is the fault. |
-| **Expected length** | The length the fiber should have past the launch cable, from the records. It is the one number that lets BackScatteR say "break": if the light ends short of it, that is a break. Without it the answer is only "where the light ends". |
+| **Expected length** | The length the fiber should have past the launch cable, from the records. It is the one number that lets BackScatteR say "break": if the trace shows the light falling to the noise and staying there well short of it, that is a break. If the trace cannot show either way (the light fades into the noise, or a reflection's tail hides the fiber after it, or the shortfall is inside what the pulse can resolve), the answer is "cannot tell", never a break and never a pass. And BackScatteR says the fiber reaches it only when the trace proves light there: backscatter seen without a gap, or a reflection measured in the samples, never the event table's end marker on its own. Without it the answer is only "where the light ends". |
 | **Gainer** | A splice that looks as if it adds light (a negative loss) when read from one end. It happens where two different fibers meet, because the second backscatters more than the first. A one-way reading cannot tell it from a bad splice; the true loss needs shots from both ends, averaged. BackScatteR flags a "Possible gainer" at low confidence and says to shoot from the other end. |
 | **Ghost** | A false event: an echo of a strong reflection, appearing at twice its distance. A person can label it `ghost` so the analysis ignores it. |
 | **IOR** (index of refraction, also called group index) | The number the instrument uses to turn the light's travel time into distance. If the IOR set on the unit is wrong, every distance is off by the same proportion. BackScatteR reads distances as the unit shows them and does not correct the IOR. |
@@ -51,8 +51,8 @@ The `outcome` field of a fault answer says what kind of answer it is:
 
 | Outcome | Meaning |
 |---|---|
-| `break` | The light ends short of the expected length: a break. |
-| `end_of_fiber` | This is where the light ends. It is not proof of a break, because no expected length was given. |
+| `break` | The trace shows the light ending well short of the expected length, at a clean end (a fall to the noise that stays there): a break. Where the trace cannot place the end closer than a stretch, the answer gives it (`range_from_m`, `range_to_m`) beside the shot's own +/-. |
+| `end_of_fiber` | This is where the light ends, and it is not proof of a break: either no expected length was given, or the trace cannot tell (`continuity: cannot_tell`): the light fades into the noise short of the expected length, a reflection's tail hides the fiber after it, or the shortfall is inside what the pulse can resolve. Never a pass. |
 | `reaches_expected` | The fiber reaches its expected length. No break found. |
 | `event_of_concern` | A loss or reflectance over or near its limit. Not a break. |
 | `marked_fault` | A person marked this event as the fault. |
