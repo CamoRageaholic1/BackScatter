@@ -46,6 +46,15 @@ ENV NODE_ENV=production \
     ENVIRONMENT=production \
     HOST=0.0.0.0 \
     PORT=8080
+# The pinned base still carries three OS packages with published fixes: on 2026-11-28 a Trivy scan of the image found 7 medium
+# and 4 low findings, all in OpenSSL 3.5.9-r0 (libcrypto3, libssl3) and zlib 1.3.2-r1, and the newest node:22-alpine was
+# still this same digest. Node uses its own bundled OpenSSL and zlib, so the service does not load these libraries; they are
+# upgraded so the image carries no package with a known fix outstanding. Named packages only, so the rest of the base stays
+# what the digest says. This step needs the Alpine package mirror at build time; behind a TLS-inspecting proxy it reads the
+# same build secret as npm ci (not tried behind one). Remove it when a newer base digest carries the fixes.
+RUN --mount=type=secret,id=build_ca \
+    if [ -s /run/secrets/build_ca ]; then export SSL_CERT_FILE=/run/secrets/build_ca; fi; \
+    apk upgrade --no-cache libcrypto3 libssl3 zlib
 WORKDIR /app
 COPY --from=build --chown=root:root /app/package.json ./package.json
 COPY --from=build --chown=root:root /app/node_modules ./node_modules
@@ -57,8 +66,8 @@ COPY --chown=root:root LICENSE ./LICENSE
 #   dist/src/engine.js requires ../vendor/*.cjs, the page loads dist/src/web/static.
 COPY --chown=root:root vendor ./dist/vendor
 COPY --chown=root:root src/web/static ./dist/src/web/static
-# The database migrations (src/db/migrate.ts finds dist/migrations by walking up from dist/src/db). Read only when a
-# database is configured; a later step runs them.
+# The database migrations (src/db/migrate.ts reads dist/migrations, one fixed place two folders up from dist/src/db). Read
+# only when a database is configured; a later step runs them.
 COPY --chown=root:root migrations ./dist/migrations
 # `bsx` on the PATH for `docker compose run --rm backscatter-api bsx ...`
 RUN printf '#!/bin/sh\nexec node /app/dist/src/cli.js "$@"\n' > /usr/local/bin/bsx && chmod 0755 /usr/local/bin/bsx
