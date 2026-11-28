@@ -75,8 +75,12 @@ export interface Config {
   analyze: { workers: number; timeoutMs: number; queue: number; perKey: number };
   ask: { deadlineMs: number; maxConcurrent: number; maxPerKey: number };
   auditLog: string | null;
-  /** SHUTDOWN_DEADLINE_MS */
+  /** SHUTDOWN_DEADLINE_MS, or the longest request plus 20 s when unset */
   shutdownDeadlineMs: number;
+  /** The longest a request can run: the longest AI deadline plus the analysis queue and time (the CONNECTION_TIMEOUT_MS floor). */
+  longestRequestMs: number;
+  /** AUDIT_REQUIRED: refuse the requests that must be audited while the audit file cannot be written */
+  auditRequired: boolean;
   ai: {
     provider: 'bedrock_mantle' | 'anthropic' | 'off';
     /** the selected provider's base URL, key and model (Bedrock Mantle's unless AI_PROVIDER=anthropic) */
@@ -248,8 +252,12 @@ const EnvSchema = z.object({
   ASK_MAX_PER_KEY: intStr(2, 1, 1000),
   AUDIT_LOG: optStr,
   // After SIGTERM or SIGINT: how long running requests may finish before open asks and reviews are aborted and the process exits.
-  // 200 s = the longest request (AGENT_DEADLINE_MS 90 s + analysis queue and time 90 s = 180 s) + 20 s; the EKS grace period leaves 240 s after SIGTERM (docs/operations.md, Stopping).
-  SHUTDOWN_DEADLINE_MS: intStr(200000, 1000, 600000),
+  // Unset or 0: the longest request (AGENT_DEADLINE_MS 90 s + analysis queue and time 90 s = 180 s by default) + 20 s = 200 s, which
+  // fits the EKS grace period (240 s after SIGTERM; docs/operations.md, Stopping).
+  SHUTDOWN_DEADLINE_MS: intStr(0, 0, 600000),
+  // true: while the audit file cannot be written for 30 s, requests that must be audited are refused (503 audit_unavailable).
+  // false (default): keep serving; every record goes to standard output marked audit_degraded meanwhile.
+  AUDIT_REQUIRED: boolStr(false),
   AI_PROVIDER: z.enum(['bedrock_mantle', 'anthropic', 'off']).optional().default('off'),
   BEDROCK_MANTLE_BASE_URL: z.string().trim().optional().transform((v) => v || DEFAULT_BEDROCK_BASE_URL),
   BEDROCK_API_KEY: optStr,
@@ -521,6 +529,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   }
   const connectionTimeoutMs = e.CONNECTION_TIMEOUT_MS || Math.max(120000, longestCallMs + 30000);
 
+  if (e.SHUTDOWN_DEADLINE_MS !== 0 && e.SHUTDOWN_DEADLINE_MS < 1000) issues.push('SHUTDOWN_DEADLINE_MS must be 0 (the default: the longest request plus 20 s) or 1000 to 600000');
   if (issues.length) throw new ConfigError(issues);
 
   return {
@@ -553,7 +562,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     analyze: { workers: e.ANALYZE_WORKERS, timeoutMs: e.ANALYZE_TIMEOUT_MS, queue: e.ANALYZE_QUEUE, perKey: e.ANALYZE_PER_KEY },
     ask: { deadlineMs: e.AGENT_DEADLINE_MS, maxConcurrent: e.ASK_MAX_CONCURRENT, maxPerKey: e.ASK_MAX_PER_KEY },
     auditLog,
-    shutdownDeadlineMs: e.SHUTDOWN_DEADLINE_MS,
+    shutdownDeadlineMs: e.SHUTDOWN_DEADLINE_MS || Math.min(600000, longestCallMs + 20000),
+    longestRequestMs: longestCallMs,
+    auditRequired: e.AUDIT_REQUIRED,
     ai: {
       provider: e.AI_PROVIDER,
       ...(e.AI_PROVIDER === 'anthropic'

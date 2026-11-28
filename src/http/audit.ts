@@ -14,9 +14,10 @@
  * When a write fails (disk full, volume gone, a rotated-away path): nothing is thrown to the caller, whose action has
  * already happened. The failure is counted and reported through `onError` (rate limited), the record itself goes to
  * standard output marked `"audit_degraded":true` so it is not lost, and the next write reopens the file and tries again.
- * After the file has failed for `sustainedMs` (30 s) without one good write, `refusing()` says so: the service then
- * refuses the requests that must be audited (503 audit_unavailable) and probes the file at most every `probeEveryMs`
- * until it is writable again. A security log that cannot be written must not be a silent gap.
+ * By default the service keeps serving while the file fails: every record is on standard output meanwhile, so there is
+ * no silent gap. With `required` (AUDIT_REQUIRED=true), after the file has failed for `sustainedMs` (30 s) without one
+ * good write `refusing()` says so, the service refuses the requests that must be audited (503 audit_unavailable) and
+ * probes the file at most every `probeEveryMs` until it is writable again.
  */
 import { closeSync, mkdirSync, openSync, writeSync } from 'node:fs';
 import { isIP } from 'node:net';
@@ -29,7 +30,7 @@ export interface AuditSink {
   write(e: AuditEvent): void;
   /** Close and open the file again (SIGHUP after a rename-based rotation). False when it could not be opened. */
   reopen(): boolean;
-  /** True while the file has been unwritable for a sustained period: audited requests must be refused. Probes the file. */
+  /** True while `required` and the file has been unwritable for a sustained period: audited requests must be refused. Probes the file. */
   refusing(): boolean;
   stats(): AuditStats;
   close(): void;
@@ -63,12 +64,15 @@ const realIo: AuditIo = {
 };
 
 export interface AuditOptions {
-  /** Where records go without AUDIT_LOG, and where a record goes when the file cannot take it. null: nowhere (tests). */
+  /** Where records go without AUDIT_LOG, and where a record goes when the file cannot take it. Default: file descriptor 1,
+   *  written synchronously, so a closed pipe is an error here (caught) and not an event later. null: nowhere (tests). */
   stdout?: { write(s: string): void } | null;
   /** Called for a failed write or reopen (rate limited to one per `errorEveryMs` while it keeps failing). */
   onError?: (info: { message: string; code: string | null; consecutive: number; failed: number }) => void;
   io?: Partial<AuditIo>;
   now?: () => number;
+  /** AUDIT_REQUIRED: `refusing()` can say true. Default false. */
+  required?: boolean;
   /** default 30000 */
   sustainedMs?: number;
   /** default 2000 */
@@ -126,6 +130,11 @@ function clean(e: AuditEvent): Record<string, unknown> {
   put('route', str(e.route, ROUTE));
   put('http_status', int(e.http_status, 100, 599));
   put('suppressed', int(e.suppressed, 1, 1e9));
+  // The summary of refusals the bound left out: the busiest addresses and reasons, each with a count.
+  if (Array.isArray(e.left_out) && e.left_out.length <= 10) {
+    const rows = e.left_out.map((r) => (r && typeof r === 'object' ? { ip: typeof r.ip === 'string' && isIP(r.ip) ? r.ip : undefined, status: str(r.status, TOKEN), count: int(r.count, 1, 1e9) } : null));
+    if (rows.every((r) => r && r.status !== undefined && r.count !== undefined)) out.left_out = rows.map((r) => ({ ...(r!.ip ? { ip: r!.ip } : {}), status: r!.status, count: r!.count }));
+  }
   // Replace-with-carry fields (a label, a hand-added event, a role: ids and role names from a fixed list, nothing else).
   if (typeof e.launch_m === 'number' && Number.isFinite(e.launch_m)) out.launch_m = e.launch_m;
   if (typeof e.labels_kept === 'number' && Number.isFinite(e.labels_kept)) out.labels_kept = e.labels_kept;
@@ -139,13 +148,31 @@ function clean(e: AuditEvent): Record<string, unknown> {
 /** Standard output line: the marker first, so a collector can pick audit records out of the service log by it. */
 const stdoutLine = (rec: Record<string, unknown>, extra: Record<string, unknown> = {}) => JSON.stringify({ log: 'audit', ...extra, ...rec }) + '\n';
 
+/** Write all of s to standard output, synchronously. Throws (EPIPE, EBADF, a full pipe that does not clear) instead of emitting an error event later. */
+function writeFd1(s: string): void {
+  const buf = Buffer.from(s);
+  let off = 0;
+  let spins = 0;
+  while (off < buf.length) {
+    try {
+      off += writeSync(1, buf, off);
+    } catch (err) {
+      if ((err as { code?: string }).code === 'EAGAIN' && spins++ < 200) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); // a non-blocking pipe is full: wait for the reader
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
 export function openAudit(path: string | null, opts: AuditOptions = {}): AuditSink {
   const io: AuditIo = { ...realIo, ...opts.io };
   const now = opts.now ?? Date.now;
   const sustainedMs = opts.sustainedMs ?? 30_000;
   const probeEveryMs = opts.probeEveryMs ?? 2_000;
   const errorEveryMs = opts.errorEveryMs ?? 30_000;
-  const out = opts.stdout === undefined ? process.stdout : opts.stdout;
+  const out = opts.stdout === undefined ? { write: writeFd1 } : opts.stdout;
 
   const stats = { written: 0, failed: 0, fell_back: 0, consecutive: 0, reopened: 0 };
   let fd: number | null = null;
@@ -281,7 +308,7 @@ export function openAudit(path: string | null, opts: AuditOptions = {}): AuditSi
       }
     },
     refusing() {
-      if (!path || closed || failingSince === null) return false;
+      if (!opts.required || !path || closed || failingSince === null) return false;
       const t = now();
       if (t - failingSince < sustainedMs) return false;
       if (t - lastProbe >= probeEveryMs) {
@@ -326,21 +353,34 @@ export function openAudit(path: string | null, opts: AuditOptions = {}): AuditSi
 }
 
 /**
- * Keeps refusals from turning the audit log into a way to fill the disk. A refusal is written when nothing from the
- * same client address and reason has been written in the last `windowMs` (one record per address and reason per
- * minute), and never more than `globalMax` per window in all. What is left out is counted, and the count rides on the
- * next record written (`suppressed`), so the log says that it was thinner than the traffic. With the defaults (60 s,
- * 20 records) the refusals cannot write more than about 20 lines a minute whatever an attacker sends.
+ * Keeps refusals from turning the audit log into a way to fill the disk, without letting that hide who refused. A
+ * refusal is written when nothing from the same client address and reason has been written in the last `windowMs`
+ * (one record per address and reason per minute), and never more than `globalMax` per window in all. The ones left out
+ * are counted per address and reason, and `takeSummary()` hands over, once per window, the total and the busiest
+ * (address, reason) pairs with their counts, to be written as one summary record: an address that fills no record of its
+ * own still appears there. The count is never attached to another address's record. With the defaults (60 s, 20 records,
+ * 1 summary of 10 rows) the refusals cannot write more than about 21 lines a minute whatever an attacker sends.
  */
+export interface RefusalSummary {
+  /** refusals left out in the window */
+  total: number;
+  /** the busiest (address, reason) pairs, most first */
+  top: Array<{ ip: string; status: string; count: number }>;
+}
+
 export class RefusalBound {
   private readonly windowMs: number;
   private readonly globalMax: number;
   private readonly maxKeys: number;
   private readonly now: () => number;
-  private readonly seen = new Map<string, { at: number; suppressed: number }>();
+  private readonly seen = new Map<string, number>();
   private windowStart = 0;
   private inWindow = 0;
-  private lost = 0;
+  private left = new Map<string, number>();
+  private leftOther = 0;
+  /** left-out counts of windows that have ended and not been taken yet */
+  private pending = new Map<string, number>();
+  private pendingOther = 0;
 
   constructor(opts: { windowMs?: number; globalMax?: number; maxKeys?: number; now?: () => number } = {}) {
     this.windowMs = opts.windowMs ?? 60_000;
@@ -349,37 +389,60 @@ export class RefusalBound {
     this.now = opts.now ?? Date.now;
   }
 
-  admit(key: string): { write: false } | { write: true; suppressed: number } {
+  private roll(t: number): void {
+    if (t - this.windowStart < this.windowMs) return;
+    this.windowStart = t;
+    this.inWindow = 0;
+    for (const [k, at] of this.seen) if (t - at >= this.windowMs) this.seen.delete(k);
+    this.fold();
+  }
+
+  private fold(): void {
+    for (const [k, n] of this.left) {
+      if (this.pending.has(k) || this.pending.size < this.maxKeys) this.pending.set(k, (this.pending.get(k) ?? 0) + n);
+      else this.pendingOther += n;
+    }
+    this.pendingOther += this.leftOther;
+    this.left = new Map();
+    this.leftOther = 0;
+  }
+
+  private leave(key: string): false {
+    if (this.left.has(key) || this.left.size < this.maxKeys) this.left.set(key, (this.left.get(key) ?? 0) + 1);
+    else this.leftOther++;
+    return false;
+  }
+
+  /** True when this refusal gets its own record. */
+  admit(key: string): boolean {
     const t = this.now();
-    if (t - this.windowStart >= this.windowMs) {
-      this.windowStart = t;
-      this.inWindow = 0;
-      for (const [k, v] of this.seen) {
-        if (t - v.at >= this.windowMs) {
-          this.lost += v.suppressed;
-          this.seen.delete(k);
-        }
-      }
-    }
-    const e = this.seen.get(key);
-    if (e && t - e.at < this.windowMs) {
-      e.suppressed++;
-      return { write: false };
-    }
-    if (this.inWindow >= this.globalMax) {
-      this.lost++;
-      return { write: false };
-    }
+    this.roll(t);
+    const at = this.seen.get(key);
+    if (at !== undefined && t - at < this.windowMs) return this.leave(key);
+    if (this.inWindow >= this.globalMax) return this.leave(key);
     this.inWindow++;
-    const carried = (e?.suppressed ?? 0) + this.lost;
-    this.lost = 0;
-    this.seen.set(key, { at: t, suppressed: 0 });
-    // Bounded memory: past maxKeys the oldest entry goes, its count into the next record.
-    if (this.seen.size > this.maxKeys) {
-      const oldest = this.seen.keys().next().value as string;
-      this.lost += this.seen.get(oldest)!.suppressed;
-      this.seen.delete(oldest);
-    }
-    return { write: true, suppressed: carried };
+    this.seen.set(key, t);
+    // Bounded memory: past maxKeys the oldest entry goes.
+    if (this.seen.size > this.maxKeys) this.seen.delete(this.seen.keys().next().value as string);
+    return true;
+  }
+
+  /** The refusals left out in windows that have ended (or, with `force`, in this one too), or null. Taking it clears it. */
+  takeSummary(force = false): RefusalSummary | null {
+    this.roll(this.now());
+    if (force) this.fold();
+    let total = this.pendingOther;
+    for (const n of this.pending.values()) total += n;
+    if (total === 0) return null;
+    const top = [...this.pending.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 10)
+      .map(([k, count]) => {
+        const i = k.lastIndexOf('|');
+        return { ip: k.slice(0, i), status: k.slice(i + 1), count };
+      });
+    this.pending = new Map();
+    this.pendingOther = 0;
+    return { total, top };
   }
 }

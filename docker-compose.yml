@@ -36,6 +36,10 @@ services:
       - ./secrets:/run/secrets:ro
     mem_limit: 1g
     restart: unless-stopped
+    # docker stop waits 10 s by default, then kills: a running ask (up to 3 minutes with its upload and analysis) would be cut with no
+    # answer and no audit record. SHUTDOWN_DEADLINE_MS defaults to 200 s, then about 8 s to answer and exit: wait 240 s.
+    # If you raise AGENT_DEADLINE_MS, REVIEW_DEADLINE_MS or ANALYZE_*, raise this to the new deadline plus 40 s (docs/operations.md, Stopping).
+    stop_grace_period: 240s
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
       interval: 30s

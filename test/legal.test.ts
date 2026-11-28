@@ -70,11 +70,23 @@ describe('Legal dialog', () => {
     }
   });
 
-  it('says what the logs hold: the audit log records the address on writes and refusals, the service log never does', async () => {
+  it('says what the logs hold: the audit log records the address on writes and refusals, the request log never does', async () => {
     const d = dialogOf(await pageWith());
-    assert.match(d, /The audit log also records your IP address when you upload a file, delete one or change a label or event, and for each request the server refuses \(a wrong or missing key or sign-in, a missing permission, a request from another site, or too many requests\), so that misuse can be traced\./);
-    assert.match(d, /The server's log holds no IP addresses\. Neither log holds file names, file text, notes or keys\./);
-    assert.ok(!d.includes('Logs never contain IP addresses'), 'the old sentence is gone');
+    assert.match(d, /The server's request log records each request's method, path, result code and a request ID \(and the ID your software sent, if any\), and no IP address\./);
+    assert.match(d, /The audit log also records your IP address when you upload a file, delete one or change a label or event, and when the server refuses a request \(for example /);
+    assert.match(d, /so that misuse can be traced\. A flood of refusals is not written one by one: it is cut to one record per address and reason a minute, plus a summary of the busiest addresses left out, so the log cannot be used to fill the disk\./);
+    assert.match(d, /The audit log is a file on the server or, when the server has no audit file, lines in the same output stream as the request log, so it is then kept as long as that stream is, addresses included\. Neither log holds file names, file text, notes or keys\./);
+    assert.ok(!d.includes('Logs never contain IP addresses') && !d.includes("The server's log holds no IP addresses"), 'the old sentences are gone');
+    // Every refusal the request pipeline can make is one the text names (so a new refusal makes this test ask for a word).
+    const named: Record<string, RegExp> = {
+      unauthorized: /wrong or missing key or sign-in/, signin_required: /wrong or missing key or sign-in/, account_not_allowed: /missing permission/, forbidden: /missing permission/,
+      cross_site: /another site/, rate_limited: /too many requests/, not_local: /outside the allowed network/, not_lan: /outside the allowed network/, host_not_allowed: /unexpected host name/,
+      auth_unavailable: /cannot check sign-ins/, audit_unavailable: /write its audit log/,
+    };
+    const src = readFileSync(join(process.cwd(), 'src/http/app.ts'), 'utf8');
+    const codes = new Set([...src.matchAll(/refuse\(\d{3}, '([a-z_]+)'/g), ...src.matchAll(/fail\(\d{3}, '([a-z_]+)'/g)].map((m) => m[1]));
+    for (const c of codes) assert.ok(named[c] && named[c].test(d), `the privacy text names the refusal ${c}`);
+    assert.ok(codes.size >= 8, [...codes].join(','));
     // The same claims, checked against the running server: the address is in the audit lines (upload, refusal) and in no service log line.
     const logs: string[] = [];
     const audit: string[] = [];
@@ -90,7 +102,7 @@ describe('Legal dialog', () => {
     const recs = audit.map((l) => JSON.parse(l) as Record<string, unknown>);
     assert.deepEqual(recs.map((r) => [r.action, r.ip]), [['upload', '203.0.113.9'], ['refused', '203.0.113.10']]);
     assert.ok(logs.length > 0);
-    assert.ok(!logs.join('').includes('203.0.113'), 'no address in the service log');
+    assert.ok(!logs.join('').includes('203.0.113'), 'no address in the request log');
   });
 
   it('names the AI service that receives data, and only that one', async () => {

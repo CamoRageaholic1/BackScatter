@@ -47,11 +47,25 @@ export function startupNotices(config: Config): StartupNotice[] {
   if (alb && !alb.clients.length) out.push(off('AUTH_ALB_CLIENT_ID is not set: the ALB token\'s sign-in client is not checked'));
   if (config.testEndpoints) out.push(off('AUTH_KEYS_URL: sign-in keys come from a test double instead of the gate vendor'));
 
+  if (config.shutdownDeadlineMs < config.longestRequestMs) {
+    out.push({ level: 'warn', msg: `SHUTDOWN_DEADLINE_MS=${config.shutdownDeadlineMs} is below the longest request (${config.longestRequestMs} ms): a running ask can be ended at shutdown before it would have finished` });
+  }
+
   if (config.ai.allowNonAws) out.push(off('AGENT_ALLOW_NON_AWS=true: the model client may talk to any host, including over plain http (test doubles only)'));
   if (config.environment !== 'production') {
     if (bound) out.push(off(`ENVIRONMENT=development with HOST=${config.host}: the production refusals and the Strict-Transport-Security header are off on a reachable address; set ENVIRONMENT=production on a server`));
   }
   return out;
+}
+
+/** The one startup line that says where the audit log goes and which failure policy is in force. */
+export function auditNotice(config: Config): string {
+  if (!config.auditLog) {
+    return 'Audit log: standard output (no AUDIT_LOG), JSON lines marked "log":"audit", written whatever LOG_LEVEL says' + (config.auditRequired ? '. AUDIT_REQUIRED=true has no effect without AUDIT_LOG' : '');
+  }
+  return config.auditRequired
+    ? 'Audit log: AUDIT_LOG file, AUDIT_REQUIRED=true. If the file cannot be written for 30 s, requests that must be audited are refused with 503 audit_unavailable until it can; until then each record also goes to standard output marked audit_degraded'
+    : 'Audit log: AUDIT_LOG file, AUDIT_REQUIRED=false. If the file cannot be written the service keeps serving: each record goes to standard output marked audit_degraded and an error is logged. Set AUDIT_REQUIRED=true to refuse audited requests instead';
 }
 
 /** Write the notices to a Fastify or pino logger. */
