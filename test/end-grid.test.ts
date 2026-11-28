@@ -9,11 +9,29 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { deterministicAsk } from '../src/agent/deterministic.js';
+import { withUnits } from '../src/units.js';
 import { defaultDeps } from '../src/tools/deps.js';
 import { findFault, type FaultFinding } from '../src/tools/finding.js';
 import { analyzeBytes } from '../src/tools/service.js';
 import { allGridCases, sweepCases, type GridCase, type OutcomeClass } from './end-grid-cases.js';
 import { testConfig, testCtx } from './service-doubles.js';
+
+/** A distance as the answer writes it in meters ("9,797.5 m", "10.000 km"), in meters. */
+const meters = (num: string, unit: string) => Number(num.replace(/,/g, '')) * (unit === 'km' ? 1000 : 1);
+const DIST = '([\\d,]+(?:\\.\\d+)?) (km|m)\\b';
+/**
+ * The answer's own arithmetic: where it says the light ends (A, +/- P), how far short (S) and the expected
+ * length (E) must agree, E - A = S within the stated range. Null when the answer states no shortfall.
+ */
+export function arithmeticOf(answer: string): string | null {
+  const s = new RegExp(DIST + ' short of (?:the expected length|it)').exec(answer);
+  const a = new RegExp('ends at ' + DIST).exec(answer);
+  const p = new RegExp('\\+/- ' + DIST).exec(answer.slice(a ? a.index : 0));
+  const e = new RegExp('expected length \\(' + DIST).exec(answer);
+  if (!s || !a || !p || !e) return null;
+  const [A, P, S, E] = [meters(a[1], a[2]), meters(p[1], p[2]), meters(s[1], s[2]), meters(e[1], e[2])];
+  return Math.abs(E - A - S) <= P + 1 + 0.0005 * E ? null : `the answer's numbers disagree: ${E} - ${A} != ${S} (+/- ${P})`;
+}
 
 export function classOf(f: FaultFinding): OutcomeClass | 'pass-without-reaching' | 'other' {
   if (f.outcome === 'break') return 'break';
@@ -30,6 +48,14 @@ async function judge(c: GridCase): Promise<{ got: string; ok: boolean; line: str
   const got = classOf(f);
   let ok = c.mustEither ? (c.mustEither as string[]).includes(got) : got === c.must;
   let got2 = '';
+  // every answer's stated end, shortfall and expected length agree arithmetically within its stated range
+  {
+    // (in meters, so the numbers parse; the arithmetic is the same in feet)
+    const a = await withUnits('m', () => deterministicAsk(ctx, { traceId: st.id, expectedLengthM: Math.max(1, c.expectedEndM - launchM) }));
+    const wrong = arithmeticOf(a.answer);
+    if (/ short of (the expected length|it)/.test(a.answer)) arithmeticRead.n++;
+    if (wrong) { ok = false; got2 += ` (${wrong}: ${a.answer.slice(0, 200)})`; }
+  }
   // cannot tell: the words say so too (no PASS, no "reaches", no "no end of the light was found")
   if (ok && got === 'cannot') {
     const a = await deterministicAsk(ctx, { traceId: st.id, expectedLengthM: Math.max(1, c.expectedEndM - launchM) });
@@ -51,6 +77,8 @@ async function judge(c: GridCase): Promise<{ got: string; ok: boolean; line: str
   return { got, ok, line: `${ok ? 'ok  ' : 'FAIL'} ${c.name.padEnd(86)} must ${(c.mustEither ? c.mustEither.join('|') : c.must).padEnd(7)} got ${got}${where}${got2} (conf ${f.confidence})` };
 }
 
+/** How many answers stated a shortfall the arithmetic check read (it must not be vacuous). */
+const arithmeticRead = { n: 0 };
 /** Answers whose +/- was widened to cover the trace's end (counted for the report). */
 const widened: Array<{ name: string; from: number; to: number; right: boolean }> = [];
 const widenedSummary = (label: string) => {
@@ -70,7 +98,8 @@ describe('end-of-fiber grid', () => {
       lines.push(r.line);
       if (!r.ok) bad.push(r.line);
     }
-    if (process.env.GRID_PRINT) console.log(lines.join('\n') + `\n${cases.length - bad.length} / ${cases.length} cells pass\n` + widenedSummary('grid'));
+    if (process.env.GRID_PRINT) console.log(lines.join('\n') + `\n${cases.length - bad.length} / ${cases.length} cells pass\n` + widenedSummary('grid') + `\narithmetic read on ${arithmeticRead.n} answers`);
+    assert.ok(arithmeticRead.n > 50, 'the arithmetic check read the answers: ' + arithmeticRead.n);
     widened.length = 0;
     assert.deepEqual(bad, [], `${bad.length} of ${cases.length} cells give the wrong answer`);
   });
