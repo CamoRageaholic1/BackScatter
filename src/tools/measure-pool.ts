@@ -54,8 +54,9 @@ export class RetryLaterError extends ServiceError {
 /**
  * Work units per owner, as a token bucket: `perMinUnits` come back each minute, at most `burstUnits` are kept. A request
  * is let in while the owner's bucket is above zero, whatever it may cost, and each tool takes what it really counted when
- * it ends (its whole tool budget when it timed out or its worker died, the work being unknown), so the bucket can go
- * below zero by what is in flight (at most perOwner tools) and the owner then waits until it is back above zero. What a
+ * it ends, before its in-flight slot frees (its whole tool budget when it timed out or its worker died, the work being
+ * unknown), so the bucket can go below zero by what is in flight, at most perOwner tools of at most one tool budget
+ * each, and the owner then waits until it is back above zero. What a
  * key spends is the work done: an honest readout that counts 10 M is never refused because the bucket could not cover
  * the most it might have counted.
  */
@@ -205,6 +206,13 @@ export class MeasurePool {
           if (m.ok && m.out && m.out.op === part.op) return { done: m.out };
           return { fail: new Error('The measurement could not be run: ' + cleanText(m.message ?? 'no result', 200)) };
         },
+        // each tool pays as it ends, before its slot frees: what it counted, or its whole tool budget when it was stopped
+        // in its worker (its work unknown); a tool that never ran pays nothing
+        settled: (o: { ok: true; value: SampleJobOut } | { ok: false; error: Error }) => {
+          if (!this.work) return;
+          if (o.ok) this.work.charge(owner, jobUnits(o.value));
+          else if (o.error instanceof ServiceError && RAN.has(o.error.code)) this.work.charge(owner, jobMaxUnits(part));
+        },
       };
     };
     const queueKey = this.fairBy === 'request' ? `${owner}\u0000${++this.requests}` : owner;
@@ -218,16 +226,7 @@ export class MeasurePool {
         return e;
       },
     });
-    const outs = settled.map((r, i): SampleJobOut | Error => {
-      if (r.status === 'fulfilled') {
-        this.work?.charge(owner, jobUnits(r.value));
-        return r.value;
-      }
-      const e = r.reason as Error & { code?: string };
-      // a tool stopped in its worker counts its whole budget (its work is unknown); one that never ran counts nothing
-      if (e instanceof ServiceError && RAN.has(e.code)) this.work?.charge(owner, jobMaxUnits(parts[i]));
-      return e;
-    });
+    const outs = settled.map((r): SampleJobOut | Error => (r.status === 'fulfilled' ? r.value : (r.reason as Error)));
     // a failure that is not the tool's own (the shutdown, a reply that is not a result) fails the call, as before
     const ownError = (o: Error) => withdrawn.has(o) || (o instanceof ServiceError && RAN.has(o.code));
     const fatal = outs.find((o): o is Error => o instanceof Error && !ownError(o));
