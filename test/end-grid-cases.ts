@@ -32,6 +32,14 @@ export interface GridCase {
   unsure?: string;
   /** either class is right, by whether the trace shows the light there (an angled far end past a splitter) */
   mustEither?: OutcomeClass[];
+  /** a break answer off the position is right when its stated range covers the break, widened, with the warning and lower confidence */
+  honestRange?: boolean;
+  /**
+   * hand-built samples drop from backscatter to noise in one sample, with no pulse-shaped fall, so the
+   * analysis (which expects the fall) places such an end up to about 1.5 pulse widths early: the stated
+   * range is checked against the break with that much slack. Simulated shots get none.
+   */
+  rangeSlackM?: number;
 }
 
 const LAMBDA = 1550;
@@ -197,22 +205,25 @@ export function namedCases(): GridCase[] {
   const W = wOf(100);
   const out: GridCase[] = [];
   const brk = (name: string, bytes: () => Uint8Array, expectedEndM: number, atM: number, tolM = Math.max(1.5 * W, 50), unsure?: string): GridCase => ({ name, bytes, expectedEndM, must: 'break', atM, tolM, ...(unsure ? { unsure } : {}) });
+  const withSlack = (c: GridCase, pulseNs = 100): GridCase => ({ ...c, rangeSlackM: 1.5 * wOf(pulseNs) });
+  /** a hand-built break (see rangeSlackM) */
+  const handBrk = (name: string, bytes: () => Uint8Array, expectedEndM: number, atM: number, pulseNs = 100): GridCase => ({ ...brk(name, bytes, expectedEndM, atM, Math.max(1.5 * wOf(pulseNs), 50)), rangeSlackM: 1.5 * wOf(pulseNs) });
   const ghostLink = (connM: number, breakM: number, refl: number) => [{ t: 'fiber', len: connM }, { t: 'connector', loss: 0.3, refl }, { t: 'fiber', len: breakM - connM }, { t: 'end', refl: -14.7 }];
   // round 1 (the lead and the first sweep)
   for (const seedN of [5, 9]) out.push(brk(`lead: -35 dB connector at 2.5 km, break at 5 km (2 x 2.5 km), seed ${seedN}`, () => sim(ghostLink(2500, 5000, -35), 100, 20000, (d) => [front, { xM: d(2500), type: 'reflective', lossDb: 0.3, reflDb: -35 }, endAt(d(5000), -14.7)], seedN), 10000, 5000));
   out.push(brk('lead: control, break at 5.3 km', () => sim(ghostLink(2500, 5300, -35), 100, 20000, (d) => [front, { xM: d(2500), type: 'reflective', lossDb: 0.3, reflDb: -35 }, endAt(d(5300), -14.7)], 5), 10000, 5300));
   out.push(brk('lead: control, -55 dB connector', () => sim(ghostLink(2500, 5000, -55), 100, 20000, (d) => [front, { xM: d(2500), type: 'reflective', lossDb: 0.3, reflDb: -55 }, endAt(d(5000), -14.7)], 5), 10000, 5000));
-  out.push(brk('sweep: light ends at 5 km, the table end at 10 km (P3)', () => handSor({ lightEndM: 5000, markerM: 10000 }), 10000, 5000));
+  out.push(handBrk('sweep: light ends at 5 km, the table end at 10 km (P3)', () => handSor({ lightEndM: 5000, markerM: 10000 }), 10000, 5000));
   // round 2
   out.push({ name: 'review 2: a hand-built far-end reflection 8 dB over the noise at the marker', bytes: () => handSor({ lightEndM: 5000, markerM: 10000, endSpikeDb: 8 }), expectedEndM: 10000, must: 'reaches' });
-  out.push(brk('review 2: no end flag, the break listed as a plain reflection', () => handSor({ lightEndM: 5000, markerM: null, listAtLight: true }), 10000, 5000));
-  out.push(brk('review 2: 1 us, light ends at 9.2 km, marker at 10 km', () => handSor({ lightEndM: 9200, markerM: 10000, pulseNs: 1000, dx: 2, n: 15000 }), 10000, 9200, 1.5 * wOf(1000)));
-  out.push(brk('review 2: 10 us, light ends at 32 km, marker at 40 km', () => handSor({ lightEndM: 32000, markerM: 40000, pulseNs: 10000, dx: 4, n: 20000 }), 40000, 32000, 1.5 * wOf(10000)));
-  out.push(brk('review 2: a table reflection at 7 km in the noise between', () => handSor({ lightEndM: 5000, markerM: 10000, extra: [7000] }), 10000, 5000));
-  out.push(brk('review 2: noise 2 dB higher between the ends', () => handSor({ lightEndM: 5000, markerM: 10000, raiseBetweenDb: 2 }), 10000, 5000, Math.max(1.5 * W, 50),
-    'a 38 dB cliff, then 5 km 2 dB over the later noise, no reflection or step at the marker: read as a break (FAIL); the reviewer preferred cannot tell. Neither says PASS'));
-  out.push(brk('review 2: noise clipped flat after the light', () => handSor({ lightEndM: 5000, markerM: 10000, clipDb: -45.5 }), 10000, 5000));
-  out.push(brk('review 2: the light with no loss at its end, marker far past (a re-saved file)', () => handSor({ lightEndM: 5000, markerM: 10000, listAtLight: true }), 10000, 5000));
+  out.push(handBrk('review 2: no end flag, the break listed as a plain reflection', () => handSor({ lightEndM: 5000, markerM: null, listAtLight: true }), 10000, 5000));
+  out.push(handBrk('review 2: 1 us, light ends at 9.2 km, marker at 10 km', () => handSor({ lightEndM: 9200, markerM: 10000, pulseNs: 1000, dx: 2, n: 15000 }), 10000, 9200, 1000));
+  out.push(handBrk('review 2: 10 us, light ends at 32 km, marker at 40 km', () => handSor({ lightEndM: 32000, markerM: 40000, pulseNs: 10000, dx: 4, n: 20000 }), 40000, 32000, 10000));
+  out.push(handBrk('review 2: a table reflection at 7 km in the noise between', () => handSor({ lightEndM: 5000, markerM: 10000, extra: [7000] }), 10000, 5000));
+  out.push(withSlack(brk('review 2: noise 2 dB higher between the ends', () => handSor({ lightEndM: 5000, markerM: 10000, raiseBetweenDb: 2 }), 10000, 5000, Math.max(1.5 * W, 50),
+    'a 38 dB cliff, then 5 km 2 dB over the later noise, no reflection or step at the marker: read as a break (FAIL); the reviewer preferred cannot tell. Neither says PASS')));
+  out.push(handBrk('review 2: noise clipped flat after the light', () => handSor({ lightEndM: 5000, markerM: 10000, clipDb: -45.5 }), 10000, 5000));
+  out.push(handBrk('review 2: the light with no loss at its end, marker far past (a re-saved file)', () => handSor({ lightEndM: 5000, markerM: 10000, listAtLight: true }), 10000, 5000));
   out.push({ name: 'review 2: a loss listed where the light ends, marker far past', bytes: () => handSor({ lightEndM: 5000, markerM: 10000, listLossAtLight: 18 }), expectedEndM: 10000, must: 'cannot' });
   out.push({ name: 'review 2 note: a marker 500 m before the real end of a healthy fiber', bytes: () => handSor({ lightEndM: 10000, markerM: 9500 }), expectedEndM: 10000, must: 'reaches' });
   out.push({ name: 'review 2 note: a trace that fades into the noise at the OTDR\'s marker', bytes: () => handSor({ lightEndM: 0, markerM: 10530, fade: true }), expectedEndM: 20000, must: 'cannot' });
@@ -235,11 +246,40 @@ export function namedCases(): GridCase[] {
     });
   }
   out.push(brk('review 3: no end flag, a break at 500 m taken as the launch cable end', () => sim([{ t: 'fiber', len: 500 }, { t: 'break', refl: -14.7 }], 100, 20000, (d) => [front, plainAt(d(500), -14.7)]), 9000, 500));
-  out.push(brk('review 3: the marker within 20 m of the end of the record', () => handSor({ lightEndM: 5000, markerM: 19990 }), 20000, 5000));
+  // review 5: the answer must not contradict its own numbers
+  out.push({
+    name: 'review 5: break at 30 km, expected 33 km, 10 us (a 3 km shortfall inside the 4.1 km the pulse cannot resolve)',
+    bytes: () => sim([{ t: 'fiber', len: 30000 }, { t: 'break', refl: -35 }], 10000, 66000, (d) => [front, endAt(d(30000), -35)]),
+    expectedEndM: 33000, must: 'cannot',
+  });
+  out.push(handBrk('review 3: the marker within 20 m of the end of the record', () => handSor({ lightEndM: 5000, markerM: 19990 }), 20000, 5000));
   return out;
 }
 
-export const allGridCases = (): GridCase[] => [...breakGrid(), ...healthyGrid(), ...namedCases()];
+/**
+ * Long pulses against a short shortfall (review 5): the light ends s short of the expected length, with the
+ * table's end at the break or at the expected length. Inside the shot's +/- (one pulse width) the fiber
+ * reaches; past it but inside what the pulse cannot resolve (4 pulse widths) one trace cannot tell; past
+ * that it is a break.
+ */
+export function pulseGrid(): GridCase[] {
+  const out: GridCase[] = [];
+  for (const [pulseNs, L] of [[1000, 9000], [10000, 30000], [20000, 60000]] as const) {
+    const W = wOf(pulseNs);
+    for (const k of [0.5, 2, 3.5, 6]) for (const marker of ['at the break', 'at the expected length'] as const) {
+      const B = Math.round(L - k * W);
+      const must: OutcomeClass = k <= 1 ? 'reaches' : k <= 4 ? 'cannot' : 'break';
+      out.push({
+        name: `pulse ${pulseNs} ns: light ends ${k} W (${Math.round(k * W)} m) short of ${L} m, marker ${marker}`,
+        bytes: () => sim([{ t: 'fiber', len: B }, { t: 'break', refl: -35 }], pulseNs, 2 * L, (d) => [front, endAt(marker === 'at the break' ? d(B) : d(L), -35)]),
+        expectedEndM: L, must, ...(must === 'break' ? { atM: B, tolM: Math.max(1.5 * W, 50) } : {}),
+      });
+    }
+  }
+  return out;
+}
+
+export const allGridCases = (): GridCase[] => [...breakGrid(), ...healthyGrid(), ...pulseGrid(), ...namedCases()];
 
 // ── a generated sweep off the grid (the reviewers' method): random variants per family, judged only on
 // the answers that are never right. A broken fiber never reads as reaching (or PASS) and points at the
@@ -295,7 +335,7 @@ export function sweepCases(count: number, seed0 = 20261127): GridCase[] {
       out.push({
         name: `sweep ${i}: break ${refl ?? 'non-reflective'} dB at ${B} m, ${pulseNs} ns, ${before}${before === 'splitter' ? ' 1:' + ratio : ''}, marker ${offset}, seed ${seed}`,
         bytes: () => sim(els, pulseNs, Math.max(2 * L, 4 * B), table, seed),
-        expectedEndM: L, must: 'break', mustEither: ['break', 'cannot'], atM: B, tolM: Math.max(1.5 * W, 50) + near,
+        expectedEndM: L, must: 'break', mustEither: ['break', 'cannot'], atM: B, tolM: Math.max(1.5 * W, 50) + near, honestRange: true,
       });
     } else {
       // a healthy fiber: plain, past a splitter, with an angled far end, a launch cable, with or without an end flag
