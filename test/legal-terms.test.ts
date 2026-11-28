@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { buildApp } from '../src/http/app.js';
 import { loadConfig } from '../src/config.js';
-import { fillLegal, legalFacts } from '../src/web/legal.js';
+import { fillLegal, legalFacts, type LegalFacts } from '../src/web/legal.js';
 import { TERMS_VERSION } from '../src/web/terms.js';
 import { DIG_SAFE_LINE } from '../src/report/text.js';
 import { cableReportPdf, fiberReportPdf } from '../src/report/index.js';
@@ -27,6 +27,45 @@ const PINNED_TERMS: Record<string, string> = {
   // clause gained "To the extent the law allows" (nothing was released under the earlier pin, so the version stays)
   '2026-11-27': '24f5e4b3be2d38bb4e8f1439bfd910bb0cb2bc449bfcedf88a64a5506696d8bb',
 };
+
+/**
+ * The Privacy section as a person reads it. Its two slots (where traces are kept, which AI service gets data and what it
+ * gets) are filled from src/web/legal.ts, so the raw template above cannot pin them. One hash per way the slots read: the
+ * AI service (none, Anthropic, Bedrock) with and without the second opinion, and traces in memory or on disk. A change to
+ * any of that text needs a new TERMS_VERSION and its own entry here, like the table above. Never edit a past entry.
+ */
+const PINNED_PRIVACY_SHOWN: Record<string, Record<string, string>> = {
+  // re-pinned before any release, with the second-opinion disclosure now saying that the second opinion always sends the file
+  // text it finds (nothing was released under the earlier text, so the version stays)
+  '2026-11-27': {
+    'no AI, traces in memory': '8d62d66df31b6763400656b9f3bdfb1991c5de656220138c197fe2d99bb8198a',
+    'no AI, traces on disk': 'f34e533be3ee49a12295741d6a96f04395469f7af5336ba409a8d8b03e4deb10',
+    'Anthropic, traces in memory': '628ce83a9c10411a397d74958d4f449806cad5f9a36551ed063a0f0cfe61ddb6',
+    'Anthropic, traces on disk': '242f0ac248659f7f6664ef43b13a588e4ead6ef8427c1ea9f059eb6cabde229d',
+    'Anthropic with second opinion, traces in memory': 'aebbd1d0c0dc1989c1707fd06eb82c00cf390cfa59cd129f6ae7180baa1f3b00',
+    'Anthropic with second opinion, traces on disk': 'ac126e5cf508accd892acca6db1b0815e1384441e2f061ae4c1060265df18ad8',
+    'Bedrock, traces in memory': '87019adddbce29397723eb3db59c4bca5ec4b2783dd5f66d81722d205a1a7349',
+    'Bedrock, traces on disk': 'ed45fb95e4a3378d4fe15fec77c4bfb6e9b82473616d5c710114b1b20aea728a',
+    'Bedrock with second opinion, traces in memory': '98d0100bbedd0b809d911941819223e4bff5f9c82a017c86ff2bb8b9975714be',
+    'Bedrock with second opinion, traces on disk': '74293b471b45bee288eabd5b483a8511ecbc37f810f5e97584a96078f5838659',
+  },
+};
+const AI_MODES: Array<[string, LegalFacts['ai'], boolean]> = [
+  ['no AI', 'off', false],
+  ['Anthropic', 'anthropic', false],
+  ['Anthropic with second opinion', 'anthropic', true],
+  ['Bedrock', 'bedrock_mantle', false],
+  ['Bedrock with second opinion', 'bedrock_mantle', true],
+];
+const KEPT: Array<[string, boolean]> = [['in memory', false], ['on disk', true]];
+/** Every fact set the Privacy section can read differently for, by label. */
+function privacyCases(): Array<[string, LegalFacts]> {
+  const out: Array<[string, LegalFacts]> = [];
+  for (const [aiLabel, ai, review] of AI_MODES) {
+    for (const [keptLabel, onDisk] of KEPT) out.push([`${aiLabel}, traces ${keptLabel}`, { ttlMin: 60, onDisk, ai, review, auth: 'apikey', gate: null, idp: [] }]);
+  }
+  return out;
+}
 
 const GATE = { AUTH_MODE: 'proxy', AUTH_PROXY: 'cloudflare', AUTH_CF_TEAM: 'team-test', AUTH_CF_AUD: 'a'.repeat(64) };
 const LAN = { AUTH_MODE: 'lan', LAN_HOSTS: 'localhost' };
@@ -79,6 +118,23 @@ describe('terms of use: a click to accept', () => {
     assert.ok(PINNED_TERMS[TERMS_VERSION], `no pinned hash for terms version ${TERMS_VERSION}: add one (the text hashes to ${got})`);
     assert.equal(got, PINNED_TERMS[TERMS_VERSION], `the terms text changed without a new TERMS_VERSION in src/web/terms.ts (it now hashes to ${got})`);
     assert.equal(new Set(Object.values(PINNED_TERMS)).size, Object.keys(PINNED_TERMS).length, 'each version has its own text');
+  });
+
+  it('pins the Privacy text as shown, for every AI mode and for where traces are kept', () => {
+    const html = readFileSync(join(process.cwd(), 'src/web/static/index.html'), 'utf8');
+    const pinned = PINNED_PRIVACY_SHOWN[TERMS_VERSION];
+    assert.ok(pinned, `no pinned Privacy hashes for terms version ${TERMS_VERSION}: add them (run this test and copy the hashes it reports)`);
+    const got: Record<string, string> = {};
+    for (const [label, facts] of privacyCases()) {
+      const shown = between(fillLegal(html, facts), '<section aria-labelledby="legal-privacy">', '</section>');
+      assert.ok(!shown.includes('<!--legal:'), `${label}: every slot is filled`);
+      got[label] = sha256(shown);
+    }
+    assert.deepEqual(Object.keys(pinned).sort(), Object.keys(got).sort(), 'one pinned hash for each way the Privacy text can read');
+    for (const label of Object.keys(got)) {
+      assert.equal(got[label], pinned[label], `the Privacy text shown for "${label}" changed without a new TERMS_VERSION in src/web/terms.ts (it now hashes to ${got[label]})`);
+    }
+    assert.equal(new Set(Object.values(got)).size, Object.keys(got).length, 'each way of reading the Privacy text is different, so a slot that stopped varying is noticed');
   });
 
   it('shows the version in both dialogs, and its date as the last-updated date', async () => {
