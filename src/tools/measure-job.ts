@@ -137,7 +137,7 @@ export function samplesOf(sor: MeasureSor): MeasureSor {
 
 /**
  * The most work a job may count: each call's tool budget (MEASURE_LIMITS), with the 15 % a walk may run over its budget on
- * the position it had already started. What a per-key work budget reserves before the job runs (measure-pool.ts).
+ * the position it had already started. What a tool stopped in its worker (its work unknown) costs the per-key work budget (measure-pool.ts).
  */
 export function jobMaxUnits(job: SampleJob): number {
   return job.calls.reduce((s, c) => s + Math.ceil(MEASURE_LIMITS.toolBudget[c.tool] * 1.15), 0);

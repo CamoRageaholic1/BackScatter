@@ -382,13 +382,9 @@ export const MEASURE_FULL_REQUEST = 8;
 /**
  * The measurement work one key (or signed-in account) may spend, in the measurements' work units (src/measure/lsa.ts;
  * about a nanosecond each on the 2024 laptop they were measured on): 40,000 M a minute, two thirds of one measure worker,
- * with up to 120,000 M saved. What a key spends follows the work done, not the number of requests or tools: the page's
- * cursor readout (5 tools) counts 3 to 23 M on most vendor sample files and at most 1,035 M on the slowest of them
- * (example5), so a person reading one cursor pair every 2 s on that file (31,050 M a minute) never meets it, and on the
- * other files the request limit (RATE_LIMIT_PER_MIN) comes first. A request built to spend every budget (8 heavy tools,
- * 11,200 M) gets about 10 of them back to back (about 2 minutes of one worker), then two thirds of a worker. No request
- * or tool count can do this: such a request is one request and 8 tools, the same as an honest batch (docs/api.md).
- * Not applied in the no-key modes, where everyone is one owner and only the pool's own limits stand.
+ * with up to 120,000 M saved. What a key spends follows the work done, not the number of requests or tools: the page's readout (5 tools) costs a median 332 M and at most 706 M on the slowest vendor sample file (example5, 60 cursor pairs measured), and 3 to 23 M on the others. A request is let in while the key has work left, whatever it may cost, and each tool pays what it counted, so the cheapest readout is never refused for what it might have cost. At the request limit (120 readouts a minute), a non-stop session of the worst example5 readouts lasts about 2.7 minutes before the first 429 and one of median readouts never meets it; the page sends nothing while a cursor is dragged (one readout 150 ms after release) and cancels a readout still on its way when it sends the next, and a measured 2-minute session at that cadence on example5 got no 429. One key flooding the heaviest requests (11,200 M each) gets its saved work and at most 20 tools of overdraft once (152,000 M, about 2.5 minutes of one worker), then 40,000 M a minute, two thirds of a worker.
+ * No request or tool count can do this: such a request is one request of 8 tools, the same as an honest batch
+ * (docs/configuration.md). Not applied in the no-key modes or a local process, where only the pool's own limits stand.
  */
 export const MEASURE_WORK = Object.freeze({ perMinUnits: 40_000_000_000, burstUnits: 120_000_000_000 });
 
