@@ -170,13 +170,22 @@ function lightEnd(t: AnalyzedTrace): TraceEvent | null {
  * break, the other as reaching it). A loss pick on a fiber whose two ends agree on that is not touched.
  * Stored in meters at upload and written in the reader's unit here.
  */
-const END_WARNING = /^The OTDR marked the end at |^The OTDR's end-of-fiber marker at |^The OTDR's table lists a /;
-/** The trace shows no light reaching the OTDR's end marker, but the OTDR measured a loss where the light ends: undecided on one trace. */
-const endUnconfirmed = (t: AnalyzedTrace) => (t.events ?? []).some((e) => e.flags.includes('end-not-seen-on-trace'));
+const END_WARNING = /^The OTDR marked the end at |^The OTDR's end-of-fiber marker at |^No light is seen past /;
+/** An OTDR end the trace does not show light reaching (analysis flag): the fiber is seen only to the engine's end. */
+const notSeen = (e: TraceEvent) => e.flags.includes('end-not-seen-on-trace');
+/** How far this trace shows light, for an end event: the engine's end when the light is not seen to the OTDR's end. */
+function seenTo(t: AnalyzedTrace, e: TraceEvent): number {
+  return notSeen(e) ? (t.engineEvents ?? []).find((x) => x.type === 'end')?.xM ?? e.xM : e.xM;
+}
+/** With an expected far end: the light is seen short of it, at an OTDR end the trace does not confirm. */
+function unconfirmedShort(t: AnalyzedTrace, expectedEndM: number | null): boolean {
+  const end = lightEnd(t);
+  return expectedEndM !== null && !!end && notSeen(end) && seenTo(t, end) < expectedEndM - endTolerance(t, expectedEndM);
+}
 function endWarnings(t: AnalyzedTrace, pick: TraceEvent, expectedEndM: number | null): string[] {
   const ws = (t.warnings ?? []).filter((w) => END_WARNING.test(w));
   if (!ws.length) return [];
-  const moved = endUnconfirmed(t) || (t.events ?? []).some((e) => e.flags.includes('past-light-end') || e.flags.includes('light-continues'));
+  const moved = unconfirmedShort(t, expectedEndM) || (t.events ?? []).some((e) => e.flags.includes('past-light-end') || e.flags.includes('light-continues'));
   let bears = moved || pick.type === 'end';
   if (!bears && expectedEndM !== null) {
     const marker = (t.sorEvents ?? []).find((e) => e.type === 'end' || e.flags.includes('otdr-end-marker'));
@@ -223,14 +232,15 @@ function endTolerance(t: AnalyzedTrace, expectedEndM: number): number {
   return Math.max(0.02 * expectedEndM, 50, 4 * W, 2 * (t.meta.spacingM || 0));
 }
 
-const fades = (e: TraceEvent) => e.flags.includes('in-noise') || e.flags.includes('near-noise');
+/** An end that is not proof of a break: the light fades into the noise there, or the OTDR's end is not seen on the trace. */
+const fades = (e: TraceEvent) => e.flags.includes('in-noise') || e.flags.includes('near-noise') || notSeen(e);
 
 /** Which kind of answer the picked event is. A verdict never comes from this: only from the grade or the ends-short check. */
 export function outcomeOf(t: AnalyzedTrace, e: TraceEvent, expectedEndM: number | null, concern: Concern | null): FindingOutcome {
   if (e.role === 'fault') return 'marked_fault';
   if (e.type === 'end') {
     if (expectedEndM === null) return 'end_of_fiber';
-    if (e.xM < expectedEndM - endTolerance(t, expectedEndM)) return fades(e) ? 'end_of_fiber' : 'break';
+    if (seenTo(t, e) < expectedEndM - endTolerance(t, expectedEndM)) return fades(e) ? 'end_of_fiber' : 'break';
     return 'reaches_expected';
   }
   if (concern) return 'event_of_concern';
@@ -238,11 +248,21 @@ export function outcomeOf(t: AnalyzedTrace, e: TraceEvent, expectedEndM: number 
   return 'no_clear_fault';
 }
 
-/** With an expected far end: the light reaches it (or runs past the range). Null without one. */
+/** With an expected far end: the light is seen to it (or runs past the range). Null without one. */
 function reaches(t: AnalyzedTrace, expectedEndM: number | null): boolean | null {
   if (expectedEndM === null) return null;
   const end = lightEnd(t);
-  return end === null || end.xM >= expectedEndM - endTolerance(t, expectedEndM);
+  return end === null || seenTo(t, end) >= expectedEndM - endTolerance(t, expectedEndM);
+}
+
+/**
+ * No PASS for a fiber the trace does not show reaching its expected far end, unless it is a break (FAIL):
+ * a fade or an unconfirmed end short of it cannot tell, so the verdict is left out (null). A failing
+ * grade stays: its checks fail whatever the end.
+ */
+function noPassWithoutReaching(t: AnalyzedTrace, expectedEndM: number | null, outcome: FindingOutcome, grade: FaultFinding['grade']): FaultFinding['grade'] {
+  if (!grade || !grade.pass || outcome === 'break' || outcome === 'marked_fault') return grade;
+  return reaches(t, expectedEndM) === false ? null : grade;
 }
 
 /**
@@ -251,7 +271,7 @@ function reaches(t: AnalyzedTrace, expectedEndM: number | null): boolean | null 
  */
 function continuityGrade(t: AnalyzedTrace, e: TraceEvent, expectedEndM: number | null, grade: FaultFinding['grade']): FaultFinding['grade'] {
   if (expectedEndM === null || e.type !== 'end' || e.role === 'fault' || fades(e)) return grade;
-  if (e.xM >= expectedEndM - endTolerance(t, expectedEndM)) return grade;
+  if (seenTo(t, e) >= expectedEndM - endTolerance(t, expectedEndM)) return grade;
   // Both distances on the same basis as the headline: past the launch cable (the OTDR's own reading is labeled).
   // With no detected launch cable the OTDR's number is the only number: no basis label, no repeat.
   const launchM = launchOf(t);
@@ -368,16 +388,16 @@ export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<Faul
   const point = pointOf(stored, fault.event);
   const around0 = await around(ctx, stored, expectedEndM);
   const quality = around0.quality;
-  const grade = continuityGrade(t, fault.event, expectedEndM, around0.grade);
   const concern = concernOf(fault.event, around0.checks);
   const outcome = outcomeOf(t, fault.event, expectedEndM, concern);
+  const grade = noPassWithoutReaching(t, expectedEndM, outcome, continuityGrade(t, fault.event, expectedEndM, around0.grade));
   const gainers = possibleGainers(stored, fault.event);
   const lw = launchWarning(stored);
   const ghost = ghostThatWouldBePicked(ctx, t, expectedEndM, fault.event);
   const warnings = cleanList([...(gainers.length ? [gainerWarning(t, gainers)] : []), ...endWarnings(t, fault.event, expectedEndM), ...(ghost ? [ghostWarning(t, ghost, true)] : []), ...pick.notes, ...(lw ? [lw] : [])], 8, 600);
   let confidence: FaultFinding['confidence'] = 'high';
   if (warnings.length || (expectedLengthM === null && fault.event.type === 'end' && fault.event.role !== 'fault')) confidence = 'medium';
-  if (pick.lowSignal || quality?.severity === 'fail' || gainers.length || endUnconfirmed(t)) confidence = 'low';
+  if (pick.lowSignal || quality?.severity === 'fail' || gainers.length || unconfirmedShort(t, expectedEndM)) confidence = 'low';
   const alts = (fault.alternatives ?? []).filter((x) => x.event.id !== fault.event.id).slice(0, 3);
   // The gainer itself is a candidate: the splice where the fiber type changes may be the bad one.
   const g0 = gainers.find((g) => g.event.id !== fault.event.id && !alts.some((x) => x.event.id === g.event.id));
@@ -414,16 +434,16 @@ export async function describeEvent(ctx: ServiceCtx, a: { traceId: string; event
   const point = pointOf(stored, event);
   const around0 = await around(ctx, stored, expectedEndM);
   const quality = around0.quality;
-  const grade = continuityGrade(t, event, expectedEndM, around0.grade);
   const concern = concernOf(event, around0.checks);
   const outcome = outcomeOf(t, event, expectedEndM, concern);
+  const grade = noPassWithoutReaching(t, expectedEndM, outcome, continuityGrade(t, event, expectedEndM, around0.grade));
   const lw = launchWarning(stored);
   // The same gainer rule as find_fault (possibleGainers: loss picks only, the 5-point loss window): an event
   // the caller names, such as the model's alternative after a disagreement, must not look safer than it is.
   const gainers = possibleGainers(stored, event);
   const ghostNamed = event.flags.includes('possible-ghost') && !event.flags.includes('ignored') && event.role !== 'ghost';
   const warnings = cleanList([...(gainers.length ? [gainerWarning(t, gainers)] : []), ...endWarnings(t, event, expectedEndM), ...(ghostNamed ? [ghostWarning(t, event, false)] : []), ...(lw ? [lw] : [])], 8, 600);
-  const confidence: FaultFinding['confidence'] = gainers.length ? 'low' : 'medium';
+  const confidence: FaultFinding['confidence'] = gainers.length || unconfirmedShort(t, expectedEndM) ? 'low' : 'medium';
   const g0 = gainers.find((g) => g.event.id !== event.id);
   const alternatives = g0
     ? [{ event: g0.event, why: cleanText(`possible gainer (reads ${g0.lossDb.toFixed(2)} dB from this end): a splice between two fiber types; its true loss needs the two-way average`, 200), pastLaunchM: g0.event.xM - launchM }]
