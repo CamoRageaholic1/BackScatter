@@ -29,7 +29,7 @@ import { compactEvent } from '../tools/compact.js';
 import { findFault } from '../tools/finding.js';
 import { plotInputOf, renderPlotCached } from '../tools/plot.js';
 import { cleanText, round, untrustedBlock } from '../tools/sanitize.js';
-import { allEvents, getStored, resolutionM, ServiceError, traceNotFound } from '../tools/service.js';
+import { allEvents, getStored, resolutionM, sameStoredTrace, ServiceError, traceNotFound } from '../tools/service.js';
 import type { ServiceCtx } from '../tools/types.js';
 import { currentUnits, fmtDist, withDefaultUnits } from '../units.js';
 import { createAnthropicClient } from './anthropic.js';
@@ -516,7 +516,7 @@ async function reviewIn(ctx: ServiceCtx, input: ReviewInput, opts: ReviewOptions
   for (let attempt = 0; attempt < 2 && !parsed; attempt++) {
     // Immediately before anything about the trace goes out: it must still be there (SECURITY.md: a delete removes it at
     // once). A review whose trace was deleted or expired since its route read it sends nothing and answers 404.
-    if (!(await ctx.repo.get(ctx.principal, stored.id))) throw traceNotFound(ctx, stored.id);
+    if (!sameStoredTrace(stored, await ctx.repo.get(ctx.principal, stored.id))) throw traceNotFound(ctx, stored.id);
     let msg: Anthropic.Message;
     try {
       msg = await call();

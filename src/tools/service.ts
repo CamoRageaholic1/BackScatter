@@ -216,7 +216,7 @@ export async function getStored(ctx: ServiceCtx, id: string): Promise<StoredTrac
   // version and one length. But only while the trace is still there: once it is deleted or has expired, nothing of it is
   // handed out again (SECURITY.md: a delete removes the trace at once), so a running ask cannot send it to the AI service.
   if (ctx.pinned && isTraceId(id) && ctx.pinned.id === id) {
-    if (!(await ctx.repo.get(ctx.principal, id))) throw traceNotFound(ctx, id);
+    if (!sameStoredTrace(ctx.pinned, await ctx.repo.get(ctx.principal, id))) throw traceNotFound(ctx, id);
     return ctx.pinned;
   }
   return viewOf(await getRaw(ctx, id));
@@ -263,13 +263,24 @@ export async function clearLabels(ctx: ServiceCtx, traceId: string): Promise<Sto
 }
 
 /**
+ * Is `now` still the stored trace `pinned` was read from, and not one stored again under the same id since (the same bytes
+ * uploaded after a delete, or a replace with another launch)? A trace id is the file's sha256, so it comes back; createdAt
+ * does not: the store sets it only when it stores an analysis (an upload or a replace), keeps it on every change of the
+ * labels, events or length and on a same-bytes reuse, and reloads it from the metadata file after an eviction or a restart
+ * on the same PERSIST_DIR (src/store.ts). Null `now` (deleted or expired) is never the same.
+ */
+export function sameStoredTrace(pinned: StoredTrace, now: StoredTrace | null): now is StoredTrace {
+  return !!now && now.id === pinned.id && now.sha256 === pinned.sha256 && now.createdAt === pinned.createdAt;
+}
+
+/**
  * What an ask or a review says when its trace changed or went away while it ran, or null when it did not. The answer
  * stays the one for the trace as it was when asked (ServiceCtx.pinned); this says so, in code's words. `now` is the
  * route's read after the answer (null: deleted or expired). A change is any of what the answer rests on: the file and
  * its launch, the labels, the hand-added events, the expected length (a reload after an eviction is not a change).
  */
 export function changedWhileAnswering(pinned: StoredTrace, now: StoredTrace | null): string | null {
-  if (!now) return 'The trace was deleted or expired while this answer was prepared. Nothing more about it was sent to the AI service.';
+  if (!sameStoredTrace(pinned, now)) return 'The trace was deleted or expired while this answer was prepared, or stored again since. Nothing more about it was sent to the AI service.';
   const basis = (e: StoredTrace) => JSON.stringify([e.sha256, e.launchM ?? null, e.createdAt, e.expectedM ?? null, e.labels ?? {}, e.added ?? []]);
   return basis(pinned) === basis(now) ? null : 'The trace changed while this answer was prepared (a label, an event, the expected length or the file). This answer is for the trace as it was when asked. Ask again.';
 }
