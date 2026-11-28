@@ -108,19 +108,26 @@ spec:
               # filesystem can stay read-only). SIGTERM follows when it exits.
               exec:
                 command: ["sleep", "30"]
-          # Worst case under 2 GiB (the table is in docs/eks.md, "Memory budget"):
+          # Worst case under 2.5 GiB (the table is in docs/eks.md, "Memory budget"):
           #   trace store, TRACE_MAX_MB in config.env.example     256 MB
           #   2 analysis workers x (512 MB heap + 64 MB young)   1152 MB  (src/tools/analyze-pool.ts, not configurable)
+          #   2 measure workers x (80 heap + 32 cache + 4 samples coming in + 69 working arrays of one tool, measured)
+          #                                                       370 MB  (src/tools/measure-pool.ts, measure-job.ts)
           #   main process allowance                              256 MB
-          #   total                                              1664 MB, leaving 384 MB for memory outside the V8 heaps
-          # The request is what a quiet pod uses with room to spare; the limit is the worst case above.
+          #   total                                              2034 MB, leaving 526 MB for memory outside the V8 heaps
+          # CPU: the main thread, 2 analysis workers and 2 measure workers can all compute at once. The limit is
+          # ANALYZE_WORKERS + 1 cores (docs/operations.md), so either pool and the main thread never compete; with both
+          # pools busy the five threads share 3 cores (a heavy measurement tool then takes about 2.4 s, under its 7 s
+          # timeout) and GET /healthz still answers in milliseconds. The request is one core: the main thread and one
+          # worker, what one person measuring or uploading uses.
+          # The memory request is what a quiet pod uses with room to spare; the limits are the worst case above.
           resources:
             requests:
-              cpu: 250m
+              cpu: "1"
               memory: 1Gi
             limits:
-              cpu: "1"
-              memory: 2Gi
+              cpu: "3"
+              memory: 2560Mi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

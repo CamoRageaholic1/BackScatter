@@ -34,8 +34,10 @@ import { WorkerPool } from './worker-pool.js';
 /**
  * Heap caps per measure worker, MB. Measured peak of the V8 heap in a measure worker (run from source, the tsx loader
  * included): 26 MB for 8 heavy measurements on the largest trace the parser accepts (1,048,576 samples), 17 MB on the
- * largest vendor sample file. The samples themselves are outside the V8 heap (array buffers) and are bounded by the cache
- * (MEASURE_CACHE). A worker that runs out of heap is replaced and its request gets 422 measure_failed.
+ * largest vendor sample file. Outside the heap caps: the cached samples (bounded by MEASURE_CACHE), one trace's samples on
+ * their way in (4 MB at most), and the working arrays of the one tool the worker runs, measured at most 68.5 MB (a section
+ * over a whole 1,048,576-sample trace). About 185 MB a worker in all (docs/eks.md, "Memory budget"). A worker that runs
+ * out of heap is replaced and its tool gets 422 measure_failed.
  */
 export const MEASURE_WORKER_HEAP = Object.freeze({ oldMb: 64, youngMb: 16 });
 

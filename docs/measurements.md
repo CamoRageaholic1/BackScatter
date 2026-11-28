@@ -282,9 +282,9 @@ cursor, and 389 s for the 8 measurements of one request. The bound is a meter, n
   there). That is the worst case, reached by a file whose searches never settle on every one of 8 heavy tools
   (the 389 s request now takes 11.7 s); one measurement is at most about 1.4 s. Those seconds are spent in a
   measure worker thread (`src/tools/measure-pool.ts`), not on the server's main thread, so other requests do not
-  wait for them (the event loop is held about 20 ms for that request), and the worker is stopped at 20 s
-  (`422 measure_timeout`). The budget keeps an honest request well under that; the timeout is the backstop for
-  work the budget does not count.
+  wait for them (the event loop is held about 20 ms for that request). Each tool of a request is a job of its own,
+  stopped at 7 s (`measure_timeout`: a batch answers that tool as an error entry and the others as usual). The
+  budget keeps an honest tool well under that; the timeout is the backstop for work the budget does not count.
 - **The window cap** (`maxWindowSamples`, 32,768 samples). An LSA window, default or given, is cut to this
   (never below the 8 samples or one pulse width the tests need). The default window is max(4 W, 24 samples,
   50 m), so the cap applies only when that is more than 32,768 samples: spacing finer than 1.5 mm, or more than
