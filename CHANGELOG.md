@@ -30,6 +30,7 @@ All of these close findings from the security reviews. Read **Upgrade note** ite
 ### Fixed
 
 - A fiber whose checks fail stays FAIL when the trace cannot show it reaching its expected length: the cable batch no longer marks it not graded. The grade, the fiber PDF (verdict and notes), the fiber CSV (a not graded `far end not confirmed` check on the end row) and the cable PDF and CSV say the far end is not confirmed beside the FAIL.
+- The page puts the kept expected length back in its box after a reload, sends `null` when a kept length is emptied, and drops a grade or an answer whose length is no longer the one on screen (it grades again), so it never shows a result for other inputs.
 
 ## [2.3.2] - 2026-10-31
 

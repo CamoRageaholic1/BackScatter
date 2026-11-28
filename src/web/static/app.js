@@ -38,6 +38,7 @@
     findingStale: false,                   // labels, events or the expected length changed after it
     gradeStale: false,                     // grade settings changed after the last grade
     forms: {},                             // trace id -> { note, expM }: the tech note and expected length per trace
+    expKept: {},                           // trace id -> the expected length (m) the server keeps for it, or null
     restored: {},                          // trace id -> what a re-upload brought back (hand-added events, labels)
     dropped: {},                           // trace id -> labels the server could not keep when the file was stored again
     ask: null,                             // last /v1/ask answer, kept so a unit change can redraw it
@@ -821,7 +822,8 @@
     draw();
     $('ask').disabled = false;
     if (!state.connTouched) $('gr-conn').value = r.trace.meta.wavelengthNm < 1000 ? 'multimode' : 'upc';
-    if (!keepForm) restoreForm(r.id);
+    state.expKept[r.id] = typeof r.expected_length_m === 'number' ? r.expected_length_m : null;
+    if (!keepForm) restoreForm(r.id, state.expKept[r.id]);
     clear($('ai-out')).appendChild(h('p', { class: 'muted', text: 'Press Find the fault for the event, how far past the launch cable it is, the verdict and what to do next.' }));
     clear($('ev-msg'));
     state.evNoteFn = null;
@@ -1525,8 +1527,8 @@
     var out = clear($('ai-out'));
     var body = { trace_id: state.traceId, note: $('note').value };
     if (detOnly) body.deterministic_only = true;
-    try { var exp = expectedValue(); if (exp !== undefined) body.expected_length_m = exp; } catch (e) { out.appendChild(errBox(e.message)); return Promise.resolve(); }
-    var askedExpected = body.expected_length_m;
+    try { var exp = expectedField(state.traceId); if (exp !== undefined) body.expected_length_m = exp; } catch (e) { out.appendChild(errBox(e.message)); return Promise.resolve(); }
+    var askedExpected = body.expected_length_m === null ? undefined : body.expected_length_m, askSuperseded = false;
     state.busy = true;
     var id = state.traceId, btn = $('ask'), askedIn = state.unit;
     btn.disabled = true;
@@ -1535,6 +1537,10 @@
     out.appendChild(h('div', { class: 'wait-block', role: 'status' }, waitLine(aiOn() ? 'Asking the AI. This can take a few seconds' : 'Finding the fault'), h('div', { class: 'skel-lines', 'aria-hidden': 'true' }, h('span', { class: 'skel w60' }), h('span', { class: 'skel w100' }), h('span', { class: 'skel w80' }))));
     return api('/v1/ask', { json: body }).then(function (r) {
       if (id !== state.traceId) return;
+      if ('expected_length_m' in body) state.expKept[id] = body.expected_length_m;
+      // The length changed while the question was on its way: the answer is for inputs no longer on screen. Drop it.
+      var now = expectedNow();
+      if (!(now === askedExpected || (Number.isNaN(now) && askedExpected === undefined))) { askSuperseded = true; return; }
       state.askUnit = askedIn;
       state.askDetUnit = null;
       state.askExpected = askedExpected;
@@ -1544,7 +1550,7 @@
       if (needKey(err)) return;
       if (quiet && err.status === 403) { clear(out).appendChild(h('p', { class: 'muted', text: 'This key cannot ask for the fault (it needs the "ask" scope).' })); return; }
       clear(out).appendChild(errBox(err.message, function () { runAsk(); }));
-    }).then(function () { state.busy = false; btn.disabled = false; btn.classList.remove('busy'); $('ai-hint').classList.remove('busy'); });
+    }).then(function () { state.busy = false; btn.disabled = false; btn.classList.remove('busy'); $('ai-hint').classList.remove('busy'); if (askSuperseded && id === state.traceId) { if (!aiOn()) runAsk(true); else markFindingStale(); } });
   }
   var TYPE_WORD = { end: 'End of the light', reflective: 'Reflective event', nonreflective: 'Loss (splice or bend)', launch: 'Launch-end connector', gain: 'Gain (gainer)', splitter: 'Splitter', front: 'OTDR port', unknown: 'Event' };
   var CONF_BADGE = { high: 'b-ok', medium: 'b-neutral', low: 'b-warn' };
@@ -1598,8 +1604,9 @@
     try { expM = expectedValue(); } catch (e) { expM = undefined; }
     state.forms[id] = { note: $('note').value, expM: expM };
   }
-  function restoreForm(id) {
-    var f = state.forms[id] || { note: '', expM: undefined };
+  function restoreForm(id, keptM) {
+    // What was typed for this trace in this tab, else the length the server keeps for it (after a reload, or another tab).
+    var f = state.forms[id] || { note: '', expM: typeof keptM === 'number' ? keptM : undefined };
     $('note').value = f.note || '';
     var el = $('expected');
     if (typeof f.expM === 'number') { el.value = inputValue(f.expM, state.unit); el.dataset.m = String(f.expM); el.dataset.shown = el.value; }
@@ -1613,6 +1620,7 @@
     draw();
   }
   $('expected').addEventListener('input', markFindingStale);
+  $('expected').addEventListener('input', markGradeStale);
   // The grade uses the expected length too: a new one (Enter or leaving the box) grades again.
   $('expected').addEventListener('change', function () { if (gradeNow() && !state.grading) runGrade(); });
   function markGradeStale() {
@@ -1826,9 +1834,17 @@
     return b;
   }
   // The grade checks continuity against the expected length when the page knows one (the tech's number in Fault finding).
+  // The expected length a request carries: the box's number; null when the box was emptied and the server keeps one (so the
+  // server forgets it); nothing when both are empty. Throws on a number out of range, as expectedValue does.
+  function expectedField(id) {
+    var exp = expectedValue();
+    if (exp !== undefined) return exp;
+    return typeof state.expKept[id] === 'number' ? null : undefined;
+  }
+  // The number on screen, for telling a superseded reply apart (undefined when the box is empty or not a valid length).
+  function expectedNow() { try { return expectedValue(); } catch (e) { return NaN; } }
   function gradeRequest() {
-    var b = gradeBody(), exp;
-    try { exp = expectedValue(); } catch (e) { exp = undefined; }
+    var b = gradeBody(), exp = expectedField(state.traceId);
     if (exp !== undefined) b.expected_length_m = exp;
     return b;
   }
@@ -1846,12 +1862,17 @@
     $('gr-hint').className = 'hint';
     renderResult();
     var post = function (b) { return api('/v1/traces/' + id + '/grade', { json: b }); };
+    var sentExp = body.expected_length_m === null ? undefined : body.expected_length_m, superseded = false;
     // A server from before the expected length was a grade field answers 400 to it: grade again without it, as before.
     post(body).catch(function (err) {
       if (err && err.status === 400 && body.expected_length_m !== undefined) { var b2 = {}; Object.keys(body).forEach(function (k) { if (k !== 'expected_length_m') b2[k] = body[k]; }); return post(b2); }
       throw err;
     }).then(function (r) {
       if (id !== state.traceId) return;
+      if ('expected_length_m' in body) state.expKept[id] = body.expected_length_m;
+      // The length changed while this grade was on its way: it answers inputs no longer on screen. Drop it, grade again.
+      var now = expectedNow();
+      if (!(now === sentExp || (Number.isNaN(now) && sentExp === undefined))) { superseded = true; return; }
       state.grade = r;
       state.gradeErr = null;
       state.gradeStale = false;
@@ -1867,6 +1888,7 @@
       btn.classList.remove('busy');
       btn.disabled = !state.traceId;
       if (id !== state.traceId) return;
+      if (superseded) { runGrade(); return; }
       renderGrade();
       renderEvents();
       renderQuality();

@@ -38,10 +38,10 @@ describe('the trace list keeps the latest grade outcome', () => {
       const second = await grade(a, id, { expected_length_m: 60000 });
       assert.deepEqual([second.pass, second.notGraded, second.continuity], [false, true, 'cannot_tell']);
       assert.equal(await listed(a, id), null, 'step 2: the old Pass is cleared, the field keeps its shape');
-      // step 3: a reload. The page lists the traces again and reads the recorded outcome.
+      // step 3: a reload. The page lists the traces again, opens this one and answers at the length the server kept.
       const page = loadPage(a, KEY);
       await page.settle();
-      assert.equal(page.listBadge('cannot-tell.sor'), 'Not graded', 'never the stale Pass');
+      assert.equal(page.listBadge('cannot-tell.sor'), 'Cannot tell', 'never the stale Pass');
     });
   });
 

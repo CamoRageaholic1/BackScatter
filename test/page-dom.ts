@@ -103,8 +103,13 @@ export interface Page {
   settle: () => Promise<void>;
   /** The text of the trace list row of a file: its badge. */
   listBadge: (file: string) => string;
-  /** The badge of the open trace's row in the cable table. */
-  cableBadge: () => string;
+  /** The class of that badge (b-ok is the pass colour, b-bad the fail colour). */
+  listBadgeClass: (file: string) => string;
+  /** Press a file's row in the trace list (opens it). */
+  openRow: (file: string) => void;
+  /** The badge of the open trace's row in the cable table, or of the row of a fiber id. */
+  cableBadge: (fiberId?: string) => string;
+  cableBadgeClass: (fiberId?: string) => string;
 }
 
 /** Load the page against an app (buildApp), with every request sent as the given key and meters as the unit. */
@@ -163,17 +168,25 @@ export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string)
     for (let i = 0; i < 200 && quiet < 4; i++) { await new Promise((r) => setTimeout(r, 50)); quiet = pending === 0 ? quiet + 1 : 0; }
   };
   const find = (el: FakeEl, pred: (e: FakeEl) => boolean) => el.all().find(pred) ?? null;
+  const cls = (e: FakeEl, c: string) => e.className.split(/\s+/).includes(c);
+  const rowOf = (file: string) => byId('session-list').children.find((c) => c instanceof FakeEl && c.textContent.includes(file)) as FakeEl | undefined;
+  const badgeOf = (file: string) => { const li = rowOf(file); return li ? find(li, (e) => cls(e, 'badge')) : null; };
+  const cableBadgeEl = (fiberId?: string) => {
+    const row = find(byId('cable-out'), (e) => e.tagName === 'TR' && (fiberId === undefined ? cls(e, 'is-sel') : !!e.children.find((td) => td instanceof FakeEl && cls(td, 'k-f') && td.textContent.replace(/open$/, '') === fiberId)));
+    const td = row ? find(row, (e) => cls(e, 'k-pf')) : null;
+    return td ? find(td, (e) => cls(e, 'badge')) : null;
+  };
   return {
     byId, settle,
-    listBadge: (file) => {
-      const li = byId('session-list').children.find((c) => c instanceof FakeEl && c.textContent.includes(file)) as FakeEl | undefined;
-      const b = li ? find(li, (e) => e.className.split(/\s+/).includes('badge')) : null;
-      return b ? b.textContent : '(no row)';
+    listBadge: (file) => { const b = badgeOf(file); return b ? b.textContent : '(no row)'; },
+    listBadgeClass: (file) => { const b = badgeOf(file); return b ? b.className : '(no row)'; },
+    openRow: (file) => {
+      const li = rowOf(file);
+      const btn = li ? find(li, (e) => e.className.split(/\s+/).includes('trow')) : null;
+      if (!btn) throw new Error('no row for ' + file);
+      btn.click();
     },
-    cableBadge: () => {
-      const row = find(byId('cable-out'), (e) => e.tagName === 'TR' && e.className.split(/\s+/).includes('is-sel'));
-      const td = row ? find(row, (e) => e.className.split(/\s+/).includes('k-pf')) : null;
-      return td ? td.textContent : '(no row)';
-    },
+    cableBadge: (fiberId) => { const b = cableBadgeEl(fiberId); return b ? b.textContent : '(no row)'; },
+    cableBadgeClass: (fiberId) => { const b = cableBadgeEl(fiberId); return b ? b.className : '(no row)'; },
   };
 }
