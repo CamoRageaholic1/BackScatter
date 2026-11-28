@@ -33,16 +33,24 @@ export interface RoleSettings {
 
 export const DEFAULT_ROLE_SETTINGS: RoleSettings = Object.freeze({ admins: [], adminAppRole: null, defaultRole: 'member' as const });
 
-/** The issuers whose `email` and `hd` claims Google itself vouches for. */
-const GOOGLE_VOUCHED = new Set(['https://accounts.google.com', 'https://cloud.google.com/iap']);
+/**
+ * Does Google itself vouch for this person's email and Workspace domain? Google's own ID token, or an IAP token for a
+ * Google account (its subject starts `accounts.google.com:`). IAP also signs in Identity Platform users (another subject
+ * prefix), whose email Google does not vouch for in the same way.
+ */
+function googleVouched(person: PersonIdentity): boolean {
+  if (person.issuer === 'https://accounts.google.com') return true;
+  return person.issuer === 'https://cloud.google.com/iap' && person.subject.startsWith('accounts.google.com:');
+}
 
 /** This person's role, from the signed token and the configuration. */
 export function roleOf(person: PersonIdentity, s: RoleSettings): Role {
   for (const a of s.admins) {
     if (a.kind === 'person' && a.issuer === person.issuer && a.subject === person.subject) return 'admin';
     // An email names a Google account only when Google vouches for both the email and the Workspace domain (hd).
-    if (a.kind === 'google' && GOOGLE_VOUCHED.has(person.issuer) && person.org.kind === 'google_domain' && person.email === a.email) return 'admin';
+    if (a.kind === 'google' && googleVouched(person) && person.org.kind === 'google_domain' && person.email === a.email) return 'admin';
   }
+  // App role values are compared exactly, as Entra issues them: a role spelled in another case is another role.
   if (s.adminAppRole && person.roles.includes(s.adminAppRole)) return 'admin';
   return s.defaultRole;
 }

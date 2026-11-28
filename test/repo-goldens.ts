@@ -5,7 +5,9 @@
  *   node --import tsx test/repo-goldens.ts <out.json>
  *
  * Run it on the tree before a change to the store seam and on the tree after, then compare the two files byte for byte
- * (`cmp a.json b.json`). It records, with a frozen clock and the real SOR and trace modules on simulated plant:
+ * (`cmp a.json b.json`). A change that drops a needless read changes only `store_calls`; then compare `responses` and
+ * `audit` alone, and check that the new call list is the old one with get() calls removed and no write moved (the
+ * grade-from-the-entry-read fix did that: 25 re-reads in the cable batch and its reports). It records, with a frozen clock and the real SOR and trace modules on simulated plant:
  *  - every HTTP response (status, the headers that carry meaning, the JSON body, or the sha256 and length of a file body)
  *    for the trace, list, samples, plot, label, hand-added event, measure, grade, quality, compare, cable, export, ask,
  *    review, terms and status routes, including the 400, 403 and 404 answers and another key's trace ids;

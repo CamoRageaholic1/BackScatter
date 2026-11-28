@@ -42,7 +42,7 @@ Read [auth.md](auth.md) first: it explains the five modes and what each gate che
 
 ### Sign-in gate (`AUTH_MODE=proxy` only)
 
-These are read only with `AUTH_MODE=proxy`. Elsewhere they are ignored.
+These are read only with `AUTH_MODE=proxy`. Elsewhere they are ignored, except the three role settings (`AUTH_ADMINS`, `AUTH_ADMIN_ROLE`, `AUTH_DEFAULT_ROLE`), which stop startup there: they could never take effect.
 
 | Setting | Default | Allowed | What it does | Production |
 |---|---|---|---|---|
@@ -51,9 +51,9 @@ These are read only with `AUTH_MODE=proxy`. Elsewhere they are ignored.
 | `AUTH_ALLOWED_DOMAINS` | none | domain names such as `example.com` | A second check after the gate: allow an account whose email domain (or Google `hd` claim) is listed. Required with Google. | No |
 | `AUTH_ALLOWED_EMAILS` | none | email addresses | The same check by address. An account is allowed if its address or its domain is listed. | No |
 | `AUTH_USER_SCOPES` | `read+locate+ask` | scopes joined by `+` | Scopes given to signed-in people (members). API keys keep their own. `read+locate` takes the AI away from signed-in users. `admin` is refused here: it would go to everyone signed in. | No |
-| `AUTH_ADMINS` | none | comma separated `<issuer>\|<subject>` or `google:<email>` | The people who are admins: the member scopes plus `admin`. A person is named by the signed token's issuer and subject (for an Entra ID token, `oid`), as [auth.md](auth.md) lists them per gate; `google:<email>` counts only for a Google account in a verified Workspace domain. An Entra email is refused. | No |
-| `AUTH_ADMIN_ROLE` | none | an Entra app role value, such as `BackScatteR.Admin` | `oidc` with Entra ID only: a person whose token carries this app role is an admin. | No |
-| `AUTH_DEFAULT_ROLE` | `member` | `member`, `viewer` | The role of everyone signed in who is not an admin. `viewer` is read only. `admin` is refused. | No |
+| `AUTH_ADMINS` | none | comma separated `<issuer>\|<subject>` or `google:<email>` | The people who are admins: the member scopes plus `admin`. A person is named by the signed token's issuer and subject (for an Entra ID token, `oid`; behind an ALB, the pairwise `sub`), as [auth.md](auth.md#roles) lists them per gate; `google:<email>` counts only for a Google account in a verified Workspace domain. An Entra email is refused, and so is an entry this gate can never match (another tenant, an issuer it does not sign in with, `google:` without Google). Refused outside `proxy`. | No |
+| `AUTH_ADMIN_ROLE` | none | an Entra app role value, such as `BackScatteR.Admin` | `oidc` with Entra ID only: a person whose token carries this app role (exactly, case included) is an admin. Refused elsewhere. | No |
+| `AUTH_DEFAULT_ROLE` | `member` | `member`, `viewer` | The role of everyone signed in who is not an admin. `viewer` is read only. `admin` is refused. Refused outside `proxy`. | No |
 | `AUTH_ALB_ARN` | none | an ALB ARN `arn:aws:...:loadbalancer/app/<name>/<id>` | `alb` only, required: the token must be signed by this load balancer. The China partition is refused. | No |
 | `AUTH_ALB_ISSUER` | none | comma separated https issuer URLs | `alb` only: accept only these identity providers. Entra `common`, `organizations` and `consumers` are refused. Including Google requires `AUTH_ALLOWED_DOMAINS` or `AUTH_ALLOWED_EMAILS`. | Required with `alb` |
 | `AUTH_ALB_CLIENT_ID` | none | comma separated OIDC client IDs | `alb` only: the client ID of the listener rule's OIDC settings (EKS: the `clientID` in `oidc.env`, which `deploy.sh` copies here). The signed token's `client` value must be one of them. | Required with `alb` |
