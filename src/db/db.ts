@@ -1,0 +1,152 @@
+/**
+ * The database seam (the backbone plan, sections B and E): a small async interface the migration runner and the trace
+ * driver use, so the same code runs on a real PostgreSQL server through `pg` and, in the tests only, on PGlite (an
+ * in-process PostgreSQL: test/pg-kit.ts). Nothing here holds or prints a connection string.
+ *
+ * Errors: every database error leaves this module as a DbError that carries the SQLSTATE and nothing else. A driver's own
+ * message can quote a value from the statement or the row (a key, a file name, a host name), and errors end up in logs;
+ * the backbone plan's rule is that database errors log only the SQLSTATE.
+ */
+import pg from 'pg';
+import type { DatabaseSettings } from '../config.js';
+
+export interface QueryResult<R> {
+  rows: R[];
+  /** Rows the statement changed or returned. */
+  rowCount: number;
+}
+
+/** One connection's worth of statements: a statement with $n parameters, and a script with none (a migration file). */
+export interface Queryable {
+  query<R = Record<string, unknown>>(sql: string, params?: readonly unknown[]): Promise<QueryResult<R>>;
+  exec(sql: string): Promise<void>;
+}
+
+export interface Db extends Queryable {
+  /**
+   * Run `fn` in one transaction on one connection: committed when it returns, rolled back when it throws (and the error
+   * thrown again). Inside `fn` use only `tx`: a statement on the Db itself would run outside the transaction (and on
+   * PGlite, which runs one thing at a time, wait for it for ever).
+   */
+  transaction<T>(fn: (tx: Queryable) => Promise<T>): Promise<T>;
+  close(): Promise<void>;
+}
+
+/** SQLSTATEs the code acts on. */
+export const SQLSTATE = {
+  uniqueViolation: '23505',
+  foreignKeyViolation: '23503',
+  checkViolation: '23514',
+  serializationFailure: '40001',
+  deadlockDetected: '40P01',
+  undefinedTable: '42P01',
+} as const;
+
+/** A database error, reduced to its SQLSTATE (never the driver's message, the statement, the parameters or the row). */
+export class DbError extends Error {
+  readonly code: string;
+  constructor(code: string) {
+    super(`database error (SQLSTATE ${code})`);
+    this.name = 'DbError';
+    this.code = code;
+  }
+}
+
+const SQLSTATE_RE = /^[0-9A-Z]{5}$/;
+
+/** Any error from a database driver as a DbError: its SQLSTATE when it has one, else 'conn' (connection, timeout, protocol). */
+export function toDbError(err: unknown): DbError {
+  if (err instanceof DbError) return err;
+  const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+  return new DbError(typeof code === 'string' && SQLSTATE_RE.test(code) ? code : 'conn');
+}
+
+/** The pool settings `pg` gets from the configuration (DATABASE_URL and the DB_* settings). */
+export function pgPoolConfig(s: DatabaseSettings): pg.PoolConfig {
+  return {
+    connectionString: s.connectionString(),
+    max: s.poolMax,
+    connectionTimeoutMillis: s.connectTimeoutMs,
+    // Server side, per session: no statement runs longer, and no transaction sits open and idle longer (a stuck request
+    // must not hold a row lock for ever).
+    statement_timeout: s.statementTimeoutMs,
+    idle_in_transaction_session_timeout: Math.max(2 * s.statementTimeoutMs, 10_000),
+    // Client side too, in case the server never answers.
+    query_timeout: s.statementTimeoutMs + 1000,
+    application_name: 'backscatter-api',
+    ssl: s.ssl === 'off' ? false : { rejectUnauthorized: s.ssl === 'verify-full', ...(s.sslCa ? { ca: s.sslCa } : {}) },
+  };
+}
+
+class PgQueryable implements Queryable {
+  constructor(private readonly c: pg.Pool | pg.PoolClient) {}
+
+  async query<R>(sql: string, params: readonly unknown[] = []): Promise<QueryResult<R>> {
+    try {
+      const r = await this.c.query(sql, params as unknown[]);
+      return { rows: r.rows as R[], rowCount: r.rowCount ?? r.rows.length };
+    } catch (err) {
+      throw toDbError(err);
+    }
+  }
+
+  async exec(sql: string): Promise<void> {
+    try {
+      // No parameters: the simple query protocol, which runs a script of several statements.
+      await this.c.query(sql);
+    } catch (err) {
+      throw toDbError(err);
+    }
+  }
+}
+
+/** The Db over a `pg` pool (a real PostgreSQL server). */
+export class PgDb extends PgQueryable implements Db {
+  private readonly pool: pg.Pool;
+
+  constructor(pool: pg.Pool) {
+    super(pool);
+    this.pool = pool;
+  }
+
+  async transaction<T>(fn: (tx: Queryable) => Promise<T>): Promise<T> {
+    let client: pg.PoolClient;
+    try {
+      client = await this.pool.connect();
+    } catch (err) {
+      throw toDbError(err);
+    }
+    const tx = new PgQueryable(client);
+    let broken = false;
+    try {
+      await tx.exec('BEGIN');
+      // What fn throws (a DbError from tx, or the caller's own refusal) goes out as it is.
+      const out = await fn(tx);
+      await tx.exec('COMMIT');
+      return out;
+    } catch (err) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        // The connection is in an unknown state: it is destroyed below, not handed to the next caller.
+        broken = true;
+      }
+      throw err;
+    } finally {
+      client.release(broken);
+    }
+  }
+
+  async close(): Promise<void> {
+    await this.pool.end();
+  }
+}
+
+/** Open a pool from the configuration. Nothing connects until the first statement. */
+export function openPgDb(s: DatabaseSettings): PgDb {
+  const pool = new pg.Pool(pgPoolConfig(s));
+  // An idle connection the server drops (a restart, a failover) emits 'error' on the pool; without a listener that would
+  // end the process. The next statement gets a new connection or its own error. Nothing of the error is printed.
+  pool.on('error', () => undefined);
+  return new PgDb(pool);
+}

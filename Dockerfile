@@ -57,6 +57,9 @@ COPY --chown=root:root LICENSE ./LICENSE
 #   dist/src/engine.js requires ../vendor/*.cjs, the page loads dist/src/web/static.
 COPY --chown=root:root vendor ./dist/vendor
 COPY --chown=root:root src/web/static ./dist/src/web/static
+# The database migrations (src/db/migrate.ts finds dist/migrations by walking up from dist/src/db). Read only when a
+# database is configured; a later step runs them.
+COPY --chown=root:root migrations ./dist/migrations
 # `bsx` on the PATH for `docker compose run --rm backscatter-api bsx ...`
 RUN printf '#!/bin/sh\nexec node /app/dist/src/cli.js "$@"\n' > /usr/local/bin/bsx && chmod 0755 /usr/local/bin/bsx
 # The runtime never calls npm, so drop it with its bundled (CVE-prone) node_modules, plus corepack and yarn.
