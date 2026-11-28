@@ -10,9 +10,17 @@
  * two (test/db-migrate.test.ts, test/pg-trace-repo.test.ts).
  */
 import { randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import pg from 'pg';
+import { FolderBlobStore } from '../src/blob-store.js';
 import { PgDb, toDbError, type Db, type QueryResult, type Queryable } from '../src/db/db.js';
+import { migrate } from '../src/db/migrate.js';
+import { ensureOrg, PgTraceRepo, type PgTraceRepoOptions } from '../src/db/pg-trace-repo.js';
+import { DEFAULT_ORG_ID } from '../src/principal.js';
+import type { KitOptions, KitRepo, RepoKit, SideDoor } from './repo-kits.js';
 
 export type TestDbKind = 'pglite' | 'server';
 
@@ -137,4 +145,55 @@ export function sharedTestDb(): Promise<TestDb> {
   const url = process.env.TEST_DATABASE_URL;
   shared ??= url ? openServer(url) : openPglite();
   return shared;
+}
+
+export interface DatabaseKitRepo extends KitRepo<PgTraceRepo> {
+  db: Db;
+  /** The blob folder. */
+  root: string;
+  /** Another instance of the service on the same database and blob folder (its own analysis cache). */
+  another(over?: Partial<PgTraceRepoOptions>): PgTraceRepo;
+}
+
+/**
+ * The database driver as a test kit: each open is a new, migrated schema with the organization `default` (the one the
+ * service's principals name today), a blob folder of its own, the driver under test, and a second instance as the side door.
+ */
+export function databaseKit(tdb: TestDb, over: Partial<PgTraceRepoOptions> = {}): { name: 'database'; open(o: KitOptions): Promise<DatabaseKitRepo> } {
+  const kit = {
+    name: 'database' as const,
+    async open(o: KitOptions): Promise<DatabaseKitRepo> {
+      const db = await tdb.scratch();
+      await migrate(db);
+      await ensureOrg(db, DEFAULT_ORG_ID);
+      const root = mkdtempSync(join(tmpdir(), 'bsx-pgblobs-'));
+      const blobs = new FolderBlobStore({ root });
+      const another = (more: Partial<PgTraceRepoOptions> = {}) =>
+        new PgTraceRepo({ db, blobs, analyze: o.analyze, ...(o.analyzeAsync ? { analyzeAsync: o.analyzeAsync } : {}), ttlMs: o.ttlMs ?? 3600_000, ...(o.now ? { now: o.now } : {}), ...over, ...more });
+      const repo = another();
+      const other = another();
+      const side: SideDoor = {
+        async setLabels(p, id, labels) {
+          await other.mutate(p, id, () => ({ write: { labels }, result: true }));
+        },
+        async setManual(p, id, added, labels) {
+          await other.mutate(p, id, () => ({ write: { added, ...(labels ? { labels } : {}) }, result: true }));
+        },
+        async setExpected(p, id, m) {
+          await other.setExpected(p, id, m);
+        },
+        async delete(p, id) {
+          await other.delete(p, id);
+        },
+        async put(p, bytes, name, opts) {
+          await other.put(p, bytes, name, opts);
+        },
+      };
+      return { repo, side, db, root, another, close: async () => rmSync(root, { recursive: true, force: true }) };
+    },
+  };
+  // It is a RepoKit, so the shared suites take it as is.
+  const check: RepoKit = kit;
+  void check;
+  return kit;
 }

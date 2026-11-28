@@ -1,0 +1,347 @@
+/**
+ * The database trace driver (src/db/pg-trace-repo.ts) on the test database (test/pg-kit.ts: PGlite in process, or a real
+ * server with TEST_DATABASE_URL). It runs the same suites the memory driver runs (test/suites/): the TraceRepo contract,
+ * the check-then-write races, the HTTP races under jittered latency, and the ask and review pin tests; then what only a
+ * database driver has to show: one version per row across two instances, the stored-trace identity, isolation between
+ * owners and organizations, the blob references, the quota, the analysis cache, last use, and no analysis inside a
+ * transaction. Fake SOR doubles (test/service-doubles.ts) only.
+ */
+import assert from 'node:assert/strict';
+import { existsSync, readdirSync, rmSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { after, describe, it } from 'node:test';
+import { sha256Of } from '../src/blob-store.js';
+import type { Db, Queryable } from '../src/db/db.js';
+import { ensureOrg, PgTraceRepo } from '../src/db/pg-trace-repo.js';
+import * as SQL from '../src/db/sql.js';
+import { principalFor, type Principal } from '../src/principal.js';
+import type { AnalyzeFn } from '../src/store.js';
+import { analyzeBytes, getStored, makeAnalyzer, sameStoredTrace, ServiceError, setEventLabel } from '../src/tools/service.js';
+import type { ServiceCtx } from '../src/tools/types.js';
+import { addManualEvent, gradeTrace } from '../src/tools/workbench.js';
+import { sharedTestDb, databaseKit, type DatabaseKitRepo, type TestDb } from './pg-kit.js';
+import { fakeDeps, fakeSor, testConfig } from './service-doubles.js';
+import { askLengthPinSuite } from './suites/ask-length-pin.js';
+import { askPinDeleteSuite } from './suites/ask-pin-delete.js';
+import { contractSuite, raceSuite } from './suites/repo-contract.js';
+import { latencySuite } from './suites/repo-latency.js';
+
+const tdb: TestDb = await sharedTestDb();
+after(async () => tdb.close());
+const kit = databaseKit(tdb);
+
+contractSuite(kit);
+raceSuite(kit);
+latencySuite(kit);
+askLengthPinSuite(kit);
+askPinDeleteSuite(kit);
+
+// ── what only the database driver has to show ──
+
+const me = principalFor('test');
+const T0 = Date.UTC(2026, 10, 20, 12);
+const kits: DatabaseKitRepo[] = [];
+after(async () => {
+  for (const k of kits) await k.close();
+});
+
+/** An analyzer that counts its calls and can be told it must not run (inside a transaction). */
+function counting(): { analyze: AnalyzeFn; calls: () => number } {
+  const real = makeAnalyzer(fakeDeps());
+  let n = 0;
+  return {
+    analyze: (b, info) => {
+      n++;
+      return real(b, info);
+    },
+    calls: () => n,
+  };
+}
+
+async function open(o: { analyze?: AnalyzeFn; ttlMs?: number; maxPerOwner?: number } = {}) {
+  const clock = { t: T0 };
+  const k = await databaseKit(tdb, o.maxPerOwner ? { maxPerOwner: o.maxPerOwner } : {}).open({ analyze: o.analyze ?? makeAnalyzer(fakeDeps()), ttlMs: o.ttlMs ?? 3600_000, now: () => clock.t });
+  kits.push(k);
+  const ctxOf = (repo: PgTraceRepo, principal: Principal = me): ServiceCtx => ({ config: testConfig(), repo, deps: fakeDeps(), principal });
+  return { ...k, clock, ctx: ctxOf(k.repo), ctxOf };
+}
+
+/** Every file under the blob folder, as <org>/<xx>/<sha256>. */
+function blobFiles(root: string): string[] {
+  const out: string[] = [];
+  const walk = (d: string) => {
+    for (const f of readdirSync(d, { withFileTypes: true })) {
+      const p = join(d, f.name);
+      if (f.isDirectory()) walk(p);
+      else out.push(relative(root, p));
+    }
+  };
+  if (existsSync(root)) walk(root);
+  return out.sort();
+}
+
+/** A Db that runs `hook` once a statement with this SQL has returned (and before its caller goes on). */
+function hookDb(db: Db, sql: string, hook: () => Promise<void>): Db {
+  let fired = false;
+  const wrap = (q: Queryable): Queryable => ({
+    query: async (s, params) => {
+      const r = await q.query(s, params);
+      if (s === sql && !fired) {
+        fired = true;
+        await hook();
+      }
+      return r as never;
+    },
+    exec: (s) => q.exec(s),
+  });
+  return { ...wrap(db), transaction: (fn) => db.transaction((tx) => fn(wrap(tx))), close: () => db.close() };
+}
+
+describe(`the database driver (${tdb.kind})`, () => {
+  it('one version per row for every instance: a grade read on one instance is refused after a label set on another', async () => {
+    const k = await open();
+    const a = k.repo;
+    const b = k.another();
+    const { stored } = await analyzeBytes(k.ctx, fakeSor({ comment: 'two-instances' }), 'two.sor');
+    const g = await gradeTrace(k.ctx, stored.id, {});
+    await setEventLabel(k.ctxOf(b), stored.id, 'sor-2', 'splice');
+    assert.equal(await a.recordGrade(me, stored.id, g.grade.pass, g.stored.rev), false, 'instance A may not record a grade computed before B changed the trace');
+    const revs: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      const repo = i % 2 ? a : b;
+      await setEventLabel(k.ctxOf(repo), stored.id, 'sor-2', i % 3 ? 'splice' : 'fault');
+      revs.push((await (i % 2 ? b : a).get(me, stored.id))!.rev);
+    }
+    assert.deepEqual([...revs].sort((x, y) => x - y), revs, 'versions only go up');
+    assert.equal(new Set(revs).size, 6, 'each change on either instance made a new version, and the two never handed out the same one');
+    assert.equal((await a.get(me, stored.id))!.rev, (await b.get(me, stored.id))!.rev, 'both read the one version of the row');
+  });
+
+  it('a delete and a re-upload of the same bytes in the same millisecond is another stored trace; a read on another instance is not', async () => {
+    const k = await open();
+    const bytes = fakeSor({ comment: 'identity' });
+    const first = (await analyzeBytes(k.ctx, bytes, 'id.sor')).stored;
+    const elsewhere = await k.another().get(me, first.id);
+    assert.ok(sameStoredTrace(first, elsewhere), 'another instance (its own cache, so analyzed again) reads the same stored trace');
+    await k.repo.close(); // the cache emptied: the next read analyzes again
+    assert.ok(sameStoredTrace(first, await k.repo.get(me, first.id)), 'a reload is the same stored trace');
+    await setEventLabel(k.ctx, first.id, 'sor-2', 'splice');
+    assert.ok(sameStoredTrace(first, await k.repo.get(me, first.id)), 'a change of labels is a change of the same stored trace');
+    assert.equal(await k.repo.delete(me, first.id), true);
+    const again = (await analyzeBytes(k.ctx, bytes, 'id.sor')).stored;
+    assert.equal(again.createdAt, first.createdAt, 'the clock did not move: createdAt alone cannot tell them apart');
+    assert.equal(again.labels, undefined);
+    assert.ok(!sameStoredTrace(first, again), 'the same bytes stored again after a delete are another stored trace');
+  });
+
+  it("a label another instance sets between the upload's read and its write is seen: 409 labels_would_be_lost, nothing changed", async () => {
+    const k = await open();
+    const { stored } = await analyzeBytes(k.ctx, fakeSor({ comment: 'peek' }), 'peek.sor');
+    // The label lands right after the upload read the row it replaces, before its transaction.
+    const racing = k.another({ db: hookDb(k.db, SQL.TRACE_PEEK, () => k.side.setLabels(me, stored.id, { 'sor-2': 'splice' })) });
+    const ctx = k.ctxOf(racing);
+    await assert.rejects(analyzeBytes(ctx, fakeSor({ comment: 'peek' }), 'peek.sor', { launchM: 300 }), (e: unknown) => e instanceof ServiceError && e.status === 409 && e.code === 'labels_would_be_lost');
+    const s = await getStored(k.ctx, stored.id);
+    assert.equal(s.launchM, undefined, 'the old analysis is still stored');
+    assert.deepEqual(s.labels, { 'sor-2': 'splice' });
+  });
+
+  it('no analysis runs inside a transaction (an upload, a replace that carries labels, a cold read, a change, a delete)', async () => {
+    let inTx = 0;
+    let violations = 0;
+    const c = counting();
+    const k = await open({
+      analyze: (b, info) => {
+        if (inTx > 0) violations++;
+        return c.analyze(b, info);
+      },
+    });
+    const watched: Db = {
+      ...k.db,
+      query: (s, p) => k.db.query(s, p),
+      exec: (s) => k.db.exec(s),
+      transaction: async (fn) => {
+        inTx++;
+        try {
+          return await k.db.transaction(fn);
+        } finally {
+          inTx--;
+        }
+      },
+      close: () => k.db.close(),
+    };
+    const repo = k.another({ db: watched });
+    const ctx = k.ctxOf(repo);
+    const { stored } = await analyzeBytes(ctx, fakeSor({ comment: 'tx' }), 'tx.sor');
+    await setEventLabel(ctx, stored.id, 'eng-1', 'bend');
+    await addManualEvent(ctx, stored.id, 1250);
+    await analyzeBytes(ctx, fakeSor({ comment: 'tx' }), 'tx.sor', { launchM: 1000, allowLabelLoss: true });
+    const cold = k.another({ db: watched });
+    await cold.get(me, stored.id);
+    await cold.setExpected(me, stored.id, 1500);
+    await cold.delete(me, stored.id);
+    assert.ok(c.calls() >= 3, `analyses ran (${c.calls()})`);
+    assert.equal(violations, 0);
+  });
+
+  it('owners in one organization share the bytes, never the trace; the bytes go with the last trace that uses them', async () => {
+    const k = await open();
+    const bob = principalFor('k0000000bob', { kind: 'key' });
+    const bytes = fakeSor({ comment: 'shared bytes' });
+    const sha = sha256Of(bytes);
+    const mine = (await analyzeBytes(k.ctx, bytes, 'mine.sor')).stored;
+    await setEventLabel(k.ctx, mine.id, 'sor-2', 'splice');
+    await k.repo.setExpected(me, mine.id, 1300);
+    const his = (await analyzeBytes(k.ctxOf(k.repo, bob), bytes, 'his.sor')).stored;
+    assert.equal(his.id, mine.id, 'the same id: it is the file\'s sha256');
+    assert.equal(his.labels, undefined, "nothing of mine is on bob's trace");
+    assert.equal(his.expectedM, undefined);
+    assert.equal(his.fileName, 'his.sor', 'each owner keeps their own file name');
+    assert.equal((await k.repo.get(me, mine.id))!.fileName, 'mine.sor');
+    const refs = async () => (await k.db.query<{ refs: number }>(`SELECT refs FROM blobs WHERE sha256 = $1`, [sha])).rows.map((r) => Number(r.refs));
+    assert.deepEqual(await refs(), [2]);
+    assert.equal(blobFiles(k.root).length, 1, 'one copy of the bytes');
+    assert.equal(await k.repo.delete(me, mine.id), true);
+    assert.equal(await k.repo.get(me, mine.id), null);
+    assert.ok(await k.repo.get(bob, his.id), "bob's trace stays");
+    assert.deepEqual(await refs(), [1]);
+    assert.equal(blobFiles(k.root).length, 1);
+    assert.equal(await k.repo.delete(bob, his.id), true);
+    assert.deepEqual(await refs(), [], 'the blob row goes with the last reference');
+    assert.deepEqual(blobFiles(k.root), [], 'and the bytes with it');
+  });
+
+  it('the same new file uploaded several times at once, by one owner and by two: one row each, one reference each', async () => {
+    const k = await open();
+    const bob = principalFor('k0000000bob', { kind: 'key' });
+    const bytes = fakeSor({ comment: 'at once' });
+    const up = (p: Principal) => analyzeBytes(k.ctxOf(k.repo, p), bytes, 'once.sor');
+    const done = await Promise.all([up(me), up(me), up(bob), up(me), up(bob)]);
+    assert.equal(new Set(done.map((d) => d.stored.id)).size, 1);
+    const refs = (await k.db.query<{ refs: number }>(`SELECT refs FROM blobs WHERE sha256 = $1`, [sha256Of(bytes)])).rows.map((r) => Number(r.refs));
+    assert.deepEqual(refs, [2], 'one reference per owner, however many uploads raced');
+    assert.deepEqual([await k.repo.heldBy(me), await k.repo.heldBy(bob)], [1, 1]);
+    assert.equal(blobFiles(k.root).length, 1);
+  });
+
+  it("another organization's principal reaches nothing of this one's, on every method, and cannot take over its owner ids", async () => {
+    const k = await open();
+    const acmeId = await ensureOrg(k.db, 'acme');
+    const { stored } = await analyzeBytes(k.ctx, fakeSor({ comment: 'org isolation' }), 'org.sor');
+    const acme = principalFor('k00000acme1', { kind: 'key', orgId: 'acme' });
+    const acmeTest = principalFor('test', { orgId: 'acme' });
+    const unknownOrg = principalFor('test', { orgId: 'nowhere' });
+    for (const p of [acme, acmeTest, unknownOrg]) {
+      assert.equal(await k.repo.get(p, stored.id), null);
+      assert.equal(await k.repo.reuse(p, stored.sha256, undefined), null);
+      assert.equal(await k.repo.mutate(p, stored.id, () => ({ write: { labels: { 'sor-2': 'fault' } }, result: 1 })), null);
+      assert.equal(await k.repo.setExpected(p, stored.id, 1000), null);
+      assert.equal(await k.repo.recordGrade(p, stored.id, true, stored.rev), false);
+      assert.equal(await k.repo.delete(p, stored.id), false);
+      assert.deepEqual(await k.repo.listRows(p, 100), []);
+      assert.equal(await k.repo.heldBy(p), 0);
+    }
+    // The owner id `test` is this organization's principal: a principal of acme cannot store under it.
+    await assert.rejects(analyzeBytes(k.ctxOf(k.repo, acmeTest), fakeSor({ comment: 'org isolation' }), 'x.sor'), /cannot be recorded/);
+    await assert.rejects(analyzeBytes(k.ctxOf(k.repo, unknownOrg), fakeSor({ comment: 'org isolation' }), 'x.sor'), /organization is not in the database/);
+    // acme's own upload of the same bytes is its own trace and its own blob, in its own folder.
+    const theirs = (await analyzeBytes(k.ctxOf(k.repo, acme), fakeSor({ comment: 'org isolation' }), 'acme.sor')).stored;
+    assert.equal(theirs.id, stored.id);
+    assert.equal((await k.repo.get(me, stored.id))!.fileName, 'org.sor');
+    const files = blobFiles(k.root);
+    assert.equal(files.length, 2);
+    assert.ok(files.some((f) => f.startsWith(acmeId + '/')), files.join(' '));
+    assert.equal(await k.repo.heldBy(me), 1);
+  });
+
+  it('a person is one issuer and subject: under either owner id the gate gives them, they reach the same traces', async () => {
+    const k = await open();
+    const person = (ownerKey: string, subject = 'sub-1'): Principal => Object.freeze({ orgId: 'default', ownerKey, kind: 'person' as const, person: Object.freeze({ issuer: 'https://login.example/tenant/v2.0', subject, email: null, org: { kind: 'none' as const }, roles: [], guest: false }) });
+    const v1 = person('u00000000v1');
+    const v2 = person('u00000000v2');
+    const other = person('u00000other', 'sub-2');
+    const { stored } = await analyzeBytes(k.ctxOf(k.repo, v1), fakeSor({ comment: 'person' }), 'p.sor');
+    assert.ok(await k.repo.get(v2, stored.id), 'the same person under the other owner id');
+    assert.deepEqual((await k.repo.listRows(v2, 10)).map((r) => r.id), [stored.id]);
+    assert.equal(await k.repo.get(other, stored.id), null, 'another subject is another person');
+    assert.equal(await k.repo.get(principalFor('u00000000v1', { kind: 'key' }), stored.id), null, 'a key with the same owner id is not the person');
+  });
+
+  it('the per-owner limit refuses one more upload (409 quota_exceeded) instead of dropping the oldest, and leaves no bytes behind', async () => {
+    const k = await open({ maxPerOwner: 2 });
+    const a = (await analyzeBytes(k.ctx, fakeSor({ comment: 'q1' }), 'q1.sor')).stored;
+    await analyzeBytes(k.ctx, fakeSor({ comment: 'q2' }), 'q2.sor');
+    const files = blobFiles(k.root);
+    await assert.rejects(analyzeBytes(k.ctx, fakeSor({ comment: 'q3' }), 'q3.sor'), (e: unknown) => e instanceof ServiceError && e.status === 409 && e.code === 'quota_exceeded');
+    assert.deepEqual(blobFiles(k.root), files, 'the refused upload left no file');
+    assert.equal(await k.repo.heldBy(me), 2);
+    assert.ok(await k.repo.get(me, a.id), 'the oldest is still there');
+    await analyzeBytes(k.ctx, fakeSor({ comment: 'q1' }), 'q1.sor', { launchM: 900 });
+    assert.equal((await k.repo.get(me, a.id))!.launchM, 900, 'a replace at the limit is not one more trace');
+    await k.repo.delete(me, a.id);
+    await analyzeBytes(k.ctx, fakeSor({ comment: 'q3' }), 'q3.sor');
+    assert.equal(await k.repo.heldBy(me), 2);
+  });
+
+  it('hostile file names stay text in the row: the bytes are stored by digest only', async () => {
+    const k = await open();
+    const names = ['../../../etc/passwd', '..\\..\\boot.ini', '/abs/path.sor', 'a\u0000b.sor', '%2e%2e%2fx.sor', 'CON', '‮gro.sor', 'x'.repeat(300)];
+    for (const [i, name] of names.entries()) await analyzeBytes(k.ctx, fakeSor({ comment: `hostile ${i}` }), name);
+    const files = blobFiles(k.root);
+    assert.equal(files.length, names.length);
+    for (const f of files) assert.match(f, /^[0-9a-f-]{36}\/[0-9a-f]{2}\/[0-9a-f]{64}$/);
+    for (const r of await k.repo.listRows(me, 100)) {
+      assert.ok(!/[\\/\u0000‮]/.test(r.file_name), r.file_name);
+      assert.ok(r.file_name.length <= 80);
+    }
+  });
+
+  it('a stored file that went missing reads as absent; uploading the same file again brings it back with what the person said', async () => {
+    const k = await open();
+    const bytes = fakeSor({ comment: 'lost blob' });
+    const { stored } = await analyzeBytes(k.ctx, bytes, 'lost.sor');
+    await setEventLabel(k.ctx, stored.id, 'sor-2', 'splice');
+    await k.repo.setExpected(me, stored.id, 1250);
+    for (const f of blobFiles(k.root)) rmSync(join(k.root, f));
+    const cold = k.another();
+    const warn = console.warn;
+    const said: string[] = [];
+    console.warn = (m: string) => said.push(m);
+    try {
+      assert.equal(await cold.get(me, stored.id), null);
+    } finally {
+      console.warn = warn;
+    }
+    assert.match(said[0] ?? '', /the file of a stored trace \([0-9a-f]{12}\.\.\.\) is missing/);
+    const again = (await analyzeBytes(k.ctxOf(cold), bytes, 'lost.sor')).stored;
+    assert.deepEqual([again.labels, again.expectedM], [{ 'sor-2': 'splice' }, 1250]);
+    assert.ok(await k.another().get(me, stored.id), 'readable again from a cold instance');
+  });
+
+  it('last use is written at most once a minute, and never changes the version', async () => {
+    const k = await open();
+    const { stored } = await analyzeBytes(k.ctx, fakeSor({ comment: 'touch' }), 'touch.sor');
+    const used = async () => (await k.repo.listRows(me, 10))[0].last_used_at;
+    assert.equal(await used(), new Date(T0).toISOString());
+    k.clock.t = T0 + 30_000;
+    await k.repo.get(me, stored.id);
+    assert.equal(await used(), new Date(T0).toISOString(), 'a read within the minute writes nothing');
+    k.clock.t = T0 + 61_000;
+    const r = await k.repo.get(me, stored.id);
+    assert.equal(await used(), new Date(T0 + 61_000).toISOString());
+    assert.equal(r!.rev, stored.rev);
+    assert.equal((await k.repo.get(me, stored.id))!.rev, stored.rev);
+  });
+
+  it('a cold instance analyzes a trace once for many readers at once, and its cache holds what it read', async () => {
+    const c = counting();
+    const k = await open({ analyze: c.analyze });
+    const { stored } = await analyzeBytes(k.ctx, fakeSor({ comment: 'cache' }), 'cache.sor');
+    const before = c.calls();
+    const cold = k.another();
+    const reads = await Promise.all(Array.from({ length: 6 }, () => cold.get(me, stored.id)));
+    assert.equal(c.calls() - before, 1);
+    assert.ok(reads.every((r) => r && r.trace === reads[0]!.trace), 'every reader shares the one frozen analysis');
+    assert.equal((await cold.stats()).entries, 1);
+  });
+});
