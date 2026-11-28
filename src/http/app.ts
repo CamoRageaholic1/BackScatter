@@ -605,7 +605,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     req.log.info({ trace: stored.id, size: stored.size, reused }, 'trace analyzed');
     const something = !!carried && (carried.labels_kept.length > 0 || carried.labels_dropped.length > 0 || carried.events_kept.length > 0);
     auditFor(req)({ action: 'upload', trace_id: stored.id, trace_sha: stored.sha256, ...(something ? carriedAudit(carried, launchM) : {}) });
-    return reply.code(201).send({ id: stored.id, trace: publicTrace(stored.trace), fault, expires_at: new Date(stored.expiresAt).toISOString(), ...(reused ? { reused: true } : {}), ...(something ? { carried } : {}) });
+    return reply.code(201).send({ id: stored.id, trace: publicTrace(stored.trace), fault, expected_length_m: stored.expectedM ?? null, expires_at: new Date(stored.expiresAt).toISOString(), ...(reused ? { reused: true } : {}), ...(something ? { carried } : {}) });
   });
 
   // The caller's own traces (never another key's): enough to rebuild the page's list after a reload. The full trace is

@@ -40,6 +40,7 @@
     gradeStale: false,                     // grade settings changed after the last grade
     forms: {},                             // trace id -> { note, expM }: the tech note and expected length per trace
     expKept: {},                           // trace id -> the expected length (m) the server keeps for it, or null
+    expSync: null,                         // { id, p }: the request taking a changed box to the server
     restored: {},                          // trace id -> what a re-upload brought back (hand-added events, labels)
     dropped: {},                           // trace id -> labels the server could not keep when the file was stored again
     ask: null,                             // last /v1/ask answer, kept so a unit change can redraw it
@@ -828,8 +829,13 @@
     draw();
     $('ask').disabled = false;
     if (!state.connTouched) $('gr-conn').value = r.trace.meta.wavelengthNm < 1000 ? 'multimode' : 'upc';
+    var keptBefore = state.expKept[r.id];
     state.expKept[r.id] = typeof r.expected_length_m === 'number' ? r.expected_length_m : null;
-    if (!keepForm) restoreForm(r.id, state.expKept[r.id]);
+    // Changed elsewhere (another tab, a re-upload): what this tab worked out at the old length no longer stands.
+    if (keptBefore !== undefined && keptBefore !== state.expKept[r.id]) forgetVerdict(r.id);
+    // Every way a trace opens (upload, a re-upload, the list, a reload, the cable table) reads the box from the server, unless
+    // a change of the box is still on its way there.
+    if (!(state.expSync && state.expSync.id === r.id)) restoreForm(r.id, state.expKept[r.id], keepForm);
     clear($('ai-out')).appendChild(h('p', { class: 'muted', text: 'Press Find the fault for the event, how far past the launch cable it is, the verdict and what to do next.' }));
     clear($('ev-msg'));
     state.evNoteFn = null;
@@ -1306,7 +1312,7 @@
     var msg = clear($('dl-msg'));
     btn.disabled = true;
     btn.classList.add('busy');
-    download('/v1/traces/' + state.traceId + '/' + suffix + (suffix === 'labeled.sor' ? '' : reportQuery()), {}, suffix)
+    syncExpected().then(function () { return download('/v1/traces/' + state.traceId + '/' + suffix + (suffix === 'labeled.sor' ? '' : reportQuery()), {}, suffix); })
       .then(function (name) { msg.appendChild(h('span', { class: 'muted', text: 'Saved ' + name })); })
       .catch(function (err) { if (!needKey(err)) msg.appendChild(errBox(err.message, function () { fiberDownload(suffix, btn); })); })
       .then(function () { btn.disabled = false; btn.classList.remove('busy'); });
@@ -1524,8 +1530,10 @@
     return runAsk(true);
   }
   function expectedValue() {
-    var v = $('expected').value.trim();
+    var el = $('expected'), v = el.value.trim();
     if (!v) return undefined;
+    // Filled from meters (the server's length, or a unit switch) and not edited since: those meters, with no rounding drift.
+    if (el.dataset.m && el.dataset.shown === el.value) return Number(el.dataset.m);
     var n = Number(v);
     var m = fromDisp(n);
     if (!isFinite(n) || m < 1 || m > 400000) throw new Error('Fiber length must be ' + D(1) + ' to ' + D(400000) + ', or empty.');
@@ -1607,19 +1615,16 @@
     if (g) { var vl = verdictLabel(openVerdict()); return h('span', null, h('span', { class: 'badge ' + TONE_BADGE[vl.tone], text: vl.word }), ' ' + g.grade.profile.name + (state.gradeStale ? ' (out of date)' : '')); }
     return h('span', null, pfBadge(null), ' press Grade to check it against the limits');
   }
-  // The tech note and expected length belong to the trace they were typed for.
+  // The tech note belongs to the trace it was typed for (in this tab); the expected length is the one the server keeps.
   function saveForm(id) {
     if (!id) return;
-    var expM;
-    try { expM = expectedValue(); } catch (e) { expM = undefined; }
-    state.forms[id] = { note: $('note').value, expM: expM };
+    state.forms[id] = { note: $('note').value };
   }
-  function restoreForm(id, keptM) {
-    // What was typed for this trace in this tab, else the length the server keeps for it (after a reload, or another tab).
-    var f = state.forms[id] || { note: '', expM: typeof keptM === 'number' ? keptM : undefined };
-    $('note').value = f.note || '';
+  // The box always shows the length the server keeps for the open trace (each change of the box was sent there first).
+  function restoreForm(id, keptM, keepNote) {
+    if (!keepNote) $('note').value = (state.forms[id] || {}).note || '';
     var el = $('expected');
-    if (typeof f.expM === 'number') { el.value = inputValue(f.expM, state.unit); el.dataset.m = String(f.expM); el.dataset.shown = el.value; }
+    if (typeof keptM === 'number') { el.value = inputValue(keptM, state.unit); el.dataset.m = String(keptM); el.dataset.shown = el.value; }
     else { el.value = ''; delete el.dataset.m; delete el.dataset.shown; }
   }
   function markFindingStale() {
@@ -1632,7 +1637,47 @@
   $('expected').addEventListener('input', markFindingStale);
   $('expected').addEventListener('input', markGradeStale);
   // The grade uses the expected length too: a new one (Enter or leaving the box) grades again.
-  $('expected').addEventListener('change', function () { if (gradeNow() && !state.grading) runGrade(); });
+  $('expected').addEventListener('change', function () {
+    syncExpected().then(function () {
+      // The same length typed again: a grade marked out of date while typing is graded again all the same.
+      if (gradeNow() && state.gradeStale && !state.grading) runGrade();
+    }, function (err) { if (!needKey(err)) { $('gr-hint').textContent = err.message; $('gr-hint').className = 'hint bad'; } });
+  });
+  // One expected length per trace, kept by the server: a box that differs from it is sent there now, before anything else is
+  // computed from the old one (a grade on screen is graded again; otherwise a quiet deterministic ask, which records no grade,
+  // or a grade for a key without the ask scope). Empty means null: the server forgets it. Resolves once the server holds the
+  // box's length; rejects on a length out of range (nothing is sent) or a failed request.
+  // The server forgets the grade made at an old length: the list entry forgets its verdict (and a break found there) too.
+  function forgetVerdict(id) {
+    var ent = sessionEntry(id);
+    if (!ent) return;
+    ent.pf = null; ent.gp = null; ent.ng = false; ent.ct = false; ent.brk = false;
+    renderSession();
+  }
+  function syncExpected() {
+    var id = state.traceId;
+    if (!id) return Promise.resolve();
+    var exp;
+    try { exp = expectedField(id); } catch (e) { return Promise.reject(e); }
+    var kept = state.expKept[id];
+    if (exp === undefined || exp === kept) return state.expSync && state.expSync.id === id ? state.expSync.p : Promise.resolve();
+    var send;
+    if (gradeNow() || !canAsk()) send = runGrade();
+    else {
+      send = api('/v1/ask', { json: { trace_id: id, expected_length_m: exp, deterministic_only: true } }).then(function () {
+        state.expKept[id] = exp;
+        forgetVerdict(id);
+      });
+    }
+    var mine = { id: id, p: null };
+    mine.p = send.then(function () {
+      if (state.expSync === mine) state.expSync = null;
+      // A cable summary on screen was made at the old length: summarize it again.
+      if (state.cable && state.cable.res && state.cable.body.trace_ids.indexOf(id) >= 0) return runCable(state.cable.body.trace_ids, state.cable.bad).then(function () {});
+    }, function (err) { if (state.expSync === mine) state.expSync = null; throw err; });
+    state.expSync = mine;
+    return mine.p;
+  }
   function markGradeStale() {
     if (!gradeNow() || state.gradeStale) return;
     state.gradeStale = true;
@@ -1863,7 +1908,7 @@
     var id = state.traceId;
     if (!id) return;
     var body;
-    try { body = gradeRequest(); } catch (err) { state.gradeErr = err.message; renderGrade(); return; }
+    try { body = gradeRequest(); } catch (err) { state.gradeErr = err.message; renderGrade(); return Promise.resolve(); }
     state.grading = true;
     var btn = $('gr-go');
     btn.disabled = true;
@@ -1874,7 +1919,7 @@
     var post = function (b) { return api('/v1/traces/' + id + '/grade', { json: b }); };
     var sentExp = body.expected_length_m === null ? undefined : body.expected_length_m, superseded = false;
     // A server from before the expected length was a grade field answers 400 to it: grade again without it, as before.
-    post(body).catch(function (err) {
+    return post(body).catch(function (err) {
       if (err && err.status === 400 && body.expected_length_m !== undefined) { var b2 = {}; Object.keys(body).forEach(function (k) { if (k !== 'expected_length_m') b2[k] = body[k]; }); return post(b2); }
       throw err;
     }).then(function (r) {
@@ -2557,6 +2602,13 @@
 
   // ───────────────────────── whole cable ─────────────────────────
   function runCable(ids, bad) {
+    return syncExpected().then(function () { return cableNow(ids, bad); }, function (err) {
+      state.cable = { body: { trace_ids: ids }, res: null, err: err.message, bad: bad || [], busy: false };
+      renderCable();
+      return ids[0];
+    });
+  }
+  function cableNow(ids, bad) {
     var body = { trace_ids: ids };
     var p = $('gr-profile').value;
     if (p) body.profile = p;
@@ -2660,7 +2712,7 @@
         clear(msg);
         b.disabled = true;
         b.classList.add('busy');
-        download('/v1/cable/' + x[1], { json: c.body }, 'cable-' + x[1]).then(function (name) { msg.appendChild(h('span', { class: 'muted', text: 'Saved ' + name })); })
+        syncExpected().then(function () { return download('/v1/cable/' + x[1], { json: c.body }, 'cable-' + x[1]); }).then(function (name) { msg.appendChild(h('span', { class: 'muted', text: 'Saved ' + name })); })
           .catch(function (err) { if (!needKey(err)) msg.appendChild(errBox(err.message, function () { b.click(); })); })
           .then(function () { b.disabled = false; b.classList.remove('busy'); });
       });
