@@ -383,7 +383,7 @@ export async function cable(ctx: ServiceCtx, a: CableArgs, read: ReadonlyMap<str
     if (r.status !== 'short') continue;
     // the stretch the break can be in, as the finding states it (absent when it is the plain +/-)
     const s = stored.find((x) => x.id === r.traceId);
-    const range = s ? endRange(s, summary.expected.lengthM !== null ? r.startM + summary.expected.lengthM : null) : null;
+    const range = s ? endRange(s, r.expectedEndM ?? null) : null;
     if (range) { r.rangeFromM = range.fromM; r.rangeToM = range.toM; rangeWords[r.traceId] = range.words; }
     const g = grades[r.traceId];
     // Fiber lengths and the expected length are past the launch cable; the OTDR's own reading is labeled.
@@ -399,7 +399,7 @@ export async function cable(ctx: ServiceCtx, a: CableArgs, read: ReadonlyMap<str
     const g = grades[r.traceId];
     // The far side of the stretch the end can be in, as /v1/ask says it for the same fiber (never a break's near side).
     const s = stored.find((x) => x.id === r.traceId);
-    const range = s && summary.expected.lengthM !== null ? endRange(s, r.startM + summary.expected.lengthM, true) : null;
+    const range = s && r.expectedEndM !== undefined ? endRange(s, r.expectedEndM, true) : null;
     if (range) { r.rangeFromM = range.fromM; r.rangeToM = range.toM; if (range.words) rangeWords[r.traceId] = range.words; }
     const far = range?.words ? [range.words] : [];
     const why = 'The trace does not show this fiber reaching the far end of the cable, and it is not a break either (the light fades into the noise, or the OTDR\'s end is not seen on the trace): the far end is not confirmed. Shoot it from the far end or with a wider pulse.';
