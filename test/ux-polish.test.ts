@@ -194,6 +194,27 @@ describe('page: the answer comes first', () => {
     assert.match(pageCss, /\.screen \{ height: clamp\(280px, 42vh, 360px\); \}/, 'a phone chart tall enough to read');
   });
 
+  it('control edges are at least 3:1 against every surface, in both themes, and every control uses them (WCAG 1.4.11)', () => {
+    const lum = (hex: string) => {
+      const c = [0, 2, 4].map((i) => parseInt(hex.slice(1 + i, 3 + i), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    };
+    const ratio = (a: string, b: string) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+    const block = (sel: RegExp) => sel.exec(pageCss)?.[1] ?? '';
+    const tok = (css: string, name: string) => new RegExp(`--${name}: (#[0-9A-Fa-f]{6})`).exec(css)?.[1] ?? '';
+    const themes = { light: block(/^:root \{([\s\S]*?)\n\}/m), dark: block(/:root\[data-theme="dark"\] \{([\s\S]*?)\n\}/) };
+    for (const [name, css] of Object.entries(themes)) {
+      const edge = tok(css, 'control-line');
+      assert.ok(edge, `${name} --control-line`);
+      for (const bg of ['surface', 'surface-2', 'bg']) assert.ok(ratio(edge, tok(css, bg)) >= 3, `${name}: control edge on --${bg} is ${ratio(edge, tok(css, bg)).toFixed(2)}:1`);
+    }
+    for (const sel of ['.seg {', '.btn {', '.unit-input {', 'textarea, select, input[type="text"] {', '.key input {']) {
+      const i = pageCss.indexOf('\n' + sel);
+      assert.ok(i >= 0, sel);
+      assert.match(pageCss.slice(i, pageCss.indexOf('}', i)), /border: 1px solid var\(--control-line\)/, sel);
+    }
+  });
+
   it('the verdict word is small beside the headline: the distance is the largest type in the result area', () => {
     assert.match(pageCss, /\.ans-num \{ font: 500 clamp\(34px/);
     assert.match(pageCss, /\.verdict-word \{[^}]*font: 600 var\(--fs-3\)/);
