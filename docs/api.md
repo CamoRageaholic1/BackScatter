@@ -83,7 +83,7 @@ The calling key's own stored traces, newest use first, to rebuild the page's tra
   "count": 1 }
 ```
 
-`graded` is null until the trace has been graded. Text from the file (`cable_id` and so on) is cleaned and length-capped.
+`graded` is the latest grade's pass or fail, null until the trace has been graded. A grade with no verdict (not graded, or cannot tell whether the fiber reaches its expected length) clears it back to null, as do a label change and a hand-added event, so a reloaded page never shows an outdated Pass. Text from the file (`cable_id` and so on) is cleaned and length-capped.
 
 ### GET /v1/traces/:id
 
