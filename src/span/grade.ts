@@ -79,6 +79,8 @@ export interface GradeResult {
   pass: boolean;
   /** no check could be graded (for example no limits at this wavelength and no events in the span): not a PASS */
   notGraded?: true;
+  /** with an expected length (gradeTrace): reaches, break, or cannot_tell (src/trace/continuity.ts) */
+  continuity?: 'reaches' | 'break' | 'cannot_tell';
   summary: string;
   /** the failing checks' reasons, or one line saying why it passes */
   reasons: string[];

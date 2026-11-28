@@ -34,6 +34,11 @@ export interface AskFinding {
   /** for event_of_concern: the check the event is judged on, its value and limit (dB), over the limit, within the margin */
   /** with an expected length: the light reaches it (null without one) */
   reaches_expected: boolean | null;
+  /**
+   * with an expected length: reaches, break, or cannot_tell (the trace does not show the far end and it is
+   * not a break either; no PASS is given). The one decision every verdict surface reads (src/trace/continuity.ts).
+   */
+  continuity?: 'reaches' | 'break' | 'cannot_tell';
   concern: { check: 'event loss' | 'reflectance'; value: number; limit: number; over: boolean; marginal: boolean } | null;
   /** built from tool output; the model's words are in modelNote */
   explanation: string;

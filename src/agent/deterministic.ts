@@ -57,6 +57,10 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
     : `${dist(f.display_m, true)} (+/- ${dist(f.plus_minus_m)})`;
   const exp = typeof d.expected_length_m === 'number' ? d.expected_length_m : null;
   const reached = exp !== null && d.reaches_expected_length === true ? `No break found: the fiber reaches its expected length (${dist(exp, true)}). ` : '';
+  // cannot tell (src/trace/continuity.ts): the end of the light was found, the far end is not confirmed
+  const cannot = exp !== null && d.continuity === 'cannot_tell';
+  const fe = typeof d.fiber_end_past_launch_m === 'number' ? `${dist(d.fiber_end_past_launch_m, true)}${launch ? ' past the end of the launch cable' : ''}` : null;
+  const notConfirmed = cannot && fe ? `The far end is not confirmed: this trace shows no light past ${fe}, short of the expected length (${dist(exp, true)}), and that is not proof of a break either. ` : '';
   switch (outcomeFrom(d)) {
     case 'break': {
       const short = exp !== null && typeof f.past_launch_m === 'number' ? `, ${dist(exp - f.past_launch_m, true)} short of the expected length (${dist(exp, true)})` : '';
@@ -65,7 +69,9 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
     case 'end_of_fiber':
       return exp === null
         ? `Far end of the light at ${at}, event ${id}. This is not proof of a break; enter the expected length to check for one.`
-        : `The light fades into the noise at ${at}, event ${id}, short of the expected length (${dist(exp, true)}). This is not proof of a break: the shot may not reach that far.`;
+        : d.far_end_not_confirmed === true
+          ? `The far end is not confirmed: this trace shows no light past ${at}, event ${id}, short of the expected length (${dist(exp, true)}). This is not proof of a break.`
+          : `The light fades into the noise at ${at}, event ${id}, short of the expected length (${dist(exp, true)}). This is not proof of a break: the shot may not reach that far.`;
     case 'reaches_expected':
       return type === 'end'
         ? `No break found: the fiber reaches its expected length (${exp === null ? '?' : dist(exp, true)}); the light ends at ${at}, event ${id}.`
@@ -77,12 +83,14 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
       const v = `${fixed(c.value, check === 'reflectance' ? 1 : 2)} dB`;
       const lim = `${fixed(c.limit, check === 'reflectance' ? 1 : 2)} dB`;
       const rel = c.over === true ? (c.marginal === true ? `just over the ${lim} limit (marginal)` : `over the ${lim} limit`) : `close to the ${lim} limit (marginal)`;
-      return `${reached}${c.marginal === true ? 'Marginal event' : 'Event of concern'}, not a break: ${what}, event ${id}, at ${at}. Its ${check} reads ${v}, ${rel}.`;
+      return `${reached}${notConfirmed}${c.marginal === true ? 'Marginal event' : 'Event of concern'}, not a break: ${what}, event ${id}, at ${at}. Its ${check} reads ${v}, ${rel}.`;
     }
     case 'marked_fault':
       return `Marked by hand as the fault: ${what}, event ${id}, at ${at}.`;
     case 'no_clear_fault':
-      return `No clear fault: no end of the light was found and no event is near its limit. The largest event is ${what}, event ${id}, at ${at}.`;
+      return notConfirmed
+        ? `${notConfirmed}No event is near its limit; the largest event is ${what}, event ${id}, at ${at}.`
+        : `No clear fault: no end of the light was found and no event is near its limit. The largest event is ${what}, event ${id}, at ${at}.`;
     default:
       return `The pick is ${what}, event ${id}, at ${at}.`;
   }
@@ -130,6 +138,7 @@ export function askFindingOf(d: Record<string, unknown>, source: AskFinding['sou
     headline: headlineFromCompact(d),
     concern: concernFrom(d),
     reaches_expected: typeof d.reaches_expected_length === 'boolean' ? d.reaches_expected_length : null,
+    ...(d.continuity === 'reaches' || d.continuity === 'break' || d.continuity === 'cannot_tell' ? { continuity: d.continuity } : {}),
     explanation: templateFromCompact(d),
     source,
   };
