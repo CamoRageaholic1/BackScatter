@@ -27,6 +27,7 @@ import { cleanList, cleanText, round } from './sanitize.js';
 import { allEvents, findEvent, getStored, launchOf, refinePick, resolutionM, ServiceError, undetectedLaunchCandidate } from './service.js';
 import type { ServiceCtx } from './types.js';
 import { fmtDist, reunitText } from '../units.js';
+import { continuityOf, endUnconfirmed, lightEndOf, notSeenOnTrace, seenToM, type Continuity } from '../trace/continuity.js';
 import { gradeTrace, traceQuality } from './workbench.js';
 
 export interface FindingPoint {
@@ -65,6 +66,8 @@ export interface FaultFinding {
   fiberEndPastLaunchM: number | null;
   /** with an expected length: does the light reach it (null without one) */
   reachesExpected: boolean | null;
+  /** with an expected length: reaches, break, or cannot_tell (src/trace/continuity.ts); null without one */
+  continuity: Continuity | null;
   /** find_fault: the deterministic pick; describe_event: the event the caller named */
   how: 'find_fault' | 'describe_event';
   fault: FaultPick;
@@ -157,10 +160,13 @@ export function concernOf(e: TraceEvent, checks: GradeCheck[]): Concern | null {
   return flagged.sort((a, b) => rank(a) - rank(b))[0];
 }
 
-/** The end of the light the analysis found, as an event on the labeled view (the same end pickFaultEvent uses). */
-function lightEnd(t: AnalyzedTrace): TraceEvent | null {
-  const ends = (t.events ?? []).filter((e) => e.type === 'end' && !e.flags.includes('beyond-end') && !e.flags.includes('ignored') && e.role !== 'ghost');
-  return ends.find((e) => e.source === 'sor') ?? ends[0] ?? null;
+const lightEnd = lightEndOf;
+const seenTo = seenToM;
+const notSeen = (e: TraceEvent) => notSeenOnTrace(e) || e.flags.includes('end-unconfirmed');
+
+/** Continuity at the caller's expected far end (src/trace/continuity.ts: the one place "cannot tell" is decided). */
+export function continuityAt(t: AnalyzedTrace, expectedEndM: number | null): Continuity | null {
+  return expectedEndM === null ? null : continuityOf(t, expectedEndM, endTolerance(t, expectedEndM));
 }
 
 /**
@@ -171,13 +177,7 @@ function lightEnd(t: AnalyzedTrace): TraceEvent | null {
  * Stored in meters at upload and written in the reader's unit here.
  */
 const END_WARNING = /^The OTDR marked the end at |^The OTDR's end-of-fiber marker at |^No light is seen past /;
-/** An OTDR end the trace does not show light reaching (analysis flag): the fiber is seen only to the engine's end. */
-const notSeen = (e: TraceEvent) => e.flags.includes('end-not-seen-on-trace');
-/** How far this trace shows light, for an end event: the engine's end when the light is not seen to the OTDR's end. */
-function seenTo(t: AnalyzedTrace, e: TraceEvent): number {
-  return notSeen(e) ? (t.engineEvents ?? []).find((x) => x.type === 'end')?.xM ?? e.xM : e.xM;
-}
-/** With an expected far end: the light is seen short of it, at an OTDR end the trace does not confirm. */
+/** With an expected far end: the light is seen short of it, at an end the trace does not confirm. */
 function unconfirmedShort(t: AnalyzedTrace, expectedEndM: number | null): boolean {
   const end = lightEnd(t);
   return expectedEndM !== null && !!end && notSeen(end) && seenTo(t, end) < expectedEndM - endTolerance(t, expectedEndM);
@@ -227,13 +227,13 @@ function ghostThatWouldBePicked(ctx: ServiceCtx, t: AnalyzedTrace, expectedEndM:
 }
 
 /** The tolerance on the expected far end (the same as refinePick and continuityGrade). */
-function endTolerance(t: AnalyzedTrace, expectedEndM: number): number {
+export function endTolerance(t: AnalyzedTrace, expectedEndM: number): number {
   const W = resolutionM(t) ?? 10;
   return Math.max(0.02 * expectedEndM, 50, 4 * W, 2 * (t.meta.spacingM || 0));
 }
 
-/** An end that is not proof of a break: the light fades into the noise there, or the OTDR's end is not seen on the trace. */
-const fades = (e: TraceEvent) => e.flags.includes('in-noise') || e.flags.includes('near-noise') || notSeen(e);
+/** An end that is not proof of a break (src/trace/continuity.ts). */
+const fades = endUnconfirmed;
 
 /** Which kind of answer the picked event is. A verdict never comes from this: only from the grade or the ends-short check. */
 export function outcomeOf(t: AnalyzedTrace, e: TraceEvent, expectedEndM: number | null, concern: Concern | null): FindingOutcome {
@@ -262,7 +262,7 @@ function reaches(t: AnalyzedTrace, expectedEndM: number | null): boolean | null 
  */
 function noPassWithoutReaching(t: AnalyzedTrace, expectedEndM: number | null, outcome: FindingOutcome, grade: FaultFinding['grade']): FaultFinding['grade'] {
   if (!grade || !grade.pass || outcome === 'break' || outcome === 'marked_fault') return grade;
-  return reaches(t, expectedEndM) === false ? null : grade;
+  return continuityAt(t, expectedEndM) === 'cannot_tell' ? null : grade;
 }
 
 /**
@@ -353,6 +353,7 @@ export function nextStepsFor(f: Pick<FaultFinding, 'point' | 'fault' | 'quality'
     steps.push('Shoot the fiber from the far end too: the two distances should add up to the fiber length, which confirms the spot before anyone digs.');
   } else if (e.type === 'end' && f.outcome === 'end_of_fiber') {
     if (f.expectedLengthM === null) steps.push(`Enter the expected fiber length from the records: if the light should go further than ${past}${from}, that is a break; if not, the loss events are checked instead.`);
+    else if (notSeen(e)) steps.push('This trace does not show the far end: shoot from the far end, or with a wider pulse, before calling it a break or calling the fiber good.');
     else steps.push('The trace fades into the noise before the expected far end: shoot again with a longer pulse or more averaging before calling it a break.');
     steps.push('Shoot the fiber from the far end too: the two distances should add up to the fiber length.');
   } else if (e.type === 'end') {
@@ -406,7 +407,7 @@ export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<Faul
   const base = { point, fault, quality, expectedLengthM, confidence, outcome };
   const end = lightEnd(t);
   return {
-    stored, outcome, concern, fiberEndPastLaunchM: end ? end.xM - launchM : null, reachesExpected: reaches(t, expectedEndM), how: 'find_fault', fault, point, alternatives, grade, quality,
+    stored, outcome, concern, fiberEndPastLaunchM: end ? (continuityAt(t, expectedEndM) === 'cannot_tell' ? seenTo(t, end) : end.xM) - launchM : null, reachesExpected: reaches(t, expectedEndM), continuity: continuityAt(t, expectedEndM), how: 'find_fault', fault, point, alternatives, grade, quality,
     nextSteps: nextStepsFor(base, pick.lowSignal, gainers.length > 0), warnings, confidence, expectedLengthM, labeled: labelsNote(t),
   };
 }
@@ -451,7 +452,7 @@ export async function describeEvent(ctx: ServiceCtx, a: { traceId: string; event
   const base = { point, fault, quality, expectedLengthM, confidence, outcome };
   const end = lightEnd(t);
   return {
-    stored, outcome, concern, fiberEndPastLaunchM: end ? end.xM - launchM : null, reachesExpected: reaches(t, expectedEndM), how: 'describe_event', fault, point, alternatives, grade, quality,
+    stored, outcome, concern, fiberEndPastLaunchM: end ? (continuityAt(t, expectedEndM) === 'cannot_tell' ? seenTo(t, end) : end.xM) - launchM : null, reachesExpected: reaches(t, expectedEndM), continuity: continuityAt(t, expectedEndM), how: 'describe_event', fault, point, alternatives, grade, quality,
     nextSteps: nextStepsFor(base, false, gainers.length > 0), warnings, confidence, expectedLengthM, labeled: labelsNote(t),
   };
 }

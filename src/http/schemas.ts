@@ -93,6 +93,7 @@ export const GradeBody = z
     reference_grade_cords: z.boolean().optional(),
     budget_counts: z.object({ connectors: z.number().int().min(0).max(1000).optional(), splices: z.number().int().min(0).max(5000).optional(), splitters: z.number().int().min(0).max(50).optional() }).strict().optional(),
     group_index: z.number().min(1.3).max(1.7).optional().describe('True group index of the cable at this wavelength, from its spec sheet'),
+    expected_length_m: z.number().min(1).max(400000).optional().describe('Expected length past the launch cable (records): the grade then also answers continuity, and a fiber the trace does not show reaching it is never a PASS'),
     units: UnitsField.optional(),
   })
   .strict();

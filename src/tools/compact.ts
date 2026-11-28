@@ -7,6 +7,7 @@ import type { StoredTrace } from '../store.js';
 import type { FaultFinding } from './finding.js';
 import { fmtDist, reunitText } from '../units.js';
 import { cleanList, cleanText, round, untrustedBlock } from './sanitize.js';
+import { lightEndOf, notSeenOnTrace } from '../trace/continuity.js';
 
 export const MAX_EVENTS = 24;
 
@@ -125,6 +126,10 @@ export function compactFinding(f: FaultFinding): { summary: string; data: Record
   if (f.fiberEndPastLaunchM !== null) data.fiber_end_past_launch_m = round(f.fiberEndPastLaunchM, 1);
   if (f.expectedLengthM !== null) data.expected_length_m = round(f.expectedLengthM, 1);
   if (f.reachesExpected !== null) data.reaches_expected_length = f.reachesExpected;
+  // reaches, break, or cannot_tell: the trace does not show the far end, and it is not a break either (never PASS)
+  if (f.continuity !== null) data.continuity = f.continuity;
+  const le = lightEndOf(t);
+  if (f.continuity === 'cannot_tell' && le && (notSeenOnTrace(le) || le.flags.includes('end-unconfirmed'))) data.far_end_not_confirmed = true;
   if (f.alternatives.length) {
     data.alternatives = f.alternatives.map((a) => ({ event_id: a.event.id, type: a.event.type, display_m: round(a.event.xM, 1), past_launch_m: round(a.pastLaunchM, 1), why: cleanText(a.why, 160) }));
   }

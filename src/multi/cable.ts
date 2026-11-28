@@ -15,6 +15,7 @@ import type { AnalyzedTrace, TraceEvent } from '../contract.js';
 import { cleanText } from '../tools/sanitize.js';
 import { addStep, EPS, f1, f2, fm, isReflective, mad, median, shotInfo, traceRef, usableEvents, type ShotInfo, type Step } from './common.js';
 import { DEFAULTS } from './sources.js';
+import { endUnconfirmed, lightEndOf, seenToM } from '../trace/continuity.js';
 
 export interface CableOptions {
   /** expected fiber length from the fiber start (display metres), e.g. from the as-built */
@@ -157,10 +158,18 @@ export function cableSummary(traces: AnalyzedTrace[], opts: CableOptions = {}): 
     addStep(steps, 'Expected fiber length', exp, 'm', `not given: the longest group (${group.length} of ${lens.length} fibers within ${fm(tolAt(top))} of ${fm(top)}) is taken to reach the far end; median ${fm(exp)}`);
     if (group.length < lens.length) warn(`No expected length given: the ${group.length} longest fiber(s) (about ${fm(exp)}) are assumed to reach the far end. Pass the length from the as-built to be sure.`);
   }
-  for (const r of rows) {
-    if (r.lengthM === null || exp === null || tolEnd === null) continue;
+  rows.forEach((r, i) => {
+    if (r.lengthM === null || exp === null || tolEnd === null) return;
     r.status = r.lengthM < exp - tolEnd ? 'short' : r.lengthM > exp + tolEnd ? 'long' : 'reaches-end';
-  }
+    // Cannot tell (src/trace/continuity.ts): the light is seen short of the far end at an end that is not
+    // proof of a break (a fade, or an OTDR end the trace does not show light reaching). Neither reaches
+    // nor short: status unknown, flagged, and the batch grades it as not graded.
+    const t = traces[i], le = lightEndOf(t);
+    if (le && endUnconfirmed(le) && (seenToM(t, le) - infos[i].startM) * scaleOf(infos[i]) < exp - tolEnd) {
+      r.status = 'unknown';
+      if (!r.flags.includes('far-end-not-confirmed')) r.flags.push('far-end-not-confirmed');
+    }
+  });
 
   // ── points: short ends and large losses, by distance from the fiber start
   const pts: Pt[] = [];
