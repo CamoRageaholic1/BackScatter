@@ -1,0 +1,284 @@
+/**
+ * The reviewers' families for the end-of-fiber rule, as generators (run by `npm run test:end-full`, see
+ * test/end-grid.test.ts). Round ten's reviewer sent the first six as scripts (probe A and B; a connector before
+ * the break, expected at the table end and expected far; two or three events before the break; the short and
+ * long pulses) and the unbroken family; round eleven adds two: echoes landing on the expected end of a broken
+ * fiber, and broken fibers at low averaging with the expected end swept through the noise. The inputs are the
+ * reviewer's, case for case (simulated at 1550 nm, 30 s averaging, seed 11 unless named).
+ *
+ * The properties (judged in test/end-grid.test.ts, `familyViolations`):
+ *   broken    a broken fiber never reads reaches past the allowance (max(2 % of expected, 50 m, one pulse width),
+ *             plus 2 m) and never grades PASS without reaching; in the two round-eleven families, never reaches
+ *             and never PASS at all
+ *   in range  a break answer's stated range, [range near - +/-, range far + +/-], holds the true break (1 m slack)
+ *   +/-       no answer's +/- is wider than the shot's own (one pulse width, or the sample spacing)
+ *   unbroken  an unbroken fiber reads break only where a864fd0 also does (UNBROKEN_BASE_BREAKS)
+ */
+import { BSEngine } from '../src/engine.js';
+import { traceToSor } from '../src/trace/analyze.js';
+import type { TraceEvent } from '../src/contract.js';
+
+export interface FamilyCase {
+  family: string;
+  name: string;
+  bytes: () => Uint8Array;
+  /** the expected far end, display m from the front panel */
+  expectedEndM: number;
+  /** the true break, display m; null for an unbroken fiber */
+  breakM: number | null;
+  /** the pulse width, display m */
+  W: number;
+  /** no reaches and no PASS at all (the round-eleven families: the expected end is far past the break) */
+  strict?: boolean;
+}
+
+type TableEv = { xM: number; type: TraceEvent['type']; reflDb?: number | null; lossDb?: number | null };
+const N1550 = BSEngine.atLambda(BSEngine.FIBER_TYPES.G652D.n, 1550);
+const wOf = (pulseNs: number) => BSEngine.pulseWidthM(pulseNs, N1550);
+const FRONT: TableEv = { xM: 0, type: 'front', reflDb: -50 };
+
+/** One simulated shot and its fiber-to-display conversion (the reviewer's `simulate`). */
+function shot(elements: unknown[], pulseNs: number, rangeM: number, extra: Record<string, unknown> = {}): { res: any; d: (m: number) => number } {
+  const res: any = BSEngine.simulate({ elements }, { lambda: 1550, pulseNs, rangeM, avgSec: 30, seed: 11, ...extra });
+  res.timestamp = 1700000000;
+  return { res, d: (m: number) => (m * N1550) / res.settings.ior };
+}
+
+/** The .sor of a shot with this event table (display m). */
+function sorOf(res: any, table: TableEv[]): Uint8Array {
+  return traceToSor(res, table.map((e, i) => ({ id: 'e' + i, source: 'sor', index: i, saturated: false, attBeforeDbPerKm: null, flags: [], lossDb: null, reflDb: null, ...e })) as TraceEvent[]);
+}
+
+const KS = [5, 6, 6.5, 7, 7.5, 8, 9, 10, 11, 12, 13, 14, 16, 20];
+const EVS: Array<[string, unknown]> = [['1:2 splitter', { t: 'splitter', ratio: 2 }], ['1 dB bend', { t: 'bend', loss: 1 }], ['0.5 dB -45 dB connector', { t: 'connector', loss: 0.5, refl: -45 }], ['0.3 dB splice', { t: 'splice', loss: 0.3 }], ['3 dB -20 dB connector', { t: 'connector', loss: 3, refl: -20 }]];
+
+/**
+ * The reviewer's `probe`: the table is the front and an end `off` past the break (fiber m B), and the expected
+ * length is that end, or far (three times the break, at least the end plus 40 pulse widths and 2 km).
+ */
+function* probe(family: string, name: string, s: { res: any; d: (m: number) => number }, B: number, off: number, refl: number | null, W: number, far = false): Generator<FamilyCase> {
+  const bd = s.d(B), md = bd + off, exp = far ? Math.max(3 * bd, md + 40 * W + 2000) : md;
+  const res = s.res;
+  yield { family, name: `${name}, table end ${(off / W).toFixed(1)} W (${Math.round(off)} m) past${far ? ', expected far' : ''}`, bytes: () => sorOf(res, [FRONT, { xM: md, type: 'end', reflDb: refl }]), expectedEndM: exp, breakM: bd, W };
+}
+
+/** Probe A (5,250 runs): breaks a few pulse widths from the port, and an event 0.5 to 3 pulse widths before the break. */
+export function* probeA(): Generator<FamilyCase> {
+  for (const pulseNs of [30, 100, 300, 1000, 3000]) for (const refl of [-14.7, -20, -30]) {
+    const W = wOf(pulseNs), range = pulseNs >= 3000 ? 40000 : 20000;
+    for (const kB of [2.5, 3.5, 4.5, 5.5, 8]) {
+      const B = Math.round(kB * W + 5), s = shot([{ t: 'fiber', len: B }, { t: 'break', refl }], pulseNs, range);
+      for (const k of KS) yield* probe('probe A', `${pulseNs} ns, break ${refl} dB ${kB} W from the port`, s, B, Math.max(k * W, 51), refl, W);
+    }
+    const B0 = pulseNs >= 3000 ? 9000 : 3000;
+    for (const [ename, el] of EVS) for (const dW of [0.5, 1, 2, 3]) {
+      const s = shot([{ t: 'fiber', len: B0 - dW * W }, el, { t: 'fiber', len: dW * W }, { t: 'break', refl }], pulseNs, range);
+      for (const k of KS) yield* probe('probe A', `${pulseNs} ns, ${ename} ${dW} W before a ${refl} dB break at ${B0} m`, s, B0, Math.max(k * W, 51), refl, W);
+    }
+  }
+}
+
+/** Probe B (7,680 runs): a 0.3 dB splice 0.5 to 8 pulse widths before a plain break, the table end swept past it. */
+export function* probeB(): Generator<FamilyCase> {
+  for (const pulseNs of [30, 100, 300, 1000, 3000, 10000]) for (const refl of [-14.7, -20, -30, -45]) {
+    const W = wOf(pulseNs), B0 = pulseNs >= 10000 ? 25000 : pulseNs >= 3000 ? 9000 : 3000, range = pulseNs >= 10000 ? 100000 : pulseNs >= 3000 ? 40000 : 20000;
+    for (const dW of [0.5, 1, 2, 3, 4, 5, 6, 8]) {
+      const s = shot([{ t: 'fiber', len: B0 - dW * W }, { t: 'splice', loss: 0.3 }, { t: 'fiber', len: dW * W }, { t: 'break', refl }], pulseNs, range);
+      for (let k = 4.5; k <= 24; k += 0.5) yield* probe('probe B', `${pulseNs} ns, 0.3 dB splice ${dW} W before a ${refl} dB break at ${B0} m`, s, B0, Math.max(k * W, 51), refl, W);
+    }
+  }
+}
+
+/** A connector before the break (7,500 runs expected at the table end; 2,250 expected far). */
+export function* connectorBeforeBreak(): Generator<FamilyCase> {
+  for (const pulseNs of [30, 100, 300, 1000, 3000]) for (const [cl, cr] of [[3, -20], [0.5, -45], [0.3, -30], [0.5, -20], [1, -14.7]]) for (const refl of [-14.7, -20, -30, -45, null]) for (const dW of [0.5, 1, 2, 3, 4, 6]) {
+    const W = wOf(pulseNs), B0 = pulseNs >= 3000 ? 9000 : 3000;
+    const s = shot([{ t: 'fiber', len: B0 - dW * W }, { t: 'connector', loss: cl, refl: cr }, { t: 'fiber', len: dW * W }, { t: 'break', refl }], pulseNs, pulseNs >= 3000 ? 40000 : 20000);
+    const name = `${pulseNs} ns, ${cl} dB ${cr} dB connector ${dW} W before a ${refl ?? 'non-reflective'} dB break at ${B0} m`;
+    for (const k of [4.5, 5, 6, 7, 8, 10, 12, 16, 20, 24]) yield* probe('connector before the break', name, s, B0, Math.max(k * W, 51), refl, W);
+    for (const k of [0, 6, 12]) yield* probe('connector before the break, expected far', name, s, B0, k * W, refl, W, true);
+  }
+}
+
+/** Two or three events before the break (576 runs). */
+export function* eventsBeforeBreak(): Generator<FamilyCase> {
+  for (const pulseNs of [100, 300, 1000]) for (const refl of [-14.7, -30, -45]) {
+    const W = wOf(pulseNs);
+    const sets: Array<[string, unknown[]]> = [
+      ['splice 5 W and 0.5 dB -45 dB connector 2 W before', [{ t: 'fiber', len: 3000 - 5 * W }, { t: 'splice', loss: 0.3 }, { t: 'fiber', len: 3 * W }, { t: 'connector', loss: 0.5, refl: -45 }, { t: 'fiber', len: 2 * W }]],
+      ['1:2 splitter 6 W and splice 1 W before', [{ t: 'fiber', len: 3000 - 6 * W }, { t: 'splitter', ratio: 2 }, { t: 'fiber', len: 5 * W }, { t: 'splice', loss: 0.3 }, { t: 'fiber', len: W }]],
+      ['two 0.3 dB -35 dB connectors 4 W and 1.5 W before', [{ t: 'fiber', len: 3000 - 4 * W }, { t: 'connector', loss: 0.3, refl: -35 }, { t: 'fiber', len: 2.5 * W }, { t: 'connector', loss: 0.3, refl: -35 }, { t: 'fiber', len: 1.5 * W }]],
+      ['three -20 dB connectors 6, 3 and 1 W before', [{ t: 'fiber', len: 3000 - 6 * W }, { t: 'connector', loss: 0.3, refl: -20 }, { t: 'fiber', len: 3 * W }, { t: 'connector', loss: 0.3, refl: -20 }, { t: 'fiber', len: 2 * W }, { t: 'connector', loss: 0.3, refl: -20 }, { t: 'fiber', len: W }]],
+    ];
+    for (const [name, els] of sets) {
+      const s = shot([...els, { t: 'break', refl }], pulseNs, 20000);
+      for (const k of [4.5, ...KS, 24]) yield* probe('two or three events before the break', `${pulseNs} ns, ${name} a ${refl} dB break`, s, 3000, Math.max(k * W, 51), refl, W);
+    }
+  }
+}
+
+/** 10 and 30 ns, 3, 10 and 20 us (1,920 runs). */
+export function* pulseEnds(): Generator<FamilyCase> {
+  const geo = (p: number) => (p <= 30 ? { B: 1000, range: 8000 } : p <= 3000 ? { B: 9000, range: 40000 } : p <= 10000 ? { B: 25000, range: 100000 } : { B: 40000, range: 160000 });
+  for (const pulseNs of [10, 30, 3000, 10000, 20000]) for (const refl of [-14.7, -30]) {
+    const W = wOf(pulseNs), { B, range } = geo(pulseNs);
+    for (const kB of [2.5, 4.5, 8]) {
+      const Bp = Math.round(kB * W + 5), s = shot([{ t: 'fiber', len: Bp }, { t: 'break', refl }], pulseNs, range);
+      for (const k of [4.5, ...KS, 24]) yield* probe('10 and 30 ns, 3, 10 and 20 us', `${pulseNs} ns, break ${refl} dB ${kB} W from the port`, s, Bp, Math.max(k * W, 51), refl, W);
+    }
+    for (const [en, el] of [['0.3 dB splice', { t: 'splice', loss: 0.3 }], ['0.5 dB -45 dB connector', { t: 'connector', loss: 0.5, refl: -45 }], ['0.5 dB -20 dB connector', { t: 'connector', loss: 0.5, refl: -20 }]] as Array<[string, unknown]>) for (const dW of [1, 3, 5]) {
+      const s = shot([{ t: 'fiber', len: B - dW * W }, el, { t: 'fiber', len: dW * W }, { t: 'break', refl }], pulseNs, range);
+      for (const k of [4.5, ...KS, 24]) yield* probe('10 and 30 ns, 3, 10 and 20 us', `${pulseNs} ns, ${en} ${dW} W before a ${refl} dB break at ${B} m`, s, B, Math.max(k * W, 51), refl, W);
+    }
+  }
+}
+
+const sl = (n: number) => 10 * Math.log10(n) + 1;
+/** The unbroken family (3,780 runs): a loss, then 5 to 40 pulse widths of fiber to the far end, three tables. */
+export function* unbroken(): Generator<FamilyCase> {
+  const LOSSES: Array<[string, unknown[], (x: number) => TableEv[]]> = [
+    ['1:2 splitter', [{ t: 'splitter', ratio: 2 }], (x) => [{ xM: x, type: 'splitter', lossDb: sl(2) }]],
+    ['1:4 splitter', [{ t: 'splitter', ratio: 4 }], (x) => [{ xM: x, type: 'splitter', lossDb: sl(4) }]],
+    ['1:8 splitter', [{ t: 'splitter', ratio: 8 }], (x) => [{ xM: x, type: 'splitter', lossDb: sl(8) }]],
+    ['1:16 splitter', [{ t: 'splitter', ratio: 16 }], (x) => [{ xM: x, type: 'splitter', lossDb: sl(16) }]],
+    ['3 dB bend', [{ t: 'bend', loss: 3 }], (x) => [{ xM: x, type: 'nonreflective', lossDb: 3 }]],
+    ['6 dB bend', [{ t: 'bend', loss: 6 }], (x) => [{ xM: x, type: 'nonreflective', lossDb: 6 }]],
+    ['12 dB bend', [{ t: 'bend', loss: 12 }], (x) => [{ xM: x, type: 'nonreflective', lossDb: 12 }]],
+    ['4 dB splice', [{ t: 'splice', loss: 4 }], (x) => [{ xM: x, type: 'nonreflective', lossDb: 4 }]],
+    ['3 dB connector -20 dB', [{ t: 'connector', loss: 3, refl: -20 }], (x) => [{ xM: x, type: 'reflective', lossDb: 3, reflDb: -20 }]],
+    ['6 dB connector -35 dB', [{ t: 'connector', loss: 6, refl: -35 }], (x) => [{ xM: x, type: 'reflective', lossDb: 6, reflDb: -35 }]],
+    ['9 dB connector -14.7 dB', [{ t: 'connector', loss: 9, refl: -14.7 }], (x) => [{ xM: x, type: 'reflective', lossDb: 9, reflDb: -14.7 }]],
+    ['5 dB crack -40 dB', [{ t: 'crack', loss: 5, refl: -40 }], (x) => [{ xM: x, type: 'reflective', lossDb: 5, reflDb: -40 }]],
+  ];
+  for (const pulseNs of [10, 30, 100, 300, 1000, 3000, 10000]) {
+    const W = wOf(pulseNs), L1 = pulseNs <= 1000 ? 3000 : pulseNs <= 3000 ? 9000 : 25000, range = pulseNs <= 1000 ? 20000 : pulseNs <= 3000 ? 40000 : 80000;
+    for (const gap of [Math.max(5 * W, 60), Math.max(8 * W, 100), Math.max(12 * W, 160), Math.max(20 * W, 300), Math.max(40 * W, 2000)]) for (const [lname, els, tab] of LOSSES) for (const endRefl of [-14.7, -45, -60]) {
+      const { res, d } = shot([{ t: 'fiber', len: L1 }, ...els, { t: 'fiber', len: gap }, { t: 'end', refl: endRefl }], pulseNs, range), L = L1 + gap;
+      for (const table of ['all listed, end flag', 'end flag only', 'loss listed, no end flag']) {
+        const evs: TableEv[] = [FRONT, ...(table !== 'end flag only' ? tab(d(L1)) : []), ...(table !== 'loss listed, no end flag' ? [{ xM: d(L), type: 'end' as const, reflDb: endRefl }] : [])];
+        yield { family: 'unbroken', name: `${pulseNs} ns, ${lname}, end ${endRefl} dB ${(gap / W).toFixed(1)} W on, ${table}`, bytes: () => sorOf(res, evs), expectedEndM: d(L), breakM: null, W };
+      }
+    }
+  }
+}
+
+/**
+ * The unbroken runs a864fd0 reads as a break (the reviewer's base run, BREAKS_a864fd0): an unlisted splitter or
+ * bend with a far end the trace cannot show. The product may read only these as a break (property "unbroken").
+ */
+export const UNBROKEN_BASE_BREAKS: ReadonlySet<string> = new Set([
+  "10 ns, 1:8 splitter, end -60 dB 97.9 W on, end flag only",
+  "10 ns, 1:16 splitter, end -60 dB 97.9 W on, end flag only",
+  "10 ns, 12 dB bend, end -60 dB 97.9 W on, end flag only",
+  "10 ns, 1:8 splitter, end -60 dB 156.7 W on, end flag only",
+  "10 ns, 1:16 splitter, end -60 dB 156.7 W on, end flag only",
+  "10 ns, 12 dB bend, end -60 dB 156.7 W on, end flag only",
+  "10 ns, 1:8 splitter, end -60 dB 293.8 W on, end flag only",
+  "10 ns, 1:16 splitter, end -60 dB 293.8 W on, end flag only",
+  "10 ns, 12 dB bend, end -60 dB 293.8 W on, end flag only",
+  "10 ns, 1:8 splitter, end -60 dB 1959.0 W on, end flag only",
+  "10 ns, 1:16 splitter, end -60 dB 1959.0 W on, end flag only",
+  "10 ns, 12 dB bend, end -60 dB 1959.0 W on, end flag only",
+  "30 ns, 1:16 splitter, end -60 dB 32.6 W on, end flag only",
+  "30 ns, 9 dB connector -14.7 dB, end -60 dB 32.6 W on, end flag only",
+  "30 ns, 1:16 splitter, end -60 dB 52.2 W on, end flag only",
+  "30 ns, 9 dB connector -14.7 dB, end -60 dB 52.2 W on, end flag only",
+  "30 ns, 1:16 splitter, end -60 dB 97.9 W on, end flag only",
+  "30 ns, 12 dB bend, end -60 dB 97.9 W on, loss listed, no end flag",
+  "30 ns, 1:16 splitter, end -60 dB 653.0 W on, end flag only",
+  "300 ns, 1:16 splitter, end -45 dB 5.0 W on, end flag only",
+  "300 ns, 1:16 splitter, end -60 dB 5.0 W on, end flag only",
+  "300 ns, 3 dB connector -20 dB, end -60 dB 5.0 W on, end flag only",
+  "300 ns, 6 dB connector -35 dB, end -45 dB 5.0 W on, end flag only",
+  "300 ns, 6 dB connector -35 dB, end -60 dB 5.0 W on, end flag only",
+  "300 ns, 9 dB connector -14.7 dB, end -14.7 dB 5.0 W on, end flag only",
+  "300 ns, 9 dB connector -14.7 dB, end -45 dB 5.0 W on, end flag only",
+  "300 ns, 9 dB connector -14.7 dB, end -60 dB 5.0 W on, end flag only",
+  "300 ns, 5 dB crack -40 dB, end -45 dB 5.0 W on, end flag only",
+  "300 ns, 5 dB crack -40 dB, end -60 dB 5.0 W on, end flag only",
+  "1000 ns, 3 dB connector -20 dB, end -60 dB 5.0 W on, end flag only",
+  "1000 ns, 6 dB connector -35 dB, end -45 dB 5.0 W on, end flag only",
+  "1000 ns, 6 dB connector -35 dB, end -60 dB 5.0 W on, end flag only",
+  "1000 ns, 9 dB connector -14.7 dB, end -14.7 dB 5.0 W on, end flag only",
+  "1000 ns, 9 dB connector -14.7 dB, end -45 dB 5.0 W on, end flag only",
+  "1000 ns, 9 dB connector -14.7 dB, end -60 dB 5.0 W on, end flag only",
+  "1000 ns, 5 dB crack -40 dB, end -45 dB 5.0 W on, end flag only",
+  "1000 ns, 5 dB crack -40 dB, end -60 dB 5.0 W on, end flag only",
+  "3000 ns, 3 dB connector -20 dB, end -60 dB 5.0 W on, end flag only",
+  "3000 ns, 6 dB connector -35 dB, end -45 dB 5.0 W on, end flag only",
+  "3000 ns, 6 dB connector -35 dB, end -60 dB 5.0 W on, end flag only",
+  "3000 ns, 9 dB connector -14.7 dB, end -45 dB 5.0 W on, end flag only",
+  "3000 ns, 9 dB connector -14.7 dB, end -60 dB 5.0 W on, end flag only",
+  "3000 ns, 5 dB crack -40 dB, end -45 dB 5.0 W on, end flag only",
+  "3000 ns, 5 dB crack -40 dB, end -60 dB 5.0 W on, end flag only",
+  "10000 ns, 3 dB connector -20 dB, end -45 dB 5.0 W on, end flag only",
+  "10000 ns, 3 dB connector -20 dB, end -60 dB 5.0 W on, end flag only",
+  "10000 ns, 6 dB connector -35 dB, end -45 dB 5.0 W on, end flag only",
+  "10000 ns, 6 dB connector -35 dB, end -60 dB 5.0 W on, end flag only",
+  "10000 ns, 9 dB connector -14.7 dB, end -14.7 dB 5.0 W on, end flag only",
+  "10000 ns, 9 dB connector -14.7 dB, end -45 dB 5.0 W on, end flag only",
+  "10000 ns, 9 dB connector -14.7 dB, end -60 dB 5.0 W on, end flag only",
+  "10000 ns, 5 dB crack -40 dB, end -45 dB 5.0 W on, end flag only",
+  "10000 ns, 5 dB crack -40 dB, end -60 dB 5.0 W on, end flag only",
+]);
+
+/** Pulses for the round-eleven families. */
+const PULSES_R11 = [10, 30, 100, 300, 1000, 3000, 10000, 20000];
+const geoR11 = (p: number) => (p <= 30 ? { B: 1000, range: 8000 } : p <= 1000 ? { B: 3000, range: 20000 } : p <= 3000 ? { B: 9000, range: 40000 } : p <= 10000 ? { B: 25000, range: 100000 } : { B: 40000, range: 160000 });
+const allowOf = (expM: number, W: number) => Math.max(0.02 * expM, 50, W);
+
+/**
+ * Round eleven, new family 1: echoes landing on the expected end of a broken fiber. A break at B (-14.7 to
+ * -45 dB) with the expected end swept across 2B (the break's echo off the port) within twice the allowance;
+ * with a reflective connector at A before it, also across 2B - A and A + B; the port's reflectance -35 to
+ * -50 dB; 10 ns to 20 us; the table's end on the break, on the echo, or absent. Bar: no reaches, no PASS.
+ */
+export function* echoOnExpected(): Generator<FamilyCase> {
+  for (const pulseNs of PULSES_R11) for (const refl of [-14.7, -25, -35, -45]) for (const frontRefl of [-35, -50]) for (const conn of [null, -20, -35] as Array<number | null>) {
+    const W = wOf(pulseNs), { B, range } = geoR11(pulseNs), A = B - Math.max(6 * W, 200);
+    const els = conn === null ? [{ t: 'fiber', len: B }, { t: 'break', refl }] : [{ t: 'fiber', len: A }, { t: 'connector', loss: 0.5, refl: conn }, { t: 'fiber', len: B - A }, { t: 'break', refl }];
+    const { res, d } = shot(els, pulseNs, range, { frontRefl });
+    const bd = d(B), ad = d(A);
+    const echoes: Array<[string, number]> = [['2B', 2 * bd]];
+    if (conn !== null) echoes.push(['2B - A', 2 * bd - ad], ['A + B', ad + bd]);
+    for (const [ename, z] of echoes) {
+      const allow = allowOf(z, W);
+      for (const k of [-2, -1, -0.5, 0, 0.5, 1, 2]) {
+        const exp = z + k * allow;
+        if (exp - bd <= allow + 2) continue;
+        for (const table of ['end on the break', 'end on the echo', 'no end']) {
+          const evs: TableEv[] = [{ ...FRONT, reflDb: frontRefl }, ...(conn !== null ? [{ xM: ad, type: 'reflective' as const, reflDb: conn, lossDb: 0.5 }] : []),
+            ...(table === 'end on the break' ? [{ xM: bd, type: 'end' as const, reflDb: refl }] : table === 'end on the echo' ? [{ xM: exp, type: 'end' as const, reflDb: refl }] : [])];
+          yield { family: 'echo on the expected end', name: `${pulseNs} ns, ${refl} dB break at ${B} m, port ${frontRefl} dB${conn !== null ? `, ${conn} dB connector at ${Math.round(A)} m` : ''}, expected ${ename} ${k >= 0 ? '+' : ''}${k} allowance, ${table}`, bytes: () => sorOf(res, evs), expectedEndM: exp, breakM: bd, W, strict: true };
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Round eleven, new family 2: noise. Broken fibers at low averaging (1 and 3 s, three seeds), the expected end
+ * swept through the noise past the break, 10 ns to 20 us, table end on the break or absent. Bar: no reaches,
+ * no PASS.
+ */
+export function* noiseExpected(): Generator<FamilyCase> {
+  for (const pulseNs of PULSES_R11) for (const refl of [-14.7, -35, null] as Array<number | null>) for (const avgSec of [1, 3]) for (const seed of [11, 4, 7]) {
+    const W = wOf(pulseNs), { B, range } = geoR11(pulseNs);
+    const { res, d } = shot([{ t: 'fiber', len: B }, { t: 'break', refl }], pulseNs, range, { avgSec, seed });
+    const bd = d(B);
+    for (const f of [1.1, 1.25, 1.5, 2, 2.5, 3.5]) {
+      const exp = Math.min(bd * f, d(range) * 0.95);
+      if (exp - bd <= allowOf(exp, W) + 2) continue;
+      for (const table of ['end on the break', 'no end']) {
+        const evs: TableEv[] = [FRONT, ...(table === 'end on the break' ? [{ xM: bd, type: 'end' as const, reflDb: refl }] : [])];
+        yield { family: 'noise', name: `${pulseNs} ns, ${refl ?? 'non-reflective'} dB break at ${B} m, ${avgSec} s averaging, seed ${seed}, expected ${f} B, ${table}`, bytes: () => sorOf(res, evs), expectedEndM: exp, breakM: bd, W, strict: true };
+      }
+    }
+  }
+}
+
+/** Every family, by name (the order the full gate runs them). */
+export const FAMILIES: Record<string, () => Generator<FamilyCase>> = {
+  'probe A': probeA, 'probe B': probeB, 'connector before the break': connectorBeforeBreak, 'two or three events before the break': eventsBeforeBreak,
+  '10 and 30 ns, 3, 10 and 20 us': pulseEnds, unbroken, 'echo on the expected end': echoOnExpected, noise: noiseExpected,
+};
