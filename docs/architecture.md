@@ -132,7 +132,7 @@ Boundaries, in the order a request meets them:
 | Rate-limit buckets, the failed-sign-in throttle, running-ask counters | Process memory | Idle buckets are dropped after 10 minutes; all reset on restart |
 | Rendered trace pictures (up to 32) | Process memory | Until pushed out by newer ones or a restart |
 | API key digests, gate signing-key cache | Process memory | Until restart (keys are read once at startup) |
-| Audit records | The file named by `AUDIT_LOG`, otherwise the service log | Until you remove them; the service never prunes them |
+| Audit records | The file named by `AUDIT_LOG`, otherwise standard output as lines marked `"log":"audit"` (not through the log level) | Until you remove them; the service never prunes them |
 
 There is no database, no cache server and no shared volume. Everything above is per process.
 

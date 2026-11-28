@@ -123,14 +123,19 @@ Off by default (`REVIEW_ENABLED=false`) and Anthropic only (`AI_PROVIDER=anthrop
 
 ## Audit log
 
-Every upload, ask, AI second opinion (`review`), delete and MCP tool call writes one JSON line: time, request id, key id, trace id and sha256, the event id and its display distance, whether the answer was deterministic or the model's, and whether it fell back. So does every change a person makes to a trace and every download:
+Every upload, ask, AI second opinion (`review`), delete, REST compare and cable batch (`compare`, `cable`) and MCP tool call writes one JSON line: time, request id (always the server's own; a client's `X-Request-Id` is kept apart as `client_request_id`), key id, trace id and sha256, the event id and its display distance, whether the answer was deterministic or the model's, and whether it fell back. So does every change a person makes to a trace and every download:
 
 - `label`: the event id and the role set, or `cleared` (one label) / `cleared-all`;
 - `event_add` / `event_remove`: the hand-added event's id;
 - `upload` that replaced a trace holding labels or hand-added events: the launch length given, how many labels were kept, the hand-added event ids kept and each dropped label as event id and role (never the reason text); a replace a tool tried and was refused is the same record with `ok: false` and `status: "labels_would_be_lost"`;
 - `export`: the format (`pdf`, `csv`, `sor`, `cable-pdf`, `cable-csv`, or `plot-overview` / `plot-ends` for the trace pictures), with the trace id for a fiber file.
 
-Behind a sign-in gate each record also carries the account's email. Never file text, notes, file names or keys. The workbench MCP tools are not audited. Set `AUDIT_LOG` to a file (opened append-only, 0600, on a volume in a container); without it the records go to the service log with `msg: "audit"`.
+Behind a sign-in gate each record also carries the account's email. Never file text, notes, file names or keys: every field is on an allowlist with a value pattern (`clean()` in `src/http/audit.ts`), and a value that does not match is dropped. The workbench MCP tools other than compare and cable are not audited.
+
+- **Where.** `AUDIT_LOG` is a file (opened append-only, 0600, on a volume in a container), reopened on `SIGHUP` so a rename-based rotation works ([operations.md](docs/operations.md#the-audit-log) has a logrotate example). Without it the records go to standard output as JSON lines starting with `"log":"audit"`. Either way they do not pass through the application logger, so `LOG_LEVEL` cannot drop them.
+- **Refusals.** A 401, 403, cross-site request, 429 and the other refusals from the request pipeline write a `refused` record (route pattern, status, reason). The log cannot be flooded through them: one record per client address and reason per minute and 20 a minute in all, the rest counted in `suppressed` on the next record.
+- **Client address.** Records of writes (upload, delete, label, hand-added event) and of refusals carry the client's address (`ip`; behind a proxy, the hop `TRUST_PROXY` selects). The service log does not. The Legal dialog says so.
+- **A failed write** never turns a completed action into an error. It is counted, reported on the error log, and the record goes to standard output marked `"audit_degraded":true`; the next write reopens the file and tries again. **A sustained failure** (30 s without one good write) makes the service refuse the requests that must be audited with `503 audit_unavailable` (reads and `/healthz` still work) and probe the file every 2 s until it recovers: a security log that cannot be written must not be a silent gap.
 
 ## Data retention
 

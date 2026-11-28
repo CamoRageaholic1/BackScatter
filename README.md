@@ -267,7 +267,8 @@ Everything is an environment variable, validated at startup (the service refuses
 | `AI_PROVIDER`, `REVIEW_ENABLED` | the AI agent and the second opinion (both off by default) |
 | `CORS_ORIGINS` | exact origins only |
 | `PUBLIC_URL` | the https origin people open, e.g. `https://backscatter.example.com`; adds the Canonical line to `/.well-known/security.txt` (the EKS deploy sets it) |
-| `AUDIT_LOG` | an append-only JSON-lines record of who uploaded, asked, labeled and exported what (no file text) |
+| `AUDIT_LOG` | an append-only JSON-lines record of who uploaded, asked, labeled and exported what, and of refused requests (no file text); empty = standard output, marked `"log":"audit"`; reopened on `SIGHUP` |
+| `SHUTDOWN_DEADLINE_MS` | on `SIGTERM`, how long running requests may finish (default 200000) before open asks are aborted and the process exits |
 
 ## Layout
 
