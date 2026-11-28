@@ -29,7 +29,7 @@ Two readers use BackScatteR: people who know fiber and not IT, and people who kn
 | Term | What it means |
 |---|---|
 | **API key** | A long random string a script or program sends to prove it may use the service. BackScatteR keeps only a hash of each key, never the key itself. |
-| **Audit log** | A file with one line for each action that matters (an upload, an ask, a label, a delete, a download): who, which trace, when. It holds no file text. |
+| **Audit log** | A file (or standard output) with one line for each action that matters (an upload, an ask, a label, a delete, a download) and each refused request: who, which trace, when, and the client's address on a write or a refusal. It holds no file text. |
 | **Bedrock Mantle** | The Amazon endpoint that serves hosted AI models through an OpenAI-style interface. It is one of the two AI providers BackScatteR can use; the other is the Anthropic API. |
 | **Deterministic** | The same file always gives the same answer. Everything BackScatteR measures and decides is deterministic; the AI only reads a note and explains. |
 | **JWKS** (JSON Web Key Set) | A public list of keys that a vendor publishes so anyone can check a token's signature. BackScatteR fetches the list for your sign-in gate to confirm that a token is genuine. It carries no trace data. |

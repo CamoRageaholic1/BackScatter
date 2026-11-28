@@ -17,8 +17,9 @@ What BackScatteR holds, where, and for how long; what it sends to an AI provider
 | Rendered trace pictures (the PNGs behind the plot and the second opinion), up to 32 | Process memory, in a small cache | Until newer pictures push them out or the process restarts. **Deleting or expiring a trace does not remove its cached pictures.** They carry no file text | Only through a request for a trace the caller owns |
 | API keys | The service keeps only SHA-256 digests, in memory. The keys themselves are in your environment or mounted files | Until restart | Not readable back from the service |
 | Signed-in account details (behind a gate) | Taken from the gate's signed token on each request: a non-reversible account id, plus the email the token states. No password, no session store | The request. The email is kept in audit records | Audit readers |
+| Client address (IP) | In memory for the rate-limit and failed-sign-in counters. Also written to the audit log, on the record of a write (upload, delete, label, hand-added event) and of each refused request | Counters: dropped after 10 idle minutes. Audit records: until you delete them | Counters: the service only. Audit records: whoever can read the audit log |
 | Rate-limit and failed-sign-in counters | Process memory, keyed by key id, account id or client address | Dropped after 10 idle minutes; reset on restart | The service only |
-| Audit records | The `AUDIT_LOG` file, or the service log if it is not set | Until you delete them. The service never prunes them | Whoever can read that file or log |
+| Audit records | The `AUDIT_LOG` file, or standard output as JSON lines marked `"log":"audit"` if it is not set (never through the log level) | Until you delete them. The service never prunes them | Whoever can read that file or output |
 | Service log | Standard output | Whatever your platform keeps | Whoever can read your logs |
 | In the browser: the display unit and theme (optional), and an API key typed into the page | `localStorage` for the unit and theme; a JavaScript variable for the key | Until cleared; the key until the tab closes. The page sets no cookies and has no analytics, ads or third-party content | The person at that browser |
 
@@ -73,10 +74,10 @@ What the second opinion does with the model's reply is described in [architectur
 
 The service log and the audit log are described field by field in [operations.md](operations.md). In short:
 
-- **Service log (standard output):** time, level, request id, method, path without the query string, status and duration; the trace id and size at upload; the outcome flags of an ask. `Authorization`, `X-API-Key`, cookies and the gate's token headers are redacted. It holds **no** file names, file text, notes, keys, tokens or client IP addresses.
-- **Audit log:** time, action, who (a key id, or the signed-in account's email), the trace id and its SHA-256, the event and its display distance, and a few flags. It holds **no** file text, file names, notes or model text.
+- **Service log (standard output):** time, level, request id (always the server's own; the id a caller sent is kept as `client_id`), method, path without the query string, status and duration; the trace id and size at upload; the outcome flags of an ask. `Authorization`, `X-API-Key`, cookies and the gate's token headers are redacted. It holds **no** file names, file text, notes, keys, tokens or client IP addresses.
+- **Audit log:** time, action, who (a key id, or the signed-in account's email), the request id, the trace id and its SHA-256, the event and its display distance, and a few flags. **Client address:** the record of a write (upload, delete, label, hand-added event) and the record of each refused request (wrong or missing key, missing permission, cross-site, rate limit) carry the client's IP address, so misuse can be traced; the other records do not. Refusal records are bounded (one per address and reason per minute, 20 a minute in all). It holds **no** file text, file names, notes or model text. It is written whatever `LOG_LEVEL` is, to the `AUDIT_LOG` file or to standard output.
 
-Both are written by your platform's log collection from there; the service does not ship or rotate them. Reads of a trace, measurements and grading are not audited.
+Both are written by your platform's log collection from there; the service does not ship them. The audit file is reopened on `SIGHUP` after a rotation ([operations.md](operations.md#the-audit-log)). Reads of a trace, measurements and grading are not audited.
 
 ## How to delete a trace
 
@@ -105,8 +106,8 @@ To wipe everything held: restart the service (this clears memory, including the 
 | `TRACE_TTL_MIN` | How long traces live (1 minute to 7 days) |
 | `PERSIST_DIR` | Writes traces to disk. Off by default |
 | `AI_PROVIDER`, `REVIEW_ENABLED` | Whether anything is sent to a provider |
-| `AUDIT_LOG` | Where audit records go |
-| `LOG_LEVEL` | How much the service log says |
+| `AUDIT_LOG` | Where audit records go (a file, or standard output) |
+| `LOG_LEVEL` | How much the service log says. It does not affect the audit log |
 | `TRACE_MAX_PER_KEY`, `TRACE_MAX`, `TRACE_MAX_MB` | How many traces are kept before older ones are dropped |
 
 Full list: [configuration.md](configuration.md).

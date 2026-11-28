@@ -31,13 +31,34 @@ For a full end-to-end check, upload a sample and ask, as in the [quickstart](qui
 
 ### Stopping
 
-The service handles `SIGTERM` and `SIGINT` by closing the HTTP server, then the worker pool, then exiting. There is no drain deadline. A running ask can last up to `AGENT_DEADLINE_MS` (90 s by default), and the signal does not cancel it: a platform that kills the process earlier (Docker stops after 10 s by default; the EKS template allows 270 s after a 30 s `preStop` delay, [eks.md](eks.md#shutdown)) cuts that ask off. The caller gets a failed connection; ask again.
+On `SIGTERM` or `SIGINT` the service shuts down in steps:
+
+1. It stops taking requests. The server stops listening and closes idle connections; a request that still arrives on an open connection gets `503 shutting_down` with `Retry-After: 5` and `Connection: close`. `GET /healthz` is unchanged and keeps answering `{"ok":true}`.
+2. Requests already running carry on and finish normally, and their audit records are written.
+3. If some are still running after `SHUTDOWN_DEADLINE_MS` (default 200 s), the service ends them: every open ask and review is aborted through its abort path and answered `503 shutting_down` (the caller sends it again and another instance takes it), the worker pool is closed (an analysis still running is answered `503 shutting_down` too), and after a short grace (5 s for the aborted requests to answer, then 2 s) the connections that are left are cut.
+4. The process exits: status 0 when every running request finished or was answered, status 1 when connections had to be cut.
+
+A second `SIGTERM` or `SIGINT` exits at once (status 1). The log says `shutting down`, `shutdown deadline reached ...` (with how many were aborted) and `shutdown complete`.
+
+**Why 200 s (EKS).** The numbers are in `src/http/shutdown.ts` and match [eks.md](eks.md#shutdown):
+
+| | Seconds |
+|---|---|
+| `terminationGracePeriodSeconds` (counted from the start of `preStop`) | 270 |
+| minus the `preStop` sleep (the load balancer stops routing here) | 30 |
+| = time between `SIGTERM` and the kubelet's kill | **240** |
+| Longest request the server allows: `AGENT_DEADLINE_MS` 90 + analysis queue and time 90 (`ANALYZE_TIMEOUT_MS` 10 x (`ANALYZE_QUEUE` 16 / `ANALYZE_WORKERS` 2 + 1)) | 180 |
+| `SHUTDOWN_DEADLINE_MS` default: that plus 20 | **200** |
+| After the deadline: aborted asks answer (up to 5), cut the rest (up to 2), close the pool | about 8 |
+| Slack before the kill | 30 or more |
+
+`CONNECTION_TIMEOUT_MS` (default 210 s, the same 180 s plus 30 s) is how long an idle socket may live; it is not a request length, so the deadline is built from the 180 s, not from it. A request that starts before the target is deregistered is at most 30 s old at `SIGTERM` and finishes inside the 180 s. If you raise `AGENT_DEADLINE_MS`, `REVIEW_DEADLINE_MS` or `ANALYZE_*`, raise `SHUTDOWN_DEADLINE_MS` to the new longest request plus 20 s, and the pod's grace period to `preStop` + deadline + 40 s. The setting accepts 1 s to 600 s. Docker and Compose stop a container after 10 s by default: add `stop_grace_period` (Compose) or `--time` (Docker) of the deadline plus 40 s.
 
 ## Logs
 
 The service writes one JSON object per line to standard output (Pino format, through Fastify). Collect it with your platform: `docker compose logs`, `kubectl logs`.
 
-Every line has `level` (30 info, 40 warn, 50 error), `time` (milliseconds since 1970), `pid` and `hostname`. Lines about a request carry `reqId`, which is the `X-Request-Id` the caller sent (8 to 64 characters of `A-Za-z0-9._:-`) or a generated one. The same id is in the response header, in the error body as `request_id`, and in the audit record. It is the thread to pull when someone reports a problem.
+Every line has `level` (30 info, 40 warn, 50 error), `time` (milliseconds since 1970), `pid` and `hostname`. Lines about a request carry `reqId`, which is always an id the server generated (a UUID). The same id is in the response header `X-Request-Id`, in the error body as `request_id`, and in the audit record. It is the thread to pull when someone reports a problem. An `X-Request-Id` the caller sends (8 to 64 characters of `A-Za-z0-9._:-`) is not used as the id: it appears as `client_id` in the request line's `req` object and as `client_request_id` in the audit record, so your own logs can be matched to ours but nobody can file a record under an id of their choosing.
 
 | Message | Level | Fields |
 |---|---|---|
@@ -47,55 +68,80 @@ Every line has `level` (30 info, 40 warn, 50 error), `time` (milliseconds since 
 | `trace analyzed` | info | `trace` (id), `size` (bytes), `reused` |
 | `ask answered` | info | `trace`, `deterministic`, `fallback`, `disagreement`, `steps`, `ms` |
 | `review answered` | info | `trace`, `status`, `count`, `dropped`, `ms` |
-| `audit` | info | `audit`: the audit record, only when `AUDIT_LOG` is not set |
+| `audit write failed: the record went to standard output; the next write tries again` | error | `audit_error.message`, `audit_error.code`, `consecutive_failures`, `failed_writes` (at most one per 30 s while it keeps failing) |
+| `audit file reopened` / `audit file could not be reopened: ...` | info / error | after `SIGHUP` |
+| `shutting down`, `shutdown deadline reached ...`, `shutdown complete` | info / warn / info | `sig`, `deadline_ms`; `aborted`; `clean`, `aborted`, `ms` |
 | `gate sign-in rejected` | warn | `reason` (plain words, never the token), `present` |
 | `security.txt Expires is under 30 days away or past...` | warn | `expires` |
 | `unhandled error` | error | `err.name`, `err.message` (cleaned), `err.stack` |
 | `mcp request failed` | error | `err.message` (cleaned) |
-| `shutting down` | info | `sig` |
 
-What the log never holds: file names, text read from `.sor` files, notes, API keys, tokens, cookies, or client IP addresses. `Authorization`, `X-API-Key`, cookies and the gate's token headers are redacted. The service does not rotate or ship its own log; your platform does.
+What the service log never holds: file names, text read from `.sor` files, notes, API keys, tokens, cookies, or client IP addresses (the audit log holds the address of a write and of a refusal, see below). `Authorization`, `X-API-Key`, cookies and the gate's token headers are redacted. The service does not rotate or ship its own log; your platform does.
 
-`LOG_LEVEL=warn` or higher hides the request lines and the `audit` lines (when `AUDIT_LOG` is not set). If you depend on the service log for audit, leave it at `info`.
+`LOG_LEVEL=warn` or higher hides the request lines. It does not touch the audit log: audit records are not written through the service logger (see below), so `LOG_LEVEL=silent` still leaves every audit record. (`LOG_LEVEL=silent` or `fatal` does hide the `audit write failed` error line; the failure is still counted and the record still goes to standard output.)
 
 ## The audit log
 
-The audit log is the record of who did what to which trace. Set `AUDIT_LOG` to a file path to get it as a file of its own; without it the same records go to the service log as `audit` lines.
+The audit log is the record of who did what to which trace, and of who was refused. It is written whatever `LOG_LEVEL` says. Set `AUDIT_LOG` to a file path to get it as a file of its own. Without it the records go to standard output as JSON lines, each starting with `"log":"audit"` so a collector can pick them out of the service log (`jq 'select(.log=="audit")'`).
 
 One JSON object per line, written when the action happens:
 
 | Field | Meaning |
 |---|---|
+| `log` | Standard output only: always `audit` |
 | `ts` | UTC time, ISO 8601 |
-| `action` | `upload`, `ask`, `review`, `delete`, `label`, `event_add`, `event_remove`, `export`, `mcp_tool` |
-| `key_id` | Who: `k` plus 10 hex characters for an API key, an account id behind a sign-in gate, `anon` in the no-key modes. Never the key. |
+| `action` | `upload`, `ask`, `review`, `delete`, `label`, `event_add`, `event_remove`, `export`, `compare`, `cable`, `mcp_tool`, `refused`, `audit_recovered` |
+| `key_id` | Who: `k` plus 10 hex characters for an API key, an account id behind a sign-in gate, `anon` in the no-key modes. Never the key. Absent on a refusal that happened before the caller was known |
 | `user` | Behind a gate only: the account's email as the signed token states it |
-| `request_id` | The request id (see Logs) |
+| `request_id` | The request's id, always generated by the server (see Logs) |
+| `client_request_id` | The `X-Request-Id` the caller sent, when it matches the id pattern. Kept apart so it cannot stand in for `request_id` |
+| `ip` | The client's address (`TRUST_PROXY` decides which hop it is). On `refused` records and on writes: `upload`, `delete`, `label`, `event_add`, `event_remove`. Not on the other records |
 | `trace_id`, `trace_sha` | The trace (16 hex characters) and its full SHA-256, where the action concerns one |
 | `event_id`, `display_m` | `ask`, `label`, `event_add`, `event_remove`, `mcp_tool`: the event and its display distance in meters |
 | `source`, `fallback`, `deterministic_only` | `ask`: whether the answer came from code (`deterministic`) or from the model, whether it fell back, and whether the caller asked for the code-only path |
 | `role` | `label`: the role set, `cleared`, or `cleared-all` |
 | `format` | `export`: `pdf`, `csv`, `sor`, `cable-pdf`, `cable-csv`, `plot-overview` or `plot-ends` |
-| `count`, `kinds`, `status` | `review`: how many observations, of which kinds, and the result status |
+| `count`, `kinds`, `status` | `review`: how many observations, of which kinds, and the result status. `cable`: `count` is how many traces. `audit_recovered`: `count` is how many records went to standard output meanwhile |
+| `tool`, `ok` | `mcp_tool`, `compare`, `cable`: which tool (`compare_traces`, `cable_summary` for the REST routes) and whether it succeeded. `compare` also has `trace_id` (the `a` trace) and `source` |
+| `route`, `http_status`, `status`, `suppressed` | `refused`: the route pattern the router matched (`POST /v1/traces`, never the raw path), the HTTP status, the error code (`unauthorized`, `signin_required`, `forbidden`, `account_not_allowed`, `cross_site`, `rate_limited`, `not_local`, `not_lan`, `host_not_allowed`, `auth_unavailable`, `audit_unavailable`), and how many refusals were left out since the last record (see below) |
 | `launch_m`, `labels_kept`, `events_kept`, `labels_dropped` | `upload` that replaced a trace holding labels or hand-added events: the launch length given, how many labels were kept, the hand-added event ids kept, and each dropped label as `event_id` and `role`. A replace a tool tried and was refused is an `upload` with `ok: false` and `status: "labels_would_be_lost"` and the same fields. Ids and role names only, never the reason text. |
-| `tool`, `ok` | `mcp_tool`: which tool and whether it succeeded |
+| `audit_degraded` | Standard output only: `true` on a record that the audit file could not take (see below) |
 
-An example, the first two lines of a real run:
+An example, the first two lines of a real run, and a refusal:
 
 ```json
-{"ts":"2026-11-27T23:59:27.265Z","action":"upload","key_id":"anon","request_id":"7f060d0b-8ee8-404f-a528-140a67790957","trace_id":"d22b697f4a80db24","trace_sha":"d22b697f4a80db24bb916419d9b4327ae6f538777dc9bfbafa0ab52dcac98a21"}
+{"ts":"2026-11-27T23:59:27.265Z","action":"upload","key_id":"anon","request_id":"7f060d0b-8ee8-404f-a528-140a67790957","ip":"127.0.0.1","trace_id":"d22b697f4a80db24","trace_sha":"d22b697f4a80db24bb916419d9b4327ae6f538777dc9bfbafa0ab52dcac98a21"}
 {"ts":"2026-11-27T23:59:35.480Z","action":"ask","key_id":"anon","request_id":"6226aa61-fffb-43a0-aff3-f5525b8da651","trace_id":"d22b697f4a80db24","trace_sha":"d22b697f4a80db24bb916419d9b4327ae6f538777dc9bfbafa0ab52dcac98a21","display_m":50727.9,"source":"deterministic","fallback":false,"event_id":"sor-5"}
+{"ts":"2026-11-28T00:03:11.902Z","action":"refused","request_id":"0b1f7c52-93d3-4f6e-8d0c-61d1c9b1d3c5","ip":"203.0.113.9","route":"GET /v1/status","http_status":401,"status":"unauthorized"}
 ```
 
-No file text, file names, notes or model text is ever written to it.
+Every field is on an allowlist and has a value pattern (`clean()` in `src/http/audit.ts`); a value that does not match is dropped. No file text, file names, notes or model text is ever written to it.
 
-**What is not in it.** Reads (`GET` of a trace, its samples or its status), cursor measurements, grading, shot quality, REST comparisons and cable batches, and failed sign-ins are not audit records. Failed sign-ins show as `401` and `403` in the request lines. Over MCP only `find_fault`, `describe_event`, `analyze_trace`, `compare_traces` and `cable_summary` are audited; `grade_trace`, `trace_quality`, `measure_trace` and `trace_plot` are not. The stdio MCP server and the CLI write none.
+**Refusals.** A 401, a 403, a cross-site request, a 429 and the other refusals from the request pipeline each leave a `refused` record, so a password-guessing run or a blocked key shows up. They are bounded so the log is not a way to fill the disk: one record per client address and reason per minute, and at most 20 refusal records per minute in all. What is left out is counted, and the count rides on the next record as `suppressed`. At the limit a flood cannot write more than about 20 short lines a minute (roughly 7 MB a day at worst). The tracking of addresses is in memory and capped at 1000 entries.
+
+**What is not in it.** Reads (`GET` of a trace, its samples or its status), cursor measurements, grading and shot quality are not audit records. Over MCP only `find_fault`, `describe_event`, `analyze_trace`, `compare_traces` and `cable_summary` are audited; `grade_trace`, `trace_quality`, `measure_trace` and `trace_plot` are not. The stdio MCP server and the CLI write none. A refusal that the bound leaves out is only counted, in `suppressed`.
 
 **How the file behaves.**
 
-- It is opened once at startup, append-only, with mode `0600`; its folder is created `0700`. Keep it on a volume that outlives the container.
-- The service never prunes or rotates it. The file is not reopened on a signal, so a rotation that renames it leaves the service writing to the renamed file until the next restart. A copy-and-truncate rotation should be safe because the file is open for append (not tested here).
-- If a write fails (disk full, volume gone), the request that triggered it fails with `500 internal_error`, after the action itself has already happened.
+- It is opened at startup, append-only, with mode `0600`; its folder is created `0700`. A path that cannot be opened stops startup. Keep it on a volume that outlives the container.
+- The service never prunes or rotates it.
+- **Rotation.** After a rename-based rotation (logrotate's default, `mv audit.log audit.log.1`) send `SIGHUP`: the service closes the file and opens the path again, and says `audit file reopened`. Until then it keeps writing to the renamed file. With logrotate:
+
+  ```
+  /var/log/backscatter/audit.jsonl {
+    weekly
+    rotate 52
+    compress
+    missingok
+    postrotate
+      kill -HUP $(pidof node) 2>/dev/null || true
+    endscript
+  }
+  ```
+
+  In Kubernetes, rotate with a sidecar or run `kubectl exec <pod> -- kill -HUP 1`; or ship the file to your collector and let the volume's own retention apply. `SIGHUP` is only handled when `AUDIT_LOG` is set. A copy-and-truncate rotation should also be safe because the file is open for append (not tested here).
+- **A failed write never fails the action.** If a write fails (disk full, volume gone), the request that triggered it is answered as it would be anyway: the upload or the delete has already happened. The failure is counted, reported once per 30 s on the error log (`audit write failed`), the record is written to standard output marked `"audit_degraded":true` so it is not lost, and the next write reopens the file and tries again. When the file works again its first line is an `audit_recovered` record whose `count` is how many records went to standard output meanwhile.
+- **A sustained failure refuses the actions that must be audited.** If the file has not taken a write for 30 s, the requests that would write an audit record (uploads, asks, second opinions, deletes, label and event changes, compare, cable, exports, MCP) are refused with `503 audit_unavailable` and `Retry-After: 5`, and the file is probed at most every 2 s until it takes a write. Reads, measuring, grading and `GET /healthz` are not refused. This is on purpose: for a security log, serving on with no record is a silent gap, so the service stops changing and exporting traces until the record can be kept. The 30 s before that are covered by the standard-output copies. With no `AUDIT_LOG` set there is no file to fail and this does not apply. To keep serving with a broken audit volume, fix or remount the volume (the next write reopens it) or unset `AUDIT_LOG` and collect the standard-output records.
 - To find which API key a `key_id` is, compute it from a candidate key (the id is a one-way hash, so this tests a guess, it does not reveal a key):
 
   ```sh
@@ -226,12 +272,13 @@ Every error is JSON: `{"error": {"code", "message", "request_id"}}`, and validat
 | `rate_limited` | 429 | The request bucket is empty, or too many failed sign-ins from one address. | Wait `Retry-After` seconds. See [configuration.md](configuration.md#rate-and-ask-limits). |
 | `too_many_asks` | 429 | This key already has `ASK_MAX_PER_KEY` asks running. | Wait for one to finish. |
 | `too_many_analyses` | 429 | This key already has `ANALYZE_PER_KEY` files being analyzed. | Wait; the page retries by itself. |
-| `internal_error` | 500 | An unexpected failure, or the audit file could not be written. | Search the log for the `request_id` (`unhandled error`). Check disk space on the audit volume. |
+| `internal_error` | 500 | An unexpected failure. (A failed audit write no longer causes one.) | Search the log for the `request_id` (`unhandled error`). |
 | `review_failed` | 502 | The AI provider failed on a second opinion. | Try later; check the provider and the key. |
 | `auth_unavailable` | 503 | The gate's signing keys cannot be fetched and none are cached. | Check the service's network access to the vendor's key address. |
 | `analyzer_busy` | 503 | The analysis queue (`ANALYZE_QUEUE`) is full. | Wait `Retry-After`; raise `ANALYZE_WORKERS` or `ANALYZE_QUEUE` if it is routine. |
 | `busy` | 503 | `ASK_MAX_CONCURRENT` asks are running. | Wait `Retry-After`. |
-| `shutting_down` | 503 | The service is stopping. | Retry; the new instance takes over. |
+| `shutting_down` | 503 | The service is stopping: a new request, or an ask or review ended at the shutdown deadline. | Send it again; another instance takes it. |
+| `audit_unavailable` | 503 | The audit file has not taken a write for 30 s, so actions that must be audited are refused. | Check the audit volume (space, mount). The service writes again by itself once the file takes a line. See [the audit log](#the-audit-log). |
 | `review_timeout` | 504 | The second opinion took longer than `REVIEW_DEADLINE_MS`. | Try again, or raise the limit (at most 600000). |
 | `client_closed` | 499 | The caller went away during a second opinion. It is a log record, not a response anyone receives. | None. |
 
@@ -244,5 +291,5 @@ Every error is JSON: `{"error": {"code", "message", "request_id"}}`, and validat
 | `/healthz` is fine but uploads fail | `/healthz` checks nothing else. | Check the logs and `GET /v1/status`; do an upload. |
 | Traces vanish | TTL passed, the service restarted without `PERSIST_DIR`, or a rollout happened. | Expected. Set `PERSIST_DIR` on a volume if you need them to survive a restart. |
 | Answers carry `fallback: true` | The AI step did not finish or disagreed; the code's answer is returned. | Read `fallbackReason`. Fix the key, the network or the model setting. The answer itself is still valid. |
-| Audit records are missing | `AUDIT_LOG` is not set and `LOG_LEVEL` is above `info`, or the action is not audited (see above). | Set `AUDIT_LOG`, or lower `LOG_LEVEL`. |
+| Audit records are missing | The action is not audited (see above), a rotated file was not reopened (send `SIGHUP`), or the file failed and the records went to standard output marked `audit_degraded` (look for `audit write failed` in the log). | Send `SIGHUP` after a rotation; check the audit volume. `LOG_LEVEL` does not matter. |
 | A setting seems ignored | The name is misspelled (unknown names are ignored silently). | Compare it with [configuration.md](configuration.md) and `GET /v1/status`. |
