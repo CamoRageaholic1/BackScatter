@@ -1,12 +1,12 @@
 NOTE FROM BACKSCATTER: the fontkit package ships no license file. Its package.json states the
-license as MIT and names "Devon Govett" as the author. The standard MIT license text below, with that name
-as the copyright holder, is supplied by BackScatteR so the notice travels with the package. package.json
-states no copyright year, so none is given. Replace this file with the package's own license text if its
-authors publish one (scripts/license-texts/fontkit.txt).
+license as MIT. The upstream project publishes a license in its source repository (foliojs/fontkit repository, file LICENSE).
+The copyright line below is that file's line exactly as it was read in a review. The permission
+text under it is the standard MIT text, not a copy of the whole upstream file. Replace this file
+with the upstream text if you need it verbatim (scripts/license-texts/fontkit.txt).
 
 MIT License
 
-Copyright (c) Devon Govett
+Copyright (c) 2014-present Devon Govett
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
