@@ -194,6 +194,20 @@ describe('end-of-fiber grid', () => {
     assert.deepEqual(bad, []);
   });
 
+  it('proven fiber past a reflection ends the stretch its tail would hide: the unbroken 10 us fibers past a connector reach', async () => {
+    const names = ['10000 ns, 6 dB connector -35 dB, end -60 dB 8.0 W on, all listed, end flag', '10000 ns, 5 dB crack -40 dB, end -45 dB 12.0 W on, end flag only'];
+    for (const name of names) {
+      let c: FamilyCase | null = null;
+      for (const x of FAMILIES.unbroken()) if (x.name === name) { c = x; break; }
+      assert.ok(c, 'the case exists: ' + name);
+      const store = new TraceStore({ ttlMs: 600000, maxEntries: 4, maxBytes: 4e9, analyze: makeAnalyzer(FAMILY_DEPS), sweepIntervalMs: 0 });
+      const ctx = ctxOver(FAMILY_CONFIG, store, FAMILY_DEPS, 'local');
+      const st = (await analyzeBytes(ctx, c.bytes(), 'proven.sor')).stored;
+      const f = await findFault(ctx, { traceId: st.id, expectedLengthM: c.expectedEndM });
+      assert.equal(classOf(f), 'reaches', name);
+    }
+  });
+
   it('the cells marked unsure are few and named (the owner decides them)', () => {
     const unsure = allGridCases().filter((c) => c.unsure);
     assert.ok(unsure.length > 0 && unsure.length < 40);
