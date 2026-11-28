@@ -272,13 +272,14 @@ details.status[open] > summary svg { transform: rotate(180deg); }
 .unit-input { display: flex; border: 1px solid var(--control-line); border-radius: var(--radius-sm); background: var(--surface); overflow: hidden; min-width: 0; }
 .unit-input input { flex: 1; min-width: 0; border: 0; background: transparent; padding: 6px 8px; font-family: var(--mono); font-variant-numeric: tabular-nums; text-align: right; }
 .unit-input input:focus-visible { outline: none; }
-.unit-input .unit-suffix { padding: 6px 8px; background: var(--surface-2); border-left: 1px solid var(--line); color: var(--ink-3); font-size: var(--fs-2); }
+.unit-input .unit-suffix { display: flex; align-items: center; padding: 0 8px; background: var(--surface-2); border-left: 1px solid var(--line); color: var(--ink-3); font-size: var(--fs-2); }
 .unit-input:focus-within { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 1px; }
 .unit-input:has(input:disabled) { opacity: .55; }
 textarea, select, input[type="text"] { border: 1px solid var(--control-line); border-radius: var(--radius-sm); background: var(--surface); padding: 6px 8px; width: 100%; min-width: 0; }
 select { max-width: 100%; }
 select:disabled { opacity: .55; }
-textarea { resize: vertical; min-height: 76px; line-height: 1.4; }
+textarea { resize: vertical; min-height: 7.5em; line-height: 1.4; }
+.opt { font-weight: 400; color: var(--ink-3); }
 .form { display: grid; gap: var(--sp-3); }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-3); }
 .field-wide { grid-column: 1 / -1; }
@@ -371,7 +372,7 @@ abbr.term { text-decoration: underline dotted; text-underline-offset: 3px; curso
 [role="tabpanel"]:focus-visible { outline-offset: -2px; }
 .result { display: grid; gap: var(--sp-3); border-top: 1px solid var(--line); padding-top: var(--sp-4); }
 .result > p { margin: 0; }
-.big { font: 500 var(--fs-6)/1.1 var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; overflow-wrap: anywhere; }
+.finding-head .sub-h { margin: 0; }
 .facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px var(--sp-4); margin: 0; font-size: var(--fs-2); }
 .facts dt { color: var(--ink-3); }
 .facts dd { margin: 0; overflow-wrap: anywhere; }
