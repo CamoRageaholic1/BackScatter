@@ -402,12 +402,23 @@ export function refinePick(deps: Pick<Deps, 'pickFaultEvent'>, t: AnalyzedTrace,
   }
   // A break short of the far end is the answer, unless the "end" is only the trace fading into the
   // noise (out of dynamic range): then the fiber may well continue and the fault is a loss.
-  const fades = (e: TraceEvent) => e.flags.includes('in-noise') || e.flags.includes('near-noise');
-  if (fault.event.type === 'end' && fault.event.xM < expectedEndM - tolEnd) {
+  // An OTDR end the trace does not show light reaching (end-not-seen-on-trace) is seen only to the engine's end.
+  const notSeen = (e: TraceEvent) => e.flags.includes('end-not-seen-on-trace');
+  const fades = (e: TraceEvent) => e.flags.includes('in-noise') || e.flags.includes('near-noise') || notSeen(e);
+  const seenX = (e: TraceEvent) => (notSeen(e) ? t.engineEvents?.find((x) => x.type === 'end')?.xM ?? e.xM : e.xM);
+  const short = fault.event.type === 'end' && seenX(fault.event) < expectedEndM - tolEnd;
+  if (short) {
     if (!fades(fault.event)) return { fault, notes, lowSignal: false };
-    notes.push(`The trace fades into the noise at ${pastLaunchText(t, fault.event.xM)}, short of the expected far end (about ${pastLaunchText(t, expectedEndM)}): that is the end of the dynamic range, not necessarily a break. Use a longer pulse or more averaging to see the far end.`);
+    if (notSeen(fault.event)) {
+      // the answer names where the light is last seen (the analysis' warning names the OTDR's end too)
+      const seen = t.events.find((e) => e.type === 'end' && !notSeen(e) && Math.abs(e.xM - seenX(fault.event)) < 1);
+      if (seen) fault = { ...fault, event: seen, alternatives: [{ event: fault.event, why: 'the end of the OTDR\'s table, where this trace shows no light' }, ...(fault.alternatives ?? [])].slice(0, 4) };
+    } else {
+      notes.push(`The trace fades into the noise at ${pastLaunchText(t, fault.event.xM)}, short of the expected far end (about ${pastLaunchText(t, expectedEndM)}): that is the end of the dynamic range, not necessarily a break. Use a longer pulse or more averaging to see the far end.`);
+    }
   }
   if (fault.event.type !== 'end') return { fault, notes, lowSignal: false };
+  const reachWords = short ? 'The light is not seen as far as the far end' : 'The fiber reaches the far end';
 
   // No clear fault: the light reaches the far end and nothing crosses the threshold. Rank by loss.
   const tolX = Math.max(2 * W, 5, 2 * (t.meta.spacingM || 0));
@@ -437,7 +448,7 @@ export function refinePick(deps: Pick<Deps, 'pickFaultEvent'>, t: AnalyzedTrace,
   const badLaunch = launchEv && ((launchEv.lossDb ?? 0) >= 0.5 || (launchEv.reflDb !== null && launchEv.reflDb >= -45)) ? launchEv : null;
   const top = ranked[0] && (ranked[0].lossDb as number) >= 0.15 ? ranked[0] : null;
   if (badLaunch && (!top || (badLaunch.lossDb ?? 0) >= (top.lossDb as number))) {
-    notes.push(`The fiber reaches the far end and no event in the fiber reaches 0.5 dB; the launch-end connector (the FDP port) reads ${badLaunch.lossDb !== null ? badLaunch.lossDb.toFixed(2) + ' dB' : ''}${badLaunch.reflDb !== null ? ` at ${badLaunch.reflDb.toFixed(1)} dB reflectance` : ''}: clean and scope the FDP port and jumper first.`);
+    notes.push(`${reachWords} and no event in the fiber reaches 0.5 dB; the launch-end connector (the FDP port) reads ${badLaunch.lossDb !== null ? badLaunch.lossDb.toFixed(2) + ' dB' : ''}${badLaunch.reflDb !== null ? ` at ${badLaunch.reflDb.toFixed(1)} dB reflectance` : ''}: clean and scope the FDP port and jumper first.`);
     return {
       fault: { event: badLaunch, why: 'Bad connection at the launch end (the FDP port): high loss or reflectance on the first connector after the launch cable.', alternatives: fault.alternatives ?? [] },
       notes,
@@ -447,10 +458,10 @@ export function refinePick(deps: Pick<Deps, 'pickFaultEvent'>, t: AnalyzedTrace,
   if (top) {
     const loss = top.lossDb as number;
     const strong = loss >= 0.5;
-    if (!strong) notes.push(`The fiber reaches the far end and no event reaches 0.5 dB; this is the largest loss (${loss.toFixed(2)} dB). Low confidence: confirm from the other end or at another wavelength.`);
-    return { fault: asPick(top, `Largest loss on a fiber that reaches its far end: ${loss.toFixed(2)} dB at ${pastLaunchText(t, top.xM)}.`), notes, lowSignal: !strong };
+    if (!strong) notes.push(`${reachWords} and no event reaches 0.5 dB; this is the largest loss (${loss.toFixed(2)} dB). Low confidence: confirm from the other end or at another wavelength.`);
+    return { fault: asPick(top, `Largest loss on a fiber that ${short ? 'is not seen as far as' : 'reaches'} its far end: ${loss.toFixed(2)} dB at ${pastLaunchText(t, top.xM)}.`), notes, lowSignal: !strong };
   }
-  notes.push('The fiber reaches the far end and no event reaches 0.15 dB: no clear fault on this trace. Check the far-end equipment, the other wavelength, and the connectors at both ends.');
+  notes.push(`${reachWords} and no event reaches 0.15 dB: no clear fault on this trace. Check the far-end equipment, the other wavelength, and the connectors at both ends.`);
   return { fault, notes, lowSignal: true };
 }
 
