@@ -17,7 +17,7 @@ import { reviewTrace } from '../agent/review.js';
 import type { Config, Scope } from '../config.js';
 import { agentApi, describeTrustProxy, RATE_COST, redactedConfig, reviewAvailable, verifyApiKey } from '../config.js';
 import { createMcpServer } from '../mcp/server.js';
-import { principalFor, type Principal } from '../principal.js';
+import { personPrincipal, principalFor, type Principal } from '../principal.js';
 import { TraceStore } from '../store.js';
 import { MemoryTraceRepo, type TraceRepo } from '../trace-repo.js';
 import { cleanFileName, cleanText } from '../tools/sanitize.js';
@@ -82,6 +82,8 @@ declare module 'fastify' {
     via: 'key' | 'gate' | 'none' | 'public';
     /** The signed-in account (AUTH_MODE=proxy through the gate). */
     user: { email: string | null; name: string | null } | null;
+    /** Who is asking and whose traces they reach (src/principal.ts); null only on the public paths. */
+    principal: Principal | null;
     /** The X-Request-Id the client sent, when it matches the id pattern. Never the request's own id (`req.id` is always the server's). */
     clientRequestId: string | null;
   }
@@ -332,7 +334,11 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     auditStats: () => audit.stats(),
   } satisfies Lifecycle);
   /** Whose traces a request reaches: its key's, its signed-in account's, or the no-key modes' one owner. */
-  const principalOf = (req: FastifyRequest): Principal => principalFor(req.keyId);
+  const principalOf = (req: FastifyRequest): Principal => {
+    // Set by the request pipeline for every path that needs a credential; the public paths never read traces.
+    if (!req.principal) throw new Error('no principal on an authenticated route');
+    return req.principal;
+  };
   const ctxFor = (req: FastifyRequest): ServiceCtx => ({ config, repo, deps, principal: principalOf(req), audit: auditFor(req) });
 
   await app.register(multipart, {
@@ -347,11 +353,13 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     audit.close();
   });
   app.decorateRequest('clientRequestId', null);
+  app.decorateRequest('principal', null);
 
   // ── request pipeline: ids, host check, CORS, auth, rate limit ──
   app.addHook('onRequest', async (req, reply) => {
     reply.header('x-request-id', req.id);
     req.user = null;
+    req.principal = null;
     req.via = 'public';
     const sent = req.headers['x-request-id'];
     req.clientRequestId = typeof sent === 'string' && REQ_ID_RE.test(sent) ? sent : null;
@@ -408,6 +416,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       return refuse(status, code, message);
     };
     let auth: { keyId: string; scopes: Scope[] };
+    let principal: Principal;
     if (mode === 'proxy') {
       // An API key (scripts, MCP clients) if one is presented; otherwise the gate's signed token.
       const k = presentedKey(req.headers);
@@ -416,6 +425,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
         if (!a.ok) return fail(401, 'unauthorized', 'Invalid API key.');
         auth = a;
         req.via = 'key';
+        principal = principalFor(a.keyId, { kind: 'key' });
       } else {
         const g = await gate!.verify(req.headers, ip);
         if (!g.ok) {
@@ -427,12 +437,15 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
         auth = { keyId: g.user.id, scopes: config.auth.gate!.scopes };
         req.user = { email: g.user.email, name: g.user.name };
         req.via = 'gate';
+        // Keyed by the signed issuer and subject, never by the email (src/principal.ts).
+        principal = personPrincipal(g.user);
       }
     } else {
       const a = verifyApiKey(config, presentedKey(req.headers));
       if (!a.ok) return fail(401, 'unauthorized', 'Missing or invalid API key. Send Authorization: Bearer <key> or X-API-Key.');
       auth = a;
       req.via = mode === 'apikey' ? 'key' : 'none';
+      principal = principalFor(a.keyId, { kind: req.via === 'key' ? 'key' : 'local' });
     }
     // The browser sends these credentials by itself (no key, or the gate's cookie): refuse other sites' pages.
     if ((req.via === 'gate' || req.via === 'none') && crossSiteWrite(config, req.method, req.headers)) {
@@ -440,6 +453,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     }
     req.keyId = auth.keyId;
     req.scopes = auth.scopes;
+    req.principal = principal;
     // Scope and cost follow the route the router matched, not the raw URL: the router decodes the path
     // (/v1/%74races is /v1/traces). A request that matches no route has no handler; it keeps its raw path.
     const matched = req.routeOptions?.url ?? (req.url ?? '').split('?')[0];
