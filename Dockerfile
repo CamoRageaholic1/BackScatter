@@ -22,6 +22,8 @@ COPY tsconfig.json ./
 COPY src ./src
 COPY vendor ./vendor
 COPY scripts/third-party-notices.ts ./scripts/
+# License texts for the few packages that ship none (read by the notices writer below).
+COPY scripts/license-texts ./scripts/license-texts
 # Prune first, then write the notices and the SBOM from what is left, so both list exactly the packages the image ships.
 # The SBOM (CycloneDX JSON) is made by `npm sbom` on the pruned tree with devDependencies taken out of package.json: on a
 # tree that still names dev packages `npm sbom` refuses (ESBOMPROBLEMS), and `npm sbom --omit=dev` on the full tree leaves
