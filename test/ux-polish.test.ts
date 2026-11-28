@@ -335,3 +335,49 @@ describe('page: the healthy fiber reads calmly', () => {
     }
   });
 });
+
+describe('page: the brand colours, where they pass', () => {
+  const lum = (hex: string) => {
+    const c = [0, 2, 4].map((i) => parseInt(hex.slice(1 + i, 3 + i), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  };
+  const ratio = (a: string, b: string) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+  const tok = (css: string, name: string) => new RegExp(`--${name}: (#[0-9A-Fa-f]{6})`).exec(css)?.[1] ?? '';
+  const light = /^:root \{([\s\S]*?)\n\}/m.exec(pageCss)?.[1] ?? '';
+  const dark = /:root\[data-theme="dark"\] \{([\s\S]*?)\n\}/.exec(pageCss)?.[1] ?? '';
+
+  it('Warm White ground, Charcoal ink, Pulse Orange as the fill of the primary action and the cursors', () => {
+    assert.equal(tok(light, 'bg'), '#F5F2EE');
+    assert.equal(tok(light, 'ink'), '#202124');
+    assert.equal(tok(dark, 'surface'), '#202124');
+    for (const css of [light, dark]) { assert.equal(tok(css, 'accent-fill'), '#FF5A00'); assert.equal(tok(css, 'cursor'), '#FF5A00'); }
+    assert.match(pageCss, /\.btn-primary \{ background: var\(--accent-fill\);/);
+  });
+
+  it('orange is never small text below 4.5:1: the text accent and the label on an orange fill pass in both themes', () => {
+    for (const [name, css] of [['light', light], ['dark', dark]]) {
+      for (const bg of ['bg', 'surface', 'surface-2', 'accent-weak']) assert.ok(ratio(tok(css, 'accent'), tok(css, bg)) >= 4.5, `${name}: --accent on --${bg} ${ratio(tok(css, 'accent'), tok(css, bg)).toFixed(2)}`);
+      assert.ok(ratio(tok(css, 'accent-ink'), tok(css, 'accent-fill')) >= 4.5, `${name}: label on the orange fill`);
+      assert.ok(ratio(tok(css, 'cursor-ink'), tok(css, 'cursor')) >= 4.5, `${name}: cursor letter`);
+      for (const bg of ['bg', 'surface', 'surface-2']) assert.ok(ratio(tok(css, 'ink-3'), tok(css, bg)) >= 4.5, `${name}: --ink-3 on --${bg}`);
+    }
+    assert.ok(ratio('#FF5A00', '#FFFFFF') < 4.5, 'which is why the brand orange is not the light text accent');
+  });
+
+  // In light the text accent is a deep orange and the fault red is dark too, so hue is what tells them apart. In dark the accent
+  // is the saturated brand orange and the fault red a light salmon: they differ in lightness, and moving the red toward pink
+  // would run into the hand-added events' magenta, so dark keeps its red.
+  it('in light, an orange link never looks like the fault red: their hues sit at least 40 degrees apart', () => {
+    const hue = (hex: string) => {
+      const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(1 + i, 3 + i), 16) / 255);
+      const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+      const h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+      return (h * 60 + 360) % 360;
+    };
+    const gap = (a: number, b: number) => Math.min(Math.abs(a - b), 360 - Math.abs(a - b));
+    assert.ok(gap(hue(tok(light, 'accent')), hue(tok(light, 'bad'))) >= 40, `accent ${tok(light, 'accent')} vs bad ${tok(light, 'bad')}`);
+    for (const [name, css] of [['light', light], ['dark', dark]]) {
+      for (const bg of ['bg', 'surface', 'bad-bg']) assert.ok(ratio(tok(css, 'bad'), tok(css, bg)) >= 4.5, `${name}: --bad on --${bg}`);
+    }
+  });
+});
