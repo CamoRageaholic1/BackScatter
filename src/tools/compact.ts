@@ -97,6 +97,8 @@ export function findingNumbers(f: FaultFinding): Record<string, unknown> {
       range_to_m: round(pointRange(f.point)!.toM, 1),
       range_near_past_launch_m: round((f.point.rangeNearM ?? f.point.displayM) - f.point.launchM, 1),
       range_far_past_launch_m: round((f.point.rangeFarM ?? f.point.displayM) - f.point.launchM, 1),
+      // (when the far side is where the samples first stand at the noise floor, less the +/-: that place)
+      ...(f.point.rangeFloorM !== undefined ? { range_floor_past_launch_m: round(f.point.rangeFloorM - f.point.launchM, 1) } : {}),
     } : {}),
     loss_db: round(e.lossDb, 2),
     refl_db: round(e.reflDb, 1),

@@ -320,9 +320,50 @@ export function* proofConditions(): Generator<FamilyCase> {
   }
 }
 
+/**
+ * Round twelve, family 1: a non-reflective loss shortly before a weak break. A 2 dB bend or a 1:2 splitter 1 to 4
+ * pulse widths before a -45 dB or non-reflective break, 100 ns to 20 us (the review's D, D2 and D3), the table's end
+ * 4.5 to 40 pulse widths past (and expected there, or far). The break is stated at the loss unless its range reaches
+ * where the samples first stand at the noise floor (continuity.ts latestEndM).
+ */
+const geoR12 = (p: number) => (p <= 1000 ? { B: 3000, range: 20000 } : p <= 3000 ? { B: 9000, range: 40000 } : p <= 10000 ? { B: 33168, range: 100000 } : { B: 50210, range: 160000 });
+export function* lossBeforeWeakBreak(): Generator<FamilyCase> {
+  for (const pulseNs of [100, 300, 1000, 3000, 10000, 20000]) for (const [lname, el] of [['2 dB bend', { t: 'bend', loss: 2 }], ['1:2 splitter', { t: 'splitter', ratio: 2 }]] as Array<[string, unknown]>) for (const refl of [-45, null] as Array<number | null>) for (const back of [1, 1.5, 2, 2.5, 3, 4]) {
+    const W = wOf(pulseNs), { B, range } = geoR12(pulseNs);
+    const s = shot([{ t: 'fiber', len: B - back * W }, el, { t: 'fiber', len: back * W }, { t: 'break', refl }], pulseNs, range);
+    const name = `${pulseNs} ns, ${lname} ${back} W before a ${refl ?? 'non-reflective'} dB break at ${B} m`;
+    for (const k of [4.5, 8, 16, 40]) yield* probe('a loss before a weak break', name, s, B, k * W, refl, W);
+    yield* probe('a loss before a weak break', name, s, B, 8 * W, refl, W, true);
+  }
+}
+
+/**
+ * Round twelve, family 2: a lossy reflective connector, then 5 to 12 pulse widths of fiber with a small
+ * non-reflective event 2 to 3.5 pulse widths before a break, at 3, 10 and 20 us (the review's probe for finding 1:
+ * Input E, the 2 dB bend worst case and the 3 us sibling). The table lists the connector or not; its end and the
+ * expected length are 4.5, 8 or 16 pulse widths past the break.
+ */
+export function* connectorThenLoss(): Generator<FamilyCase> {
+  for (const pulseNs of [3000, 10000, 20000]) {
+    const W = wOf(pulseNs), A = pulseNs <= 3000 ? 9000 : pulseNs <= 10000 ? 25000 : 40000, range = pulseNs <= 3000 ? 40000 : pulseNs <= 10000 ? 100000 : 160000;
+    for (const [cname, cel, ctab] of [['6 dB -35 dB connector', { t: 'connector', loss: 6, refl: -35 }, { type: 'reflective', lossDb: 6, reflDb: -35 }], ['5 dB -40 dB crack', { t: 'crack', loss: 5, refl: -40 }, { type: 'reflective', lossDb: 5, reflDb: -40 }], ['3 dB -20 dB connector', { t: 'connector', loss: 3, refl: -20 }, { type: 'reflective', lossDb: 3, reflDb: -20 }]] as Array<[string, unknown, Omit<TableEv, 'xM'>]>)
+    for (const gap of [5, 8, 12]) for (const refl of [-14.7, -45, null] as Array<number | null>) for (const [sname, sel] of [['a 1 dB bend', { t: 'bend', loss: 1 }], ['a 0.5 dB splice', { t: 'splice', loss: 0.5 }], ['a 2 dB bend', { t: 'bend', loss: 2 }]] as Array<[string, unknown]>) for (const back of [2, 2.5, 3, 3.5]) {
+      if (back >= gap - 1) continue;
+      const B = A + gap * W;
+      const { res, d } = shot([{ t: 'fiber', len: A }, cel, { t: 'fiber', len: (gap - back) * W }, sel, { t: 'fiber', len: back * W }, { t: 'break', refl }], pulseNs, range);
+      const bd = d(B);
+      for (const k of [4.5, 8, 16]) for (const tbl of ['all listed', 'end only']) {
+        const md = bd + k * W, evs: TableEv[] = [FRONT, ...(tbl === 'all listed' ? [{ xM: d(A), ...ctab } as TableEv] : []), { xM: md, type: 'end', reflDb: refl }];
+        yield { family: 'a lossy connector, then a loss before the break', name: `${pulseNs} ns, ${cname} at ${A} m, ${gap} W of fiber, ${sname} ${back} W before a ${refl ?? 'non-reflective'} dB break, table end and expected ${k} W past, ${tbl}`, bytes: () => sorOf(res, evs), expectedEndM: md, breakM: bd, W };
+      }
+    }
+  }
+}
+
 export const FAMILIES: Record<string, () => Generator<FamilyCase>> = {
   'probe A': probeA, 'probe B': probeB, 'connector before the break': connectorBeforeBreak, 'two or three events before the break': eventsBeforeBreak,
   '10 and 30 ns, 3, 10 and 20 us': pulseEnds, unbroken, 'echo on the expected end': echoOnExpected, noise: noiseExpected, 'proof conditions': proofConditions,
+  'a loss before a weak break': lossBeforeWeakBreak, 'a lossy connector, then a loss before the break': connectorThenLoss,
 };
 
 /**
@@ -346,5 +387,16 @@ export const FAMILY_GATES: Array<{ term: string; family: string; name: string }>
   { term: 'peak margin', family: 'proof conditions', name: "300 ns, a non-reflective break at 3000 m, the table's end at 5000 m: a reflection over noise spread 2 dB, 8 dB over the floor" },
   { term: 'rise speed', family: 'proof conditions', name: "300 ns, a non-reflective break at 3000 m, the table's end at 5000 m: a bump rising evenly over 2 W, 20 dB over the floor" },
   { term: 'pulse fall', family: 'proof conditions', name: "300 ns, a non-reflective break at 3000 m, the table's end at 5000 m: a top 12 W long, 12 dB over the floor" },
+  // a break is judged at the latest the end can be, a pulse width before the samples first stand at the noise floor,
+  // and its range reaches the floor (continuity.ts latestEndM): the review's Input E (an end placed where the proof
+  // of fiber stops, at a bend's ramp), the 2 dB bend worst case, and D, D2 and D3 (a loss shortly before a weak break)
+  { term: 'range to the floor', family: 'a lossy connector, then a loss before the break', name: '10000 ns, 6 dB -35 dB connector at 25000 m, 8 W of fiber, a 1 dB bend 2 W before a non-reflective dB break, table end and expected 4.5 W past, all listed' },
+  { term: 'range to the floor', family: 'a lossy connector, then a loss before the break', name: '10000 ns, 6 dB -35 dB connector at 25000 m, 8 W of fiber, a 2 dB bend 3.5 W before a -14.7 dB break, table end and expected 4.5 W past, all listed' },
+  { term: 'range to the floor', family: 'a loss before a weak break', name: '100 ns, 2 dB bend 3 W before a non-reflective dB break at 3000 m, table end 8.0 W (82 m) past, expected far' },
+  { term: 'range to the floor', family: 'a loss before a weak break', name: '1000 ns, 2 dB bend 3 W before a non-reflective dB break at 3000 m, table end 8.0 W (817 m) past, expected far' },
+  { term: 'range to the floor', family: 'a loss before a weak break', name: '10000 ns, 2 dB bend 2 W before a non-reflective dB break at 33168 m, table end 8.0 W (8168 m) past' },
+  // an end read off a tail's light is placed where the level falls, late by up to the pulse's own fall: its earliest
+  // is kept in the range however close (finding.ts pointOf): the review's 3 us sibling
+  { term: 'near side of a read-off end', family: 'a lossy connector, then a loss before the break', name: '3000 ns, 6 dB -35 dB connector at 9000 m, 8 W of fiber, a 2 dB bend 3.5 W before a non-reflective dB break, table end and expected 8 W past, all listed' },
 ];
 
