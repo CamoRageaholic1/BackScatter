@@ -94,7 +94,8 @@ export function unresolvedShortfall(t: AnalyzedTrace, expectedEndM: number | nul
   // (where the trace cannot place the end closer than back to a reflection's rise, the shortfall can be as
   // large as from that rise)
   const most = expectedEndM - earliestEndM(t, end);
-  return most > Math.max(a.recordsM, a.plusMinusM) && short <= a.toleranceM ? { shortM: short, pulseM: a.toleranceM } : null;
+  // (a light seen past the expected end is not short of it, whatever the earliest the end can be)
+  return short > 0 && most > Math.max(a.recordsM, a.plusMinusM) && short <= a.toleranceM ? { shortM: short, pulseM: a.toleranceM } : null;
 }
 
 /**
@@ -111,13 +112,16 @@ export function lastProofAtOrBefore(t: AnalyzedTrace, x: number): number | null 
  * The earliest the end can be: where the trace shows it, or back to the rise of a reflection merged into it
  * (AnalyzedTrace.endFrom), or back to the last place the samples prove light when that is inside what the pulse
  * cannot resolve before it (4 pulse widths: the end is then the foot of that reflection or its tail, and the
- * break can be anywhere from the proof on).
+ * break can be anywhere from the proof on), or at any distance when the end was read off a reflection's tail.
  */
 export function earliestEndM(t: AnalyzedTrace, end: TraceEvent): number {
   const seen = seenToM(t, end);
   let from = t.endFrom && Math.abs(t.endFrom.endM - seen) < 1 ? Math.min(seen, t.endFrom.fromM) : seen;
   const proof = lastProofAtOrBefore(t, seen);
-  if (proof !== null && seen - proof <= Math.max(4 * pulseWidthOf(t), 2 * (t.meta.spacingM || 0))) from = Math.min(from, proof);
+  // (an end the analysis placed by reading a reflection's tail, at the tail's foot or the reflection's top, can
+  // be anywhere from the last proof on, however far back that is)
+  const readOffTail = end.flags.includes('end-after-tail') || end.flags.includes('end-at-reflection-top');
+  if (proof !== null && (readOffTail || seen - proof <= Math.max(4 * pulseWidthOf(t), 2 * (t.meta.spacingM || 0)))) from = Math.min(from, proof);
   return from;
 }
 
