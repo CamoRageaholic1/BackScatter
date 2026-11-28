@@ -99,6 +99,24 @@ export function unresolvedShortfall(t: AnalyzedTrace, expectedEndM: number | nul
 }
 
 /**
+ * A splitter-size step (dB): the analysis types a marker's measured drop this big as a splitter, and a listed
+ * non-reflective loss this big counts as one (a .sor has no splitter type; a 1:4 splitter is about 7 dB).
+ */
+export const SPLITTER_STEP_DB = 5;
+
+/** A splitter on the trace: typed or labeled one, or a listed non-reflective loss of a splitter's size. */
+export function isSplitter(e: TraceEvent): boolean {
+  return e.type === 'splitter' || e.role === 'splitter' || (e.source === 'sor' && e.type === 'nonreflective' && (e.lossDb ?? 0) >= SPLITTER_STEP_DB);
+}
+
+/** The first splitter before the end of the light, or null. */
+export function splitterBeforeEnd(t: AnalyzedTrace): TraceEvent | null {
+  const end = lightEndOf(t);
+  if (!end) return null;
+  return t.events.find((e) => e !== end && e.xM < end.xM && isSplitter(e)) ?? null;
+}
+
+/**
  * The length of one level window of the backscatter proof (src/trace/analyze.ts lightProvenTo, display m): half
  * a pulse width, at least six samples.
  */

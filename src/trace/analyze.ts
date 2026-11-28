@@ -15,7 +15,7 @@ import { timeToM } from '../sor/parse.js';
 import { writeSor } from '../sor/write.js';
 import { estimateBackscatterStart, estimateDetectionNoise, estimateEndTail, estimateFloor, estimateSaturation, floorClip, median, paddingAtEnd, type DetectionNoise, type TailEstimate } from './levels.js';
 import { fmtDist as fm } from '../units.js';
-import { proofWindowM } from './continuity.js';
+import { proofWindowM, SPLITTER_STEP_DB } from './continuity.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -889,7 +889,7 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
       const drop = before !== null && after !== null ? before - after : null;
       addFlag(sorEnd, 'otdr-end-marker');
       addFlag(sorEnd, 'light-continues');
-      if (drop !== null && drop > 0) { sorEnd.lossDb = drop; sorEnd.type = drop >= 5 ? 'splitter' : 'nonreflective'; addFlag(sorEnd, 'loss-measured-on-trace'); }
+      if (drop !== null && drop > 0) { sorEnd.lossDb = drop; sorEnd.type = drop >= SPLITTER_STEP_DB ? 'splitter' : 'nonreflective'; addFlag(sorEnd, 'loss-measured-on-trace'); }
       else sorEnd.type = 'nonreflective';
       for (const e of sEv) e.flags = e.flags.filter((f) => f !== 'beyond-end');
       for (const e of shown) e.flags = e.flags.filter((f) => f !== 'beyond-end');
