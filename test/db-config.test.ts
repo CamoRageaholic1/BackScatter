@@ -116,6 +116,11 @@ describe('DATABASE_URL set', () => {
       const dev = testConfig({ DATABASE_URL: URL_, DB_SSL: ssl });
       assert.ok(startupNotices(dev).some((n) => n.level === 'warn' && /^PROTECTION OFF: DB_SSL=/.test(n.msg)), 'outside production too: no plain text to a remote host without a word');
     }
+    // The override prints only when it lets weaker TLS through.
+    for (const env of [{ DATABASE_URL: URL_ }, { DATABASE_URL: URL_, DB_SSL: 'verify-full' }, { DATABASE_URL: 'postgres://bsx@localhost/db', DB_SSL: 'off' }] as Array<Record<string, string>>) {
+      const n = startupNotices(testConfig({ ...prod, ...env, DB_ALLOW_INSECURE_TLS: 'true' }));
+      assert.ok(!n.some((x) => /DB_SSL|DB_ALLOW_INSECURE_TLS/.test(x.msg)), JSON.stringify(env));
+    }
   });
 
   it('an idle connection that fails is logged with its SQLSTATE and nothing else', () => {
