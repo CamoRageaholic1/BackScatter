@@ -142,11 +142,18 @@ export class PgDb extends PgQueryable implements Db {
   }
 }
 
+/**
+ * The pool's listener for an idle connection that failed (the server restarted, a failover, a network cut): without one,
+ * the 'error' event would end the process. The next statement gets a new connection or its own error. It logs one line
+ * with the SQLSTATE (or `conn`) and nothing else of the error: the driver's message can name the host or quote a value.
+ */
+export function idleErrorLogger(log: (msg: string) => void = (m) => console.warn(m)): (err: unknown) => void {
+  return (err) => log(`database: an idle connection failed (SQLSTATE ${toDbError(err).code})`);
+}
+
 /** Open a pool from the configuration. Nothing connects until the first statement. */
-export function openPgDb(s: DatabaseSettings): PgDb {
+export function openPgDb(s: DatabaseSettings, log?: (msg: string) => void): PgDb {
   const pool = new pg.Pool(pgPoolConfig(s));
-  // An idle connection the server drops (a restart, a failover) emits 'error' on the pool; without a listener that would
-  // end the process. The next statement gets a new connection or its own error. Nothing of the error is printed.
-  pool.on('error', () => undefined);
+  pool.on('error', idleErrorLogger(log));
   return new PgDb(pool);
 }

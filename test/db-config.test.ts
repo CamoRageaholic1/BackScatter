@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { inspect } from 'node:util';
 import { after, describe, it } from 'node:test';
 import { ConfigError, loadConfig, redactedConfig } from '../src/config.js';
-import { pgPoolConfig } from '../src/db/db.js';
+import { idleErrorLogger, pgPoolConfig } from '../src/db/db.js';
 import { startupNotices } from '../src/http/startup.js';
 import { testConfig } from './service-doubles.js';
 
@@ -67,7 +67,7 @@ describe('DATABASE_URL set', () => {
     const cases: Array<[Record<string, string>, RegExp]> = [
       [{ DATABASE_URL: `mysql://bsx:${PASSWORD}@h/db` }, /DATABASE_URL must be a postgres:\/\/ or postgresql:\/\/ URL/],
       [{ DATABASE_URL: `not a url ${PASSWORD}` }, /DATABASE_URL is not a URL/],
-      [{ DATABASE_URL: `${URL_}?sslmode=disable` }, /must not carry ssl settings/],
+      [{ DATABASE_URL: `${URL_}?sslmode=disable` }, /must not carry query parameters or a fragment/],
       [{ DATABASE_URL_FILE: missing }, /DATABASE_URL_FILE cannot be read/],
       [{ DATABASE_URL_FILE: file('empty', '\n') }, /DATABASE_URL_FILE is empty/],
       [{ DATABASE_URL: URL_, PERSIST_DIR: join(dir, 'persist') }, /DATABASE_URL and PERSIST_DIR cannot be used together/],
@@ -82,13 +82,49 @@ describe('DATABASE_URL set', () => {
     }
   });
 
-  it('TLS: verify-full by default in production, off in development; anything weaker in production is named at startup', () => {
+  it('refuses every query parameter and a fragment: each could undo a DB_* setting in the driver', () => {
+    for (const q of ['?statement_timeout=0', '?options=-c%20statement_timeout%3D0', '?idle_in_transaction_session_timeout=0', '?query_timeout=0', '?host=/tmp', '?sslmode=disable', '?application_name=x', '?', '#frag']) {
+      const issues = issuesOf({ DATABASE_URL: URL_ + q });
+      assert.ok(issues.some((i) => /DATABASE_URL must not carry query parameters or a fragment/.test(i)), `${q}: ${issues.join(' | ')}`);
+      assert.ok(!issues.join('\n').includes(PASSWORD));
+    }
+    assert.ok(testConfig({ DATABASE_URL: URL_ }).database, 'none: accepted');
+  });
+
+  it('TLS follows the host, not ENVIRONMENT: verify-full off this machine, off on loopback or a socket', () => {
     const prod = { ENVIRONMENT: 'production', HOST: '127.0.0.1' };
-    assert.equal(testConfig({ DATABASE_URL: URL_ }).database!.ssl, 'off');
-    assert.equal(testConfig({ ...prod, DATABASE_URL: URL_ }).database!.ssl, 'verify-full');
-    const loose = testConfig({ ...prod, DATABASE_URL: URL_, DB_SSL: 'require' });
-    assert.ok(startupNotices(loose).some((n) => n.level === 'warn' && /^PROTECTION OFF: DB_SSL=require/.test(n.msg)));
+    for (const env of [{}, prod]) {
+      assert.equal(testConfig({ ...env, DATABASE_URL: URL_ }).database!.ssl, 'verify-full', JSON.stringify(env));
+      for (const local of ['postgres://bsx@localhost/db', 'postgres://bsx@127.0.0.1:5432/db', 'postgres://bsx@[::1]/db', 'postgres://bsx@%2Fvar%2Frun%2Fpostgresql/db']) {
+        const d = testConfig({ ...env, DATABASE_URL: local }).database!;
+        assert.deepEqual([d.ssl, d.local], ['off', true], local);
+      }
+    }
+    assert.equal(testConfig({ DATABASE_URL: 'postgres://bsx@127.evil.example/db' }).database!.ssl, 'verify-full', 'a name that only looks like loopback is not');
     assert.ok(!startupNotices(testConfig({ ...prod, DATABASE_URL: URL_ })).some((n) => /DB_SSL/.test(n.msg)));
+    assert.ok(!startupNotices(testConfig({ ...prod, DATABASE_URL: 'postgres://bsx@localhost/db', DB_SSL: 'off' })).some((n) => /DB_SSL/.test(n.msg)), 'loopback in plain text is not a warning');
+  });
+
+  it('production refuses DB_SSL=off or require to a database off this machine unless DB_ALLOW_INSECURE_TLS=true; anywhere it is PROTECTION OFF', () => {
+    const prod = { ENVIRONMENT: 'production', HOST: '127.0.0.1' };
+    for (const ssl of ['off', 'require']) {
+      const issues = issuesOf({ ...prod, DATABASE_URL: URL_, DB_SSL: ssl });
+      assert.ok(issues.some((i) => new RegExp(`DB_SSL=${ssl} is refused in production for a database off this machine`).test(i)), issues.join(' | '));
+      assert.ok(!issues.join('\n').includes('db.internal.example'));
+      const meant = testConfig({ ...prod, DATABASE_URL: URL_, DB_SSL: ssl, DB_ALLOW_INSECURE_TLS: 'true' });
+      assert.ok(startupNotices(meant).some((n) => n.level === 'warn' && new RegExp(`^PROTECTION OFF: DB_SSL=${ssl}: the connection to a database off this machine`).test(n.msg)));
+      const dev = testConfig({ DATABASE_URL: URL_, DB_SSL: ssl });
+      assert.ok(startupNotices(dev).some((n) => n.level === 'warn' && /^PROTECTION OFF: DB_SSL=/.test(n.msg)), 'outside production too: no plain text to a remote host without a word');
+    }
+  });
+
+  it('an idle connection that fails is logged with its SQLSTATE and nothing else', () => {
+    const said: string[] = [];
+    const log = idleErrorLogger((m) => said.push(m));
+    const err = Object.assign(new Error(`connection to db.internal.example failed for bsx:${PASSWORD}`), { code: '57P01', detail: 'terminating connection due to administrator command' });
+    log(err);
+    log(new Error(`read ECONNRESET ${PASSWORD}`));
+    assert.deepEqual(said, ['database: an idle connection failed (SQLSTATE 57P01)', 'database: an idle connection failed (SQLSTATE conn)']);
   });
 
   it('says at startup that this build does not use the database yet', () => {
@@ -103,7 +139,8 @@ describe('DATABASE_URL set', () => {
     assert.equal(p.connectionString, URL_);
     assert.deepEqual([p.max, p.connectionTimeoutMillis, p.statement_timeout, p.query_timeout, p.idle_in_transaction_session_timeout], [7, 2500, 3000, 4000, 10000]);
     assert.deepEqual(p.ssl, { rejectUnauthorized: true, ca });
-    assert.equal(pgPoolConfig(testConfig({ DATABASE_URL: URL_ }).database!).ssl, false);
+    assert.deepEqual(pgPoolConfig(testConfig({ DATABASE_URL: URL_ }).database!).ssl, { rejectUnauthorized: true });
+    assert.equal(pgPoolConfig(testConfig({ DATABASE_URL: 'postgres://bsx@localhost/db' }).database!).ssl, false);
     assert.deepEqual(pgPoolConfig(testConfig({ DATABASE_URL: URL_, DB_SSL: 'require' }).database!).ssl, { rejectUnauthorized: false });
   });
 });

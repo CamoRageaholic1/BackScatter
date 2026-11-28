@@ -72,8 +72,9 @@ export function startupNotices(config: Config): StartupNotice[] {
     // every start, so nobody takes the memory store for the database. Never the connection string. (A database with
     // PERSIST_DIR is refused by the configuration, so here the traces are in memory.)
     out.push({ level: 'warn', msg: 'A database is configured, but this build does not use one yet: traces are kept in memory, as without it' });
-    if (config.environment === 'production' && config.database.ssl !== 'verify-full') {
-      out.push(off(`DB_SSL=${config.database.ssl}: the database connection ${config.database.ssl === 'off' ? 'is not encrypted' : 'does not check the server\'s certificate'}`));
+    // In any environment, for a database off this machine (production refuses it without DB_ALLOW_INSECURE_TLS=true).
+    if (!config.database.local && config.database.ssl !== 'verify-full') {
+      out.push(off(`DB_SSL=${config.database.ssl}: the connection to a database off this machine ${config.database.ssl === 'off' ? 'is not encrypted' : 'does not check the server\'s certificate'}`));
     }
   }
 
