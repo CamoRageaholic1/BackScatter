@@ -263,3 +263,75 @@ describe('page: the answer comes first', () => {
     assert.match(pageCss, /\.verdict-word \{[^}]*font: 600 var\(--fs-3\)/);
   });
 });
+
+// A healthy fiber reads calmly: the server's low confidence there is about the fault pick (there is no fault to pick), not about
+// the fiber. Real cautions on a healthy-looking trace keep their caution style.
+describe('page: the healthy fiber reads calmly', () => {
+  type F = { outcome: string; concern: unknown };
+  type Ask = { warnings: string[]; disagreement?: boolean; fault?: { worst_quality_finding: { severity: string } | null } };
+  const m = /\/\/ <calm>([\s\S]*?)\/\/ <\/calm>/.exec(pageJs);
+  const C = new Function(`${m?.[1] ?? ''}\nreturn { isCalm, isNoFaultNote, calmSteps };`)() as { isCalm: (f: F, a: Ask) => boolean; isNoFaultNote: (w: string) => boolean; calmSteps: (s: string[]) => string[] };
+  const noFault = 'The fiber reaches the far end and no event reaches 0.15 dB: no clear fault on this trace. Check the far-end equipment, the other wavelength, and the connectors at both ends.';
+  const largest = 'The fiber reaches the far end and no event reaches 0.5 dB; this is the largest loss (0.31 dB). Low confidence: confirm from the other end or at another wavelength.';
+  const healthy: F = { outcome: 'reaches_expected', concern: null };
+
+  it('has the calm markers in app.js', () => assert.ok(m, 'calm markers'));
+
+  it('reaches the expected length, nothing of concern, only no-clear-fault notes: calm', () => {
+    assert.equal(C.isCalm(healthy, { warnings: [noFault] }), true);
+    assert.equal(C.isCalm(healthy, { warnings: [largest] }), true);
+    assert.equal(C.isCalm(healthy, { warnings: [] }), true);
+  });
+
+  it('a real caution, a concern, a break, a failed shot or an AI disagreement is never calm', () => {
+    const cautions = [
+      'Possible gainer at 175 ft (-0.16 dB) past the end of the launch cable: this one-way shot reads a gain there.',
+      'No launch cable was detected. If the reflective event at 1,640 ft is the end of a launch cable, load the trace again with launch_m 500 so distances are measured past it; if there was no launch cable, ignore this.',
+      'The 1.20 dB step at 13,000 ft past the end of the launch cable is at the expected far end (about 13,123 ft): taken as the far-end equipment (splitter or panel), not the fault.',
+      'The fiber reaches the far end and no event in the fiber reaches 0.5 dB; the launch-end connector (the FDP port) reads 0.80 dB: clean and scope the FDP port and jumper first.',
+      'The trace fades into the noise at 12,000 ft, short of the expected far end (about 13,123 ft): that is the end of the dynamic range, not necessarily a break.',
+    ];
+    for (const w of cautions) {
+      assert.equal(C.isNoFaultNote(w), false, w.slice(0, 40));
+      assert.equal(C.isCalm(healthy, { warnings: [noFault, w] }), false, w.slice(0, 40));
+    }
+    assert.equal(C.isCalm({ outcome: 'event_of_concern', concern: { check: 'event loss' } }, { warnings: [] }), false);
+    assert.equal(C.isCalm({ outcome: 'reaches_expected', concern: { check: 'event loss' } }, { warnings: [] }), false);
+    assert.equal(C.isCalm({ outcome: 'break', concern: null }, { warnings: [] }), false);
+    assert.equal(C.isCalm({ outcome: 'end_of_fiber', concern: null }, { warnings: [noFault] }), false, 'no expected length: not checked, not calm');
+    assert.equal(C.isCalm(healthy, { warnings: [], fault: { worst_quality_finding: { severity: 'fail' } } }), false);
+    assert.equal(C.isCalm(healthy, { warnings: [], fault: { worst_quality_finding: { severity: 'warn' } } }), true);
+    assert.equal(C.isCalm(healthy, { warnings: [], disagreement: true }), false);
+  });
+
+  it('the advice to confirm stays, without "low confidence" on a healthy fiber', () => {
+    assert.deepEqual(C.calmSteps(['No break found.', 'Low confidence: confirm from the other end or at another wavelength.']),
+      ['No break found.', 'To be sure, shoot it from the other end or at another wavelength.']);
+  });
+
+  it('the result area and the card drop the confidence chip and the alarm box only when calm', () => {
+    const a = fnSrc('renderAnswer');
+    assert.match(a, /if \(calm\) fact\('Fault', 'none found on this trace'\);\s*else fact\('Confidence'/);
+    assert.match(a, /if \(!calm\) warn\.appendChild\(h\('div', \{ class: 'callout', role: 'note' \}/, 'next to a caution, a plain note, not amber');
+    assert.match(a, /h\('div', \{ class: 'callout warn', role: 'note' \}, h\('strong', \{ text: isGainerWarning\(w\)/, 'cautions keep the caution style');
+    assert.match(fnSrc('renderAsk'), /if \(isCalm\(f, r\)\) fact\('Fault', 'none found on this trace'\);/);
+  });
+
+  it('against the real server: a simulated clean fiber that reaches its expected length is calm, the same fiber with no expected length is not', async () => {
+    const a = await app();
+    try {
+      const t = (await up(a, KEY, simShot(link(3000), { lambda: 1550, seed: 1 }).bytes, 'clean.sor')).json();
+      const ask = (exp?: number) => a.inject({ method: 'POST', url: '/v1/ask?units=ft', headers: bearer(KEY), payload: { trace_id: t.id, deterministic_only: true, expected_length_m: exp ?? null } }).then((r) => r.json());
+      const r = await ask(4000);
+      assert.equal(r.finding.outcome, 'reaches_expected', JSON.stringify(r.finding));
+      assert.equal(r.finding.confidence, 'low', 'the server\'s low confidence in the pick, the case this is about');
+      assert.ok(r.warnings.every(C.isNoFaultNote), JSON.stringify(r.warnings));
+      assert.equal(C.isCalm(r.finding, r), true);
+      // No expected length: null, since the server keeps the length the first ask gave.
+      const none = await ask();
+      assert.equal(C.isCalm(none.finding, none), false);
+    } finally {
+      await a.close();
+    }
+  });
+});

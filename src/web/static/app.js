@@ -1656,10 +1656,10 @@
     return (state.trace.events || []).filter(function (e) { return e.id === f.event_id; })[0] || null;
   }
   // What was found, in plain words, for the top of the page. One idea: where it is, how sure, and the readings sit under it.
-  function outcomeLine(f) {
+  function outcomeLine(f, calm) {
     if (f.outcome === 'break') return 'Break: the light ends short of the expected length';
     if (f.outcome === 'end_of_fiber') return 'The light ends here. Without the expected length, that is not proof of a break';
-    if (f.outcome === 'reaches_expected') return f.type === 'end' ? 'No break: the fiber reaches its expected length' : 'No break: the fiber reaches its expected length. This is its largest event';
+    if (f.outcome === 'reaches_expected') return calm ? 'No fault found on this trace' : f.type === 'end' ? 'No break: the fiber reaches its expected length' : 'No break: the fiber reaches its expected length. This is its largest event';
     if (f.outcome === 'event_of_concern') {
       var refl = f.concern && f.concern.check === 'reflectance';
       var where = f.type === 'nonreflective' ? 'a splice or bend' : f.type === 'reflective' ? 'a connector' : 'an event';
@@ -1669,6 +1669,27 @@
     if (f.outcome === 'no_clear_fault') return 'No clear fault. This is the largest event';
     return 'The event picked';
   }
+  // <calm>
+  // A healthy fiber: the light reaches its expected length and nothing is of concern. The server then says "no clear fault"
+  // in a note (refinePick in src/tools/service.ts: no event reaches 0.15 dB, or none reaches 0.5 dB and the largest is shown)
+  // and gives the pick low confidence: low confidence that THIS event is the fault, because there is none to pick. Shown as a
+  // warning that reads "low confidence the fiber is fine", the opposite of what is meant. So when every warning is such a note,
+  // and nothing else is wrong (no concern, no failed shot, no AI disagreement), the answer is calm: no confidence chip, no
+  // alarm box. Any other warning (a possible gainer, a guessed launch cable, the far-end equipment taken as the end, a bad FDP
+  // port, a fade into the noise) is a real caution and keeps the caution style.
+  function isNoFaultNote(w) { return /^The fiber reaches the far end and no event reaches 0\.\d+ dB/.test(String(w || '')); }
+  function isCalm(f, ask) {
+    if (!f || f.outcome !== 'reaches_expected' || f.concern || f.continuity === 'cannot_tell') return false;
+    if (!ask || ask.disagreement) return false;
+    var q = ask.fault && ask.fault.worst_quality_finding;
+    if (q && q.severity === 'fail') return false;
+    return (ask.warnings || []).every(isNoFaultNote);
+  }
+  // The server's "Low confidence: confirm ..." step means the same thing on a calm answer; the advice stays, in words that
+  // do not cast doubt on a healthy fiber.
+  var LOW_CONF_STEP = 'Low confidence: confirm from the other end or at another wavelength.';
+  function calmSteps(steps) { return steps.map(function (x) { return x === LOW_CONF_STEP ? 'To be sure, shoot it from the other end or at another wavelength.' : x; }); }
+  // </calm>
   // The length check in words: the one thing that decides whether a Pass can be trusted.
   function lengthWord(f) {
     if (f.outcome === 'break' || f.reaches_expected === false) return 'ends short of the expected length';
@@ -1782,7 +1803,8 @@
       var facts = h('dl', { class: 'facts' });
       var fact = function (k, v) { facts.appendChild(h('dt', { text: k })); facts.appendChild(h('dd', null, v)); };
       fact('Event', dispId(f.event_id) + ', ' + (TYPE_WORD[f.type] || f.type));
-      fact('Confidence', h('span', { class: 'badge ' + (CONF_BADGE[f.confidence] || 'b-neutral'), text: cap(f.confidence) }));
+      if (isCalm(f, r)) fact('Fault', 'none found on this trace');
+      else fact('Confidence', h('span', { class: 'badge ' + (CONF_BADGE[f.confidence] || 'b-neutral'), text: cap(f.confidence) }));
       fact('Found by', f.source === 'model' ? 'the AI, checked against the trace analysis' : 'the trace analysis');
       fact('OTDR reads', DM(f.display_m) + (f.launch_m > 0 ? ', launch cable ' + D(f.launch_m) : ', no launch cable'));
       if (f.loss_db !== null) fact('Loss', fmt(f.loss_db, 2) + ' dB' + (f.concern && f.concern.check === 'event loss' ? ' (limit ' + fmt(f.concern.limit, 2) + ' dB)' : ''));
@@ -1795,8 +1817,10 @@
     }
     // The warnings are with the answer at the top of the page (said once); a finding-less answer keeps them here.
     var warns = f ? [] : (r.warnings || []).filter(function (w) { return (r.headline || r.answer).indexOf(String(w).slice(0, 60)) < 0; });
+    // On a calm answer the no-clear-fault note is kept here, as plain words.
+    if (f && isCalm(f, r)) (r.warnings || []).filter(isNoFaultNote).forEach(function (w) { out.appendChild(h('p', { class: 'answer-text' }, termify(cvd(w)))); });
     // Each fix is said once: a shot-quality fix is in the Shot quality list under the trace, so it is pointed to, not repeated.
-    var ns0 = askSteps(r), steps = ns0.steps, qualityStep = ns0.quality;
+    var ns0 = askSteps(r), steps = f && isCalm(f, r) ? calmSteps(ns0.steps) : ns0.steps, qualityStep = ns0.quality;
     if (steps.length || qualityStep) {
       var nsBox = h('div', null, h('h3', { class: 'sub-h', id: 'ai-steps', tabindex: '-1', text: 'Next steps' }));
       var ns = h('ol', { class: 'steps' });
@@ -2108,7 +2132,7 @@
     // The answer.
     renderAnswer(f, ask);
     if (!t) h2.textContent = 'No trace loaded';
-    else if (f) h2.textContent = outcomeLine(f);
+    else if (f) h2.textContent = outcomeLine(f, isCalm(f, ask));
     else if (state.busy) h2.textContent = 'Finding the fault';
     else if (g && v.cannotTell && v.pass !== false) h2.textContent = 'Cannot tell whether the fiber reaches its far end';
     else if (g && v.notGraded) h2.textContent = 'Not graded: no graded check applies';
@@ -2166,24 +2190,37 @@
     if (!f) { next.hidden = true; return; }
     $('res-dist').textContent = D(f.past_launch_m);
     $('res-frame').textContent = basisWord(f);
-    $('res-sub').textContent = 'Plus or minus ' + D(f.plus_minus_m) + '. ' + (f.launch_m > 0 ? 'The OTDR reads ' + DM(f.display_m) + ' at event ' + dispId(f.event_id) + '.' : 'Event ' + dispId(f.event_id) + '. No launch cable was found, so this is also what the OTDR reads.');
+    var calm = isCalm(f, ask);
+    var what = calm ? (f.type === 'end' ? 'The light reaches the far end here. ' : 'The largest event on the trace, not a fault. ') : '';
+    $('res-sub').textContent = what + 'Plus or minus ' + D(f.plus_minus_m) + '. ' + (f.launch_m > 0 ? 'The OTDR reads ' + DM(f.display_m) + ' at event ' + dispId(f.event_id) + '.' : 'Event ' + dispId(f.event_id) + '. No launch cable was found, so this is also what the OTDR reads.');
     function fact(k, val) { facts.appendChild(h('div', null, h('dt', { text: k }), h('dd', null, val))); }
-    fact('Confidence', h('span', { class: 'badge ' + (CONF_BADGE[f.confidence] || 'b-neutral'), text: cap(f.confidence) }));
+    // How sure the pick is means nothing when there is no fault to pick: on a calm answer the facts say what is true instead.
+    if (calm) fact('Fault', 'none found on this trace');
+    else fact('Confidence', h('span', { class: 'badge ' + (CONF_BADGE[f.confidence] || 'b-neutral'), text: cap(f.confidence) }));
     fact('Length', lengthWord(f));
     if (f.concern) {
       var d = f.concern.check === 'reflectance' ? 1 : 2;
       fact(f.concern.check === 'reflectance' ? 'Reflectance' : 'Loss', fmt(f.concern.value, d) + ' dB, limit ' + fmt(f.concern.limit, d) + ' dB');
     }
     // The first next step, with the rest one press away in Fault finding.
-    var ns = askSteps(ask), first = ns.steps[0] || (ns.quality ? 'Fix the shot first: see Shot quality under the trace.' : '');
+    var ns = askSteps(ask);
+    if (calm) ns.steps = calmSteps(ns.steps);
+    var first = ns.steps[0] || (ns.quality ? 'Fix the shot first: see Shot quality under the trace.' : '');
     next.hidden = !first;
+    $('res-next-h').textContent = calm ? 'If service is still down' : 'Next step';
     clear($('res-step'));
     if (first) add($('res-step'), termify(askText(first)));
     var total = ns.steps.length + (ns.quality ? 1 : 0);
     $('res-steps').hidden = total < 2;
     $('res-steps').textContent = 'All ' + total + ' next steps';
     // Warnings that bear on the answer: a possible gainer, a launch cable that may be missed, an AI pick that disagrees.
+    // A no-clear-fault note is said by the headline and the next step on a calm answer (the card keeps it); next to a real
+    // caution it is a plain note, never an alarm.
     ((ask && ask.warnings) || []).forEach(function (w) {
+      if (isNoFaultNote(w)) {
+        if (!calm) warn.appendChild(h('div', { class: 'callout', role: 'note' }, h('strong', { text: 'No clear fault' }), h('span', null, termify(askText(w)))));
+        return;
+      }
       warn.appendChild(h('div', { class: 'callout warn', role: 'note' }, h('strong', { text: isGainerWarning(w) ? 'Why the confidence is low' : 'Check this' }), h('span', null, termify(askText(w)))));
     });
     if (ask && ask.disagreement && ask.alternative) {
