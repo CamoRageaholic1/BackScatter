@@ -15,6 +15,10 @@
  *   echo of the break rises out of the break's tail where the table's end and the expected length sit. They read
  *   reaches with grade FAIL; the loss-source echo rule is a later follow-up.
  *
+ * - Round fourteen (David, 2026-11-29): "connector: 3 dB -35 dB at 3000 m, 1000 ns, 4 W (408 m) of fiber to a -60 dB
+ *   far end", the one gap in the block of 3 and 4 W rows after a lossy connector at 1 us, which the backscatter proof
+ *   read at the start of its fall costs.
+ *
  * Not accepted, so not here: the allowance-edge rows (group G1) in 'the edge of the allowance'.
  */
 export interface KnownResult {
@@ -32,6 +36,8 @@ export const KNOWN_GRID_ROWS: ReadonlyMap<string, KnownResult> = new Map<string,
   ["connector: 3 dB -25 dB at 3000 m, 1000 ns, 3 W (306 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'medium' }],
   ["connector: 3 dB -25 dB at 3000 m, 1000 ns, 4 W (408 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'medium' }],
   ["connector: 3 dB -35 dB at 3000 m, 1000 ns, 3 W (306 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'medium' }],
+  // (added in round fourteen: the proof read at the fall's start shows light only about 2 W short of this end)
+  ["connector: 3 dB -35 dB at 3000 m, 1000 ns, 4 W (408 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'medium' }],
   ["connector: 6 dB -14.7 dB at 3000 m, 100 ns, 8 W (82 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
   ["connector: 6 dB -14.7 dB at 3000 m, 300 ns, 8 W (245 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
   ["connector: 6 dB -14.7 dB at 3000 m, 1000 ns, 8 W (817 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
