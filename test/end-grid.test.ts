@@ -55,7 +55,17 @@ export function classOf(f: FaultFinding): OutcomeClass | 'pass-without-reaching'
 }
 
 async function judge(c: GridCase): Promise<{ got: string; ok: boolean; line: string }> {
-  const ctx = testCtx({}, defaultDeps(testConfig({})));
+  // each case its own pools, as before, and closed after it: a fault answer on a loss pick now runs its possible-gainer
+  // readings in a measure worker, and thousands of cases left open would leave thousands of worker threads running
+  const deps = defaultDeps(testConfig({}));
+  try {
+    return await judgeIn(testCtx({}, deps), c);
+  } finally {
+    await deps.close?.();
+  }
+}
+
+async function judgeIn(ctx: ReturnType<typeof testCtx>, c: GridCase): Promise<{ got: string; ok: boolean; line: string }> {
   const st = (await analyzeBytes(ctx, c.bytes(), 'grid.sor')).stored;
   const launchM = st.trace.launch.detected && st.trace.launch.xM !== null ? st.trace.launch.xM : 0;
   const f = await findFault(ctx, { traceId: st.id, expectedLengthM: Math.max(1, c.expectedEndM - launchM) });
