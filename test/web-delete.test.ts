@@ -200,4 +200,28 @@ describe('page: delete a trace from its row', () => {
       assert.equal(page.windowListeners('beforeunload'), 0, 'the trace and its unsent length are gone: no prompt');
     });
   });
+
+  it('Delete is offered only with the locate scope; a 401 asks for the key, as every other action does (web recheck e)', async () => {
+    await withApp({}, async (a) => {
+      const status = (await a.inject({ method: 'GET', url: '/v1/status', headers: auth(KEY) })).json();
+      assert.ok(status.auth.scopes.includes('locate'));
+      const readOnly = { ...status, auth: { ...status.auth, scopes: status.auth.scopes.filter((x: string) => x !== 'locate') } };
+      const up = await a.inject({ method: 'POST', url: '/v1/traces?name=kept.sor', headers: { ...auth(KEY), 'content-type': 'application/octet-stream' }, payload: Buffer.from(shot('1', 11)) });
+      assert.equal(up.statusCode, 201, up.body);
+      const ro = loadPage(a, KEY, { link: (m, url) => (m === 'GET' && url.endsWith('/v1/status') ? { json: readOnly } : undefined) });
+      await ro.settle();
+      assert.match(ro.byId('session-list').textContent, /kept\.sor/, 'the row is listed');
+      assert.equal(ro.byId('session-list').all().some((e) => /^Delete /.test(e.getAttribute('aria-label') ?? '')), false, 'no Delete without locate');
+      const page = loadPage(a, KEY, { link: (m, url) => (m === 'DELETE' && url.includes('/v1/traces/') ? { status: 401 } : undefined) });
+      await page.settle();
+      page.byId('keyform').hidden = true;
+      press(page, 'Delete kept.sor from the server');
+      await page.settle();
+      press(page, 'Delete kept.sor now');
+      await page.settle();
+      assert.equal(page.byId('keyform').hidden, false, 'the key box is shown');
+      assert.equal(page.byId('file-msg').textContent, '', 'no error box on top of it');
+      assert.deepEqual(await list(a), ['kept.sor']);
+    });
+  });
 });

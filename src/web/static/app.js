@@ -931,6 +931,11 @@
   // row itself, and only "Delete it" sends the request. Then the row leaves the list, the count of traces kept is read again,
   // and when it was the open trace the next one in the list opens (none left: nothing is open).
   var delAsk = null;
+  // Delete is offered only when the server says this credential may delete (the locate scope in /v1/status)
+  function mayDelete() {
+    var a = state.status && state.status.auth;
+    return !!(a && Array.isArray(a.scopes) && a.scopes.indexOf('locate') >= 0);
+  }
   function askDelete(id) { delAsk = id; renderSession(); }
   function keepTrace() { delAsk = null; renderSession(); }
   function deleteTrace(id) {
@@ -948,6 +953,8 @@
       // already gone from the server: the same end as a delete
       if (err && err.code === 'trace_not_found') return deleted(id, name, at);
       renderSession();
+      // a key or a sign-in is needed: asked for as every other action asks
+      if (needKey(err)) return;
       showFileError('Not deleted: ' + err.message, function () { deleteTrace(id); });
     });
   }
@@ -1229,7 +1236,7 @@
           h('button', { type: 'button', class: 'btn small', text: 'Remove from the list', 'data-k': 'g' + x.id, 'aria-label': 'Remove ' + x.fileName + ' from the list', onclick: function () { removeGone(x.id); } })));
       }
       // Delete, asked in the row: "Keep it" takes the focus (the Delete button's key), so a second Enter keeps the trace.
-      if (!pending && !x.gone) {
+      if (!pending && !x.gone && mayDelete()) {
         if (delAsk === x.id) {
           li.appendChild(h('div', { class: 'tlist-act btn-row', role: 'group', 'aria-label': 'Delete ' + x.fileName + '?' },
             h('span', { class: 'tsub t-bad', text: 'Delete it from the server, with its labels, events and length? This cannot be undone.' }),
