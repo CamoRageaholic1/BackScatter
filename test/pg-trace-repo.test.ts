@@ -697,4 +697,21 @@ describe(`the database driver (${tdb.kind})`, () => {
     assert.equal(said.length, 2);
     assert.match(said[0], /blob storage is full/);
   });
+
+  it("a principal's row deleted by hand: the next upload looks the principal up again instead of failing on the remembered id", async () => {
+    const k = await open();
+    const a = (await analyzeBytes(k.ctx, fakeSor({ comment: 'before' }), 'a.sor')).stored;
+    const { rows } = await k.db.query<{ id: string }>(`SELECT id FROM principals WHERE owner_key = $1`, [me.ownerKey]);
+    const oldId = rows[0].id;
+    // An operator removes the principal and what hangs from it, by hand, while the service runs (it never does this).
+    await k.db.query(`DELETE FROM traces WHERE owner_id = $1`, [oldId]);
+    await k.db.query(`DELETE FROM blobs WHERE sha256 = $1`, [a.sha256]);
+    await k.db.query(`DELETE FROM principals WHERE id = $1`, [oldId]);
+    const b = (await analyzeBytes(k.ctx, fakeSor({ comment: 'after' }), 'b.sor')).stored;
+    const now = (await k.db.query<{ id: string }>(`SELECT id FROM principals WHERE owner_key = $1`, [me.ownerKey])).rows;
+    assert.equal(now.length, 1);
+    assert.notEqual(now[0].id, oldId, 'recorded again, under a new id');
+    assert.ok(await k.repo.get(me, b.id), 'the same instance reads it');
+    assert.equal(await k.repo.heldBy(me), 1);
+  });
 });
