@@ -63,6 +63,8 @@ const analyzeTrace: ToolDef = {
     const given = ['trace_id', 'file_path', 'sor_base64'].filter((k) => args[k] !== undefined);
     if (given.length !== 1) throw new ServiceError(400, 'invalid_request', 'Give exactly one of trace_id, file_path or sor_base64.');
     const launchM = typeof args.launch_m === 'number' ? args.launch_m : undefined;
+    // A stored trace keeps the launch it was read with: launch_m is not silently dropped
+    if (args.trace_id && launchM !== undefined) throw new ServiceError(400, 'invalid_request', 'launch_m applies only when a file is read (sor_base64 or file_path): a stored trace keeps the launch cable it was read with. Send the file again with launch_m.');
     if (args.trace_id) {
       const stored = await getStored(ctx, args.trace_id as string);
       return compactTrace(stored, safePick(ctx.deps, stored.trace));
