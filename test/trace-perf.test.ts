@@ -113,17 +113,27 @@ function reflectionComb(o: { n: number; dx: number; pulseNs: number; events: num
   return writeSor(base(y, o.dx, o.pulseNs, evs));
 }
 
-test('the review\'s crafted file: 165 saturated -20 dB table events before a reflective end at 20 km, 10 us, 40,000 samples at 1 m (6.3 s)', () => {
-  // (the review's generator, case for case: backscatter falling 1.5 dB/km, faster than fiber, so no backscatter proof, and
-  // every table event within 200 pulse widths of the end is read for a tail that covers it; no reflection in the samples)
+/**
+ * The review's crafted file, case for case (K = 165 is its 87 KB file): backscatter falling 1.5 dB/km, faster than fiber,
+ * so no backscatter proof, and K saturated -20 dB table events within 200 pulse widths of the end, each read for a tail
+ * that covers it; no reflection in the samples.
+ */
+function reviewH2(K: number): Uint8Array {
   const r = rng(7), n = 40000, endI = 20000, y = new Float32Array(n);
   for (let i = 0; i < n; i++) y[i] = i < endI ? -15 - 0.0015 * i + 0.005 * (r() - 0.5) : i < endI + 1100 ? -8 : -60 + 3 * (r() - 0.5);
   y[0] = -5; y[1] = -5; y[2] = -6;
-  const evs: SorWriteInput['events'] = Array.from({ length: 165 }, (_, j) => ({ distanceM: 500 + (j * (endI - 5500)) / 165, spliceLossDb: 0.01, reflectanceDb: -20, slopeDbPerKm: 0.2, isEnd: false, kind: 'saturated' as const }));
+  const evs: SorWriteInput['events'] = Array.from({ length: K }, (_, j) => ({ distanceM: 500 + (j * (endI - 5500)) / K, spliceLossDb: 0.01, reflectanceDb: -20, slopeDbPerKm: 0.2, isEnd: false, kind: 'saturated' as const }));
   evs.push({ distanceM: endI, spliceLossDb: 0, reflectanceDb: -14, slopeDbPerKm: 0.2, isEnd: true, kind: 'reflective' });
-  const bytes = writeSor(base(y, 1, 10000, evs));
-  assert.equal(bytes.length, 87511);
-  timed('the review\'s 165 saturated events (87 KB)', bytes);
+  return writeSor(base(y, 1, 10000, evs));
+}
+
+test('the review\'s crafted file: 165 and 999 table events before a reflective end, 10 us, and the cost grows little with them (6.6 s and 237 s before)', () => {
+  const b165 = reviewH2(165);
+  assert.equal(b165.length, 87511);
+  const t165 = timed('the review\'s 165 saturated events (87 KB)', b165);
+  const t999 = timed('the same with 999 events', reviewH2(MAX_KEY_EVENTS - 1));
+  // (the 834 events added cost under 1.2 ms each: at the parent each cost about 280 ms)
+  assert.ok(t999 - t165 < 1000, `834 more events cost ${t999 - t165} ms`);
 });
 
 test('999 reflections in the samples before the end, 10 us at 0.5 m (the echo searches were cubic in them: 282 s)', () => {
