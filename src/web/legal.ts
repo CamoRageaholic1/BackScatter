@@ -7,6 +7,7 @@
  * terms version the page asks a person to agree to. Every slot text is fixed here; only a whole number of
  * minutes comes from the configuration, and nothing from a request or a file reaches the page this way.
  */
+import { createHash } from 'node:crypto';
 import { reviewAvailable, type Config } from '../config.js';
 import type { GatePreset } from '../http/gate.js';
 import { TERMS_VERSION } from './terms.js';
@@ -180,9 +181,23 @@ function notice(f: LegalFacts): string {
     : `${keep} No cookies, no tracking, no ads.`;
 }
 
-const version = (): string => TERMS_VERSION;
+/** The slots this server's settings fill (every slot but the version), in the order they are digested. */
+const FILLED: Record<string, (f: LegalFacts) => string> = { retention, ai, access, cookies, notice };
 
-const SLOTS: Record<string, (f: LegalFacts) => string> = { retention, ai, access, cookies, notice, version };
+/**
+ * The terms version this server asks a person to agree to: TERMS_VERSION (the fixed wording, pinned in
+ * test/legal-terms.test.ts), then `+` and 8 hex of the sha256 of the texts its settings fill in (where traces are kept and
+ * for how long, the AI service, who can get in, the cookies, the notice). A setting that changes what the Privacy section
+ * says (an AI service turned on, a database, another retention) is a new version, so the page asks again and the
+ * terms_accept record names the text that was shown.
+ */
+export function termsVersionOf(f: LegalFacts): string {
+  const h = createHash('sha256');
+  for (const [name, text] of Object.entries(FILLED)) h.update(name).update('\u0000').update(text(f)).update('\u0000');
+  return `${TERMS_VERSION}+${h.digest('hex').slice(0, 8)}`;
+}
+
+const SLOTS: Record<string, (f: LegalFacts) => string> = { ...FILLED, version: termsVersionOf };
 
 /** Fill the `<!--legal:NAME-->` slots. Throws when the template lost one, so the notice cannot go out half filled. */
 export function fillLegal(html: string, f: LegalFacts): string {
