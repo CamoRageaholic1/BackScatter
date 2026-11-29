@@ -2,7 +2,7 @@
 
 What BackScatteR holds, where, and for how long; what it sends to an AI provider and when; what its logs keep; and how to delete a trace. Everything here is read from the code and from [SECURITY.md](../SECURITY.md). This page is a technical description, not a legal agreement; the terms and privacy notice shown in the page's Legal dialog are filled in from the running settings.
 
-**The short version.** Uploaded traces live in the memory of one process for `TRACE_TTL_MIN` minutes (60 by default) and are gone after a restart, unless you set `PERSIST_DIR`. Nothing leaves the process unless you switch on an AI provider. Even then, the raw file and its full sample data never leave. The service log holds no file text, file names, keys or client addresses; the audit log records client addresses on writes and on refused requests.
+**The short version.** Uploaded traces live in the memory of one process for `TRACE_TTL_MIN` minutes (60 by default) and are gone after a restart, unless you set `PERSIST_DIR`. With `DATABASE_URL` they are rows in PostgreSQL and files under `BLOB_DIR` instead, kept `TRACE_RETENTION_DAYS` (365 by default) after their last upload, and each person or key who uses the service is a row that nothing deletes yet. Nothing leaves the process unless you switch on an AI provider. Even then, the raw file and its full sample data never leave. The service log holds no file text, file names, keys or client addresses; the audit log records client addresses on writes and on refused requests.
 
 ## What it holds
 
@@ -14,10 +14,15 @@ What BackScatteR holds, where, and for how long; what it sends to an AI provider
 | Header text from the file: cable id, fiber id, locations A and B | Inside the analysis in memory; the metadata file on disk with `PERSIST_DIR` (cleaned and capped at 80 to 120 characters each) | As the file | As the file |
 | Labels and hand-added events (a person's decisions) | Memory; the metadata file on disk with `PERSIST_DIR` | As the file; deleted with it | As the file |
 | The expected length a person gave for a trace (meters, a number) | Memory; the metadata file on disk with `PERSIST_DIR` | As the file; deleted with it | As the file |
+| With `DATABASE_URL`: a trace row in PostgreSQL (`traces`): the file name, the sha256, the cleaned header text (cable id, fiber id, locations A and B), the wavelength and end, the labels, the hand-added events, the expected length, the launch length, the last pass or fail, and when it was uploaded, last opened and expires | The database | `TRACE_RETENTION_DAYS` after the last upload of the file (default 365; uploading it again restarts the clock), then a sweep every 10 minutes deletes it; or a delete | The key or person that uploaded it; the people who run the database and its backups |
+| With `DATABASE_URL`: the uploaded `.sor` file (bytes) | A file under `BLOB_DIR` (`<dir>/<organization id>/<xx>/<sha256>`, `0600` files in `0700` folders), one per distinct file, shared by the traces that use it | Until no trace uses it: the sweep or the delete of the last one removes it | Through a trace row only; the people who run the volume and its backups |
+| With `DATABASE_URL`: a person or key row (`principals`) | The database: for a signed-in person the issuer and subject of the sign-in token (the account id), the email and name it states, the role and where it came from, the status, the first time seen and the last day seen; for a key its key id, role and the same times; one row for the no-key modes (`anon`) | No end today: nothing deletes these rows ([Retention](#retention)) | The people who run the database |
+| With `DATABASE_URL`: each instance's analysis cache (the parsed samples and the analysis of traces it read) | Process memory, bounded by `TRACE_MAX_MB` | Up to an hour unused, or until pushed out; a restart empties it | Only through a request for a trace the caller owns |
+| The measure workers' sample cache (the numbers the cursor tools read: the samples, their spacing and the event positions, no file text) | Each measure worker's memory, by the file's sha256: up to 32 traces and 32 MiB per worker | Until newer traces push them out or the worker or the process restarts. **Deleting or expiring a trace does not remove its cached samples** | Only through a measurement of a trace the caller owns and has just read |
 | Reports and exports (PDF, CSV, the `.sor` with the corrected event table) | Built in memory for one request and sent. Never stored by the service | Not kept | The caller who asked |
 | Rendered trace pictures (the PNGs behind the plot and the second opinion), up to 32 | Process memory, in a small cache | Until newer pictures push them out or the process restarts. **Deleting or expiring a trace does not remove its cached pictures.** They carry no file text | Only through a request for a trace the caller owns |
 | API keys | The service keeps only SHA-256 digests, in memory. The keys themselves are in your environment or mounted files | Until restart | Not readable back from the service |
-| Signed-in account details (behind a gate) | Taken from the gate's signed token on each request: a non-reversible account id, plus the email the token states. No password, no session store | The request. The email is kept in audit records | Audit readers |
+| Signed-in account details (behind a gate) | Taken from the gate's signed token on each request: a non-reversible account id, plus the email the token states. No password, no session store. With `DATABASE_URL` also a row per person (below) | The request. The email is kept in audit records, and with `DATABASE_URL` in the person's row | Audit readers; with `DATABASE_URL`, whoever can read the database |
 | Client address (IP) | In memory for the rate-limit and failed-sign-in counters. Also written to the audit log, on the record of a write (upload, delete, label, hand-added event, expected length) and of each refused request | Counters: dropped after 10 idle minutes. Audit records: until you delete them | Counters: the service only. Audit records: whoever can read the audit log |
 | Rate-limit and failed-sign-in counters | Process memory, keyed by key id, account id or client address | Dropped after 10 idle minutes; reset on restart | The service only |
 | Audit records | The `AUDIT_LOG` file, or standard output as JSON lines marked `"log":"audit"` if it is not set (never through the log level) | Until you delete them. The service never prunes them | Whoever can read that file or output |
@@ -49,6 +54,7 @@ The sample files in this repository are public samples from open-source projects
 - **With API keys or a sign-in gate:** a trace belongs to the key (or the signed-in account) that uploaded it. Every route that takes a trace id, including comparison, the cable batch and the exports, answers another owner's id with `404 trace_not_found`, never `403`, so it does not even confirm the trace exists.
 - **In the no-key modes (`local`, `lan`, `disabled`):** every client is the same owner. Anyone who can reach the service sees the same traces. That is why `local` serves only this computer and `lan` only private addresses ([auth.md](auth.md)).
 - **On disk:** each owner has a folder named by a hash of its key (`k` plus 10 hex characters) or its account id. Files are `0600`, folders `0700`. The service does not encrypt them. Use an encrypted volume.
+- **With `DATABASE_URL`:** the service does not encrypt the files under `BLOB_DIR` or the database rows (file names, header text, emails and names) at rest. Use an encrypted volume for `BLOB_DIR` and a database with encryption at rest.
 - **In transit:** the service speaks plain HTTP and does not terminate TLS. Put TLS in front of it for anything beyond your own computer (the EKS template's load balancer does).
 
 ## What is sent to the AI provider
@@ -94,23 +100,25 @@ Both are written by your platform's log collection from there; the service does 
 
 ## How to delete a trace
 
-Automatically, every trace goes when its time is up (`TRACE_TTL_MIN`). To delete one now:
+Automatically, every trace goes when its time is up: `TRACE_TTL_MIN` in memory and with `PERSIST_DIR`, `TRACE_RETENTION_DAYS` with `DATABASE_URL`. To delete one now:
 
 ```sh
 curl -s -o /dev/null -w '%{http_code}\n' -X DELETE \
   -H "Authorization: Bearer $KEY" http://127.0.0.1:8080/v1/traces/$ID
 ```
 
-`204` means it is gone; the same id then answers `404 trace_not_found`. This needs the `locate` scope and removes the trace, its labels, its hand-added events and its kept expected length from memory and, with `PERSIST_DIR`, both of its files from disk. It writes a `delete` audit record. `GET /v1/traces` lists the caller's trace ids; there is no bulk delete route, so delete them one by one.
+`204` means it is gone; the same id then answers `404 trace_not_found`. This needs the `locate` scope and removes the trace, its labels, its hand-added events and its kept expected length from memory and, with `PERSIST_DIR`, both of its files from disk. With `DATABASE_URL` it deletes the trace row, and the file under `BLOB_DIR` when no other trace uses it; the person or key row stays. It writes a `delete` audit record. `GET /v1/traces` lists the caller's trace ids; there is no bulk delete route, so delete them one by one.
 
 Deleting does not remove:
 
 - **cached trace pictures** in memory (up to 32), until they age out or the process restarts;
+- **cached samples** in the measure workers (up to 32 traces a worker, numbers only), until newer traces push them out or the process restarts;
+- with `DATABASE_URL`, **the person or key row**, and a file under `BLOB_DIR` that another trace still uses;
 - **audit and log lines**, which hold ids and hashes but no file content;
 - **anything already sent** to an AI provider, or **exports** someone already downloaded;
-- **backups** or snapshots of a `PERSIST_DIR` volume. Deleted files are unlinked, not overwritten.
+- **backups** or snapshots of a `PERSIST_DIR` or `BLOB_DIR` volume, or of the database. Deleted files are unlinked, not overwritten.
 
-To wipe everything held: restart the service (this clears memory, including the cached pictures); with `PERSIST_DIR`, also empty that directory. On the web page, each row of the trace list has a Delete action: it asks in the row first, then sends the same `DELETE` (the `locate` scope), and the list and the open trace follow.
+To wipe everything held: restart the service (this clears memory, including the cached pictures and samples); with `PERSIST_DIR`, also empty that directory. With `DATABASE_URL` a restart deletes nothing: delete the traces (the files under `BLOB_DIR` go with the last trace that uses each), and remove the person and key rows in the database by hand. On the web page, each row of the trace list has a Delete action: it asks in the row first, then sends the same `DELETE` (the `locate` scope), and the list and the open trace follow.
 
 ## Settings that change this page
 
@@ -122,6 +130,10 @@ To wipe everything held: restart the service (this clears memory, including the 
 | `AUDIT_LOG` | Where audit records go (a file, or standard output) |
 | `LOG_LEVEL` | How much the service log says. It does not affect the audit log |
 | `TRACE_MAX_PER_KEY`, `TRACE_MAX`, `TRACE_MAX_MB` | How many traces are kept before older ones are dropped |
+| `DATABASE_URL` | Keeps traces, people and keys in PostgreSQL (with `BLOB_DIR`): a restart then forgets nothing. Off by default |
+| `BLOB_DIR` | With `DATABASE_URL`: where the trace files are kept, on a persistent volume |
+| `TRACE_RETENTION_DAYS` | With `DATABASE_URL`: how long a trace is kept after its last upload (1 to 3650 days, 365 by default) |
+| `TRACE_QUOTA_PER_PERSON` | With `DATABASE_URL`: the most traces one person or key keeps (2000 by default); past it an upload is refused, nothing is dropped |
 
 Full list: [configuration.md](configuration.md).
 
