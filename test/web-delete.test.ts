@@ -170,4 +170,25 @@ describe('page: delete a trace from its row', () => {
       assert.equal(page.byId('trace-file').textContent, order[at + 1] ?? order[at - 1], 'the neighbour opens');
     });
   });
+
+  it('deleting a trace whose length was not saved turns the leave-page prompt off (web recheck a)', async () => {
+    await withApp({}, async (a) => {
+      const page = loadPage(a, KEY, { link: (m, url) => (m === 'PUT' && url.endsWith('/expected-length') ? { status: 500 } : undefined) });
+      await page.settle();
+      page.upload('only.sor', shot('1', 11));
+      await page.settle();
+      const ex = page.byId('expected');
+      ex.value = '4000';
+      ex.dispatch('input');
+      ex.dispatch('change');
+      await page.settle();
+      assert.equal(page.windowListeners('beforeunload'), 1, 'a length is unsaved: the prompt is on');
+      press(page, 'Delete only.sor from the server');
+      await page.settle();
+      press(page, 'Delete only.sor now');
+      await page.settle();
+      assert.deepEqual(await list(a), []);
+      assert.equal(page.windowListeners('beforeunload'), 0, 'the trace and its unsent length are gone: no prompt');
+    });
+  });
 });
