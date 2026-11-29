@@ -631,7 +631,8 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       auth: { mode: config.auth.mode, via: req.via, key_id: req.keyId, scopes: req.scopes, user: req.user?.email ?? null, name: req.user?.name ?? null, gate: config.auth.gate?.preset ?? null },
       ai: { provider: config.ai.provider, model: config.ai.provider === 'off' ? null : config.ai.model, api: agentApi(config), max_steps: config.ai.maxSteps, review: reviewStatus },
       store: { entries: s.entries, held, persist: backbone ? 'database' : s.persist ? 'disk' : 'memory', ttl_min: Math.round(s.ttlMs / 60000) },
-      limits: { max_upload_mb: config.maxUploadMb, trace_max_per_key: config.traceMaxPerKey, rate_limit_per_min: config.rateLimit.perMin },
+      // With a database only: the byte quota (TRACE_BYTES_PER_PERSON), or null when it is off. Without one the field is absent.
+      limits: { max_upload_mb: config.maxUploadMb, trace_max_per_key: config.traceMaxPerKey, rate_limit_per_min: config.rateLimit.perMin, ...(backbone && config.database ? { trace_bytes_per_person: config.database.bytesPerPerson || null } : {}) },
       mcp: { http: '/mcp', file_root: !!config.mcpFileRoot },
       config: redactedConfig(config),
     };

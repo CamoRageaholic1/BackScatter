@@ -127,6 +127,12 @@ export function httpDbSuite(tdb: TestDb): void {
       assert.equal(s.store.persist, 'database');
       assert.equal(s.store.ttl_min, 365 * 1440);
       assert.equal(s.limits.trace_max_per_key, 2000);
+      assert.equal(s.limits.trace_bytes_per_person, 2 * 1024 ** 3, 'the byte quota, with a database only');
+      const memory = await buildApp({ config: testConfig({ API_KEYS }), deps: fakeDeps(), logger: false });
+      cleanups.push(() => memory.close());
+      const m = (await memory.inject({ method: 'GET', url: '/v1/status', headers: bearer(KEY) })).json();
+      assert.equal(m.store.persist, 'memory');
+      assert.ok(!('trace_bytes_per_person' in m.limits), 'no byte quota field without a database');
       assert.equal(s.config.database, 'configured');
       assert.deepEqual(s.config.store, { org: 'default', migrate: 'auto', retentionDays: 365, quotaPerPerson: 2000, bytesPerPerson: 2 * 1024 ** 3, peopleMax: 10000 });
       assert.ok(existsSync(root));
