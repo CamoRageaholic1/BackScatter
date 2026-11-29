@@ -142,7 +142,7 @@ export async function openBackbone(config: Config, deps: Deps, o: BackboneOption
       o.log.info(`database: applied migration${done.applied.length === 1 ? '' : 's'} ${done.applied.join(', ') || 'none (another instance had)'}; schema at ${done.current}`);
     }
     const orgId = await ensureOrg(db, s.orgSlug);
-    const blobs = o.blobs ?? (await FolderBlobStore.open({ root: requireBlobDir(s.blobDir) }));
+    const blobs = o.blobs ?? (await FolderBlobStore.open({ root: requireBlobDir(s.blobDir), warn: (m) => o.log.warn(m) }));
     const repo = new PgTraceRepo({
       db,
       blobs,

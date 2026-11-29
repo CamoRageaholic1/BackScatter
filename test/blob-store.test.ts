@@ -85,6 +85,19 @@ describe('the folder blob store', () => {
     await blobs.put(ORG, b);
     assert.deepEqual(await blobs.get(ORG, sha), b);
     assert.deepEqual(readFileSync(file), Buffer.from(b));
+    // With a logger given (the service passes its own), the line goes there and not to the console.
+    const logged: string[] = [];
+    const withLog = new FolderBlobStore({ root, warn: (m) => logged.push(m) });
+    writeFileSync(file, 'the same len bytes');
+    console.warn = (m: string) => said.push(m);
+    try {
+      assert.equal(await withLog.get(ORG, sha), null);
+    } finally {
+      console.warn = warn;
+    }
+    assert.equal(logged.length, 1);
+    assert.match(logged[0], /^blob store: the stored file [0-9a-f]{12}\.\.\. is damaged/);
+    assert.equal(said.length, 1, 'nothing more on the console');
   });
 
   it('a damaged file of the right size is rewritten by the next put of those bytes: intact means hashed, not measured', async () => {
