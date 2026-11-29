@@ -626,6 +626,52 @@ export function httpDbSuite(tdb: TestDb): void {
       assert.equal((await app.inject({ method: 'GET', url: `/v1/traces/${ok.json().id}`, headers: bearer(KEY) })).statusCode, 200, 'back when the database is');
     });
 
+    it(
+      "on a real server: the upload's connection terminated inside its transaction answers 503 store_unavailable, and the service lives on",
+      { skip: tdb.kind !== 'server' && 'needs TEST_DATABASE_URL: pg_terminate_backend needs a second connection' },
+      async () => {
+        const inner = await tdb.scratch();
+        let armed = true;
+        // Inside the upload's transaction, right after it locks its principal: its own connection is ended from another one.
+        const db: Db = {
+          query: (s, p) => inner.query(s, p),
+          exec: (s) => inner.exec(s),
+          close: () => inner.close(),
+          transaction: (fn) =>
+            inner.transaction((tx) =>
+              fn({
+                exec: (s) => tx.exec(s),
+                async query(s, p) {
+                  const r = await tx.query(s, p);
+                  if (armed && s === SQL.PRINCIPAL_LOCK) {
+                    armed = false;
+                    const pid = (await tx.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+                    await inner.query('SELECT pg_terminate_backend($1)', [pid]);
+                    await new Promise((r2) => setTimeout(r2, 200));
+                  }
+                  return r as never;
+                },
+              }),
+            ),
+        };
+        const seen: unknown[] = [];
+        const listener = (err: unknown) => seen.push(err);
+        process.on('uncaughtException', listener);
+        try {
+          const { app } = await rig({}, { db });
+          const cut = await upload(app, fakeSor({ comment: 'terminated' }), bearer(KEY));
+          assert.equal(cut.statusCode, 503, cut.body);
+          assert.equal(cut.json().error.code, 'store_unavailable');
+          await new Promise((r) => setTimeout(r, 100));
+          assert.deepEqual(seen, [], 'no uncaught exception');
+          const again = await upload(app, fakeSor({ comment: 'terminated' }), bearer(KEY));
+          assert.equal(again.statusCode, 201, 'the next upload gets a new connection');
+        } finally {
+          process.off('uncaughtException', listener);
+        }
+      },
+    );
+
     it('the page words the limit as a refusal and the retention in days (never "pushes out your oldest")', async () => {
       const { app } = await rig({ TRACE_QUOTA_PER_PERSON: '2', TRACE_RETENTION_DAYS: '30' });
       const first = await upload(app, fakeSor({ comment: 'page' }), bearer(KEY), 'held.sor');
