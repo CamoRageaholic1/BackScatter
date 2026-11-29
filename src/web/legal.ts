@@ -74,13 +74,15 @@ const ext = (href: string, text: string) => `<a href="${href}" target="_blank" r
 function retention(f: LegalFacts): string {
   const ttl = ttlText(f.ttlMin);
   if (f.db) {
-    // The rest of what the database holds about a person (and how to delete it) is the plan's step I12; this states only
-    // where the traces are and for how long, which the memory text below would get wrong.
+    // Where the traces are, for how long, and what is kept about a person. The full text (what administrators see, how to
+    // delete one's own data) is the plan's step I12.
     return (
-      `<p>Trace files you upload are kept so they can be analyzed and opened again: in this server's database and its file storage, which only the server can read. ` +
+      `<p>Trace files you upload are kept so they can be analyzed and opened again: in this server's database and its file storage. ` +
+      `Other users of the service cannot open them; the people who run the database and its backups can. ` +
       `Each one is deleted ${ttl} after it was last uploaded (uploading the same file again restarts the clock), or when you delete it. ` +
       `One person keeps at most ${f.quota} traces: past that, a new upload is refused, and nothing is deleted to make room. ` +
-      `Labels and events you add, and the expected length you give for a trace, are deleted with the trace.</p>`
+      `Labels and events you add, and the expected length you give for a trace, are deleted with the trace.</p>` +
+      `<p>For each person who signs in, the database also keeps the account id the sign-in service gives (its issuer and subject), the email and name it states, the role worked out from them and the last day the account was used. These records are not deleted yet, not even when your traces are.</p>`
     );
   }
   if (f.onDisk) {

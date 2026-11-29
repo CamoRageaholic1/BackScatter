@@ -17,7 +17,7 @@
  * Simulated plant (src/multi/sim.ts) and fake SOR doubles only.
  */
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
@@ -28,7 +28,10 @@ import type { FastifyInstance } from 'fastify';
 import { sha256Of } from '../../src/blob-store.js';
 import { DbError, type Db, type QueryResult, type Queryable } from '../../src/db/db.js';
 import { MigrationError } from '../../src/db/migrate.js';
-import { buildApp } from '../../src/http/app.js';
+import { startAnthropicMockServer } from '../../src/agent/anthropicMockServer.js';
+import { buildApp, LIST_MAX_DB } from '../../src/http/app.js';
+import { MemoryTraceRepo } from '../../src/trace-repo.js';
+import { TraceStore } from '../../src/store.js';
 import { buildOpenApi } from '../../src/http/openapi.js';
 import { simShot } from '../../src/multi/sim.js';
 import * as SQL from '../../src/db/sql.js';
@@ -37,6 +40,7 @@ import { defaultDeps } from '../../src/tools/deps.js';
 import { makeAnalyzer } from '../../src/tools/service.js';
 import type { Deps } from '../../src/tools/types.js';
 import { entraTok, fetchText, GATE_ENV, googleTok } from '../gate-tokens.js';
+import { loadPage } from '../page-dom.js';
 import type { TestDb } from '../pg-kit.js';
 import { fakeAnalyzeTrace, fakeDeps, fakeSor, KEY, KEY2, multipart, testConfig } from '../service-doubles.js';
 
@@ -49,14 +53,17 @@ const DAY = 86_400_000;
 type App = FastifyInstance;
 
 /** A Db whose statements can be made to fail (a DbError with this SQLSTATE) or answered differently, by statement text. */
-function switchable(db: Db): Db & { fail: string | null; failOn: string | null; answer: Map<string, QueryResult<unknown>> } {
+function switchable(db: Db): Db & { fail: string | null; failOn: string | null; answer: Map<string, QueryResult<unknown>>; ran: Map<string, number> } {
   const w = {
     fail: null as string | null,
     failOn: null as string | null,
     answer: new Map<string, QueryResult<unknown>>(),
+    /** How many times each statement ran (by its text). */
+    ran: new Map<string, number>(),
   };
   const wrap = (q: Queryable): Queryable => ({
     async query<R>(sql: string, params?: readonly unknown[]): Promise<QueryResult<R>> {
+      w.ran.set(sql, (w.ran.get(sql) ?? 0) + 1);
       if (w.fail && (!w.failOn || sql === w.failOn)) throw new DbError(w.fail);
       const a = w.answer.get(sql);
       if (a) return a as QueryResult<R>;
@@ -148,6 +155,27 @@ export function httpDbSuite(tdb: TestDb): void {
       assert.match(missing.json().error.message, /Traces are kept 30 days after their last upload/);
     });
 
+    it('GET /v1/traces asks the store for at most LIST_MAX_DB rows with a database, whatever TRACE_QUOTA_PER_PERSON allows', async () => {
+      assert.equal(LIST_MAX_DB, 1000);
+      const limits: number[] = [];
+      const repo = new MemoryTraceRepo(new TraceStore({ ttlMs: 3600_000, maxEntries: 10, maxBytes: 1 << 24, analyze: makeAnalyzer(fakeDeps()), sweepIntervalMs: 0 }));
+      const listRows = repo.listRows.bind(repo);
+      repo.listRows = (p, limit) => {
+        limits.push(limit);
+        return listRows(p, limit);
+      };
+      for (const quota of ['1000000', '5']) {
+        const config = testConfig({ DATABASE_URL: 'postgres://bsx@localhost/bsx_test', BLOB_DIR: '/nonexistent-not-opened', TRACE_QUOTA_PER_PERSON: quota });
+        const app = await buildApp({ config, deps: fakeDeps(), repo, logger: false });
+        try {
+          assert.equal((await app.inject({ method: 'GET', url: '/v1/traces', headers: bearer(KEY) })).statusCode, 200);
+        } finally {
+          await app.close();
+        }
+      }
+      assert.deepEqual(limits, [1000, 5]);
+    });
+
     it('keys are recorded once, on their first request; a key is an admin only with an explicit :admin', async () => {
       const { app, db, keyId } = await rig();
       for (let i = 0; i < 3; i++) {
@@ -158,25 +186,36 @@ export function httpDbSuite(tdb: TestDb): void {
       assert.deepEqual(rows, [{ owner_key: keyId(ADMIN_KEY), kind: 'key', role: 'admin' }, { owner_key: keyId(KEY), kind: 'key', role: 'member' }].sort((a, b) => a.owner_key.localeCompare(b.owner_key)));
     });
 
-    describe('the 404 rule over HTTP and MCP: another key, another organization (ISC-53)', () => {
+    describe('the 404 rule over HTTP and MCP: another key, another person at Entra or Google, another organization (ISC-53)', () => {
+      // One deployment behind the oidc gate that also takes API keys, so all three kinds of caller reach the same routes.
+      const ENV = { ...GATE_ENV.oidc, API_KEYS };
+      const anthropicKey = 'sk-ant-mock-0123456789abcdef';
       let deps: Deps;
       let a: Awaited<ReturnType<typeof rig>>;
       let b: Awaited<ReturnType<typeof rig>>;
       let t1 = '';
       let t2 = '';
-      let own2 = '';
+      /** The other callers, each with a trace of its own (for the routes that take two ids). Tokens are minted per request. */
+      const others: Array<{ kind: string; headers: () => Record<string, string>; mine: string }> = [
+        { kind: 'another API key', headers: () => bearer(KEY2), mine: '' },
+        { kind: 'another person at Entra', headers: () => ({ authorization: `Bearer ${entraTok({ oid: 'oid-other', preferred_username: 'other@example.net', name: 'Other' })}` }), mine: '' },
+        { kind: 'another person at Google', headers: () => ({ authorization: `Bearer ${googleTok({ sub: '20000000000000000002', email: 'other@example.net', hd: 'example.net', name: 'Other G' })}` }), mine: '' },
+      ];
+      const shot = (seed: number) => simShot(LINK, { lambda: 1550, seed }).bytes;
       before(async () => {
         deps = defaultDeps(testConfig());
         cleanups.push(() => deps.close?.());
-        a = await rig({}, { deps });
+        a = await rig(ENV, { deps });
         // Another organization on the same database and the same keys: ORG_SLUG names it.
-        b = await rig({ ORG_SLUG: 'second-org' }, { deps, db: a.db });
-        const shot = (seed: number) => simShot(LINK, { lambda: 1550, seed }).bytes;
+        b = await rig({ ...ENV, ORG_SLUG: 'second-org' }, { deps, db: a.db });
         t1 = (await upload(a.app, shot(15), bearer(KEY), 'f15.sor', 1000)).json().id;
         t2 = (await upload(a.app, shot(16), bearer(KEY), 'f16.sor', 1000)).json().id;
-        own2 = (await upload(a.app, shot(17), bearer(KEY2), 'f17.sor', 1000)).json().id;
+        for (const [i, o] of others.entries()) {
+          const r = await upload(a.app, shot(17 + i), o.headers(), `f${17 + i}.sor`, 1000);
+          assert.equal(r.statusCode, 201, `${o.kind}: ${r.body}`);
+          o.mine = r.json().id;
+        }
         assert.match(t1, /^[0-9a-f]{16}$/);
-        assert.match(own2, /^[0-9a-f]{16}$/);
         const ev = await a.app.inject({ method: 'POST', url: `/v1/traces/${t1}/events`, headers: bearer(KEY), payload: { x_m: 2500 } });
         assert.equal(ev.statusCode, 201, ev.body);
       });
@@ -207,59 +246,54 @@ export function httpDbSuite(tdb: TestDb): void {
         // Last: the owner's control deletes the trace.
         { method: 'DELETE', url: `/v1/traces/${id}`, pattern: 'DELETE /v1/traces/{id}' },
       ];
+      const send = (app: App, r: Route, headers: Record<string, string>) => app.inject({ method: r.method, url: r.url, headers, ...(r.payload !== undefined ? { payload: r.payload as object } : {}) });
 
       it('the list covers every documented route that takes a trace id (a new one must be added here)', () => {
         const documented = new Set<string>();
         for (const [path, ops] of Object.entries(buildOpenApi(a.config).paths as Record<string, Record<string, unknown>>)) {
           for (const m of Object.keys(ops)) if (path.includes('{id}')) documented.add(`${m.toUpperCase()} ${path}`);
         }
-        const covered = new Set(routes(t1, own2).map((r) => r.pattern));
-        // The AI second opinion takes an id too; with the AI off it answers 409 review_unavailable to everyone (below).
+        const covered = new Set(routes(t1, t2).map((r) => r.pattern));
+        // The AI second opinion takes an id too: it has its own test below, with a mock provider switched on.
         documented.delete('POST /v1/traces/{id}/review');
         for (const d of documented) assert.ok(covered.has(d), `not covered: ${d}`);
         for (const p of ['POST /v1/ask', 'POST /v1/compare', 'POST /v1/cable', 'POST /v1/cable/report.csv', 'POST /v1/cable/report.pdf']) assert.ok(covered.has(p), p);
       });
 
-      it("another key's id answers 404 trace_not_found on every route, as an absent id does, and changes nothing", async () => {
-        for (const r of routes(t1, own2)) {
-          const res = await a.app.inject({ method: r.method, url: r.url, headers: bearer(KEY2), ...(r.payload !== undefined ? { payload: r.payload as object } : {}) });
-          assert.equal(res.statusCode, 404, `${r.pattern} ${JSON.stringify(r.payload ?? null)}: ${res.body.slice(0, 200)}`);
-          assert.equal(res.json().error.code, 'trace_not_found', r.pattern);
-          const absent = await a.app.inject({ method: r.method, url: r.url.replace(t1, 'ffffffffffffffff'), headers: bearer(KEY2), ...(r.payload !== undefined ? { payload: JSON.parse(JSON.stringify(r.payload).replace(t1, 'ffffffffffffffff')) as object } : {}) });
-          assert.equal(absent.statusCode, 404, r.pattern);
-          assert.equal(res.json().error.message.replace(t1, 'X'), absent.json().error.message.replace('ffffffffffffffff', 'X'), `${r.pattern}: the same words as for an absent id`);
-        }
-        const { rows } = await a.db.query<{ labels: unknown; expected_length_m: number | null; n: number }>(`SELECT labels, expected_length_m, jsonb_array_length(added) AS n FROM traces WHERE id = $1`, [t1]);
-        assert.deepEqual(rows, [{ labels: {}, expected_length_m: null, n: 1 }], 'nothing changed on the owner\'s row');
-      });
+      for (const o of others) {
+        it(`${o.kind}: the owner's id answers 404 trace_not_found on every route, as an absent id does, and changes nothing`, async () => {
+          for (const r of routes(t1, o.mine)) {
+            const res = await send(a.app, r, o.headers());
+            assert.equal(res.statusCode, 404, `${o.kind} ${r.pattern} ${JSON.stringify(r.payload ?? null)}: ${res.body.slice(0, 200)}`);
+            assert.equal(res.json().error.code, 'trace_not_found', r.pattern);
+            const absent = await send(a.app, { ...r, url: r.url.replace(t1, 'ffffffffffffffff'), ...(r.payload !== undefined ? { payload: JSON.parse(JSON.stringify(r.payload).replace(t1, 'ffffffffffffffff')) as object } : {}) }, o.headers());
+            assert.equal(absent.statusCode, 404, r.pattern);
+            assert.equal(res.json().error.message.replace(t1, 'X'), absent.json().error.message.replace('ffffffffffffffff', 'X'), `${r.pattern}: the same words as for an absent id`);
+          }
+          const { rows } = await a.db.query<{ labels: unknown; expected_length_m: number | null; n: number }>(`SELECT labels, expected_length_m, jsonb_array_length(added) AS n FROM traces WHERE id = $1`, [t1]);
+          assert.deepEqual(rows, [{ labels: {}, expected_length_m: null, n: 1 }], "nothing changed on the owner's row");
+        });
+      }
 
       it("another organization's deployment (ORG_SLUG) answers the same key's own ids with 404 on every route", async () => {
-        const mineThere = (await upload(b.app, simShot(LINK, { lambda: 1550, seed: 18 }).bytes, bearer(KEY), 'f18.sor', 1000)).json().id;
+        const mineThere = (await upload(b.app, shot(30), bearer(KEY), 'f30.sor', 1000)).json().id;
         for (const r of routes(t1, mineThere)) {
-          const res = await b.app.inject({ method: r.method, url: r.url, headers: bearer(KEY), ...(r.payload !== undefined ? { payload: r.payload as object } : {}) });
+          const res = await send(b.app, r, bearer(KEY));
           assert.equal(res.statusCode, 404, `${r.pattern}: ${res.body.slice(0, 200)}`);
           assert.equal(res.json().error.code, 'trace_not_found', r.pattern);
         }
         const { rows } = await a.db.query<{ slug: string; n: number }>(`SELECT o.slug, count(t.id)::integer AS n FROM orgs o LEFT JOIN traces t ON t.org_id = o.id GROUP BY o.slug ORDER BY o.slug`);
-        assert.deepEqual(rows, [{ slug: 'default', n: 3 }, { slug: 'second-org', n: 1 }]);
+        assert.deepEqual(rows, [{ slug: 'default', n: 5 }, { slug: 'second-org', n: 1 }]);
         const keyRows = await a.db.query<{ n: number }>(`SELECT count(*)::integer AS n FROM principals WHERE owner_key = $1`, [a.keyId(KEY)]);
         assert.equal(keyRows.rows[0].n, 2, 'the same key is one principal per organization');
       });
 
-      it('the AI second opinion with the AI off answers every id the same (409 review_unavailable): it says nothing about the id', async () => {
-        for (const [k, id] of [[KEY, t1], [KEY2, t1], [KEY2, 'ffffffffffffffff']] as const) {
-          const res = await a.app.inject({ method: 'POST', url: `/v1/traces/${id}/review`, headers: bearer(k), payload: {} });
-          assert.equal(res.statusCode, 409, res.body);
-          assert.equal(res.json().error.code, 'review_unavailable');
-        }
-      });
-
-      it('MCP: every tool that takes a trace id answers another key\'s id as "No trace", and the owner\'s as itself', async () => {
+      it('MCP: for every kind of caller, every tool that takes a trace id answers the owner\'s id as "No trace"; the owner reaches it', async () => {
         await a.app.listen({ port: 0, host: '127.0.0.1' });
         const url = new URL(`http://127.0.0.1:${(a.app.server.address() as AddressInfo).port}/mcp`);
-        const client = async (k: string) => {
+        const client = async (headers: Record<string, string>) => {
           const c = new Client({ name: 'http-db-test', version: '1' });
-          await c.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: bearer(k) } }));
+          await c.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers } }));
           return c;
         };
         const argsFor = (id: string, mine: string): Record<string, Record<string, unknown>> => ({
@@ -274,30 +308,49 @@ export function httpDbSuite(tdb: TestDb): void {
           trace_plot: { trace_id: id },
         });
         const text = (r: unknown) => JSON.stringify((r as { content?: unknown }).content ?? '');
-        const other = await client(KEY2);
-        const owner = await client(KEY);
-        try {
-          const { tools } = await other.listTools();
-          const withIds = tools.filter((t) => ['trace_id', 'trace_ids', 'a', 'b'].some((p) => p in ((t.inputSchema as { properties?: object }).properties ?? {}))).map((t) => t.name).sort();
-          assert.deepEqual(withIds, Object.keys(argsFor(t2, own2)).sort(), 'every tool that takes an id is tried');
-          for (const [name, args] of Object.entries(argsFor(t2, own2))) {
-            const r = await other.callTool({ name, arguments: args });
-            assert.equal(r.isError, true, `${name}: ${text(r).slice(0, 200)}`);
-            assert.match(text(r), /No trace/, name);
+        for (const o of others) {
+          const c = await client(o.headers());
+          try {
+            const { tools } = await c.listTools();
+            const withIds = tools.filter((t) => ['trace_id', 'trace_ids', 'a', 'b'].some((p) => p in ((t.inputSchema as { properties?: object }).properties ?? {}))).map((t) => t.name).sort();
+            assert.deepEqual(withIds, Object.keys(argsFor(t2, o.mine)).sort(), `${o.kind}: every tool that takes an id is tried`);
+            for (const [name, args] of Object.entries(argsFor(t2, o.mine))) {
+              const r = await c.callTool({ name, arguments: args });
+              assert.equal(r.isError, true, `${o.kind} ${name}: ${text(r).slice(0, 200)}`);
+              assert.match(text(r), /No trace/, `${o.kind} ${name}`);
+            }
+          } finally {
+            await c.close();
           }
+        }
+        const owner = await client(bearer(KEY));
+        try {
           for (const [name, args] of Object.entries(argsFor(t2, t1))) {
             const r = await owner.callTool({ name, arguments: args });
             assert.doesNotMatch(text(r), /No trace/, `${name}: the owner reaches it`);
           }
         } finally {
-          await other.close();
           await owner.close();
         }
       });
 
+      it('the AI second opinion, switched on with a mock provider: every other caller gets 404 trace_not_found; the owner gets the review', async () => {
+        const anthropic = await startAnthropicMockServer({ apiKey: anthropicKey });
+        cleanups.push(() => anthropic.close());
+        const review = await rig({ ...ENV, AI_PROVIDER: 'anthropic', ANTHROPIC_API_KEY: anthropicKey, ANTHROPIC_BASE_URL: anthropic.url, ANTHROPIC_REVIEW_MODEL: 'review-good', AGENT_ALLOW_NON_AWS: 'true', AGENT_RETRIES: '0', REVIEW_ENABLED: 'true' }, { deps });
+        const id = (await upload(review.app, shot(40), bearer(KEY), 'f40.sor', 1000)).json().id;
+        for (const o of others) {
+          const r = await review.app.inject({ method: 'POST', url: `/v1/traces/${id}/review`, headers: o.headers(), payload: {} });
+          assert.equal(r.statusCode, 404, `${o.kind}: ${r.body.slice(0, 200)}`);
+          assert.equal(r.json().error.code, 'trace_not_found');
+        }
+        const mine = await review.app.inject({ method: 'POST', url: `/v1/traces/${id}/review`, headers: bearer(KEY), payload: {} });
+        assert.equal(mine.statusCode, 200, mine.body.slice(0, 300));
+      });
+
       it('the owner reaches the same id on every route (the control: none of the 404s above came from a bad request)', async () => {
         for (const r of routes(t1, t2)) {
-          const res = await a.app.inject({ method: r.method, url: r.url, headers: bearer(KEY), ...(r.payload !== undefined ? { payload: r.payload as object } : {}) });
+          const res = await send(a.app, r, bearer(KEY));
           assert.notEqual(res.statusCode, 404, `${r.pattern}: ${res.body.slice(0, 200)}`);
           assert.ok(res.statusCode < 500, `${r.pattern}: ${res.statusCode} ${res.body.slice(0, 200)}`);
         }
@@ -441,6 +494,70 @@ export function httpDbSuite(tdb: TestDb): void {
       assert.equal((await app.inject({ method: 'GET', url: `/v1/traces/${b1}`, headers: bearer(KEY2) })).statusCode, 200, 'the other owner still has it, and its bytes');
     });
 
+    it("two organizations on one database, each with its own BLOB_DIR: each sweep deletes only its own organization's rows, and the files go with them", async () => {
+      const shared = await tdb.scratch();
+      const a = await rig({ ORG_SLUG: 'org-a' }, { db: shared });
+      const b = await rig({ ORG_SLUG: 'org-b' }, { db: shared });
+      assert.equal((await upload(a.app, fakeSor({ comment: 'org-a' }), bearer(KEY))).statusCode, 201);
+      assert.equal((await upload(b.app, fakeSor({ comment: 'org-b' }), bearer(KEY))).statusCode, 201);
+      await shared.query(`UPDATE traces SET expires_at = created_at + interval '1 millisecond'`);
+      assert.deepEqual(await a.app.lifecycle.sweepRetention(), { swept: true, traces: 1, blobs: 1 }, "A's sweep: A's trace and A's file only");
+      const left = await shared.query<{ slug: string }>(`SELECT o.slug FROM traces t JOIN orgs o ON o.id = t.org_id`);
+      assert.deepEqual(left.rows, [{ slug: 'org-b' }], "B's row is B's to sweep");
+      assert.deepEqual([blobFiles(a.root).length, blobFiles(b.root).length], [0, 1]);
+      assert.deepEqual(await b.app.lifecycle.sweepRetention(), { swept: true, traces: 1, blobs: 1 });
+      assert.equal(blobFiles(b.root).length, 0, "B's file is gone after B's sweep");
+      assert.equal((await shared.query<{ n: number }>(`SELECT count(*)::integer AS n FROM blobs`)).rows[0].n, 0);
+      // One organization's sweep lock does not hold another's back: the lock is keyed by the organization.
+      assert.match(SQL.RETENTION_LOCK, /'backscatter-api:retention:' \|\| \$1::text/, 'the lock key names the organization');
+    });
+
+    it('a reference count that drifted low does not stop the sweep: the file a live trace uses is kept, the count set right, the rest swept', async () => {
+      const { app, db, root, keyId } = await rig();
+      const shared = fakeSor({ comment: 'drift' });
+      assert.equal((await upload(app, shared, bearer(KEY))).statusCode, 201);
+      const live = (await upload(app, shared, bearer(KEY2))).json().id;
+      assert.equal((await upload(app, fakeSor({ comment: 'other' }), bearer(KEY), 'o.sor')).statusCode, 201);
+      await db.query(`UPDATE blobs SET refs = 1 WHERE sha256 = $1`, [sha256Of(shared)]);
+      await db.query(`UPDATE traces SET expires_at = created_at + interval '1 millisecond' WHERE owner_id = (SELECT id FROM principals WHERE owner_key = $1)`, [keyId(KEY)]);
+      assert.deepEqual(await app.lifecycle.sweepRetention(), { swept: true, traces: 2, blobs: 1 }, 'the other expired trace and its file are swept too');
+      const { rows } = await db.query<{ refs: number }>(`SELECT refs FROM blobs WHERE sha256 = $1`, [sha256Of(shared)]);
+      assert.deepEqual(rows, [{ refs: 1 }], 'the count is the one trace that uses it');
+      assert.equal(blobFiles(root).length, 1);
+      assert.equal((await app.inject({ method: 'GET', url: `/v1/traces/${live}`, headers: bearer(KEY2) })).statusCode, 200, 'the live trace keeps its file');
+      assert.deepEqual(await app.lifecycle.sweepRetention(), { swept: true, traces: 0, blobs: 0 }, 'and the next sweep runs clean');
+    });
+
+    it('a sweep counts only the files it removed: none when the file was already gone', async () => {
+      const { app, db, root } = await rig();
+      const bytes = fakeSor({ comment: 'back' });
+      assert.equal((await upload(app, bytes, bearer(KEY))).statusCode, 201);
+      await db.query(`UPDATE traces SET expires_at = created_at + interval '1 millisecond'`);
+      // The file is already gone from the folder (removed by hand): the row and the count go, no file is counted.
+      for (const f of blobFiles(root)) rmSync(join(root, f));
+      assert.deepEqual(await app.lifecycle.sweepRetention(), { swept: true, traces: 1, blobs: 0 });
+    });
+
+    it('a display name or email with characters outside the basic plane is written once, not on every request', async () => {
+      const inner = await tdb.scratch();
+      const db = switchable(inner);
+      const { app } = await rig({ ...GATE_ENV.oidc, API_KEYS }, { db });
+      // 199 letters and an emoji: 200 characters, the column's limit, and 201 UTF-16 units. And a lone surrogate.
+      const name = 'a'.repeat(199) + '\u{1F600}';
+      const who = () => ({ authorization: `Bearer ${entraTok({ oid: 'oid-emoji', preferred_username: 'd\u{1F600}@example.net', name })}` });
+      const lone = () => ({ authorization: `Bearer ${entraTok({ oid: 'oid-lone', preferred_username: 'lone@example.net', name: 'Dave \uD800 B' })}` });
+      for (let i = 0; i < 4; i++) {
+        assert.equal((await app.inject({ method: 'GET', url: '/v1/status', headers: who() })).statusCode, 200);
+        assert.equal((await app.inject({ method: 'GET', url: '/v1/status', headers: lone() })).statusCode, 200);
+      }
+      assert.equal(db.ran.get(SQL.PRINCIPAL_SEEN) ?? 0, 0, 'recorded at creation, never written again the same day');
+      const { rows } = await inner.query<{ subject: string; display_name: string; email: string }>(`SELECT subject, display_name, email FROM principals WHERE kind = 'person' ORDER BY subject`);
+      assert.deepEqual(rows.map((r) => r.subject), ['oid-emoji', 'oid-lone']);
+      assert.equal(rows[0].display_name, name, 'the whole name, emoji included');
+      assert.equal(rows[0].email, 'd\u{1F600}@example.net');
+      assert.equal(rows[1].display_name, 'Dave \uFFFD B');
+    });
+
     it('an instance that does not get the retention lock sweeps nothing (only one instance sweeps at a time)', async () => {
       const inner = await tdb.scratch();
       const db = switchable(inner);
@@ -476,6 +593,31 @@ export function httpDbSuite(tdb: TestDb): void {
       db.fail = null;
       db.failOn = null;
       assert.equal((await app.inject({ method: 'GET', url: `/v1/traces/${ok.json().id}`, headers: bearer(KEY) })).statusCode, 200, 'back when the database is');
+    });
+
+    it('the page words the limit as a refusal and the retention in days (never "pushes out your oldest")', async () => {
+      const { app } = await rig({ TRACE_QUOTA_PER_PERSON: '2', TRACE_RETENTION_DAYS: '30' });
+      const first = await upload(app, fakeSor({ comment: 'page' }), bearer(KEY), 'held.sor');
+      assert.equal(first.statusCode, 201);
+      // The page opens the one used last (this one), so held.sor can be opened after it is gone.
+      assert.equal((await upload(app, fakeSor({ comment: 'page-2' }), bearer(KEY), 'open.sor')).statusCode, 201);
+      const ids = [...new Set([...readFileSync(join(process.cwd(), 'src/web/static/index.html'), 'utf8').matchAll(/\bid="([\w-]+)"/g)].map((m) => m[1]))];
+      const page = loadPage(app, KEY);
+      await page.settle();
+      const allText = () => ids.map((i) => page.byId(i).textContent).join('\n');
+      assert.match(page.byId('status-panel').textContent, /At the limit: a new upload is refused until you delete one of your traces\./);
+      assert.match(page.byId('drop-sub').textContent, /2 of 2 traces held\. Traces are kept on the server for 30 days\./);
+      // Choosing one more file than fits: a refusal, and no "Upload it anyway".
+      page.upload('more.sor', fakeSor({ comment: 'more' }));
+      await page.settle();
+      assert.match(page.byId('file-msg').textContent, /Your key holds 2 of 2 traces and you chose 1 \.sor file\. Nothing fits: the server refuses new uploads until you delete some of your traces\./);
+      assert.doesNotMatch(page.byId('file-msg').textContent, /anyway/);
+      // A trace the server no longer holds.
+      assert.equal((await app.inject({ method: 'DELETE', url: `/v1/traces/${first.json().id}`, headers: bearer(KEY) })).statusCode, 204);
+      page.openRow('held.sor');
+      await page.settle();
+      assert.match(page.byId('file-msg').textContent, /held\.sor is no longer on the server\. Traces are kept 30 days after their last upload, unless they are deleted sooner\./);
+      assert.doesNotMatch(allText(), /pushes out|oldest|minutes|drop your/);
     });
 
     it("a label set while an upload's analysis runs: /v1/ask answers 409 labels_would_be_lost and nothing changes (ISC-55)", async () => {

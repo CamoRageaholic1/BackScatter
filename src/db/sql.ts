@@ -184,19 +184,21 @@ RETURNING sha256, (expires_at > c.t) AS live`;
 // ── retention (src/db/pg-trace-repo.ts, sweepExpired) ──
 
 /**
- * The retention sweep's lock: one sweeping transaction at a time across every instance. A try, held to the end of the
+ * The retention sweep's lock, one per organization ($1): one sweeping transaction at a time across the instances of one
+ * deployment, while another organization's deployment on the same database sweeps its own. A try, held to the end of the
  * transaction: an instance that does not get it sweeps nothing this time, and one that dies mid-sweep lets go of it.
  */
-export const RETENTION_LOCK = `SELECT pg_try_advisory_xact_lock(hashtextextended('backscatter-api:retention', 0)) AS got`;
+export const RETENTION_LOCK = `SELECT pg_try_advisory_xact_lock(hashtextextended('backscatter-api:retention:' || $1::text, 0)) AS got`;
 
 /**
- * The one statement on traces that is not one owner's: the rows whose retention ended ($1 the time, null for the database's
- * now()), at most $2 of them, oldest expiry first, skipping a row another transaction holds (an upload replacing it).
- * It returns no trace id and nothing a request could read: only which organization's bytes lost a reference. No request
- * runs it; test/db-sql.test.ts holds it to this shape.
+ * The one statement on traces that is not one owner's, but it is one organization's ($3): the rows whose retention ended
+ * ($1 the time, null for the database's now()), at most $2 of them, oldest expiry first, skipping a row another
+ * transaction holds (an upload replacing it). Only this deployment's organization: another's files are in another
+ * BLOB_DIR, which only its own sweep can remove. It returns no trace id and nothing a request could read: only which bytes
+ * lost a reference. No request runs it; test/db-sql.test.ts holds it to this shape.
  */
 export const TRACE_SWEEP_EXPIRED = `WITH c AS (SELECT date_trunc('milliseconds', coalesce($1::timestamptz, now())) AS t),
-  gone AS (SELECT traces.org_id, traces.owner_id, traces.id FROM traces, c WHERE traces.expires_at <= c.t ORDER BY traces.expires_at LIMIT $2 FOR UPDATE OF traces SKIP LOCKED)
+  gone AS (SELECT traces.org_id, traces.owner_id, traces.id FROM traces, c WHERE traces.org_id = $3 AND traces.expires_at <= c.t ORDER BY traces.expires_at LIMIT $2 FOR UPDATE OF traces SKIP LOCKED)
 DELETE FROM traces USING gone
 WHERE traces.org_id = gone.org_id AND traces.owner_id = gone.owner_id AND traces.id = gone.id
 RETURNING traces.org_id, traces.sha256`;
@@ -213,6 +215,20 @@ export const BLOB_UNREF = `UPDATE blobs SET refs = refs - 1 WHERE org_id = $1 AN
 export const BLOB_UNREF_BY = `UPDATE blobs SET refs = greatest(refs - $3::integer, 0) WHERE org_id = $1 AND sha256 = $2 RETURNING refs`;
 
 export const BLOB_DROP = `DELETE FROM blobs WHERE org_id = $1 AND sha256 = $2 AND refs = 0`;
+
+/**
+ * The retention sweep's drop: the blob row goes only when its count reached zero and no trace of the organization still
+ * names the bytes, so a count that drifted low cannot make the drop break the foreign key and stop every later sweep.
+ * Returns the row when it went.
+ */
+export const BLOB_DROP_UNUSED = `DELETE FROM blobs WHERE org_id = $1 AND sha256 = $2 AND refs = 0
+  AND NOT EXISTS (SELECT 1 FROM traces WHERE traces.org_id = $1 AND traces.sha256 = $2)
+RETURNING sha256`;
+
+/** A count found drifted (zero while a trace still names the bytes): set to the traces that do. Rare; the sweep logs it. */
+export const BLOB_RECOUNT = `UPDATE blobs SET refs = (SELECT count(*)::integer FROM traces WHERE traces.org_id = $1 AND traces.sha256 = $2)
+WHERE org_id = $1 AND sha256 = $2
+RETURNING refs`;
 
 export const BLOB_ROW = `SELECT refs FROM blobs WHERE org_id = $1 AND sha256 = $2`;
 

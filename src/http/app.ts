@@ -155,6 +155,9 @@ export function scopeFor(method: string, path: string): Scope {
   return 'read';
 }
 
+/** The most rows GET /v1/traces returns with a database: the newest ones (the page lists them; the rest stay stored). */
+export const LIST_MAX_DB = 1000;
+
 /** What the database records for an API key: an admin only with an explicit :admin (from API_KEYS: config). */
 function keySeen(scopes: readonly Scope[]): AdmitInfo {
   return { email: null, name: null, role: scopes.includes(ADMIN_SCOPE) ? 'admin' : 'member', roleSource: 'config' };
@@ -697,7 +700,8 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   // The caller's own traces (never another key's): enough to rebuild the page's list after a reload. The full trace is
   // GET /v1/traces/:id.
   app.get('/v1/traces', async (req) => {
-    const rows = await repo.listRows(principalOf(req), config.traceMaxPerKey);
+    // With a database one person may keep up to TRACE_QUOTA_PER_PERSON traces (up to 1,000,000); the list stays bounded.
+    const rows = await repo.listRows(principalOf(req), config.traceStore === 'database' ? Math.min(config.traceMaxPerKey, LIST_MAX_DB) : config.traceMaxPerKey);
     return { traces: rows, count: rows.length };
   });
 

@@ -182,7 +182,12 @@ describe('the trace store settings with a database (backbone step I7)', () => {
   it('refuses the memory store limits that would read as the database\'s, and an organization name the schema refuses', () => {
     assert.ok(issuesOf({ DATABASE_URL: URL_, TRACE_TTL_MIN: '60' }).some((i) => /TRACE_TTL_MIN does not apply with DATABASE_URL: traces are kept TRACE_RETENTION_DAYS/.test(i)));
     assert.ok(issuesOf({ DATABASE_URL: URL_, TRACE_MAX_PER_KEY: '10' }).some((i) => /TRACE_MAX_PER_KEY does not apply with DATABASE_URL.*nothing is dropped/.test(i)));
-    for (const bad of ['Upper', '-lead', 'a'.repeat(41), 'sp ace']) assert.ok(issuesOf({ DATABASE_URL: URL_, ORG_SLUG: bad }).some((i) => /ORG_SLUG must be/.test(i)), bad);
+    for (const bad of ['Upper', '-lead', 'a'.repeat(41), 'sp ace']) {
+      assert.ok(issuesOf({ DATABASE_URL: URL_, ORG_SLUG: bad }).some((i) => /ORG_SLUG must be/.test(i)), bad);
+      // Like any other setting, a value it can never take is refused with or without a database.
+      assert.ok(issuesOf({ ORG_SLUG: bad }).some((i) => /ORG_SLUG must be/.test(i)), `${bad}, no database`);
+    }
+    assert.ok(issuesOf({ TRACE_RETENTION_DAYS: '0' }).length > 0 && issuesOf({ DB_MIGRATE: 'yes' }).length > 0, 'the same without a database');
     assert.ok(issuesOf({ DATABASE_URL: URL_, TRACE_RETENTION_DAYS: '0' }).length > 0);
     assert.ok(issuesOf({ DATABASE_URL: URL_, DB_MIGRATE: 'always' }).length > 0);
   });

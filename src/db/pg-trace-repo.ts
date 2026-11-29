@@ -474,25 +474,29 @@ export class PgTraceRepo implements TraceRepo {
   /**
    * The retention sweep (TRACE_RETENTION_DAYS): delete every trace whose expiry has passed, by the database's clock (or
    * the test clock), in transactions of at most `batch` rows, and the bytes no trace uses any more. Each transaction first
-   * tries the retention lock (RETENTION_LOCK): when another instance holds it, this one stops at once and sweeps nothing,
-   * so one instance sweeps at a time. A row another transaction holds (an upload replacing an expired row) is skipped
+   * tries this organization's retention lock (RETENTION_LOCK): when another instance holds it, this one stops at once and
+   * sweeps nothing, so one instance of the deployment sweeps at a time. Only this organization's rows (`orgSlug`): another
+   * organization's deployment on the same database keeps its files in its own BLOB_DIR and sweeps them itself. A row another transaction holds (an upload replacing an expired row) is skipped
    * until the next sweep. Inside a transaction the order is the usual one, trace rows then blob rows (sorted); the bytes
    * go after the commit, under the blob rule (releaseBlob), so an upload of the same bytes in between keeps them.
    * `swept` is false only when the lock was not had. A blob file that cannot be removed is logged (its digest's first
    * characters) and left: no row uses it, so nothing can read it.
    */
-  async sweepExpired(o: { batch?: number; maxBatches?: number } = {}): Promise<{ swept: boolean; traces: number; blobs: number }> {
+  async sweepExpired(o: { orgSlug: string; batch?: number; maxBatches?: number }): Promise<{ swept: boolean; traces: number; blobs: number }> {
     const batch = o.batch ?? 500;
     const maxBatches = o.maxBatches ?? 20;
     if (!Number.isSafeInteger(batch) || batch < 1 || !Number.isSafeInteger(maxBatches) || maxBatches < 1) throw new Error('trace store: the sweep batch and count must be positive whole numbers');
+    // This deployment's organization only: its files are in this BLOB_DIR, and another organization's are not.
+    const org = await this.orgOf(o.orgSlug);
+    if (!org) throw new Error('trace store: the organization is not in the database');
     let swept = false;
     let traces = 0;
     let blobs = 0;
     for (let i = 0; i < maxBatches; i++) {
       const r = await this.db.transaction(async (tx) => {
-        const { rows: lock } = await tx.query<{ got: boolean }>(SQL.RETENTION_LOCK);
+        const { rows: lock } = await tx.query<{ got: boolean }>(SQL.RETENTION_LOCK, [org]);
         if (lock[0]?.got !== true) return null;
-        const { rows } = await tx.query<{ org_id: string; sha256: string }>(SQL.TRACE_SWEEP_EXPIRED, [this.t(), batch]);
+        const { rows } = await tx.query<{ org_id: string; sha256: string }>(SQL.TRACE_SWEEP_EXPIRED, [this.t(), batch, org]);
         const per = new Map<string, { org: string; sha256: string; n: number }>();
         for (const row of rows) {
           const k = `${row.org_id}\n${row.sha256}`;
@@ -505,8 +509,13 @@ export class PgTraceRepo implements TraceRepo {
           const b = per.get(k)!;
           const { rows: left } = await tx.query<{ refs: number | string }>(SQL.BLOB_UNREF_BY, [b.org, b.sha256, b.n]);
           if (left[0] && Number(left[0].refs) === 0) {
-            await tx.query(SQL.BLOB_DROP, [b.org, b.sha256]);
-            dropped.push({ org: b.org, sha256: b.sha256 });
+            const { rows: gone } = await tx.query(SQL.BLOB_DROP_UNUSED, [b.org, b.sha256]);
+            if (gone.length) dropped.push({ org: b.org, sha256: b.sha256 });
+            else {
+              // The count drifted low: a trace still names these bytes. Keep them, set the count right, and go on.
+              const { rows: fixed } = await tx.query<{ refs: number | string }>(SQL.BLOB_RECOUNT, [b.org, b.sha256]);
+              console.warn(`trace store: the retention sweep found the reference count of a stored file (${b.sha256.slice(0, 12)}...) too low and set it to ${Number(fixed[0]?.refs ?? 0)}; the file is kept`);
+            }
           }
         }
         return { n: rows.length, dropped };
@@ -517,8 +526,8 @@ export class PgTraceRepo implements TraceRepo {
       for (const d of r.dropped) {
         this.cache.dropBytes(d.org, d.sha256);
         try {
-          await this.releaseBlob(d.org, d.sha256);
-          blobs++;
+          // Counted only when a file was there and is gone (the release keeps it when an upload took it back meanwhile).
+          if (await this.releaseBlob(d.org, d.sha256)) blobs++;
         } catch (err) {
           console.warn(`trace store: the retention sweep could not remove the file of an expired trace (${d.sha256.slice(0, 12)}...): ${err instanceof Error ? err.name : 'error'}`);
         }
@@ -551,11 +560,12 @@ export class PgTraceRepo implements TraceRepo {
   }
 
   /** After a delete of the last reference, or a failed upload: remove the bytes unless a row uses them. Under the blob's lock. */
-  private async releaseBlob(org: string, sha256: string): Promise<void> {
-    await this.db.transaction(async (tx) => {
+  /** True when a file was removed (false: a row uses the bytes again, or there was no file). */
+  private async releaseBlob(org: string, sha256: string): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
       await tx.query(SQL.BLOB_LOCK, [org, sha256]);
       const { rows } = await tx.query(SQL.BLOB_ROW, [org, sha256]);
-      if (!rows.length) await this.blobs.delete(org, sha256);
+      return rows.length ? false : this.blobs.delete(org, sha256);
     });
   }
 }

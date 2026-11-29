@@ -285,7 +285,15 @@
   // in plain words, instead of the raw id, and mark its row so the list offers to upload it again or remove it.
   function goneText(name) {
     var st = state.status || {}, ttl = st.store && st.store.ttl_min ? st.store.ttl_min : 60, cap = st.limits && st.limits.trace_max_per_key ? st.limits.trace_max_per_key : 200;
+    if (inDatabase(st)) return (name ? name : 'This trace') + ' is no longer on the server. Traces are kept ' + keptDays(st) + ' after their last upload, unless they are deleted sooner.';
     return (name ? name : 'This trace') + ' is no longer on the server. Traces expire after ' + ttl + ' minutes, and the oldest are removed when you reach ' + cap + '.';
+  }
+  // With a database (store.persist "database") traces are kept a number of days, and at the per-person limit a new upload
+  // is refused (409 quota_exceeded), never made room for. Without one they expire after minutes and the oldest is dropped.
+  function inDatabase(st) { return !!(st && st.store && st.store.persist === 'database'); }
+  function keptDays(st) {
+    var d = Math.round((st && st.store && st.store.ttl_min ? st.store.ttl_min : 525600) / 1440);
+    return d + (d === 1 ? ' day' : ' days');
   }
   function noteGone(e, path) {
     var m = /^\/v1\/traces\/([0-9a-f]{6,})/.exec(path || '') || /\bNo trace ([0-9a-f]{6,})/.exec(e.message || '');
@@ -336,7 +344,7 @@
     }
     if (s.store && typeof s.store.held === 'number' && s.limits && typeof s.limits.trace_max_per_key === 'number') {
       var full = s.store.held >= s.limits.trace_max_per_key;
-      rows.push({ label: 'Your traces', value: s.store.held + ' of ' + s.limits.trace_max_per_key, level: full ? 'warn' : '', why: full ? 'At the limit: a new upload pushes out your oldest trace.' : '' });
+      rows.push({ label: 'Your traces', value: s.store.held + ' of ' + s.limits.trace_max_per_key, level: full ? 'warn' : '', why: full ? (inDatabase(s) ? 'At the limit: a new upload is refused until you delete one of your traces.' : 'At the limit: a new upload pushes out your oldest trace.') : '' });
     }
     return rows;
   }
@@ -642,7 +650,7 @@
     if (pf && (act || wt)) { tickPause(); return 'Waiting ' + pf + ' s for the server\'s upload limit. ' + plural(wt + act, 'file') + ' left.'; }
     if (act || wt) return act + ' uploading or analyzing, ' + wt + ' waiting. ' + (q.pacing() ? 'Paced to stay under the server\'s upload limit.' : 'Two at a time.');
     var c = capInfo();
-    return 'or press to choose. Up to ' + maxMb() + ' MB each' + (c ? ', ' + c.held + ' of ' + c.cap + ' traces held' : '') + '. Traces stay in memory on the server and expire.';
+    return 'or press to choose. Up to ' + maxMb() + ' MB each' + (c ? ', ' + c.held + ' of ' + c.cap + ' traces held' : '') + '. ' + (inDatabase(state.status) ? 'Traces are kept on the server for ' + keptDays(state.status) + '.' : 'Traces stay in memory on the server and expire.');
   }
   // While the line waits on the server's limit the seconds count down on the status line.
   var pauseTick = null;
@@ -771,12 +779,15 @@
         clear($('file-msg'));
       } }));
     }
-    actions.appendChild(h('button', { type: 'button', class: 'btn small', text: sor.length === 1 ? 'Upload it anyway' : 'Upload all ' + sor.length + ' anyway', onclick: function () { clear($('file-msg')); queueFiles(files); } }));
+    // With a database the server refuses what does not fit, so there is nothing to upload "anyway".
+    var db = inDatabase(state.status);
+    if (!db) actions.appendChild(h('button', { type: 'button', class: 'btn small', text: sor.length === 1 ? 'Upload it anyway' : 'Upload all ' + sor.length + ' anyway', onclick: function () { clear($('file-msg')); queueFiles(files); } }));
     actions.appendChild(h('button', { type: 'button', class: 'btn small', text: 'Cancel', onclick: function () { clear($('file-msg')); } }));
     box.appendChild(h('div', { class: 'callout warn', role: 'alert' },
       h('strong', { text: 'This is more than your trace limit' }),
       h('p', { text: 'Your key holds ' + c.held + ' of ' + c.cap + ' traces and you chose ' + sor.length + ' .sor ' + (sor.length === 1 ? 'file' : 'files') + '. ' +
-        (free > 0 ? 'Only ' + free + ' fit. Uploading all of them would drop your ' + pushed + ' oldest ' + (pushed === 1 ? 'trace' : 'traces') + ' without asking.'
+        (db ? (free > 0 ? 'Only ' + free + ' fit: the server refuses the others until you delete some of your traces.' : 'Nothing fits: the server refuses new uploads until you delete some of your traces.')
+          : free > 0 ? 'Only ' + free + ' fit. Uploading all of them would drop your ' + pushed + ' oldest ' + (pushed === 1 ? 'trace' : 'traces') + ' without asking.'
           : 'Nothing fits. Uploading would drop your ' + pushed + ' oldest ' + (pushed === 1 ? 'trace' : 'traces') + ' without asking. Traces expire after ' + (state.status && state.status.store ? state.status.store.ttl_min : 60) + ' minutes.') }),
       actions));
   }

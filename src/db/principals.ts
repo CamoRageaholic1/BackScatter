@@ -51,6 +51,14 @@ const ISSUER_MAX = 512;
 const EMAIL_MAX = 320;
 const NAME_MAX = 200;
 
+/** A lone surrogate the token carried, written as UTF-8, comes back from the database as U+FFFD: replaced here the same way. */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+/** A display field as the database stores it: cleaned (src/tools/sanitize.ts), whole characters, well formed; null when empty. */
+function stored(v: string, max: number): string | null {
+  return cleanText(v, max).replace(LONE_SURROGATE, '\uFFFD') || null;
+}
+
 const REFUSED = {
   disabled: { ok: false, status: 403, code: 'account_disabled', message: 'This account is turned off on this service. Ask the administrator.' },
   limit: { ok: false, status: 403, code: 'people_limit_reached', message: 'This service already has the most people it is set up for, so a new account cannot be added. Ask the administrator.' },
@@ -85,8 +93,11 @@ export class PrincipalDirectory {
       // account whose header names none (outside production only); it cannot be recorded, so it is refused.
       if (!who || !who.issuer || !who.subject || who.issuer.length > ISSUER_MAX || who.subject.length > ISSUER_MAX) return REFUSED.unrecorded;
     }
-    const email = info.email && info.email.length <= EMAIL_MAX ? info.email : null;
-    const name = info.name ? cleanText(info.name, NAME_MAX).slice(0, NAME_MAX) || null : null;
+    // As the row will hold them, so the comparison below matches the stored value and the row is not written again on
+    // every request: an email too long for its column is not kept at all (never a cut address), a name is cut at whole
+    // characters by cleanText.
+    const email = info.email && Array.from(info.email).length <= EMAIL_MAX ? stored(info.email, EMAIL_MAX) : null;
+    const name = info.name ? stored(info.name, NAME_MAX) : null;
     let row = await this.find(p);
     let created = false;
     if (!row) {
