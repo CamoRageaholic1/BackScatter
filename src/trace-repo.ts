@@ -31,7 +31,7 @@
  */
 import type { Labels } from './trace/labels.js';
 import type { Analysis, ManualEventRecord, PutOptions, StoredTrace, TraceRow } from './store.js';
-import { TraceStore } from './store.js';
+import { TraceStore, traceIdOf } from './store.js';
 import { DEFAULT_ORG_ID, type Principal } from './principal.js';
 
 /** What a `mutate` writes: the labels, the hand-added events, or both in one write. A field left out is not changed. */
@@ -120,8 +120,20 @@ export class MemoryTraceRepo implements TraceRepo {
     return p.ownerKey;
   }
 
+  /**
+   * The entry in memory, read back from PERSIST_DIR first when it is only on disk (TraceStore.load: off the calling thread
+   * when the store has analyzeAsync). Every method that reads one trace calls this, then works on the store in the same
+   * synchronous turn (TraceStore.hold puts it back if the store let it go during the await).
+   */
+  private async resident(owner: string, id: string): Promise<StoredTrace | null> {
+    const e = await this.store.load(owner, id);
+    return e ? this.store.hold(e) : null;
+  }
+
   async reuse(p: Principal, sha256: string, launchM: number | undefined): Promise<StoredTrace | null> {
-    const e = this.store.reuse(this.owner(p), sha256, launchM);
+    const owner = this.owner(p);
+    if (!(await this.resident(owner, traceIdOf(sha256)))) return null;
+    const e = this.store.reuse(owner, sha256, launchM);
     return e ? snapshot(e) : null;
   }
 
@@ -130,17 +142,20 @@ export class MemoryTraceRepo implements TraceRepo {
   }
 
   async putAnalyzed(p: Principal, bytes: Uint8Array, fileName: string, sha256: string, analysis: Analysis, opts: PutOptions = {}): Promise<StoredTrace> {
-    return snapshot(this.store.putAnalyzed(this.owner(p), bytes, fileName, sha256, analysis, opts));
+    const owner = this.owner(p);
+    // The copy on disk is read back first only when the replace would carry its labels or hand-added events.
+    if (opts.inherit && this.store.needsLoadToCarry(owner, traceIdOf(sha256))) await this.resident(owner, traceIdOf(sha256));
+    return snapshot(this.store.putAnalyzed(owner, bytes, fileName, sha256, analysis, opts));
   }
 
   async get(p: Principal, id: string): Promise<StoredTrace | null> {
-    const e = this.store.get(this.owner(p), id);
+    const e = await this.resident(this.owner(p), id);
     return e ? snapshot(e) : null;
   }
 
   async mutate<T>(p: Principal, id: string, fn: (current: StoredTrace) => MutateResult<T>): Promise<T | null> {
     const owner = this.owner(p);
-    const e = this.store.get(owner, id);
+    const e = await this.resident(owner, id);
     if (!e) return null;
     const { write, result } = fn(snapshot(e));
     if (write) {
@@ -154,6 +169,7 @@ export class MemoryTraceRepo implements TraceRepo {
 
   async setExpected(p: Principal, id: string, m: number | null): Promise<{ changed: boolean; entry: StoredTrace } | null> {
     const owner = this.owner(p);
+    if (!(await this.resident(owner, id))) return null;
     const changed = this.store.setExpected(owner, id, m);
     if (changed === null) return null;
     const e = this.store.get(owner, id);

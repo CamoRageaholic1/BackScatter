@@ -314,6 +314,8 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
         maxPerOwner: config.traceMaxPerKey,
         persistDir: config.persistDir,
         analyze: makeAnalyzer(deps),
+        // A trace on the volume and not in memory is analyzed again in the analysis pool, never on this thread.
+        analyzeAsync: deps.analyzeAsync ? (bytes, info) => deps.analyzeAsync!(bytes, info) : null,
       }),
     );
   /** The organization every principal of this deployment belongs to: ORG_SLUG with a database, else the one there is. */
