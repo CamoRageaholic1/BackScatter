@@ -1247,10 +1247,13 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
         return shutdownError();
       };
       let r: Awaited<ReturnType<typeof reviewTrace>>;
+      // once the provider was called, the review is audited whatever happens after (the record says how it ended)
+      let called = false;
       try {
-        r = await reviewTrace(ctx, { traceId: id, expectedLengthM: b.expected_length_m, includeImage: b.include_image }, { ...(anthropic ? { client: anthropic } : {}), signal });
+        r = await reviewTrace(ctx, { traceId: id, expectedLengthM: b.expected_length_m, includeImage: b.include_image }, { ...(anthropic ? { client: anthropic } : {}), signal, onProviderCall: () => { called = true; } });
       } catch (err) {
         if (stoppedByShutdown(signal)) throw await stopped();
+        if (called) auditFor(req)({ action: 'review', trace_id: id, trace_sha: pinned.sha256, status: err instanceof ServiceError ? err.code : 'internal_error' });
         throw err;
       }
       if (stoppedByShutdown(signal)) throw await stopped();
