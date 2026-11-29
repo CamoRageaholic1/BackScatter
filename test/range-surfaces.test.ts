@@ -8,6 +8,7 @@
  *  C  MCP find_fault says the far side of a cannot-tell answer in words, from the same source as the PDF and the cable
  *  D  a fiber shot at another IOR setting: the cable judges its status and its range at the one scaled expected end
  *  E  a fiber /v1/ask calls a break is never a PASS in the cable (grade, CSV result and status), whatever the partners' pulses
+ *  F  the same with no expected length: a short fiber among wide-pulse fibers is short and FAIL against the consensus length
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -308,5 +309,27 @@ describe('E: a fiber /v1/ask calls a break is a break in the cable, never a PASS
 
   it('the odd fiber at 1000 ns, light to 8000 m, with two narrow partners (8500 m), expected 7770 to 7790', async () => {
     assert.ok((await sweep({ end: 8000, pulse: 1000 }, { end: 8500, pulse: 100 }, 7770, 7790, 10)) >= 2);
+  });
+});
+
+describe('F: no expected length, the consensus length', () => {
+  it('a 100 ns fiber ending at 3000 m with two 3000 ns fibers ending at 3500 and 3501 m (same IOR): short, FAIL, CSV fail', async () => {
+    const up = async (b: Uint8Array) => (await app.inject({ method: 'POST', url: '/v1/traces?name=i.sor', headers: { ...auth, 'content-type': 'application/octet-stream' }, payload: Buffer.from(b) })).json();
+    const odd = await up(shotFile(1.52, 3000, 100, 'odd'));
+    const h1 = await up(shotFile(1.52, 3500, 3000, 'h1'));
+    const h2 = await up(shotFile(1.52, 3501, 3000, 'h2'));
+    const body = { trace_ids: [odd.id, h1.id, h2.id] };
+    const cab = (await app.inject({ method: 'POST', url: '/v1/cable', headers: auth, payload: body })).json();
+    // no length was given: the longest group is taken to reach the far end
+    assert.equal(cab.summary.expected.how, 'longest-group');
+    assert.ok(Math.abs(cab.summary.expected.lengthM - 3500) < 2, String(cab.summary.expected.lengthM));
+    const row = cab.summary.rows.find((r: { traceId: string }) => r.traceId === odd.id);
+    assert.equal(row.status, 'short');
+    assert.equal(cab.grades[odd.id].pass, false);
+    assert.match(cab.grades[odd.id].summary, /^FAIL/);
+    // /v1/ask at that length agrees
+    assert.equal((await ask(odd.id, cab.summary.expected.lengthM)).finding.continuity, 'break');
+    const csv = csvRows((await app.inject({ method: 'POST', url: '/v1/cable/report.csv?units=m', headers: auth, payload: body })).body);
+    assert.equal(csv.find((r) => r.fiber_id === 'odd')!.result, 'fail');
   });
 });
