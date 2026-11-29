@@ -207,6 +207,41 @@ describe('the folder blob store', () => {
     assert.equal(await blobs.removeStaleTemp(0, Date.now() + 1000), 1, 'with no age limit the newer one goes too');
   });
 
+  it('list: the digests of one organization in order, after a cursor, at most a limit, with their file times; nothing else and nothing through a link', async () => {
+    const { outer, root, blobs } = fresh();
+    assert.deepEqual(await blobs.list(ORG, null, 10), [], 'no folder yet: nothing');
+    const shas = ['a', 'b', 'c', 'd', 'e'].map((c) => sha256Of(bytes(c)));
+    for (const c of ['a', 'b', 'c', 'd', 'e']) await blobs.put(ORG, bytes(c));
+    await blobs.put(ORG2, bytes('other organization'));
+    const sorted = [...shas].sort();
+    const old = new Date(Date.UTC(2026, 0, 1));
+    utimesSync(join(root, ORG, sorted[0].slice(0, 2), sorted[0]), old, old);
+    // Not blobs: a temporary file, a stray name, a digest in the wrong prefix folder, a link under a digest name.
+    const dir0 = join(root, ORG, sorted[0].slice(0, 2));
+    writeFileSync(join(dir0, `${sorted[0]}.0123456789abcdef.tmp`), 'partial');
+    writeFileSync(join(dir0, 'notes.txt'), 'x');
+    mkdirSync(join(root, ORG, '00'), { recursive: true });
+    writeFileSync(join(root, ORG, '00', 'ff'.repeat(32)), 'misplaced');
+    const outside = join(outer, 'outside-list');
+    mkdirSync(outside);
+    symlinkSync(join(outer, 'decoy.sor'), join(dir0, 'ab'.repeat(32)));
+    // A prefix folder that is a link: skipped, never followed.
+    writeFileSync(join(outside, 'fe'.repeat(32)), 'outside');
+    symlinkSync(outside, join(root, ORG, 'fe'));
+    const all = await blobs.list(ORG, null, 100);
+    assert.deepEqual(all.map((b) => b.sha256), sorted, 'the five blobs of this organization, in order, and nothing else');
+    assert.equal(all[0].mtimeMs, old.getTime());
+    assert.deepEqual((await blobs.list(ORG, null, 2)).map((b) => b.sha256), sorted.slice(0, 2));
+    assert.deepEqual((await blobs.list(ORG, sorted[1], 2)).map((b) => b.sha256), sorted.slice(2, 4), 'after the cursor');
+    assert.deepEqual((await blobs.list(ORG, sorted[4], 2)).map((b) => b.sha256), [], 'past the last');
+    await assert.rejects(blobs.list(ORG, null, 0), /positive whole number/);
+    // The organization folder itself a link: refused, as by every method.
+    const { root: root2, blobs: b2 } = fresh();
+    mkdirSync(root2);
+    symlinkSync(outside, join(root2, ORG));
+    await assert.rejects(b2.list(ORG, null, 10), (e: unknown) => e instanceof BlobLayoutError);
+  });
+
   it('an empty or non-byte upload is refused', async () => {
     const { blobs } = fresh();
     await assert.rejects(blobs.put(ORG, new Uint8Array(0)), /nothing to store/);
@@ -251,12 +286,12 @@ describe('hostile names (fuzz): nothing a caller supplies chooses a path', () =>
     const names = [...KNOWN, ...hostile(20261128, 3000)];
     let refused = 0;
     for (const h of names) {
-      for (const call of [() => blobs.get(h, SHA), () => blobs.delete(h, SHA), () => blobs.has(h, SHA, 1), () => blobs.put(h, bytes('y')), () => blobs.get(ORG, h), () => blobs.has(ORG, h, 1), () => blobs.delete(ORG, h)]) {
+      for (const call of [() => blobs.get(h, SHA), () => blobs.delete(h, SHA), () => blobs.has(h, SHA, 1), () => blobs.put(h, bytes('y')), () => blobs.get(ORG, h), () => blobs.has(ORG, h, 1), () => blobs.delete(ORG, h), () => blobs.list(h, null, 10), () => blobs.list(ORG, h, 10)]) {
         await assert.rejects(call(), (e: unknown) => e instanceof BlobKeyError, JSON.stringify(h));
         refused++;
       }
     }
-    assert.equal(refused, names.length * 7);
+    assert.equal(refused, names.length * 9);
     assert.deepEqual(tree(outer), before, 'nothing created, changed or removed anywhere around the root');
     assert.equal(readFileSync(join(outer, 'decoy.sor'), 'utf8'), 'outside the root');
     assert.deepEqual(await blobs.get(ORG, SHA), bytes('x'), 'the one real blob is untouched');

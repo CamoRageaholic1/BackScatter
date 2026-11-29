@@ -80,7 +80,7 @@ describe('the SQL (src/db/sql.ts)', () => {
 
   it('every statement on blobs names the organization', () => {
     for (const [name, sql] of statements.filter(([, s]) => /\bblobs\b/.test(s))) {
-      assert.ok(/WHERE org_id = \$1 AND sha256 = \$2/.test(sql) || /INSERT INTO blobs \(org_id, sha256,/.test(sql), name);
+      assert.ok(/WHERE org_id = \$1 AND sha256 = (\$2|ANY\(\$2::text\[\]\))/.test(sql) || /INSERT INTO blobs \(org_id, sha256,/.test(sql), name);
     }
   });
 

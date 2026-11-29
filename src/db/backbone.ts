@@ -34,7 +34,7 @@ export interface SweepLog {
   error(msg: string): void;
 }
 
-export type SweepResult = { swept: boolean; traces: number; blobs: number; retimed: number };
+export type SweepResult = { swept: boolean; traces: number; blobs: number; retimed: number; orphans: number };
 
 /**
  * Runs a sweep every `intervalMs` (and once `firstMs` after start), never two at once in this process, and never lets an
@@ -73,6 +73,7 @@ export class RetentionSweeper {
         const r = await this.sweep();
         if (r.retimed > 0) this.log.info(`retention sweep: set the expiry of ${r.retimed} stored trace${r.retimed === 1 ? '' : 's'} to the configured retention (TRACE_RETENTION_DAYS) after their last upload`);
         if (r.traces > 0 || r.blobs > 0) this.log.info(`retention sweep: deleted ${r.traces} expired trace${r.traces === 1 ? '' : 's'} and ${r.blobs} file${r.blobs === 1 ? '' : 's'} no trace uses`);
+        if (r.orphans > 0) this.log.info(`retention sweep: removed ${r.orphans} stored file${r.orphans === 1 ? '' : 's'} left behind with no trace (a removal that failed earlier)`);
         return r;
       } catch (err) {
         if (err instanceof DbError) this.log.warn(`retention sweep failed (SQLSTATE ${err.code}); the next one runs in ${Math.round(this.intervalMs / 60_000)} min`);
@@ -144,6 +145,7 @@ export async function openBackbone(config: Config, deps: Deps, o: BackboneOption
       maxPerOwner: s.quotaPerPerson,
       cacheBytes: config.traceMaxBytes,
       cacheMaxAgeMs: Math.min(CACHE_MAX_AGE_MS, config.traceTtlMs),
+      warn: (m) => o.log.warn(m),
     });
     const directory = new PrincipalDirectory({ db, orgId, peopleMax: s.peopleMax });
     const sweeper = new RetentionSweeper({ sweep: () => repo.sweepExpired({ orgSlug: s.orgSlug }), log: o.log, ...(o.sweepIntervalMs ? { intervalMs: o.sweepIntervalMs } : {}), ...(o.sweepFirstMs ? { firstMs: o.sweepFirstMs } : {}) });
