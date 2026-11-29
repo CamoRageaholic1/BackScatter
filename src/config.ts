@@ -100,7 +100,12 @@ export interface Config {
   ignoredStoreSettings: string[];
   /** PUBLIC_URL: the https origin people open (no path), or null. Used for the Canonical line of /.well-known/security.txt. */
   publicUrl: string | null;
-  analyze: { workers: number; timeoutMs: number; queue: number; perKey: number };
+  /**
+   * The analysis worker pool (src/tools/analyze-pool.ts): uploads, reloads of persisted traces and cable batches. Per key at
+   * most perKey jobs in flight and runningPerKey running (workers - 1, at least 1, so one key cannot hold every worker; in
+   * the no-key modes, where everyone is one owner, every worker).
+   */
+  analyze: { workers: number; timeoutMs: number; queue: number; perKey: number; runningPerKey: number };
   /**
    * The measure worker pool (src/tools/measure-pool.ts), in jobs of one tool each: as many workers as the analysis pool
    * (ANALYZE_WORKERS; no settings of its own), MEASURE_QUEUE_PER x ANALYZE_QUEUE jobs waiting, and the fixed
@@ -759,7 +764,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     traceStore: dbStore ? 'database' : persistDir ? 'disk' : 'memory',
     ignoredStoreSettings,
     publicUrl,
-    analyze: { workers: e.ANALYZE_WORKERS, timeoutMs: e.ANALYZE_TIMEOUT_MS, queue: e.ANALYZE_QUEUE, perKey: e.ANALYZE_PER_KEY },
+    analyze: { workers: e.ANALYZE_WORKERS, timeoutMs: e.ANALYZE_TIMEOUT_MS, queue: e.ANALYZE_QUEUE, perKey: e.ANALYZE_PER_KEY, runningPerKey: sharedOwner ? e.ANALYZE_WORKERS : Math.max(1, e.ANALYZE_WORKERS - 1) },
     measure: sharedOwner
       ? { workers: e.ANALYZE_WORKERS, timeoutMs: MEASURE_TIMEOUT_MS, deadlineMs: measureDeadlineMs, queue: measureQueue, perKey: null, runningPerKey: e.ANALYZE_WORKERS, fairBy: 'request', work: null }
       : { workers: e.ANALYZE_WORKERS, timeoutMs: MEASURE_TIMEOUT_MS, deadlineMs: measureDeadlineMs, queue: measureQueue, perKey: measurePerKey, runningPerKey: Math.max(1, e.ANALYZE_WORKERS - 1), fairBy: 'owner', work: { ...MEASURE_WORK } },
