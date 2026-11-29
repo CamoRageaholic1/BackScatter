@@ -8,6 +8,7 @@ Entries are written by hand: nothing generates them from `git log` or the tag me
 
 ### Security
 
+- The parser keeps at most 4 KiB of each header text field (cable and fiber ids, locations, operator, comment, the supplier fields), cut at a character boundary with a warning: a 20 MB file with a 9.9 M character comment used to keep all of it in the store, outside its byte count. Samples, events and event comments are read as before.
 - One key runs at most `ANALYZE_WORKERS - 1` analyses at once (at least 1), as it already did measurements, so with two workers one key with slow files cannot hold both while another key's upload waits. The no-key modes keep every worker.
 - `LOG_LEVEL=trace` no longer writes credentials: the multipart plugin logs its options with every request header at trace level (the API key, the gate's cookie, the signed sign-in token), and every logged headers object is now redacted whole.
 - With `PERSIST_DIR`, a trace on disk and not in memory (after a restart, or evicted under `TRACE_MAX` or `TRACE_MAX_MB`) is analyzed again in the analysis worker pool, not on the main thread, under the upload's timeout and caps. A crafted file used to hold every other request for the length of its analysis on each read of it; a 2.7 s stall on one GET is now 25 ms. Two reads of one trace at once share one analysis, and a trace deleted while it is read back stays deleted.

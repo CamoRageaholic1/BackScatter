@@ -48,6 +48,12 @@ export function mToSpacing(m: number, ior: number): number {
 /** Upper bounds that keep a crafted file from costing more than a real one (real units store far fewer). */
 export const MAX_KEY_EVENTS = 1000;
 export const MAX_SAMPLES = 1 << 20;
+/**
+ * The most bytes kept of one header text field (GenParams and SupParams: cable and fiber ids, locations, operator, comment,
+ * the supplier fields). Real files carry a few dozen; a longer one is cut at a character boundary, with a warning, so a
+ * file cannot make the store keep megabytes of text its byte count leaves out. Event comments and block names are not cut.
+ */
+export const MAX_HEADER_TEXT_BYTES = 4096;
 
 export const STANDARD_BLOCKS = ['Map', 'GenParams', 'SupParams', 'FxdParams', 'KeyEvents', 'LnkParams', 'DataPts', 'Cksum'];
 
@@ -85,11 +91,21 @@ class Cursor {
     this.pos += n;
     return s;
   }
-  /** Null-terminated string, bounded by the block. An unterminated string ends at the block end (warned). */
-  cstr(field: string): string {
+  /**
+   * Null-terminated string, bounded by the block. An unterminated string ends at the block end (warned). With `maxBytes`,
+   * at most that many bytes of it are kept, cut back to the start of a UTF-8 character (warned); the reader still moves
+   * past the whole string.
+   */
+  cstr(field: string, maxBytes?: number): string {
     let e = this.pos;
     while (e < this.end && this.buf[e] !== 0) e++;
-    const s = utf8.decode(this.buf.subarray(this.pos, e));
+    let cut = e;
+    if (maxBytes !== undefined && e - this.pos > maxBytes) {
+      cut = this.pos + maxBytes;
+      while (cut > this.pos && (this.buf[cut] & 0xc0) === 0x80) cut--;
+      this.warn(`${this.what}: ${field} text is longer than ${maxBytes} bytes; only the first ${cut - this.pos} are kept`);
+    }
+    const s = utf8.decode(this.buf.subarray(this.pos, cut));
     if (e >= this.end) {
       this.warn(`${this.what}: ${field} text is not terminated inside the block`);
       this.pos = this.end;
@@ -228,18 +244,18 @@ export function parseSor(input: Uint8Array): SorFile {
     const c = open('GenParams', false);
     if (c) {
       general.language = clean(c.chars(2));
-      general.cableId = clean(c.cstr('cable ID'));
-      general.fiberId = clean(c.cstr('fiber ID'));
+      general.cableId = clean(c.cstr('cable ID', MAX_HEADER_TEXT_BYTES));
+      general.fiberId = clean(c.cstr('fiber ID', MAX_HEADER_TEXT_BYTES));
       if (version === 2) general.fiberType = c.u16();
       general.wavelengthNm = c.u16();
-      general.locationA = clean(c.cstr('location A'));
-      general.locationB = clean(c.cstr('location B'));
-      general.cableCode = clean(c.cstr('cable code'));
+      general.locationA = clean(c.cstr('location A', MAX_HEADER_TEXT_BYTES));
+      general.locationB = clean(c.cstr('location B', MAX_HEADER_TEXT_BYTES));
+      general.cableCode = clean(c.cstr('cable code', MAX_HEADER_TEXT_BYTES));
       general.buildCondition = clean(c.chars(2));
       general.userOffset = c.i32();
       if (version === 2) general.userOffsetDistance = c.i32();
-      general.operator = clean(c.cstr('operator'));
-      general.comment = clean(c.cstr('comment'));
+      general.operator = clean(c.cstr('operator', MAX_HEADER_TEXT_BYTES));
+      general.comment = clean(c.cstr('comment', MAX_HEADER_TEXT_BYTES));
     }
   }
 
@@ -248,13 +264,13 @@ export function parseSor(input: Uint8Array): SorFile {
   {
     const c = open('SupParams', false);
     if (c) {
-      supplier.name = clean(c.cstr('supplier'));
-      supplier.mainframeId = clean(c.cstr('OTDR'));
-      supplier.mainframeSn = clean(c.cstr('OTDR S/N'));
-      supplier.moduleId = clean(c.cstr('module'));
-      supplier.moduleSn = clean(c.cstr('module S/N'));
-      supplier.softwareRev = clean(c.cstr('software'));
-      supplier.other = clean(c.cstr('other'));
+      supplier.name = clean(c.cstr('supplier', MAX_HEADER_TEXT_BYTES));
+      supplier.mainframeId = clean(c.cstr('OTDR', MAX_HEADER_TEXT_BYTES));
+      supplier.mainframeSn = clean(c.cstr('OTDR S/N', MAX_HEADER_TEXT_BYTES));
+      supplier.moduleId = clean(c.cstr('module', MAX_HEADER_TEXT_BYTES));
+      supplier.moduleSn = clean(c.cstr('module S/N', MAX_HEADER_TEXT_BYTES));
+      supplier.softwareRev = clean(c.cstr('software', MAX_HEADER_TEXT_BYTES));
+      supplier.other = clean(c.cstr('other', MAX_HEADER_TEXT_BYTES));
     }
   }
 

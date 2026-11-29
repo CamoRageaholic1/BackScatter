@@ -21,7 +21,7 @@ import type { SorFile } from '../src/contract.js';
 import { loadConfig, MEASURE_TIMEOUT_MS, MEASURE_WORK } from '../src/config.js';
 import { buildApp } from '../src/http/app.js';
 import { MEASURE_LIMITS } from '../src/measure/measure.js';
-import { parseSor } from '../src/sor/parse.js';
+import { MAX_HEADER_TEXT_BYTES, parseSor } from '../src/sor/parse.js';
 import { MEASURE_CACHE, runSampleJob, SampleCache, samplesOf, sorCacheBytes, sorFingerprint, type AnyJob, type SampleJob } from '../src/tools/measure-job.js';
 import { MEASURE_WORKER_HEAP, MeasurePool, RetryLaterError } from '../src/tools/measure-pool.js';
 import { writeSor } from '../src/sor/write.js';
@@ -661,7 +661,9 @@ describe('measure pool: only the samples cross the thread', () => {
     const sor = parseSor(big(100_000, 1000, 'x'));
     const s = samplesOf(sor);
     assert.deepEqual(strings(s), [], 'no string from the file');
-    assert.ok(strings(sor).some((x) => x.length >= 100_000), 'the file itself has the text');
+    // the parsed file has the text: the header comment as far as the parser keeps it (MAX_HEADER_TEXT_BYTES), every event comment whole
+    assert.ok(strings(sor).some((x) => x.length === MAX_HEADER_TEXT_BYTES), 'the file itself has the header text');
+    assert.ok(strings(sor).filter((x) => x.length === 1000).length >= 40, 'and the event comments');
     assert.equal(s.data.samplesDb, sor.data.samplesDb, 'the sample array is shared, not copied');
     assert.deepEqual(Object.keys(s).sort(), ['data', 'events', 'fixed', 'general']);
     assert.ok(sorCacheBytes(s) < sor.data.samplesDb.byteLength + 8192, 'its cache size is about its samples');
