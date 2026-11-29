@@ -449,7 +449,13 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     if (!req.principal) throw new Error('no principal on an authenticated route');
     return req.principal;
   };
-  const ctxFor = (req: FastifyRequest): ServiceCtx => ({ config, repo, deps, principal: principalOf(req), audit: auditFor(req) });
+  // Every request's abort signal: it aborts when the client closes the connection before the answer is written, so the
+  // measurements its tools queued and have not started leave the queue (src/tools/measure-pool.ts)
+  const clientGone = new WeakMap<FastifyRequest, AbortSignal>();
+  const ctxFor = (req: FastifyRequest): ServiceCtx => {
+    const signal = clientGone.get(req);
+    return { config, repo, deps, principal: principalOf(req), audit: auditFor(req), ...(signal ? { signal } : {}) };
+  };
 
   await app.register(multipart, {
     limits: { fileSize: config.maxUploadBytes, files: 1, fields: 8, fieldSize: 16 * 1024, parts: 12, headerPairs: 200 },
@@ -471,6 +477,11 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
 
   // ── request pipeline: ids, host check, CORS, auth, rate limit ──
   app.addHook('onRequest', async (req, reply) => {
+    const gone = new AbortController();
+    clientGone.set(req, gone.signal);
+    reply.raw.once('close', () => {
+      if (!reply.raw.writableFinished) gone.abort();
+    });
     reply.header('x-request-id', req.id);
     req.user = null;
     req.principal = null;

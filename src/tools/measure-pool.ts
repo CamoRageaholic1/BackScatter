@@ -188,11 +188,13 @@ export class MeasurePool {
    * the outcomes (as a measurement's own error is; `measure()` throws it, `measureMany` makes it an entry); a refusal
    * (busy, the caps, the work budget) or the shutdown fails the whole call.
    */
-  async run<J extends AnyJob>(sor: MeasureSor, sha256: string, job: J, info: { owner?: string; units: Units; signal?: AbortSignal }): Promise<JobOutOf<J>> {
+  async run<J extends AnyJob>(sor: MeasureSor, sha256: string, job: J, info: { owner?: string; units: Units; signal?: AbortSignal; deadlineMs?: number }): Promise<JobOutOf<J>> {
     return (await this.runJob(sor, sha256, job, info)) as JobOutOf<J>;
   }
 
-  private async runJob(sor: MeasureSor, sha256: string, job: AnyJob, info: { owner?: string; units: Units; signal?: AbortSignal }): Promise<AnyJobOut> {
+  private async runJob(sor: MeasureSor, sha256: string, job: AnyJob, info: { owner?: string; units: Units; signal?: AbortSignal; deadlineMs?: number }): Promise<AnyJobOut> {
+    // (a caller may wait less than the pool's own deadline: the possible-gainer check, which then answers without it)
+    const deadlineMs = info.deadlineMs !== undefined && this.deadlineMs !== undefined ? Math.min(info.deadlineMs, this.deadlineMs) : (info.deadlineMs ?? this.deadlineMs);
     const owner = info.owner ?? 'local';
     const parts = partsOf(job);
     if (this.work) {
@@ -224,10 +226,10 @@ export class MeasurePool {
     const queueKey = this.fairBy === 'request' ? `${owner}\u0000${++this.requests}` : owner;
     const withdrawn = new WeakSet<Error>();
     const settled = await this.pool.runEach(queueKey, parts.map(exchange), {
-      deadlineMs: this.deadlineMs,
+      deadlineMs,
       signal: info.signal,
       withdrawn: (why) => {
-        const e = new ServiceError(503, 'measure_busy', why === 'deadline' ? `Not measured: this measurement waited ${Math.round((this.deadlineMs ?? 0) / 1000)} s for a free measure worker. Retry in a few seconds.` : 'Not measured: the request was closed before this measurement started.');
+        const e = new ServiceError(503, 'measure_busy', why === 'deadline' ? `Not measured: this measurement waited ${Math.round((deadlineMs ?? 0) / 1000)} s for a free measure worker. Retry in a few seconds.` : 'Not measured: the request was closed before this measurement started.');
         withdrawn.add(e);
         return e;
       },
