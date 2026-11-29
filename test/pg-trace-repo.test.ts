@@ -13,7 +13,7 @@ import { join, relative } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { sha256Of } from '../src/blob-store.js';
 import { DbError, type Db, type Queryable } from '../src/db/db.js';
-import { ensureOrg, PgTraceRepo } from '../src/db/pg-trace-repo.js';
+import { ensureOrg, PgTraceRepo, quotaApplies } from '../src/db/pg-trace-repo.js';
 import * as SQL from '../src/db/sql.js';
 import { DEFAULT_ORG_ID, principalFor, type Principal } from '../src/principal.js';
 import type { AnalyzeFn } from '../src/store.js';
@@ -800,5 +800,37 @@ describe(`the database driver (${tdb.kind})`, () => {
     assert.deepEqual([r.swept, r.retimed, r.traces], [true, 1, 1], 'retimed to just past its creation, and so deleted by the same sweep');
     assert.equal(await k.repo.get(me, t.id), null);
     assert.ok(await k.repo.get(me, live.id), 'the trace with a true last upload is untouched');
+  });
+
+  it('the quotas apply to every upload but a replace of a held trace by the same bytes: a held id with other bytes is checked too', async () => {
+    const a = 'ab'.repeat(32);
+    const b = 'ab'.repeat(8) + 'cd'.repeat(24); // the same first 16 characters, so the same trace id
+    assert.equal(quotaApplies(null, a), true, 'a new trace');
+    assert.equal(quotaApplies({ live: false, sha256: a }, a), true, 'over an expired row');
+    assert.equal(quotaApplies({ live: true, sha256: a }, a), false, 'the same bytes again (another launch length)');
+    assert.equal(quotaApplies({ live: true, sha256: a }, b), true, 'other bytes under a held id');
+    // Through the driver: the first look reports this id held with other bytes, and the holding at the limit.
+    const files = ['h1', 'h2'].map((c) => fakeSor({ comment: c }));
+    const size = Math.max(...files.map((f) => f.byteLength));
+    const k = await open({ maxBytesPerOwner: 2 * size });
+    await analyzeBytes(k.ctx, files[0], 'h1.sor');
+    const answer = (selfSha: (sha: string) => string): Db => {
+      const wrap = (q: Queryable): Queryable => ({
+        exec: (x) => q.exec(x),
+        query: async (x, p) => {
+          const r = await q.query(x, p);
+          if (x !== SQL.TRACE_HOLDING) return r as never;
+          return { rows: [{ n: 1, bytes: size + 1, self: true, self_sha256: selfSha(sha256Of(files[1])) }], rowCount: 1 } as never;
+        },
+      });
+      // The first look only (outside any transaction): the check under the lock reads the real rows.
+      return { ...wrap(k.db), transaction: (fn) => k.db.transaction(fn), close: async () => undefined };
+    };
+    const writes = k.blobs.writes;
+    const other = k.another({ maxBytesPerOwner: 2 * size, db: answer(() => 'ef'.repeat(32)) });
+    await assert.rejects(analyzeBytes(k.ctxOf(other), files[1], 'h2.sor'), (e: unknown) => e instanceof ServiceError && e.code === 'quota_exceeded');
+    assert.equal(k.blobs.writes, writes, 'refused before the file was written');
+    const same = k.another({ maxBytesPerOwner: 2 * size, db: answer((own) => own) });
+    assert.ok((await analyzeBytes(k.ctxOf(same), files[1], 'h2.sor')).stored, 'the same bytes under a held id pass');
   });
 });
