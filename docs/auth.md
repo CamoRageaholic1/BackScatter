@@ -67,6 +67,8 @@ AUTH_CF_AUD=<AUD tag>
 
 Checked: `Cf-Access-Jwt-Assertion`, RS256 against `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs` (fetched, not hard-coded), `iss` is your team domain, `aud` contains the AUD tag, `exp`. Add a Bypass policy for `/healthz` and the web page's `/brand` and `/fonts` files.
 
+Cloudflare features that rewrite HTML, such as Email Address Obfuscation (on by default for a zone) and Rocket Loader, add a script to the page that its Content-Security-Policy blocks: the contact address in the Legal dialog would then show as "[email protected]". The page is sent with `Cache-Control: no-store, no-transform`, which asks Cloudflare not to rewrite it. If the address still shows that way, turn those features off for this hostname (a Configuration Rule).
+
 ### Google Cloud IAP (`iap`)
 
 ```sh
