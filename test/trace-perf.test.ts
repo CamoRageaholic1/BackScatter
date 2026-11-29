@@ -9,6 +9,10 @@ import { parseSor, SorParseError, MAX_KEY_EVENTS, MAX_SAMPLES } from '../src/sor
 import { writeSor } from '../src/sor/write.js';
 import { analyzeTrace, pickFaultEvent } from '../src/trace/analyze.js';
 import { continuityOf } from '../src/trace/continuity.js';
+import { defaultDeps } from '../src/tools/deps.js';
+import { findFault } from '../src/tools/finding.js';
+import { analyzeBytes } from '../src/tools/service.js';
+import { testConfig, testCtx } from './service-doubles.js';
 import type { SorWriteInput } from '../src/contract.js';
 
 const BUDGET_MS = 2000;
@@ -140,7 +144,7 @@ test('999 reflections in the samples before the end, 10 us at 0.5 m (the echo se
   timed('999 reflections, 10 us', reflectionComb({ n: 200000, dx: 0.5, pulseNs: 10000, events: 999, bumpDb: 10 }));
 });
 
-test('past the analysis\' work bound the reading stops, says so, and proves no light: never reaches', () => {
+test('past the analysis\' work bound the reading stops, says so, and proves no light: cannot tell, at low confidence', async () => {
   const bytes = reflectionComb({ n: 400000, dx: 0.1, pulseNs: 20000, events: 999, bumpDb: 20 });
   timed('999 reflections, 20 us at 0.1 m', bytes);
   const t = analyzeTrace(parseSor(bytes));
@@ -149,4 +153,20 @@ test('past the analysis\' work bound the reading stops, says so, and proves no l
   const end = (t.events ?? []).find((e) => e.type === 'end' && e.flags.includes('end-unconfirmed'));
   assert.ok(end, 'the end is not confirmed');
   assert.notEqual(continuityOf(t, (400000 * 0.1) / 2), 'reaches');
+  // (and the answer never gains confidence from the reading it did not finish)
+  const ctx = testCtx({}, defaultDeps(testConfig({})));
+  const st = (await analyzeBytes(ctx, bytes, 'bound.sor')).stored;
+  const f = await findFault(ctx, { traceId: st.id, expectedLengthM: (400000 * 0.1) / 2 });
+  assert.equal(f.confidence, 'low');
+  assert.notEqual(f.grade?.pass, true);
+  // (the review's case: at 100 ns over 1 M samples the bound is hit and the pick, the first reflection read as a launch
+  // cable's end, read medium)
+  const b2 = reflectionComb({ n: 1_000_000, dx: 0.25, pulseNs: 100, events: 999, bumpDb: 15 });
+  const st2 = (await analyzeBytes(ctx, b2, 'bound2.sor')).stored;
+  assert.ok(st2.trace.warnings.some((w) => /more reflections than the analysis can read/.test(w)), 'the bound is hit');
+  for (const exp of [(1_000_000 * 0.25) / 2, 600, 40]) {
+    const f2 = await findFault(ctx, { traceId: st2.id, expectedLengthM: exp });
+    assert.equal(f2.confidence, 'low', `expected ${exp} m`);
+    assert.notEqual(f2.grade?.pass, true);
+  }
 });

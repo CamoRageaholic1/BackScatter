@@ -459,7 +459,8 @@ function endStepAt(res: SorEngineResult, x: number): number | null {
  * ECHO_PAIR_WORK for each pair of reflections an echo search tries. A cost bound, not a reading rule (round fifteen,
  * the parse review's H2: a crafted file chose the cost, 6 s for 87 KB): about half a second of reading on the build
  * machine. No end family, grid cell or eval case comes within a two-hundredth of it. Past it the analysis stops reading, says
- * so, proves no light past the front panel and confirms no end (analyzeTrace), so the answer is cannot tell.
+ * so, proves no light past the front panel and confirms no end (analyzeTrace): the answer is cannot tell at low confidence
+ * (continuity.ts analysisStopped), and reaches only when the expected length is inside the front panel's allowance.
  */
 const ANALYSIS_WORK = 100_000_000;
 const ECHO_PAIR_WORK = 4;
@@ -1701,7 +1702,7 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
   const outOfWork = meter.left <= 0;
   if (outOfWork) {
     warn('This trace has more reflections than the analysis can read in its time: it stopped reading their tails and echo positions, so the trace is not taken as proof that the light goes past the front panel, and the end it shows is not confirmed. Check the trace by hand, or shoot it again.');
-    for (const e of merged) if (e.type === 'end') addFlag(e, 'end-unconfirmed');
+    for (const e of merged) if (e.type === 'end') { addFlag(e, 'end-unconfirmed'); addFlag(e, 'analysis-stopped'); }
   }
   const out: AnalyzedTrace & { agreement?: Agreement } = {
     id: (opts.sha256 ?? '').slice(0, 16),
