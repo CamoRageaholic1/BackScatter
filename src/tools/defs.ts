@@ -253,7 +253,10 @@ const compareTool: ToolDef = {
     const r = await compareTraces(ctx, args.kind as 'bidirectional' | 'wavelengths' | 'baseline', args.a as string, args.b as string);
     const res = (r.result ?? {}) as Record<string, unknown>;
     const data: Record<string, unknown> = { kind: r.kind, a: r.a, b: r.b };
-    for (const k of ['summary', 'valid', 'comparable', 'lengthM', 'length', 'topChange', 'likelyBends', 'verdict']) if (res[k] !== undefined) data[k] = res[k];
+    // (the comparison's own summary is figures, not a sentence: kept as summary_figures, so the tool's summary stays the
+    // sentence below on every surface, MCP's structuredContent included)
+    for (const k of ['valid', 'comparable', 'lengthM', 'length', 'topChange', 'likelyBends', 'verdict']) if (res[k] !== undefined) data[k] = res[k];
+    if (res.summary !== undefined && typeof res.summary !== 'string') data.summary_figures = res.summary;
     data.events = firstLines(res.events ?? res.changes, 20);
     data.warnings = cleanList(res.warnings, 6, 240);
     const sum = typeof res.summary === 'string' ? cleanText(res.summary, 300) : `${r.kind} comparison of ${r.a} and ${r.b}.`;
