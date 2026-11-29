@@ -43,7 +43,7 @@ import {
   changedWhileAnswering,
 } from '../tools/service.js';
 import { tracePlot } from '../tools/plot.js';
-import { addManualEvent, cable, cableFile, compareTraces, fiberFile, gradeStored, listProfiles, measure, measureMany, removeManualEvent, traceQuality, type FileOut } from '../tools/workbench.js';
+import { addManualEvent, cable, cableFile, checkCableArgs, checkGradeArgs, compareTraces, fiberFile, gradeStored, listProfiles, measure, measureMany, removeManualEvent, traceQuality, type FileOut } from '../tools/workbench.js';
 import { DEFAULT_PROFILE_ID } from '../span/profiles.js';
 import { badUnitsMessage, parseUnits, withUnits } from '../units.js';
 import type { AuditEvent, Deps, ServiceCtx } from '../tools/types.js';
@@ -926,8 +926,11 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   app.post('/v1/traces/:id/grade', async (req) => {
     const { id } = parse(TraceIdParam, req.params);
     const b = parse(GradeBody, req.body ?? {});
-    await getStored(ctxFor(req), id);
+    const before = await getStored(ctxFor(req), id);
     const { expected_length_m: given, ...rest } = b;
+    // What would refuse the grade whatever the length (the profile, the span) is checked before a new length is kept, so a
+    // refused grade changes nothing.
+    if (given !== undefined) checkGradeArgs(before, rest);
     // Graded at the kept length (this request's, when it gives one), so what the list records is never length-blind, and
     // on the entry that length change returned, so the grade, the record and the length the reply names rest on one
     // version of the trace.
@@ -970,18 +973,22 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   app.post('/v1/cable', async (req) => {
     const b = parse(CableBody, req.body);
     const { expected_length_m: given, ...rest } = b;
-    // A length given for the batch is kept for each fiber; without one, each fiber is graded at its own kept length. Each
-    // fiber whose length this request changed is graded on the entry that change returned (see takeExpected).
-    const read = new Map<string, StoredTrace>();
-    if (given !== undefined) {
-      for (const tid of new Set(b.trace_ids)) {
-        if (!(await repo.get(principalOf(req), tid))) continue;
-        const entry = await takeExpected(req, tid, given);
-        if (entry) read.set(tid, viewOf(entry));
-      }
-    }
+    // Everything that refuses the batch is checked before any length is kept, so a refused batch changes nothing: the count
+    // and the profile, then every id (in order; the first that is not the caller's answers 404, as cable() would).
     let c: Awaited<ReturnType<typeof cable>>;
     try {
+      const ids = checkCableArgs(b);
+      const read = new Map<string, StoredTrace>();
+      for (const tid of ids) read.set(tid, await getStored(ctxFor(req), tid));
+      // A length given for the batch is kept for each fiber; without one, each fiber is graded at its own kept length. Each
+      // fiber whose length this request changed is graded on the entry that change returned (see takeExpected).
+      if (given !== undefined) {
+        for (const tid of ids) {
+          const entry = await takeExpected(req, tid, given);
+          if (!entry) throw traceNotFound(ctxFor(req), tid);
+          read.set(tid, viewOf(entry));
+        }
+      }
       c = await cable(ctxFor(req), { ...rest, ...(given !== undefined && given !== null ? { expected_length_m: given } : {}) }, read);
     } catch (err) {
       auditFor(req)({ action: 'cable', tool: 'cable_summary', ok: false, count: new Set(b.trace_ids).size, source: 'deterministic' });
