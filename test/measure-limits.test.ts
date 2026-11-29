@@ -239,6 +239,25 @@ test('possible gainers: on a file with 20 gain events, find_fault, describe_even
   }
 });
 
+test('possible gainers: a job with a time stops starting readings that would not fit in it, so it ends before the pool timeout (tools recheck F-D)', async () => {
+  const { runSampleJob } = await import('../src/tools/measure-job.js');
+  const { bytes } = gainerFile(6);
+  const sor = parseSor(bytes);
+  const t = analyzeTrace(sor, {});
+  const xs = t.events.filter((e) => e.type === 'gain').map((e) => e.xM);
+  assert.equal(xs.length, 6);
+  const neighbors = t.events.filter((e) => e.type !== 'front').map((e) => e.xM);
+  const timeMs = 2000;
+  const t0 = Date.now();
+  const out = runSampleJob(sor, { op: 'gainers', neighbors, xs, timeMs });
+  const ms = Date.now() - t0;
+  const read = out.readings.filter((r) => r.ok || !r.unread).length;
+  // each reading on this fall spends its whole splice budget (about 1.4 s here): one or two fit in 2 s, the rest are unread
+  assert.ok(read >= 1 && read <= 2, `read ${read}`);
+  assert.equal(out.readings.filter((r) => !r.ok && r.unread).length, 6 - read);
+  assert.ok(ms < timeMs + 1600, `the job took ${ms} ms against a time of ${timeMs} ms`);
+});
+
 test('hand-added events: POST /events on a 1,048,576-sample trace keeps the main thread free (longest gap between ticks under 100 ms)', async () => {
   // The parse reviewer measured 0.95 to 1.19 s of main thread per add on such a trace, when the event was measured
   // inside repo.mutate. It is measured in a measure worker now; the main thread only reads, checks and writes.
