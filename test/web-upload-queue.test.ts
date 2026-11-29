@@ -146,6 +146,17 @@ describe('upload queue: retry-after', () => {
     assert.equal([...r.timers.values()][0]!.ms, 1000);
   });
 
+  it('retries a server that is receiving as many uploads as it can hold (503 uploads_busy), after its Retry-After', async () => {
+    const r = rig();
+    const it = r.q.add(r.file('a.sor'));
+    r.calls[0]!.reject(Object.assign(new Error('The server is receiving as many uploads as it can hold right now.'), { status: 503, code: 'uploads_busy', retryAfter: 5 }));
+    await r.tick();
+    assert.equal(it.state, 'queued', 'waiting to be sent again, not an error');
+    assert.equal([...r.timers.values()][0]!.ms, 5000);
+    r.fire();
+    assert.equal(r.calls.length, 2, 'sent again');
+  });
+
   it('gives up after maxTries and shows the server message', async () => {
     const r = rig({ maxTries: 2 });
     const it = r.q.add(r.file('a.sor'));
