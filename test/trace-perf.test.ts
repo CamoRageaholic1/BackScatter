@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseSor, SorParseError, MAX_KEY_EVENTS, MAX_SAMPLES } from '../src/sor/parse.js';
 import { writeSor } from '../src/sor/write.js';
-import { analyzeTrace, pickFaultEvent } from '../src/trace/analyze.js';
+import { analyzeTrace, lastAnalysisWork, pickFaultEvent } from '../src/trace/analyze.js';
 import { continuityOf } from '../src/trace/continuity.js';
 import { defaultDeps } from '../src/tools/deps.js';
 import { findFault } from '../src/tools/finding.js';
@@ -131,13 +131,19 @@ function reviewH2(K: number): Uint8Array {
   return writeSor(base(y, 1, 10000, evs));
 }
 
-test('the review\'s crafted file: 165 and 999 table events before a reflective end, 10 us, and the cost grows little with them (6.6 s and 237 s before)', () => {
+test('the review\'s crafted file: 165 and 999 table events before a reflective end, 10 us: the work grows little with them (6.6 s and 237 s before)', () => {
+  // (measured in the analysis' work units (analyze.ts lastAnalysisWork), not on the clock, so a loaded machine does not
+  // fail it: 3.2 M units at 165 events and 34 M at 999 on this commit, about 37,000 for each added event, the echo searches'
+  // pairs mostly; a wall-clock ceiling stays only as a backstop)
   const b165 = reviewH2(165);
   assert.equal(b165.length, 87511);
-  const t165 = timed('the review\'s 165 saturated events (87 KB)', b165);
-  const t999 = timed('the same with 999 events', reviewH2(MAX_KEY_EVENTS - 1));
-  // (the 834 events added cost under 1.2 ms each: at the parent each cost about 280 ms)
-  assert.ok(t999 - t165 < 1000, `834 more events cost ${t999 - t165} ms`);
+  const at = (bytes: Uint8Array): { work: number; ms: number } => { const t0 = Date.now(); analyzeTrace(parseSor(bytes)); return { work: lastAnalysisWork(), ms: Date.now() - t0 }; };
+  const a = at(b165), b = at(reviewH2(MAX_KEY_EVENTS - 1));
+  console.log(`the review's file: 165 events ${a.work} units (${a.ms} ms), 999 events ${b.work} units (${b.ms} ms)`);
+  // (a full reading at 999 events, well inside the bound, and each of the 834 added events under 50,000 units)
+  assert.ok(b.work < 50_000_000, `999 events spend ${b.work} units`);
+  assert.ok((b.work - a.work) / 834 < 50_000, `each added event spends ${((b.work - a.work) / 834).toFixed(0)} units`);
+  assert.ok(a.ms < 10 * BUDGET_MS && b.ms < 10 * BUDGET_MS, `${a.ms} ms and ${b.ms} ms`);
 });
 
 test('999 reflections in the samples before the end, 10 us at 0.5 m (the echo searches were cubic in them: 282 s)', () => {
