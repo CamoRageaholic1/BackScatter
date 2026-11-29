@@ -31,7 +31,7 @@ export const MIGRATIONS_APPLIED = `SELECT version, name, checksum FROM schema_mi
 
 export const MIGRATION_ONE = `SELECT checksum FROM schema_migrations WHERE version = $1`;
 
-/** How long the rest of this migration step may wait for a lock ($1, e.g. '10s'): set after the migration lock is held. */
+/** How long the rest of this migration step may wait for a lock ($1, e.g. '3000ms'): set after the migration lock is held. */
 export const MIGRATION_LOCK_WAIT = `SELECT set_config('lock_timeout', $1, true)`;
 
 export const MIGRATION_RECORD = `INSERT INTO schema_migrations (version, name, checksum) VALUES ($1, $2, $3)`;
