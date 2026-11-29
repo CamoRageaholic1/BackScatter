@@ -18,7 +18,7 @@
  */
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync } from 'node:fs';
-import type { AddressInfo } from 'node:net';
+import { connect, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -828,6 +828,34 @@ export function httpDbSuite(tdb: TestDb): void {
       assert.match(r.json().error.message, /eng-1/);
       assert.deepEqual((await db.query(`SELECT labels, launch_m, version FROM traces WHERE id = $1`, [id])).rows, before, 'the row is as the label left it');
       assert.deepEqual(before.map((x) => (x as { labels: unknown }).labels), [{ 'eng-1': 'bend' }]);
+    });
+
+    it('a client that closes while its principal is being admitted gives its upload share back (BODY_IN_FLIGHT)', async () => {
+      // every statement 10 ms slower, so the admit that runs before the body budget is checked takes a while
+      const inner = await tdb.scratch();
+      const slow = (q: Queryable): Queryable => ({
+        async query<R>(sql: string, params?: readonly unknown[]): Promise<QueryResult<R>> {
+          await new Promise((r) => setTimeout(r, 10));
+          return q.query<R>(sql, params);
+        },
+        exec: (sql: string) => q.exec(sql),
+      });
+      const top = slow(inner);
+      const db: Db = { query: top.query, exec: top.exec, transaction: (fn) => inner.transaction((tx) => fn(slow(tx))), close: () => inner.close() };
+      const { app } = await rig({ MAX_UPLOAD_MB: '1' }, { db });
+      await app.listen({ port: 0, host: '127.0.0.1' });
+      const port = (app.server.address() as AddressInfo).port;
+      for (let i = 0; i < 3; i++) {
+        const s = connect(port, '127.0.0.1');
+        s.on('error', () => undefined);
+        s.write(`POST /v1/traces HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${KEY}\r\nContent-Type: application/octet-stream\r\nContent-Length: ${1024 * 1024}\r\n\r\nabc`);
+        await new Promise((r) => setTimeout(r, 5));
+        s.destroy();
+      }
+      await new Promise((r) => setTimeout(r, 1500));
+      assert.equal(app.lifecycle.bodiesHeld(), 0, 'nothing is held for the clients that left');
+      const up = await fetch(`http://127.0.0.1:${port}/v1/traces`, { method: 'POST', headers: { ...bearer(KEY), 'content-type': 'application/octet-stream' }, body: Buffer.from(fakeSor({ comment: 'after' })) });
+      assert.equal(up.status, 201, await up.text());
     });
   });
 }

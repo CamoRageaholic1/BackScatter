@@ -125,6 +125,8 @@ export interface Lifecycle {
   auditStats(): ReturnType<AuditSink['stats']>;
   /** Run the retention sweep now (the timer runs it every 10 minutes). Null without a database, or when it failed (logged). */
   sweepRetention(): Promise<SweepResult | null>;
+  /** Bytes of request bodies counted as being received now (the BODY_IN_FLIGHT budget), for tests and diagnostics. */
+  bodiesHeld(): number;
 }
 
 /** The reason an open ask or review is aborted with at shutdown, so its handler can tell it from a client that left. */
@@ -439,6 +441,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     reopenAudit: () => audit.reopen(),
     auditStats: () => audit.stats(),
     sweepRetention: () => (backbone ? backbone.sweeper.runOnce() : Promise.resolve(null)),
+    bodiesHeld: () => bodies.held(),
   } satisfies Lifecycle);
   /** Whose traces a request reaches: its key's, its signed-in account's, or the no-key modes' one owner. */
   const principalOf = (req: FastifyRequest): Principal => {
@@ -632,7 +635,10 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
           ? refuse(429, 'too_many_uploads', `This key is already sending as much as it may at once (${config.bodies.perKeyBytes / (1024 * 1024)} MB of uploads). Wait for its uploads to finish, then send this one.`)
           : refuse(503, 'uploads_busy', 'The server is receiving as many uploads as it can hold right now. Retry in a few seconds.');
       }
-      reply.raw.once('close', held.release);
+      // The hook awaited before this point (the gate's key fetch, the database admit): a client that closed meanwhile has
+      // already had its 'close', so its share is given back at once instead of waiting for an event that will not come.
+      if (reply.raw.destroyed || req.raw.destroyed || req.raw.socket?.destroyed) held.release();
+      else reply.raw.once('close', held.release);
     }
   });
 
