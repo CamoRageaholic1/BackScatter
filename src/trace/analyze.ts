@@ -464,8 +464,10 @@ function endStepAt(res: SorEngineResult, x: number): number | null {
  */
 const ANALYSIS_WORK = 100_000_000;
 const ECHO_PAIR_WORK = 4;
-/** What the running analysis has left (Infinity outside analyzeTrace). */
-const meter = { left: Infinity };
+/** What the running analysis has left (Infinity outside analyzeTrace), and what the last one spent. */
+const meter = { left: Infinity, lastSpent: 0 };
+/** The work (ANALYSIS_WORK's units) the last analyzeTrace call spent: how test/trace-perf.test.ts measures growth without a clock. */
+export const lastAnalysisWork = (): number => meter.lastSpent;
 
 /**
  * The level over display metres [a, b) and its standard error, from a straight-line fit (the level at the
@@ -929,6 +931,7 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
   try {
     return analyzeWithin(sor, opts);
   } finally {
+    meter.lastSpent = ANALYSIS_WORK - meter.left;
     meter.left = Infinity;
   }
 }
