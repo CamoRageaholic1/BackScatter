@@ -34,10 +34,16 @@ export function createMcpServer(ctx: ServiceCtx): McpServer {
             action: 'mcp_tool',
             tool: tool.name,
             ok: r.ok,
-            trace_id: typeof d.trace_id === 'string' ? d.trace_id : typeof args.trace_id === 'string' ? args.trace_id : undefined,
+            // (compare_traces names its traces a and b: the record names a, as POST /v1/compare's does)
+            trace_id: typeof d.trace_id === 'string' ? d.trace_id : typeof args.trace_id === 'string' ? args.trace_id : tool.name === 'compare_traces' && typeof args.a === 'string' ? args.a : undefined,
             ...(f ? { event_id: f.event_id, display_m: f.display_m ?? null } : {}),
             source: 'deterministic',
           });
+        }
+        // A picture is an export, as GET /v1/traces/:id/plot.png records it: the trace and the view.
+        if (ctx.audit && tool.name === 'trace_plot') {
+          const view = typeof args.view === 'string' ? args.view : 'overview';
+          ctx.audit({ action: 'export', tool: tool.name, ok: r.ok, trace_id: typeof args.trace_id === 'string' ? args.trace_id : undefined, format: `plot-${view}` });
         }
         if (!r.ok) {
           return { isError: true, content: [{ type: 'text' as const, text: JSON.stringify({ ok: false, error: r.error, code: r.code }) }] };
