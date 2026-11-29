@@ -457,7 +457,7 @@ export function* allowanceEdge(): Generator<FamilyCase> {
  * at 10 us, 40 km at 20 us; ranges 20, 40, 100 and 160 km), as in the review; a run whose range cannot hold the break and
  * 12 pulse widths past it is left out. Each family's names end with its scenario.
  */
-interface EdgeScenario { pulses: number[]; lambda?: number; avgSec?: number; rangeX?: number; breakX?: number; tag?: string }
+interface EdgeScenario { pulses: number[]; lambda?: number; avgSec?: number; rangeX?: number; breakX?: number; tag?: string; pulseX?: number[] }
 const EDGE_SCENARIOS: Record<string, EdgeScenario> = {
   'the edge of the allowance, 50 ns to 5 us': { pulses: [50, 200, 500, 2000, 5000], tag: '50 ns to 5 us' },
   'the edge of the allowance, 10 and 20 us': { pulses: [10000, 20000], tag: '10 and 20 us' },
@@ -467,11 +467,14 @@ const EDGE_SCENARIOS: Record<string, EdgeScenario> = {
   'the edge of the allowance, coarser spacing': { pulses: [30, 100, 300, 1000, 3000], rangeX: 2.5, tag: 'range x 2.5' },
   'the edge of the allowance, 1 s averaging': { pulses: [30, 100, 300, 1000, 3000], avgSec: 1, tag: '1 s averaging' },
   'the edge of the allowance, 180 s averaging': { pulses: [30, 100, 300, 1000, 3000], avgSec: 180, tag: '180 s averaging' },
+  // (round fourteen's review, follow-up 1: the shot's pulse 10 and 20 % longer than the file declares, its e13; the
+  // simulator draws the trace with the receiver model the analysis assumes, so only a mismatch shows the model's margin)
+  'the edge of the allowance, a pulse longer than declared': { pulses: [1000, 3000, 10000, 20000], pulseX: [1.1, 1.2], tag: 'a longer pulse than declared' },
 };
 
 function* allowanceEdgeOf(family: string, o: EdgeScenario): Generator<FamilyCase> {
   const lambda = o.lambda ?? 1550, nL = BSEngine.atLambda(BSEngine.FIBER_TYPES.G652D.n, lambda), extra = { lambda, avgSec: o.avgSec ?? 30 };
-  for (const pulseNs of o.pulses) {
+  for (const pulseNs of o.pulses) for (const px of o.pulseX ?? [1]) {
     const W = BSEngine.pulseWidthM(pulseNs, nL);
     const B0 = o.tag === undefined ? (pulseNs >= 3000 ? 9000 : 3000) : pulseNs <= 60 ? 1500 : pulseNs < 3000 ? 3000 : pulseNs < 10000 ? 9000 : pulseNs < 20000 ? 25000 : 40000;
     const range0 = o.tag === undefined ? (pulseNs >= 3000 ? 40000 : 20000) : pulseNs < 3000 ? 20000 : pulseNs < 10000 ? 40000 : pulseNs < 20000 ? 100000 : 160000;
@@ -482,15 +485,17 @@ function* allowanceEdgeOf(family: string, o: EdgeScenario): Generator<FamilyCase
     for (const refl of [-14.7, -30, -45, null] as Array<number | null>) for (const [sname, c] of shapes) {
       if (c.length && B - c[2] * W < 3 * W + 20) continue;
       const els = c.length ? [{ t: 'fiber', len: B - c[2] * W }, { t: 'connector', loss: c[0], refl: c[1] }, { t: 'fiber', len: c[2] * W }, { t: 'break', refl }] : [{ t: 'fiber', len: B }, { t: 'break', refl }];
-      const { res, d } = shot(els, pulseNs, range, extra);
-      const bd = d(B);
+      // (a longer real pulse: the trace is drawn with it, the file declares the nominal one)
+      const { res, d } = shot(els, Math.round(pulseNs * px), range, extra);
+      res.settings.pulseNs = pulseNs;
+      const bd = d(B), tag = o.tag === undefined ? '' : px === 1 ? ', ' + o.tag : `, the pulse ${Math.round((px - 1) * 100)} % longer than declared`;
       for (const delta of [-2, 0, 2.5, 3, 4, 5, 6, 8, 10, 12, 16, 0.2 * W, 0.3 * W, 0.4 * W, 0.5 * W, 0.6 * W, 0.8 * W]) {
         let exp = bd + 60;
         for (let i = 0; i < 4; i++) exp = bd + Math.max(0.02 * exp, 50, W) + delta;
         const short = exp - bd;
         for (const mrefl of [refl, null]) {
           if (mrefl === null && refl !== null && delta < 2.5) continue;
-          yield { family, name: `${pulseNs} ns, ${sname} a ${refl ?? 'non-reflective'} dB break at ${B} m, table end ${mrefl === null ? '(no reflectance)' : mrefl + ' dB'} and expected ${short.toFixed(1)} m past it${o.tag ? ', ' + o.tag : ''}`, bytes: () => sorOf(res, [FRONT, { xM: exp, type: 'end', reflDb: mrefl }]), expectedEndM: exp, breakM: bd, W };
+          yield { family, name: `${pulseNs} ns, ${sname} a ${refl ?? 'non-reflective'} dB break at ${B} m, table end ${mrefl === null ? '(no reflectance)' : mrefl + ' dB'} and expected ${short.toFixed(1)} m past it${tag}`, bytes: () => sorOf(res, [FRONT, { xM: exp, type: 'end', reflDb: mrefl }]), expectedEndM: exp, breakM: bd, W };
         }
       }
     }
