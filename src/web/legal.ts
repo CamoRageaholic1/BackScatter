@@ -83,7 +83,7 @@ function retention(f: LegalFacts): string {
       `Each one is deleted ${ttl} after it was last uploaded (uploading the same file again restarts the clock), or when you delete it. ` +
       `One person keeps at most ${f.quota} traces: past that, a new upload is refused, and nothing is deleted to make room. ` +
       `Labels and events you add, and the expected length you give for a trace, are deleted with the trace.</p>` +
-      `<p>For each person who signs in, the database also keeps the account id the sign-in service gives (its issuer and subject), the email and name it states, the role worked out from them and the last day the account was used. These records are not deleted yet, not even when your traces are.</p>`
+      `<p>Each trace's record also holds when it was last opened. For each person who signs in, the database also keeps the account id the sign-in service gives (its issuer and subject), the email and name it states, the role worked out from them and where that role came from, the account's status (in use, or turned off by an administrator), when it was first seen and the last day it was used. These records are not deleted yet, not even when your traces are.</p>`
     );
   }
   if (f.onDisk) {
