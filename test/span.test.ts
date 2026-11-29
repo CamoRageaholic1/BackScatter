@@ -493,3 +493,12 @@ test('no em dash in the span, profile and quality sources or the doc', () => {
 });
 
 export type { Span };
+
+test('profile names that are Object.prototype members are no profile: a ProfileError, never a TypeError (whole-branch audit, parse L2)', () => {
+  for (const name of ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf']) {
+    assert.throws(() => resolveProfile(name), (e: unknown) => e instanceof ProfileError && /is not a named profile/.test((e as Error).message), name);
+    const r = checkProfile({ extends: name });
+    assert.equal(r.ok, false, name);
+    assert.ok(r.errors.some((x) => /is not a named profile/.test(x)), `${name}: ${r.errors.join(' | ')}`);
+  }
+});
