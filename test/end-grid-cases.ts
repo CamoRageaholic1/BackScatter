@@ -578,11 +578,15 @@ export function gateCells(): GridCase[] {
 }
 
 const FULL = !!process.env.END_FAMILY_FULL;
-export const allGridCases = (): GridCase[] => [
-  ...breakGrid(), ...healthyGrid(), ...pulseGrid(), ...tailFamily(FULL ? 1 : 8), ...connectorFamily(FULL ? 1 : 8),
-  ...eventBeforeFamily(FULL ? 1 : 6), ...nearPortFamily(FULL ? 1 : 3), ...reflectiveBeforeFamily(FULL ? 1 : 12),
+const gridCases = (full: boolean): GridCase[] => [
+  ...breakGrid(), ...healthyGrid(), ...pulseGrid(), ...tailFamily(full ? 1 : 8), ...connectorFamily(full ? 1 : 8),
+  ...eventBeforeFamily(full ? 1 : 6), ...nearPortFamily(full ? 1 : 3), ...reflectiveBeforeFamily(full ? 1 : 12),
   ...reviewSevenCases(), ...reviewEightCases(), ...gateCells(), ...namedCases(),
 ];
+/** The grid: every cell under END_FAMILY_FULL=1 (npm run test:end-full), a sample of the families otherwise. */
+export const allGridCases = (): GridCase[] => gridCases(FULL);
+/** Every cell, whatever END_FAMILY_FULL says (to check names against). */
+export const allGridCasesFull = (): GridCase[] => gridCases(true);
 
 // ── a generated sweep off the grid (the reviewers' method): random variants per family, judged only on
 // the answers that are never right. A broken fiber never reads as reaching (or PASS) and points at the
