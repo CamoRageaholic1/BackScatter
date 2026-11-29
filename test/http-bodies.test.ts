@@ -5,6 +5,7 @@ import { connect, type Socket } from 'node:net';
 import { describe, it } from 'node:test';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/http/app.js';
+import { cfTok, fetchText, GATE_ENV } from './gate-tokens.js';
 import { fakeDeps, fakeSor, KEY, KEY2, testConfig } from './service-doubles.js';
 
 const MB = 1024 * 1024;
@@ -137,6 +138,30 @@ describe('the in-flight body budget', () => {
       assert.equal(up.status, 201, await up.text());
     } finally {
       for (const h of open) h.socket.destroy();
+      await app.close();
+    }
+  });
+
+  it('a client that closes while the request is still being checked (the gate fetching its keys) gives its share back', async () => {
+    const slowFetch = async (url: string) => {
+      await quiet(300);
+      return fetchText(url);
+    };
+    const app = await buildApp({ config: testConfig({ ...env, ...GATE_ENV.cloudflare, RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000' }), deps: fakeDeps(), logger: false, gateFetch: slowFetch });
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const port = (app.server.address() as { port: number }).port;
+    const tok = cfTok({ sub: 'tech-1', email: 'tech@example.net' });
+    try {
+      // the first request waits for the gate's keys; the client leaves meanwhile
+      const h = held(port, `POST /v1/traces HTTP/1.1\r\nHost: 127.0.0.1\r\ncf-access-jwt-assertion: ${tok}\r\nContent-Type: application/octet-stream\r\nContent-Length: ${MB}\r\n\r\n`);
+      await quiet(50);
+      h.socket.destroy();
+      await quiet(500);
+      assert.equal(app.lifecycle.bodiesHeld(), 0, 'nothing is held for a client that left');
+      const up = await fetch(`http://127.0.0.1:${port}/v1/traces`, { method: 'POST', headers: { 'cf-access-jwt-assertion': tok, 'content-type': 'application/octet-stream' }, body: Buffer.from(fakeSor()) });
+      assert.equal(up.status, 201, await up.text());
+      assert.equal(app.lifecycle.bodiesHeld(), 0);
+    } finally {
       await app.close();
     }
   });
