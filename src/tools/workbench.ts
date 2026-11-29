@@ -13,7 +13,7 @@
  * are changed only through the REST API (the page), never through the model's tools.
  */
 import type { AnalyzedTrace, SorFile, TraceEvent } from '../contract.js';
-import { measureEventAt } from '../measure/measure.js';
+import type { ManualEvent } from '../measure/measure.js';
 import { bendCheck, bidirectional, cableSummary, compareBaseline } from '../multi/index.js';
 import { shotQuality, worstSeverity, type Finding } from '../quality/quality.js';
 import { cableCsv, cableReportPdf, CONTENT_TYPES, eventsCsv, fiberInputFromTrace, fiberReportPdf, safeDownloadName, sorWithEvents } from '../report/index.js';
@@ -76,10 +76,11 @@ function checkMeasure(sor: SorFile, a: MeasureArgs): CheckedMeasure {
 /**
  * Run checked measurements on the entry the caller read: in a measure worker when the service has the pool (deps.sampleJob,
  * the real wiring: a hard timeout, nothing heavy on the main thread), else in process. The job names only what was read
- * here: the entry's samples (by its sha256), its events as positions, the calls and the request's unit.
+ * here: the entry's samples (by its sha256), its events as positions (or the caller's `neighbors`), the calls and the
+ * request's unit. A refusal of the pool (busy, the key's caps or work budget) throws; a tool's own failure is its outcome.
  */
-async function measureCalls(ctx: ServiceCtx, s: StoredTrace, calls: CheckedMeasure[]): Promise<CallOutcome[]> {
-  const job: SampleJob = { op: 'measure', neighbors: s.trace.events.filter((e) => e.type !== 'front').map((e) => e.xM), calls };
+export async function measureCalls(ctx: ServiceCtx, s: StoredTrace, calls: CheckedMeasure[], neighbors: number[] = s.trace.events.filter((e) => e.type !== 'front').map((e) => e.xM)): Promise<CallOutcome[]> {
+  const job: SampleJob = { op: 'measure', neighbors, calls };
   const out = ctx.deps.sampleJob ? await ctx.deps.sampleJob(s.sor, s.sha256, job, { owner: ctx.principal.ownerKey, units: currentUnits(), signal: ctx.signal }) : runSampleJob(s.sor, job);
   if (out.op !== 'measure' || out.outcomes.length !== calls.length) throw new Error('measure: the job returned a different number of results');
   return out.outcomes;
@@ -131,36 +132,57 @@ export async function measure(ctx: ServiceCtx, traceId: string, a: MeasureArgs):
 // ───────────────────────────── hand-added events ─────────────────────────────
 
 /**
- * Add an event at a cursor: measured from the samples (5-point loss, reflectance, dB/km before it) and stored. The events
- * are read, measured, numbered and written in one step (TraceRepo.mutate), so two adds at once get two different ids.
+ * Add an event at a cursor: measured from the samples (5-point loss, reflectance, dB/km before it) and stored. The
+ * measurement runs first, on the entry this key read (in a measure worker when the service has the pool: the hard timeout
+ * and the key's work budget, as for the cursor tools), then the events are read again, numbered and written in one step
+ * (TraceRepo.mutate), so two adds at once get two different ids. When the trace changed in between (another file, or an
+ * event added or labeled, which moves the measurement's neighbors), the write is skipped and the point measured again on
+ * what is there now; after a third change the add is refused (409 trace_changed) and nothing is written.
  */
 export async function addManualEvent(ctx: ServiceCtx, traceId: string, xM: number): Promise<{ stored: StoredTrace; event: TraceEvent; steps: unknown[]; warnings: string[] }> {
   checkTraceId(traceId);
-  const out = await ctx.repo.mutate(ctx.principal, traceId, (raw) => {
-    const x = checkX(raw.sor, xM, 'x_m');
-    const view = viewOf(raw);
-    const added = raw.added ?? [];
-    if (added.length >= 100) throw new ServiceError(400, 'too_many_events', 'At most 100 hand-added events per trace.');
-    const m = measureEventAt(raw.sor, x, { neighbors: view.trace.events.filter((e) => e.type !== 'front').map((e) => e.xM) });
-    const next = Math.max(0, ...added.map((r) => Number(r.id.slice(4)))) + 1;
-    const rec: ManualEventRecord = {
-      id: `man-${next}`,
-      xM: m.xM,
-      type: m.type === 'reflective' ? 'reflective' : 'nonreflective',
-      lossDb: round(m.lossDb, 3),
-      reflDb: round(m.reflDb, 2),
-      saturated: !!m.saturated,
-      attBeforeDbPerKm: round(m.attBeforeDbPerKm, 3),
-      flags: (m.flags ?? []).filter((f) => /^[a-z0-9-]{1,40}$/.test(f)).slice(0, 6),
-    };
-    const stored = viewOf({ ...raw, added: [...added, rec] });
-    const event = stored.trace.events.find((e) => e.id === rec.id)!;
-    const near = view.trace.events.find((e) => e.type !== 'front' && Math.abs(e.xM - x) < Math.max(2 * raw.sor.data.spacingM, 1));
-    const warnings = cleanList([...(m.warnings ?? []), ...(near ? [`There is already an event (${near.id}) at about this distance; label it instead of adding another if it is the same one.`] : [])], 8, 300);
-    return { write: { added: [...added, rec] }, result: { stored, event, steps: m.steps ?? [], warnings } };
-  });
-  if (!out) throw traceNotFound(ctx, traceId);
-  return out;
+  const neighborsOf = (v: StoredTrace) => v.trace.events.filter((e) => e.type !== 'front').map((e) => e.xM);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const s = await getStored(ctx, traceId);
+    const x = checkX(s.sor, xM, 'x_m');
+    if ((s.added ?? []).length >= 100) throw new ServiceError(400, 'too_many_events', 'At most 100 hand-added events per trace.');
+    const measured = neighborsOf(s);
+    const [o] = await measureCalls(ctx, s, [{ tool: 'event', x_m: x }]);
+    if (!o.ok) throw rethrown(o.error);
+    const m = o.value as unknown as ManualEvent;
+    const out = await ctx.repo.mutate(ctx.principal, traceId, (raw) => {
+      const view = viewOf(raw);
+      const now = neighborsOf(view);
+      // the measurement is a function of the samples, the point and the neighbors: when they are the ones measured, it
+      // is the one this entry would give
+      if (raw.sha256 !== s.sha256 || now.length !== measured.length || now.some((v, i) => v !== measured[i])) return { write: null, result: null };
+      const added = raw.added ?? [];
+      if (added.length >= 100) throw new ServiceError(400, 'too_many_events', 'At most 100 hand-added events per trace.');
+      const next = Math.max(0, ...added.map((r) => Number(r.id.slice(4)))) + 1;
+      const rec: ManualEventRecord = {
+        id: `man-${next}`,
+        xM: m.xM,
+        type: m.type === 'reflective' ? 'reflective' : 'nonreflective',
+        lossDb: round(m.lossDb, 3),
+        reflDb: round(m.reflDb, 2),
+        saturated: !!m.saturated,
+        attBeforeDbPerKm: round(m.attBeforeDbPerKm, 3),
+        flags: (m.flags ?? []).filter((f) => /^[a-z0-9-]{1,40}$/.test(f)).slice(0, 6),
+      };
+      const stored = viewOf({ ...raw, added: [...added, rec] });
+      const event = stored.trace.events.find((e) => e.id === rec.id)!;
+      const near = view.trace.events.find((e) => e.type !== 'front' && Math.abs(e.xM - x) < Math.max(2 * raw.sor.data.spacingM, 1));
+      const warnings = cleanList([...(m.warnings ?? []), ...(near ? [`There is already an event (${near.id}) at about this distance; label it instead of adding another if it is the same one.`] : [])], 8, 300);
+      return { write: { added: [...added, rec] }, result: { stored, event, steps: m.steps ?? [], warnings } };
+    });
+    if (out === null) {
+      // gone (deleted or expired) since the read, or changed: a read tells which
+      if (!(await ctx.repo.get(ctx.principal, traceId))) throw traceNotFound(ctx, traceId);
+      continue;
+    }
+    return out;
+  }
+  throw new ServiceError(409, 'trace_changed', 'The trace changed while the event was being measured (another change was saved at the same time). Add the event again.');
 }
 
 /** Remove a hand-added event (and its label). Events from the file or the engine are not removed: label them "not real". */

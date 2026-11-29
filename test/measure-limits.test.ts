@@ -152,6 +152,93 @@ test('cursor tools: one POST /measure with 8 tools runs in a measure worker (eve
   }
 });
 
+/**
+ * The reviewer's gainer file (whole-branch audit, tools finding 1): 262,144 samples at 6.6 mm, a 1 ns pulse and a 5 dB/km
+ * fall, `k` key events of -0.2 dB (each reads as a gain) and one 3 dB step past them. The possible-gainer check of a fault
+ * answer reads the 5-point loss at every gain event, and on this fall each reading spends its whole splice budget (about
+ * 1.4 s): 28.7 s of main thread for one describe_event at k = 20 before the readings moved to the measure pool.
+ */
+function gainerFile(k: number): { bytes: Uint8Array; stepAtM: number; endM: number } {
+  const n = 1 << 18, dx = 0.0066, endM = 0.9 * n * dx, stepAtM = 0.8 * endM;
+  const r = rng(7), y = new Float32Array(n);
+  const xs = Array.from({ length: k }, (_, i) => endM * (0.05 + (0.7 * i) / k));
+  for (let i = 0; i < n; i++) {
+    const x = i * dx;
+    if (x <= endM) {
+      let v = -5 - (5 * x) / 1000 + 0.001 * gauss(r);
+      for (const p of xs) if (x > p) v += 0.2;
+      if (x > stepAtM) v -= 3;
+      y[i] = v;
+    } else y[i] = -45 + gauss(r);
+  }
+  for (let i = 0; i < 5; i++) y[i] = 0;
+  const events: SorWriteInput['events'] = [
+    { distanceM: 0, spliceLossDb: 0, reflectanceDb: -40, slopeDbPerKm: 0, isEnd: false, kind: 'reflective' },
+    ...xs.map((p) => ({ distanceM: p, spliceLossDb: -0.2, reflectanceDb: 0, slopeDbPerKm: 5, isEnd: false, kind: 'nonreflective' as const })),
+    { distanceM: stepAtM, spliceLossDb: 3, reflectanceDb: 0, slopeDbPerKm: 5, isEnd: false, kind: 'nonreflective' },
+    { distanceM: endM, spliceLossDb: 0, reflectanceDb: -30, slopeDbPerKm: 5, isEnd: true, kind: 'reflective' },
+  ];
+  const bytes = writeSor({
+    wavelengthNm: 1550, pulseNs: 1, groupIndex: 1.4682, backscatterCoefDb: -81.9, spacingM: dx, samplesDb: y, events,
+    general: { cableId: 'C', fiberId: '1', comment: 'gainers' }, averagingTimeS: 30, timestamp: 1700000000,
+    eventSummary: { totalLossDb: 0, fiberStartM: 0, fiberLengthM: endM },
+  });
+  return { bytes, stepAtM, endM };
+}
+
+test('possible gainers: on a file with 20 gain events, find_fault, describe_event and POST /events run their readings in a measure worker (event-loop delay under 250 ms), and the answer says what was not read', async () => {
+  const KEY = 'limits-key-0123456789abcdef0123';
+  const config = loadConfig({ AUTH_MODE: 'apikey', API_KEYS: KEY, LOG_LEVEL: 'silent', RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000' });
+  const deps = defaultDeps(config);
+  const app = await buildApp({ config, deps, logger: false });
+  const auth = { authorization: `Bearer ${KEY}` };
+  const mcpHeaders = { ...auth, 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
+  try {
+    const { bytes, stepAtM, endM } = gainerFile(20);
+    const up = (await app.inject({ method: 'POST', url: '/v1/traces', headers: { ...auth, 'content-type': 'application/octet-stream' }, payload: Buffer.from(bytes) })).json();
+    assert.ok(up.id, JSON.stringify(up).slice(0, 300));
+    const events = (up.trace?.events ?? []) as Array<{ id: string; type: string }>;
+    const gains = events.filter((e) => e.type === 'gain');
+    assert.equal(gains.length, 20, 'the analysis reads every key event as a gain');
+    // (the monitor samples on a timer: it stays on 50 ms past each answer, so a request that held the loop to its end is seen)
+    const held = async (what: string, run: () => Promise<{ statusCode: number; body: string }>) => {
+      const delay = monitorEventLoopDelay({ resolution: 10 });
+      delay.enable();
+      await new Promise((res) => setTimeout(res, 50));
+      const t0 = Date.now();
+      const r = await run();
+      const ms = Date.now() - t0;
+      await new Promise((res) => setTimeout(res, 50));
+      delay.disable();
+      assert.ok(r.statusCode < 500, `${what}: ${r.statusCode} ${r.body.slice(0, 300)}`);
+      assert.ok(delay.max / 1e6 < 250, `${what}: the event loop was held ${Math.round(delay.max / 1e6)} ms (p99 ${Math.round(delay.percentile(99) / 1e6)} ms) during a ${ms} ms request`);
+      return r;
+    };
+    const tool = (id: number, name: string, args: Record<string, unknown>) => () => app.inject({ method: 'POST', url: '/mcp', headers: mcpHeaders, payload: { jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } } });
+    const answerOf = (r: { body: string }): { warnings: string[]; confidence: string; event_id?: string } => {
+      const line = r.body.split('\n').find((l) => l.startsWith('data: ')) ?? r.body;
+      const msg = JSON.parse(line.startsWith('data: ') ? line.slice(6) : line) as { result: { isError?: boolean; structuredContent?: unknown; content: Array<{ text: string }> } };
+      assert.ok(!msg.result.isError, msg.result.content[0]?.text.slice(0, 300));
+      return (msg.result.structuredContent ?? JSON.parse(msg.result.content[0].text)) as { warnings: string[]; confidence: string };
+    };
+    // (at the expected length the fiber reaches its end, so the pick is the loss: the step)
+    const ff = answerOf(await held('find_fault', tool(1, 'find_fault', { trace_id: up.id, expected_length_m: Math.round(endM) })));
+    const step = events.find((e) => e.type !== 'gain' && e.type !== 'front' && e.type !== 'end' && e.type !== 'launch');
+    assert.ok(step, `the 3 dB step at ${stepAtM.toFixed(0)} m is an event`);
+    const de = answerOf(await held('describe_event', tool(2, 'describe_event', { trace_id: up.id, event_id: step.id })));
+    for (const [name, a] of [['find_fault', ff], ['describe_event', de]] as const) {
+      // every reading on this fall spends its whole budget: the job reads what fits under its ceiling and says the rest was not read
+      assert.ok(a.warnings.some((w) => /The possible-gainer check read \d+ of the 20 events that read as a gain/.test(w)), `${name}: ${a.warnings.join(' | ')}`);
+      assert.equal(a.confidence, 'low', name);
+    }
+    const e = await held('POST /events', () => app.inject({ method: 'POST', url: `/v1/traces/${up.id}/events`, headers: auth, payload: { x_m: stepAtM * 0.5 } }));
+    assert.equal(e.statusCode, 201, e.body.slice(0, 300));
+  } finally {
+    await app.close();
+    await deps.close?.();
+  }
+});
+
 test('cursor tools: one measure call on 1,048,576 samples at 0.05 mm finishes in under 2 s through the pool, and counts no more than its budget', async () => {
   // The single-call cost (the 38 s case): it passes the clock only because the budget stops the search (about 0.9 s here),
   // so the counted work is asserted too, on the same call in process: on a slow machine the clock may fail, the count not.

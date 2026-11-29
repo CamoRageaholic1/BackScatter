@@ -1,12 +1,14 @@
 /**
- * The worker pool for jobs on a stored trace's samples (measure-job.ts: the cursor measurements), on the shared mechanics
+ * The worker pool for jobs on a stored trace's samples (measure-job.ts: the cursor measurements, the possible-gainer readings), on the shared mechanics
  * in worker-pool.ts. A pool of its own, apart from the analysis pool, so a burst of uploads cannot hold back measurements
  * and a burst of measurements cannot hold back uploads.
  *
  * The unit of work is one tool: a request of 8 measurements is 8 jobs, queued together (all or none) and served
  * round-robin with every other owner's jobs, so another key waits for a tool or two, never for a whole batch, and a tool
  * stopped at the timeout loses its own result only (an error entry, as when a measurement fails; the others answer as
- * before). The results come back in the request's order.
+ * before). The results come back in the request's order. A gainers job (the possible-gainer readings of a fault answer)
+ * is one job: its readings share one ceiling of work (measure-job.ts, GAINER_JOB_UNITS) under the same timeout, and a
+ * job stopped there is the caller's to report (finding.ts says the check is incomplete).
  *
  * Limits (the service derives them from the analysis settings and the auth mode, src/config.ts `measure`):
  *  - `size` workers, `queue` jobs waiting (503 measure_busy beyond), `perOwner` jobs in flight per owner (429
@@ -29,7 +31,7 @@
 import type { Worker } from 'node:worker_threads';
 import type { MeasureSor } from '../measure/measure.js';
 import type { Units } from '../units.js';
-import { jobMaxUnits, jobUnits, MEASURE_CACHE, samplesOf, sorFingerprint, thrownOf, type CallOutcome, type SampleJob, type SampleJobOut } from './measure-job.js';
+import { jobMaxUnits, jobUnits, MEASURE_CACHE, samplesOf, sorFingerprint, thrownOf, type AnyJob, type AnyJobOut, type CallOutcome, type JobOutOf } from './measure-job.js';
 import { cleanText } from './sanitize.js';
 import { ServiceError } from './service.js';
 import { WorkerPool } from './worker-pool.js';
@@ -135,7 +137,7 @@ export interface MeasurePoolOptions {
 interface Reply {
   need?: string;
   ok?: boolean;
-  out?: SampleJobOut;
+  out?: AnyJobOut;
   message?: string;
 }
 
@@ -143,12 +145,12 @@ interface Reply {
 const RAN = new Set(['measure_timeout', 'measure_failed']);
 
 /** One tool's job of a measure request (`calls` of one), or the whole job for any other kind. */
-function partsOf(job: SampleJob): SampleJob[] {
+function partsOf(job: AnyJob): AnyJob[] {
   return job.op === 'measure' ? job.calls.map((c) => ({ op: 'measure', neighbors: job.neighbors, calls: [c] })) : [job];
 }
 
 export class MeasurePool {
-  private pool: WorkerPool<SampleJobOut>;
+  private pool: WorkerPool<AnyJobOut>;
   private work: WorkBudget | null;
 
   private fairBy: 'owner' | 'request';
@@ -159,7 +161,7 @@ export class MeasurePool {
     this.work = o.work ? new WorkBudget(o.work, o.now) : null;
     this.fairBy = o.fairBy ?? 'owner';
     this.deadlineMs = o.deadlineMs;
-    this.pool = new WorkerPool<SampleJobOut>({
+    this.pool = new WorkerPool<AnyJobOut>({
       size: o.size,
       timeoutMs: o.timeoutMs,
       queue: o.queue,
@@ -186,7 +188,11 @@ export class MeasurePool {
    * the outcomes (as a measurement's own error is; `measure()` throws it, `measureMany` makes it an entry); a refusal
    * (busy, the caps, the work budget) or the shutdown fails the whole call.
    */
-  async run(sor: MeasureSor, sha256: string, job: SampleJob, info: { owner?: string; units: Units; signal?: AbortSignal }): Promise<SampleJobOut> {
+  async run<J extends AnyJob>(sor: MeasureSor, sha256: string, job: J, info: { owner?: string; units: Units; signal?: AbortSignal }): Promise<JobOutOf<J>> {
+    return (await this.runJob(sor, sha256, job, info)) as JobOutOf<J>;
+  }
+
+  private async runJob(sor: MeasureSor, sha256: string, job: AnyJob, info: { owner?: string; units: Units; signal?: AbortSignal }): Promise<AnyJobOut> {
     const owner = info.owner ?? 'local';
     const parts = partsOf(job);
     if (this.work) {
@@ -196,7 +202,7 @@ export class MeasurePool {
     // built once, when the first job of the request is accepted: the request's samples and their fingerprint
     let shared: { samples: MeasureSor; fp: string } | null = null;
     const samples = () => (shared ??= ((s) => ({ samples: s, fp: sorFingerprint(s) }))(samplesOf(sor)));
-    const exchange = (part: SampleJob) => () => {
+    const exchange = (part: AnyJob) => () => {
       const { samples: sm, fp } = samples();
       return {
         message: { op: 'job', sha256, fp, units: info.units, job: part },
@@ -208,7 +214,7 @@ export class MeasurePool {
         },
         // each tool pays as it ends, before its slot frees: what it counted, or its whole tool budget when it was stopped
         // in its worker (its work unknown); a tool that never ran pays nothing
-        settled: (o: { ok: true; value: SampleJobOut } | { ok: false; error: Error }) => {
+        settled: (o: { ok: true; value: AnyJobOut } | { ok: false; error: Error }) => {
           if (!this.work) return;
           if (o.ok) this.work.charge(owner, jobUnits(o.value));
           else if (o.error instanceof ServiceError && RAN.has(o.error.code)) this.work.charge(owner, jobMaxUnits(part));
@@ -226,7 +232,7 @@ export class MeasurePool {
         return e;
       },
     });
-    const outs = settled.map((r): SampleJobOut | Error => (r.status === 'fulfilled' ? r.value : (r.reason as Error)));
+    const outs = settled.map((r): AnyJobOut | Error => (r.status === 'fulfilled' ? r.value : (r.reason as Error)));
     // a failure that is not the tool's own (the shutdown, a reply that is not a result) fails the call, as before
     const ownError = (o: Error) => withdrawn.has(o) || (o instanceof ServiceError && RAN.has(o.code));
     const fatal = outs.find((o): o is Error => o instanceof Error && !ownError(o));
@@ -235,7 +241,7 @@ export class MeasurePool {
       if (outs[0] instanceof Error) throw outs[0];
       return outs[0];
     }
-    return { op: 'measure', outcomes: outs.map((o): CallOutcome => (o instanceof Error ? { ok: false, error: thrownOf(o), units: 0 } : o.outcomes[0])) };
+    return { op: 'measure', outcomes: outs.map((o): CallOutcome => (o instanceof Error ? { ok: false, error: thrownOf(o), units: 0 } : o.op === 'measure' ? o.outcomes[0] : { ok: false, error: { message: 'not a measurement' }, units: 0 })) };
   }
 
   /** Work units `owner` has left (for tests); null without a work budget. */

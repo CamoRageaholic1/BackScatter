@@ -22,7 +22,6 @@ import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import { reviewAvailable } from '../config.js';
 import type { SorFile, TraceEvent } from '../contract.js';
-import { spliceLoss } from '../measure/measure.js';
 import type { PlotImage } from '../report/trace-png.js';
 import type { StoredTrace } from '../store.js';
 import { compactEvent } from '../tools/compact.js';
@@ -31,6 +30,7 @@ import { plotInputOf, renderPlotCached } from '../tools/plot.js';
 import { cleanText, round, untrustedBlock } from '../tools/sanitize.js';
 import { allEvents, getStored, resolutionM, sameStoredTrace, ServiceError, traceNotFound } from '../tools/service.js';
 import type { ServiceCtx } from '../tools/types.js';
+import { measureCalls } from '../tools/workbench.js';
 import { currentUnits, fmtDist, withDefaultUnits } from '../units.js';
 import { createAnthropicClient } from './anthropic.js';
 import { withRetry } from './client.js';
@@ -348,18 +348,26 @@ export function checkObservations(list: ObsIn[], sn: Snapper, fileGrams: Set<str
   return { kept, dropped: { count: Object.values(reasons).reduce((a, b) => a + b, 0), reasons }, quoted };
 }
 
-/** The code's measurement at a spot: the event's loss, else a 5-point LSA loss on the samples. */
-function measureAt(stored: StoredTrace, o: CheckedObservation, sn: Snapper): ReviewObservation['measured'] {
-  if (o.event) {
-    const l = o.event.lossDb;
-    return typeof l === 'number' && Number.isFinite(l) ? { loss_db: round(l, 2)!, method: 'event table' } : undefined;
-  }
-  try {
-    const r = spliceLoss(stored.sor, o.x_m, { neighbors: sn.events.map((e) => e.xM) });
-    return typeof r.lossDb === 'number' && Number.isFinite(r.lossDb) ? { loss_db: round(r.lossDb, 2)!, method: '5-point LSA' } : undefined;
-  } catch {
-    return undefined;
-  }
+/**
+ * The code's measurement at each spot: the event's loss, else a 5-point LSA loss on the samples. The losses run as one
+ * measure job on the entry the review read (in a measure worker when the service has the pool: the hard timeout and the
+ * key's work budget, nothing heavy on the main thread), at most MAX_OBSERVATIONS splices. A spot the splice cannot measure
+ * (a dead zone, the edge of the record, or its tool stopped in its worker) has no measurement; a refusal of the pool
+ * (busy, the key's caps or work budget) fails the review.
+ */
+async function measureAll(ctx: ServiceCtx, stored: StoredTrace, kept: CheckedObservation[], sn: Snapper): Promise<Array<ReviewObservation['measured']>> {
+  const spots = kept.filter((o) => !o.event);
+  const outcomes = spots.length ? await measureCalls(ctx, stored, spots.map((o) => ({ tool: 'splice' as const, x_m: o.x_m })), sn.events.map((e) => e.xM)) : [];
+  let next = 0;
+  return kept.map((o): ReviewObservation['measured'] => {
+    if (o.event) {
+      const l = o.event.lossDb;
+      return typeof l === 'number' && Number.isFinite(l) ? { loss_db: round(l, 2)!, method: 'event table' } : undefined;
+    }
+    const r = outcomes[next++];
+    const loss = r && r.ok ? r.value.lossDb : undefined;
+    return typeof loss === 'number' && Number.isFinite(loss) ? { loss_db: round(loss, 2)!, method: '5-point LSA' } : undefined;
+  });
 }
 
 function displayOf(o: CheckedObservation): string {
@@ -550,8 +558,9 @@ async function reviewIn(ctx: ServiceCtx, input: ReviewInput, opts: ReviewOptions
   const m = stored.trace.meta;
   const fileGrams = fileTextGrams([stored.fileName, m.cableId, m.fiberId, m.locationA, m.locationB, m.operator, m.comment, ...(stored.sor.events ?? []).map((e) => e.comment)]);
   const { kept, dropped } = checkObservations(parsed.observations, sn, fileGrams);
+  const measuredAll = await measureAll(ctx, stored, kept, sn);
   const observations: ReviewObservation[] = kept.map((o, i) => {
-    const measured = measureAt(stored, o, sn);
+    const measured = measuredAll[i];
     return {
       id: `ai-${i + 1}`,
       kind: o.kind,

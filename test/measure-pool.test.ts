@@ -22,7 +22,7 @@ import { loadConfig, MEASURE_TIMEOUT_MS, MEASURE_WORK } from '../src/config.js';
 import { buildApp } from '../src/http/app.js';
 import { MEASURE_LIMITS } from '../src/measure/measure.js';
 import { parseSor } from '../src/sor/parse.js';
-import { MEASURE_CACHE, runSampleJob, SampleCache, samplesOf, sorCacheBytes, sorFingerprint, type SampleJob } from '../src/tools/measure-job.js';
+import { MEASURE_CACHE, runSampleJob, SampleCache, samplesOf, sorCacheBytes, sorFingerprint, type AnyJob, type SampleJob } from '../src/tools/measure-job.js';
 import { MEASURE_WORKER_HEAP, MeasurePool, RetryLaterError } from '../src/tools/measure-pool.js';
 import { writeSor } from '../src/sor/write.js';
 import { analyzeBytes, ServiceError } from '../src/tools/service.js';
@@ -444,7 +444,7 @@ describe('measure pool: the sample cache', () => {
 
 describe('measure pool: what stays on the main thread', () => {
   it("another key's trace (404) and a bad argument (400) never post a job; a good request posts one job with what was read", async () => {
-    const jobs: Array<{ sha: string; job: SampleJob; owner: string; units: string }> = [];
+    const jobs: Array<{ sha: string; job: AnyJob; owner: string; units: string }> = [];
     const deps: Deps = { ...fakeDeps(), sampleJob: async (sor, sha, job, info) => (jobs.push({ sha, job, owner: info.owner, units: info.units }), runSampleJob(sor, job)) };
     const app = await buildApp({ config: testConfig({ RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000' }), deps, logger: false });
     try {
@@ -467,7 +467,9 @@ describe('measure pool: what stays on the main thread', () => {
       assert.ok(id === jobs[0].sha.slice(0, 16), "the job names the sha256 of the entry this key read");
       assert.equal(jobs[0].units, 'ft');
       assert.notEqual(jobs[0].owner, '');
-      assert.deepEqual(jobs[0].job.calls.map((c) => c.tool), ['level', 'orl'], 'only the calls that passed the checks');
+      const j0 = jobs[0].job;
+      assert.ok(j0.op === 'measure', 'a measure job');
+      assert.deepEqual(j0.calls.map((c) => c.tool), ['level', 'orl'], 'only the calls that passed the checks');
       assert.deepEqual(ok.json().results.map((r: { tool: string; error?: unknown }) => [r.tool, !!r.error]), [['level', false], ['level', true], ['orl', false]]);
     } finally {
       await app.close();
