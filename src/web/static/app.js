@@ -229,6 +229,7 @@
     else if (opts.json !== undefined) { headers['content-type'] = 'application/json'; body = JSON.stringify(opts.json); }
     return fetch(withUnit(path), { method: opts.method || (body ? 'POST' : 'GET'), headers: headers, body: body, credentials: 'same-origin', redirect: 'manual', cache: 'no-store', signal: opts.signal })
       .then(function (res) {
+        if (res.headers && res.headers.get) noteTermsOnServer(res.headers.get('x-terms-version'));
         if (res.type === 'opaqueredirect' || res.status === 0) {
           var r = new Error('Your sign-in has ended. Reload the page to sign in again.');
           r.status = 401;
@@ -704,6 +705,7 @@
       xhr.onabort = function () { var e = new Error('Canceled'); e.name = 'AbortError'; reject(e); };
       xhr.ontimeout = function () { reject(bad('The upload timed out.')); };
       xhr.onload = function () {
+        noteTermsOnServer(xhr.getResponseHeader('x-terms-version'));
         var data = null;
         try { data = JSON.parse(xhr.responseText); } catch (e) { data = null; }
         var path = '';
@@ -3924,7 +3926,7 @@ $('t-ai').addEventListener('change', function () { state.showAi = $('t-ai').chec
   var termsGate = $('terms-gate');
   var termsOk = false, termsFrom = null, termsBusy = false;
   function termsVersion() { return String($('tg-ver').textContent || '').trim(); }
-  // The terms version the server reports (/v1/status terms_version) against
+  // The terms version the server reports (/v1/status terms_version, and the X-Terms-Version header of every answer) against
   // the version this page shows: another one means the server's terms or its Privacy text changed after this page was
   // loaded: the agreement no longer stands, and this page carries the old text, so the person is asked to reload and agree.
   function noteTermsOnServer(v) {

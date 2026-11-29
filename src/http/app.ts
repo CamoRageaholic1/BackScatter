@@ -477,6 +477,9 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
 
   // ── request pipeline: ids, host check, CORS, auth, rate limit ──
   app.addHook('onRequest', async (req, reply) => {
+    // The terms version on every answer: the page compares it with the version it shows and asks again when they differ
+    // (no extra request; /v1/status carries it too)
+    reply.header('x-terms-version', termsVersion);
     const gone = new AbortController();
     clientGone.set(req, gone.signal);
     reply.raw.once('close', () => {

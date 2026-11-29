@@ -47,6 +47,8 @@ The measure pool (`measure_busy` 503, `too_many_measurements` 429, `rate_limited
 
 ### POST /v1/terms/accept
 
+Every answer carries the current terms version in an `X-Terms-Version` header (and `/v1/status` in `terms_version`): the web page compares it with the version it shows and asks again when they differ.
+
 The web page's click to accept the terms of use. Before a browser has agreed to the current terms version, the page shows the terms in a dialog that blocks the rest of the page, and **I agree** sends this request. Scope `read` (any credential the server accepts, including the no-key modes); rate-limit cost 1.
 
 ```json
