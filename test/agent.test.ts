@@ -124,6 +124,9 @@ describe('agent loop (Chat Completions)', () => {
     assert.equal(r.traceId, id);
     assert.equal(r.finding?.event_id, 'sor-3', "the answer is this trace's own");
     assert.ok(!r.alternative, 'no other fiber comes back as an alternative');
+    // and the model's words are withheld after it tried another trace (tools recheck F-C)
+    assert.equal(r.modelNote, undefined);
+    assert.equal(r.modelNoteWithheld, true);
     const sent = JSON.stringify(since(n).map((q) => q.body));
     assert.ok(!sent.includes('OTHER-FIBER-NOTE'), "the other trace's file text never went to the provider");
     assert.match(sent, new RegExp(`This question is about one trace only\\. Use trace_id ${id}\\.`));
