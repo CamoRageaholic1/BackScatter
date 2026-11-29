@@ -145,7 +145,7 @@ export async function openBackbone(config: Config, deps: Deps, o: BackboneOption
       cacheMaxAgeMs: Math.min(CACHE_MAX_AGE_MS, config.traceTtlMs),
     });
     const directory = new PrincipalDirectory({ db, orgId, peopleMax: s.peopleMax });
-    const sweeper = new RetentionSweeper({ sweep: () => repo.sweepExpired(), log: o.log, ...(o.sweepIntervalMs ? { intervalMs: o.sweepIntervalMs } : {}), ...(o.sweepFirstMs ? { firstMs: o.sweepFirstMs } : {}) });
+    const sweeper = new RetentionSweeper({ sweep: () => repo.sweepExpired({ orgSlug: s.orgSlug }), log: o.log, ...(o.sweepIntervalMs ? { intervalMs: o.sweepIntervalMs } : {}), ...(o.sweepFirstMs ? { firstMs: o.sweepFirstMs } : {}) });
     sweeper.start();
     return {
       repo,

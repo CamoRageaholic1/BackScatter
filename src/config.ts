@@ -659,6 +659,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   // Paths
   const absOrNull = (p: string | null) => (p ? (isAbsolute(p) ? p : resolve(process.cwd(), p)) : null);
   const persistDir = absOrNull(e.PERSIST_DIR);
+  // Like every other setting, a database-only one with a value it can never take is refused, database or not; a valid one
+  // without a database is only named in a startup warning (ignoredStoreSettings).
+  if (e.ORG_SLUG && !ORG_SLUG_RE.test(e.ORG_SLUG)) issues.push('ORG_SLUG must be 1 to 40 lower-case letters, digits, - and _, starting with a letter or digit');
   const database = databaseSettings(e, issues, prod, !!persistDir, { local: !!opts.local, present });
   // The HTTP service keeps its traces in the database when one is configured; the local entry points never do.
   const dbStore = !!database && !opts.local;
@@ -858,11 +861,8 @@ function databaseSettings(e: z.infer<typeof EnvSchema>, issues: string[], prod: 
     }
   }
   // The trace store settings. The local entry points keep no traces in the database, so only the connection matters there.
+  // ORG_SLUG itself is checked in loadConfig, with or without a database.
   const orgSlug = e.ORG_SLUG ?? 'default';
-  if (!ORG_SLUG_RE.test(orgSlug)) {
-    issues.push('ORG_SLUG must be 1 to 40 lower-case letters, digits, - and _, starting with a letter or digit');
-    ok = false;
-  }
   let blobDir: string | null = null;
   if (!at.local) {
     if (!e.BLOB_DIR) {

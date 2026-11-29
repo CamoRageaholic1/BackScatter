@@ -48,13 +48,14 @@ const PINNED_PRIVACY_SHOWN: Record<string, Record<string, string>> = {
     'Bedrock, traces on disk': 'ed45fb95e4a3378d4fe15fec77c4bfb6e9b82473616d5c710114b1b20aea728a',
     'Bedrock with second opinion, traces in memory': '98d0100bbedd0b809d911941819223e4bff5f9c82a017c86ff2bb8b9975714be',
     'Bedrock with second opinion, traces on disk': '74293b471b45bee288eabd5b483a8511ecbc37f810f5e97584a96078f5838659',
-    // the database readings, added with backbone step I7 (the first build that keeps traces in a database): no deployment
-    // showed them before, so nobody agreed to another text under this version, and the readings above are unchanged
-    'no AI, traces in the database': '0b3d346d46c29f8925b8a2a920f8ce1d3e74ae7bacff67b165641bedaa2e4663',
-    'Anthropic, traces in the database': '16fd6bbdf6c6224d5bbbbedbc098ca8cf39c9f329bfd8ae48b0ef0278078bc96',
-    'Anthropic with second opinion, traces in the database': '0e733b0157f0777fe8848aab07f1c7115dea0f6ad820b790f241effb9259abfe',
-    'Bedrock, traces in the database': '4abd9bc736f8a35ac79574546fbad5402d1825621cfcfbb8d71a1c6977b7221a',
-    'Bedrock with second opinion, traces in the database': '0f347b769b393c661b31938b3ed851523fb95bf40ac02afe5b97f721f1775917',
+    // the database readings, added with backbone step I7 (the first build that keeps traces in a database) and re-pinned in
+    // its fix round with what is kept about a person: no deployment showed them, and no tag holds this version, so nobody
+    // agreed to another text under it; the readings above are unchanged
+    'no AI, traces in the database': '50c2536adad4ae1cfeb12a41145147eaa976eeb70c12c89798f34ee8fab6f13d',
+    'Anthropic, traces in the database': '03e46a16390578be49be305daa94e3faa72f7a5a5c7099ceedbe21562cbd6c30',
+    'Anthropic with second opinion, traces in the database': '86c0563482b505e01117d526d0685e0a340cb346a344622539304734bce36526',
+    'Bedrock, traces in the database': '648e26299f0060f49b971c9fab348a9cbc127c8edb3b08d49edc46d7800d3322',
+    'Bedrock with second opinion, traces in the database': '0a2dc3f66c2711c32cf2ac81d8ae1938d54ce46bcc751d8df54e3b5a22eae6e8',
   },
 };
 const AI_MODES: Array<[string, LegalFacts['ai'], boolean]> = [
