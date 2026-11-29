@@ -92,12 +92,18 @@ render() {
   need_file secrets.env
   need_file oidc.env
   grep -Eq '^clientID=.+' oidc.env && grep -Eq '^clientSecret=.+' oidc.env || die "oidc.env needs clientID= and clientSecret= (the app registration)"
-  if grep -Eq '^(AUTH_MODE|AUTH_PROXY|AUTH_ALB_ARN|AUTH_ALB_ISSUER|AUTH_ALB_CLIENT_ID|TRUST_PROXY|ENVIRONMENT|PERSIST_DIR|ALLOW_INSECURE|AGENT_ALLOW_NON_AWS|AUTH_ALLOW_TEST_ENDPOINTS|AUTH_KEYS_URL)=' config.env; then
-    die "config.env must not set AUTH_MODE, AUTH_PROXY, AUTH_ALB_ARN, AUTH_ALB_ISSUER, AUTH_ALB_CLIENT_ID, TRUST_PROXY, ENVIRONMENT or PERSIST_DIR (deploy.sh and the Deployment set them), or the test-only switches ALLOW_INSECURE, AGENT_ALLOW_NON_AWS, AUTH_ALLOW_TEST_ENDPOINTS and AUTH_KEYS_URL"
-  fi
+  # secrets.env is the last envFrom source, so a name there would win over the gate's ConfigMap: both files are checked.
+  # (Names only: grep reads the start of each line and prints nothing.)
+  local f
+  for f in config.env secrets.env; do
+    if grep -Eq '^(AUTH_MODE|AUTH_PROXY|AUTH_ALB_ARN|AUTH_ALB_ISSUER|AUTH_ALB_CLIENT_ID|TRUST_PROXY|ENVIRONMENT|PERSIST_DIR|ALLOW_INSECURE|AGENT_ALLOW_NON_AWS|AUTH_ALLOW_TEST_ENDPOINTS|AUTH_KEYS_URL)=' "$f"; then
+      die "$f must not set AUTH_MODE, AUTH_PROXY, AUTH_ALB_ARN, AUTH_ALB_ISSUER, AUTH_ALB_CLIENT_ID, TRUST_PROXY, ENVIRONMENT or PERSIST_DIR (deploy.sh and the Deployment set them), or the test-only switches ALLOW_INSECURE, AGENT_ALLOW_NON_AWS, AUTH_ALLOW_TEST_ENDPOINTS and AUTH_KEYS_URL"
+    fi
+  done
   # The ALB writes its OIDC client ID into every signed header; the service checks it against this (AUTH_ALB_CLIENT_ID).
   ALB_CLIENT_ID=$(sed -n 's/^clientID=//p' oidc.env | head -n 1 | tr -d '\r')
-  printf '%s' "$ALB_CLIENT_ID" | grep -Eq '^[!-~]{1,256}$' || die "oidc.env clientID must be 1 to 256 printable characters with no spaces"
+  # (the length apart: the BSD grep on a Mac refuses a repetition count over 255)
+  { [ "${#ALB_CLIENT_ID}" -ge 1 ] && [ "${#ALB_CLIENT_ID}" -le 256 ] && printf '%s' "$ALB_CLIENT_ID" | grep -Eq '^[!-~]+$'; } || die "oidc.env clientID must be 1 to 256 printable characters with no spaces"
   printf '%s' "$ALB_CLIENT_ID" | grep -q ',' && die "oidc.env clientID must not contain a comma"
 
   local replicas=1

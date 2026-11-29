@@ -8,6 +8,7 @@ Entries are written by hand: nothing generates them from `git log` or the tag me
 
 ### Security
 
+- `deploy/eks/deploy.sh` refuses a `secrets.env` that sets a pinned name (`AUTH_ALB_ARN`, `AUTH_ALB_ISSUER`, `AUTH_ALB_CLIENT_ID`, `AUTH_MODE`, `TRUST_PROXY`, `ENVIRONMENT`, `PERSIST_DIR` and the test-only switches), as it did `config.env`: `secrets.env` is the last `envFrom` source, so it could override the gate's checks. The `oidc.env` client ID check also works with the BSD grep on a Mac (it refused every ID with "maximum repetition exceeds 255").
 - The parser keeps at most 4 KiB of each header text field (cable and fiber ids, locations, operator, comment, the supplier fields), cut at a character boundary with a warning: a 20 MB file with a 9.9 M character comment used to keep all of it in the store, outside its byte count. Samples, events and event comments are read as before.
 - One key runs at most `ANALYZE_WORKERS - 1` analyses at once (at least 1), as it already did measurements, so with two workers one key with slow files cannot hold both while another key's upload waits. The no-key modes keep every worker.
 - `LOG_LEVEL=trace` no longer writes credentials: the multipart plugin logs its options with every request header at trace level (the API key, the gate's cookie, the signed sign-in token), and every logged headers object is now redacted whole.

@@ -41,7 +41,7 @@ cp oidc.env.example oidc.env          # clientID and clientSecret from step 1
 chmod 600 secrets.env oidc.env
 ```
 
-No comments after values in these files (Kubernetes reads them literally). `config.env` cannot set sign-in or the trace directory: the Deployment pins `AUTH_MODE=proxy`, `AUTH_PROXY=alb`, `TRUST_PROXY=1` (one proxy, the ALB: the client address is the `X-Forwarded-For` entry the ALB added), `ENVIRONMENT=production` and `PERSIST_DIR=/data/traces`, and `deploy.sh` supplies the ALB ARN and issuer (it refuses a `config.env` that sets any of them).
+No comments after values in these files (Kubernetes reads them literally). `config.env` cannot set sign-in or the trace directory: the Deployment pins `AUTH_MODE=proxy`, `AUTH_PROXY=alb`, `TRUST_PROXY=1` (one proxy, the ALB: the client address is the `X-Forwarded-For` entry the ALB added), `ENVIRONMENT=production` and `PERSIST_DIR=/data/traces`, and `deploy.sh` supplies the ALB ARN, issuer and client ID (it refuses a `config.env` or a `secrets.env` that sets any of them, or the test-only switches: `secrets.env` is read last, so a name there would win over the gate's values).
 
 ## 3. Build and push the image
 
