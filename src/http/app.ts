@@ -133,6 +133,8 @@ export interface Lifecycle {
 const SHUTDOWN_REASON = new Error('shutting_down');
 const shutdownError = () => new ServiceError(503, 'shutting_down', 'The service is shutting down and stopped this request. Send it again in a few seconds; another instance will take it.');
 const stoppedByShutdown = (signal: AbortSignal) => signal.aborted && signal.reason === SHUTDOWN_REASON;
+/** How a request that failed ended, for its audit record: the error's code (the database's is store_unavailable). */
+const failedAs = (err: unknown): string => (err instanceof ServiceError ? err.code : err instanceof DbError ? 'store_unavailable' : 'internal_error');
 
 /**
  * The requests that write an audit record: refused with 503 audit_unavailable while the audit file cannot be written. HEAD on
@@ -1213,7 +1215,9 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       const askCtx: ServiceCtx = { ...ctx, pinned };
       // a failed model call is logged by its kind only (src/agent/loop.ts providerErrorKind), never the provider's text
       const onEvent = (e: { type: string; detail?: string }) => { if (e.type === 'model_error') req.log.warn({ trace: traceId, provider_error: e.detail }, 'model call failed'); };
-      const run = () => ask(askCtx, { traceId, note, expectedLengthM }, { ...(opts.modelClient ? { client: opts.modelClient } : {}), signal, onEvent });
+      // once the provider was called, the ask is audited whatever happens after (the record says how it ended)
+      let called = false;
+      const run = () => ask(askCtx, { traceId, note, expectedLengthM }, { ...(opts.modelClient ? { client: opts.modelClient } : {}), signal, onEvent, onProviderCall: () => { called = true; } });
       // A multipart form can carry units too; it is read after the hook, so it applies here.
       // Ended by shutdown: the model may already have had the trace data, so the record is written, saying how it ended.
       const stopped = async () => {
@@ -1225,11 +1229,18 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
         result = await (askUnits ? withUnits(askUnits, run) : run());
       } catch (err) {
         if (stoppedByShutdown(signal)) throw await stopped();
+        if (called) auditFor(req)({ action: 'ask', trace_id: traceId, trace_sha: pinned.sha256, status: failedAs(err) });
         throw err;
       }
       if (stoppedByShutdown(signal)) throw await stopped(); // the agent answers an abort with its deterministic fallback: not what was asked
       req.log.info({ trace: traceId, deterministic: result.deterministic, fallback: result.fallback, disagreement: !!result.disagreement, steps: result.steps, ms: result.latencyMs }, 'ask answered');
-      const now = await repo.get(principalOf(req), traceId);
+      let now: Awaited<ReturnType<typeof repo.get>>;
+      try {
+        now = await repo.get(principalOf(req), traceId);
+      } catch (err) {
+        if (called) auditFor(req)({ action: 'ask', trace_id: traceId, trace_sha: pinned.sha256, status: failedAs(err) });
+        throw err;
+      }
       auditFor(req)({
         action: 'ask',
         trace_id: traceId,
@@ -1267,7 +1278,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
         r = await reviewTrace(ctx, { traceId: id, expectedLengthM: b.expected_length_m, includeImage: b.include_image }, { ...(anthropic ? { client: anthropic } : {}), signal, onProviderCall: () => { called = true; } });
       } catch (err) {
         if (stoppedByShutdown(signal)) throw await stopped();
-        if (called) auditFor(req)({ action: 'review', trace_id: id, trace_sha: pinned.sha256, status: err instanceof ServiceError ? err.code : 'internal_error' });
+        if (called) auditFor(req)({ action: 'review', trace_id: id, trace_sha: pinned.sha256, status: failedAs(err) });
         throw err;
       }
       if (stoppedByShutdown(signal)) throw await stopped();

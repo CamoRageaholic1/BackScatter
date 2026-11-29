@@ -226,6 +226,8 @@ export interface RunAgentOptions {
   /** total time budget for the run; default AGENT_DEADLINE_MS */
   deadlineMs?: number;
   onEvent?: (e: { type: string; step: number; detail?: string }) => void;
+  /** told just before each call to the provider (the route audits an ask that reached the provider on every path) */
+  onProviderCall?: () => void;
 }
 
 const RANK = { low: 0, medium: 1, high: 2 } as const;
@@ -309,7 +311,10 @@ async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: strin
     steps++;
     let turn: ModelTurn;
     try {
-      turn = await withRetry(() => driver.next(signal), {
+      turn = await withRetry(() => {
+        opts.onProviderCall?.();
+        return driver.next(signal);
+      }, {
         retries: cfg.retries,
         signal,
         onRetry: (i) => opts.onEvent?.({ type: 'retry', step: steps, detail: `attempt ${i.attempt}, status ${i.status ?? 'network'}, wait ${i.delayMs} ms` }),
