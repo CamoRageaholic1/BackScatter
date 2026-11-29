@@ -471,6 +471,63 @@ export class PgTraceRepo implements TraceRepo {
     return Number(rows[0]?.n ?? 0);
   }
 
+  /**
+   * The retention sweep (TRACE_RETENTION_DAYS): delete every trace whose expiry has passed, by the database's clock (or
+   * the test clock), in transactions of at most `batch` rows, and the bytes no trace uses any more. Each transaction first
+   * tries the retention lock (RETENTION_LOCK): when another instance holds it, this one stops at once and sweeps nothing,
+   * so one instance sweeps at a time. A row another transaction holds (an upload replacing an expired row) is skipped
+   * until the next sweep. Inside a transaction the order is the usual one, trace rows then blob rows (sorted); the bytes
+   * go after the commit, under the blob rule (releaseBlob), so an upload of the same bytes in between keeps them.
+   * `swept` is false only when the lock was not had. A blob file that cannot be removed is logged (its digest's first
+   * characters) and left: no row uses it, so nothing can read it.
+   */
+  async sweepExpired(o: { batch?: number; maxBatches?: number } = {}): Promise<{ swept: boolean; traces: number; blobs: number }> {
+    const batch = o.batch ?? 500;
+    const maxBatches = o.maxBatches ?? 20;
+    if (!Number.isSafeInteger(batch) || batch < 1 || !Number.isSafeInteger(maxBatches) || maxBatches < 1) throw new Error('trace store: the sweep batch and count must be positive whole numbers');
+    let swept = false;
+    let traces = 0;
+    let blobs = 0;
+    for (let i = 0; i < maxBatches; i++) {
+      const r = await this.db.transaction(async (tx) => {
+        const { rows: lock } = await tx.query<{ got: boolean }>(SQL.RETENTION_LOCK);
+        if (lock[0]?.got !== true) return null;
+        const { rows } = await tx.query<{ org_id: string; sha256: string }>(SQL.TRACE_SWEEP_EXPIRED, [this.t(), batch]);
+        const per = new Map<string, { org: string; sha256: string; n: number }>();
+        for (const row of rows) {
+          const k = `${row.org_id}\n${row.sha256}`;
+          const had = per.get(k);
+          if (had) had.n++;
+          else per.set(k, { org: row.org_id, sha256: row.sha256, n: 1 });
+        }
+        const dropped: Array<{ org: string; sha256: string }> = [];
+        for (const k of [...per.keys()].sort()) {
+          const b = per.get(k)!;
+          const { rows: left } = await tx.query<{ refs: number | string }>(SQL.BLOB_UNREF_BY, [b.org, b.sha256, b.n]);
+          if (left[0] && Number(left[0].refs) === 0) {
+            await tx.query(SQL.BLOB_DROP, [b.org, b.sha256]);
+            dropped.push({ org: b.org, sha256: b.sha256 });
+          }
+        }
+        return { n: rows.length, dropped };
+      });
+      if (!r) break;
+      swept = true;
+      traces += r.n;
+      for (const d of r.dropped) {
+        this.cache.dropBytes(d.org, d.sha256);
+        try {
+          await this.releaseBlob(d.org, d.sha256);
+          blobs++;
+        } catch (err) {
+          console.warn(`trace store: the retention sweep could not remove the file of an expired trace (${d.sha256.slice(0, 12)}...): ${err instanceof Error ? err.name : 'error'}`);
+        }
+      }
+      if (r.n < batch) break;
+    }
+    return { swept, traces, blobs };
+  }
+
   /** This instance's analysis cache (what it holds in memory); the traces themselves are in the database. */
   async stats(): Promise<RepoStats> {
     const c = this.cache.stats();

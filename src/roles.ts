@@ -43,16 +43,24 @@ function googleVouched(person: PersonIdentity): boolean {
   return person.issuer === 'https://cloud.google.com/iap' && person.subject.startsWith('accounts.google.com:');
 }
 
+/** Where a role came from: AUTH_ADMINS (config), the Entra app role in the token (token), or AUTH_DEFAULT_ROLE (default). */
+export type RoleSource = 'config' | 'token' | 'default';
+
 /** This person's role, from the signed token and the configuration. */
 export function roleOf(person: PersonIdentity, s: RoleSettings): Role {
+  return roleAndSource(person, s).role;
+}
+
+/** This person's role and what gave it (the database records both, for the admin's list of people). */
+export function roleAndSource(person: PersonIdentity, s: RoleSettings): { role: Role; source: RoleSource } {
   for (const a of s.admins) {
-    if (a.kind === 'person' && a.issuer === person.issuer && a.subject === person.subject) return 'admin';
+    if (a.kind === 'person' && a.issuer === person.issuer && a.subject === person.subject) return { role: 'admin', source: 'config' };
     // An email names a Google account only when Google vouches for both the email and the Workspace domain (hd).
-    if (a.kind === 'google' && googleVouched(person) && person.org.kind === 'google_domain' && person.email === a.email) return 'admin';
+    if (a.kind === 'google' && googleVouched(person) && person.org.kind === 'google_domain' && person.email === a.email) return { role: 'admin', source: 'config' };
   }
   // App role values are compared exactly, as Entra issues them: a role spelled in another case is another role.
-  if (s.adminAppRole && person.roles.includes(s.adminAppRole)) return 'admin';
-  return s.defaultRole;
+  if (s.adminAppRole && person.roles.includes(s.adminAppRole)) return { role: 'admin', source: 'token' };
+  return { role: s.defaultRole, source: 'default' };
 }
 
 /** The scopes a role gives, from the scopes a member has (AUTH_USER_SCOPES). A viewer never gets more than a member. */

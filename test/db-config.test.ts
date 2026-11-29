@@ -12,12 +12,15 @@ import { after, describe, it } from 'node:test';
 import { ConfigError, loadConfig, redactedConfig } from '../src/config.js';
 import { idleErrorLogger, pgPoolConfig } from '../src/db/db.js';
 import { startupNotices } from '../src/http/startup.js';
-import { testConfig } from './service-doubles.js';
+import { testConfig as baseConfig } from './service-doubles.js';
 
 const PASSWORD = 'pw-9f3c1e77aa0b';
 const URL_ = `postgres://bsx:${PASSWORD}@db.internal.example:5432/backscatter`;
 const dir = mkdtempSync(join(tmpdir(), 'bsx-dbcfg-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
+const BLOB_DIR = join(dir, 'blobs');
+/** The test configuration; with a database, the blob folder the HTTP service then needs (unless the case sets its own). */
+const testConfig = (env: Record<string, string> = {}) => baseConfig(('DATABASE_URL' in env || 'DATABASE_URL_FILE' in env) && !('BLOB_DIR' in env) ? { BLOB_DIR, ...env } : env);
 const file = (name: string, text: string) => {
   const p = join(dir, name);
   writeFileSync(p, text, { mode: 0o600 });
@@ -132,14 +135,18 @@ describe('DATABASE_URL set', () => {
     assert.deepEqual(said, ['database: an idle connection failed (SQLSTATE 57P01)', 'database: an idle connection failed (SQLSTATE conn)']);
   });
 
-  it('says at startup that this build does not use the database yet', () => {
+  it('says at startup where the traces are kept, for how long and how many, and never the connection', () => {
     const n = startupNotices(testConfig({ DATABASE_URL: URL_ }));
-    assert.ok(n.some((x) => x.level === 'warn' && /A database is configured, but this build does not use one yet/.test(x.msg)));
+    const line = n.find((x) => x.level === 'info' && /^Traces are kept in the database/.test(x.msg));
+    assert.ok(line, JSON.stringify(n));
+    assert.match(line.msg, /organization default.*for 365 days after their last upload, at most 2000 per person or key.*at most 10000 people; migrations: checked, applied by "bsx db migrate"/);
+    assert.ok(!JSON.stringify(n).includes('db.internal.example') && !JSON.stringify(n).includes(PASSWORD));
+    assert.ok(!n.some((x) => /does not use one yet/.test(x.msg)), 'the old warning is gone');
   });
 
   it('the pool gets the settings as given, with the server-side timeouts', () => {
     const ca = '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n';
-    const c = loadConfig({ AUTH_MODE: 'apikey', API_KEYS: 'k'.repeat(32), DATABASE_URL: URL_, DB_POOL_MAX: '7', DB_CONNECT_TIMEOUT_MS: '2500', DB_STATEMENT_TIMEOUT_MS: '3000', DB_SSL: 'verify-full', DB_SSL_CA_FILE: file('ca.pem', ca) });
+    const c = loadConfig({ AUTH_MODE: 'apikey', API_KEYS: 'k'.repeat(32), BLOB_DIR, DATABASE_URL: URL_, DB_POOL_MAX: '7', DB_CONNECT_TIMEOUT_MS: '2500', DB_STATEMENT_TIMEOUT_MS: '3000', DB_SSL: 'verify-full', DB_SSL_CA_FILE: file('ca.pem', ca) });
     const p = pgPoolConfig(c.database!);
     assert.equal(p.connectionString, URL_);
     assert.deepEqual([p.max, p.connectionTimeoutMillis, p.statement_timeout, p.query_timeout, p.idle_in_transaction_session_timeout], [7, 2500, 3000, 4000, 10000]);
@@ -147,5 +154,50 @@ describe('DATABASE_URL set', () => {
     assert.deepEqual(pgPoolConfig(testConfig({ DATABASE_URL: URL_ }).database!).ssl, { rejectUnauthorized: true });
     assert.equal(pgPoolConfig(testConfig({ DATABASE_URL: 'postgres://bsx@localhost/db' }).database!).ssl, false);
     assert.deepEqual(pgPoolConfig(testConfig({ DATABASE_URL: URL_, DB_SSL: 'require' }).database!).ssl, { rejectUnauthorized: false });
+  });
+});
+
+describe('the trace store settings with a database (backbone step I7)', () => {
+  it('defaults: organization default, migrations checked, 365 days, 2000 a person, 10000 people; the HTTP service keeps traces in the database', () => {
+    const c = testConfig({ DATABASE_URL: URL_ });
+    const d = c.database!;
+    assert.deepEqual([d.orgSlug, d.migrate, d.blobDir, d.retentionDays, d.quotaPerPerson, d.peopleMax], ['default', 'check', BLOB_DIR, 365, 2000, 10000]);
+    assert.equal(c.traceStore, 'database');
+    assert.equal(c.traceTtlMs, 365 * 86_400_000, 'a trace is kept the retention');
+    assert.equal(c.traceMaxPerKey, 2000, 'the list and the limits show the quota');
+    assert.deepEqual(redactedConfig(c).store, { org: 'default', migrate: 'check', retentionDays: 365, quotaPerPerson: 2000, peopleMax: 10000 });
+    const set = testConfig({ DATABASE_URL: URL_, ORG_SLUG: 'gwi-east', DB_MIGRATE: 'auto', TRACE_RETENTION_DAYS: '30', TRACE_QUOTA_PER_PERSON: '5', PEOPLE_MAX: '3' }).database!;
+    assert.deepEqual([set.orgSlug, set.migrate, set.retentionDays, set.quotaPerPerson, set.peopleMax], ['gwi-east', 'auto', 30, 5, 3]);
+  });
+
+  it('BLOB_DIR is required for the service, not for the local entry points (bsx db migrate needs only the connection)', () => {
+    assert.ok(issuesOf({ DATABASE_URL: URL_, BLOB_DIR: '' }).some((i) => /DATABASE_URL needs BLOB_DIR/.test(i)));
+    const local = loadConfig({ DATABASE_URL: URL_, LOG_LEVEL: 'silent' }, { local: true });
+    assert.ok(local.database);
+    assert.equal(local.database.blobDir, null);
+    assert.equal(local.traceStore, 'memory', 'the CLI and MCP over stdio keep their traces in memory');
+    assert.equal(local.traceTtlMs, 60 * 60_000, 'with their own TTL');
+  });
+
+  it('refuses the memory store limits that would read as the database\'s, and an organization name the schema refuses', () => {
+    assert.ok(issuesOf({ DATABASE_URL: URL_, TRACE_TTL_MIN: '60' }).some((i) => /TRACE_TTL_MIN does not apply with DATABASE_URL: traces are kept TRACE_RETENTION_DAYS/.test(i)));
+    assert.ok(issuesOf({ DATABASE_URL: URL_, TRACE_MAX_PER_KEY: '10' }).some((i) => /TRACE_MAX_PER_KEY does not apply with DATABASE_URL.*nothing is dropped/.test(i)));
+    for (const bad of ['Upper', '-lead', 'a'.repeat(41), 'sp ace']) assert.ok(issuesOf({ DATABASE_URL: URL_, ORG_SLUG: bad }).some((i) => /ORG_SLUG must be/.test(i)), bad);
+    assert.ok(issuesOf({ DATABASE_URL: URL_, TRACE_RETENTION_DAYS: '0' }).length > 0);
+    assert.ok(issuesOf({ DATABASE_URL: URL_, DB_MIGRATE: 'always' }).length > 0);
+  });
+
+  it('without a database the new settings change nothing and are named in a warning; with one, TRACE_MAX is', () => {
+    const c = baseConfig({ BLOB_DIR, TRACE_RETENTION_DAYS: '30', PEOPLE_MAX: '5' });
+    assert.equal(c.database, null);
+    assert.equal(c.traceStore, 'memory');
+    assert.equal(c.traceTtlMs, 60 * 60_000);
+    assert.deepEqual(c.ignoredStoreSettings, ['BLOB_DIR', 'TRACE_RETENTION_DAYS', 'PEOPLE_MAX']);
+    const n = startupNotices(c);
+    assert.ok(n.some((x) => x.level === 'warn' && /^TRACE_RETENTION_DAYS is ignored without DATABASE_URL/.test(x.msg)));
+    assert.deepEqual(baseConfig().ignoredStoreSettings, [], 'nothing set, nothing said');
+    const withDb = testConfig({ DATABASE_URL: URL_, TRACE_MAX: '50' });
+    assert.deepEqual(withDb.ignoredStoreSettings, ['TRACE_MAX']);
+    assert.ok(startupNotices(withDb).some((x) => x.level === 'warn' && /^TRACE_MAX is ignored with a database/.test(x.msg)));
   });
 });

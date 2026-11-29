@@ -209,7 +209,8 @@ export function checkTraceId(id: string): void {
 
 /** The 404 for a trace that is not there: absent, expired, or another key's (never a 403, which would say it exists). */
 export function traceNotFound(ctx: ServiceCtx, id: string): ServiceError {
-  return new ServiceError(404, 'trace_not_found', `No trace ${id}. Traces expire after ${Math.round(ctx.config.traceTtlMs / 60000)} minutes; upload the file again.`);
+  const kept = ctx.config.traceStore === 'database' ? `Traces are kept ${Math.round(ctx.config.traceTtlMs / 86_400_000)} days after their last upload` : `Traces expire after ${Math.round(ctx.config.traceTtlMs / 60000)} minutes`;
+  return new ServiceError(404, 'trace_not_found', `No trace ${id}. ${kept}; upload the file again.`);
 }
 
 export async function getStored(ctx: ServiceCtx, id: string): Promise<StoredTrace> {

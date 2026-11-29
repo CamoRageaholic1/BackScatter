@@ -31,7 +31,7 @@ const PINNED_TERMS: Record<string, string> = {
 /**
  * The Privacy section as a person reads it. Its two slots (where traces are kept, which AI service gets data and what it
  * gets) are filled from src/web/legal.ts, so the raw template above cannot pin them. One hash per way the slots read: the
- * AI service (none, Anthropic, Bedrock) with and without the second opinion, and traces in memory or on disk. A change to
+ * AI service (none, Anthropic, Bedrock) with and without the second opinion, and traces in memory, on disk or in the database. A change to
  * any of that text needs a new TERMS_VERSION and its own entry here, like the table above. Never edit a past entry.
  */
 const PINNED_PRIVACY_SHOWN: Record<string, Record<string, string>> = {
@@ -48,6 +48,13 @@ const PINNED_PRIVACY_SHOWN: Record<string, Record<string, string>> = {
     'Bedrock, traces on disk': 'ed45fb95e4a3378d4fe15fec77c4bfb6e9b82473616d5c710114b1b20aea728a',
     'Bedrock with second opinion, traces in memory': '98d0100bbedd0b809d911941819223e4bff5f9c82a017c86ff2bb8b9975714be',
     'Bedrock with second opinion, traces on disk': '74293b471b45bee288eabd5b483a8511ecbc37f810f5e97584a96078f5838659',
+    // the database readings, added with backbone step I7 (the first build that keeps traces in a database): no deployment
+    // showed them before, so nobody agreed to another text under this version, and the readings above are unchanged
+    'no AI, traces in the database': '0b3d346d46c29f8925b8a2a920f8ce1d3e74ae7bacff67b165641bedaa2e4663',
+    'Anthropic, traces in the database': '16fd6bbdf6c6224d5bbbbedbc098ca8cf39c9f329bfd8ae48b0ef0278078bc96',
+    'Anthropic with second opinion, traces in the database': '0e733b0157f0777fe8848aab07f1c7115dea0f6ad820b790f241effb9259abfe',
+    'Bedrock, traces in the database': '4abd9bc736f8a35ac79574546fbad5402d1825621cfcfbb8d71a1c6977b7221a',
+    'Bedrock with second opinion, traces in the database': '0f347b769b393c661b31938b3ed851523fb95bf40ac02afe5b97f721f1775917',
   },
 };
 const AI_MODES: Array<[string, LegalFacts['ai'], boolean]> = [
@@ -57,12 +64,17 @@ const AI_MODES: Array<[string, LegalFacts['ai'], boolean]> = [
   ['Bedrock', 'bedrock_mantle', false],
   ['Bedrock with second opinion', 'bedrock_mantle', true],
 ];
-const KEPT: Array<[string, boolean]> = [['in memory', false], ['on disk', true]];
+/** Where traces are kept, as the Privacy slot reads it: memory, disk, or the database (365 days, 2000 a person: the defaults). */
+const KEPT: Array<[string, Pick<LegalFacts, 'ttlMin' | 'onDisk' | 'db' | 'quota'>]> = [
+  ['in memory', { ttlMin: 60, onDisk: false, db: false, quota: null }],
+  ['on disk', { ttlMin: 60, onDisk: true, db: false, quota: null }],
+  ['in the database', { ttlMin: 365 * 1440, onDisk: false, db: true, quota: 2000 }],
+];
 /** Every fact set the Privacy section can read differently for, by label. */
 function privacyCases(): Array<[string, LegalFacts]> {
   const out: Array<[string, LegalFacts]> = [];
   for (const [aiLabel, ai, review] of AI_MODES) {
-    for (const [keptLabel, onDisk] of KEPT) out.push([`${aiLabel}, traces ${keptLabel}`, { ttlMin: 60, onDisk, ai, review, auth: 'apikey', gate: null, idp: [] }]);
+    for (const [keptLabel, kept] of KEPT) out.push([`${aiLabel}, traces ${keptLabel}`, { ...kept, ai, review, auth: 'apikey', gate: null, idp: [] }]);
   }
   return out;
 }
