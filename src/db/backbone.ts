@@ -143,6 +143,7 @@ export async function openBackbone(config: Config, deps: Deps, o: BackboneOption
       ...(deps.analyzeAsync ? { analyzeAsync: deps.analyzeAsync } : {}),
       ttlMs: config.traceTtlMs,
       maxPerOwner: s.quotaPerPerson,
+      maxBytesPerOwner: s.bytesPerPerson,
       cacheBytes: config.traceMaxBytes,
       cacheMaxAgeMs: Math.min(CACHE_MAX_AGE_MS, config.traceTtlMs),
       warn: (m) => o.log.warn(m),

@@ -52,7 +52,7 @@ import { ServiceError } from '../tools/service.js';
 import type { Deps } from '../tools/types.js';
 import type { Principal } from '../principal.js';
 import type { BlobStore } from '../blob-store.js';
-import { sha256Of } from '../blob-store.js';
+import { isStorageFull, sha256Of } from '../blob-store.js';
 import type { Analysis, AnalyzeFn, InheritFn, ManualEventRecord, PutOptions, StoredTrace, TraceRow } from '../store.js';
 import { cleanExpected, cleanManual, headerFromMeta, headerOf, isTraceId, traceIdOf } from '../store.js';
 import type { MutateResult, RepoStats, TraceRepo } from '../trace-repo.js';
@@ -73,6 +73,11 @@ export interface PgTraceRepoOptions {
   ttlMs: number;
   /** Most traces one principal may hold; one more is refused with 409 quota_exceeded (never an eviction). Default: no limit. */
   maxPerOwner?: number;
+  /**
+   * Most bytes of trace files one principal may hold (the sum of their held traces' sizes); an upload past it is refused
+   * with 409 quota_exceeded. 0 or unset: no limit.
+   */
+  maxBytesPerOwner?: number;
   /** The analysis cache's byte budget (default 512 MB). */
   cacheBytes?: number;
   /** The longest an analysis, and the file's bytes with it, stays in this instance's memory (default: ttlMs). */
@@ -130,6 +135,17 @@ const ms = (v: Date | string): number => {
 };
 /** An error's kind for a log line: a DbError's SQLSTATE, else its name (never its message, which can quote a value). */
 const errName = (err: unknown): string => (err instanceof DbError ? `SQLSTATE ${err.code}` : err instanceof Error ? err.name : 'error');
+/** What an owner holds besides one id (SQL.TRACE_HOLDING). */
+interface Holding {
+  n: number | string;
+  bytes: number | string;
+  self: boolean;
+}
+/** Bytes as megabytes for a message: one decimal below 10 MB, whole above. */
+const mb = (n: number): string => {
+  const v = n / (1024 * 1024);
+  return `${v < 10 ? v.toFixed(1) : Math.round(v)} MB`;
+};
 const RETRY = Symbol('retry');
 /** Thrown inside a transaction to roll back what it wrote and try again. */
 class Retry extends Error {}
@@ -148,6 +164,7 @@ export class PgTraceRepo implements TraceRepo {
   private readonly analyzeAsync?: Deps['analyzeAsync'];
   private readonly ttlMs: number;
   private readonly maxPerOwner: number;
+  private readonly maxBytesPerOwner: number;
   private readonly clock?: () => number;
   private readonly cache: AnalysisCache;
   private sweepTimer: NodeJS.Timeout | null;
@@ -167,6 +184,8 @@ export class PgTraceRepo implements TraceRepo {
     this.analyzeAsync = o.analyzeAsync;
     this.ttlMs = o.ttlMs;
     this.maxPerOwner = o.maxPerOwner ?? Number.MAX_SAFE_INTEGER;
+    this.maxBytesPerOwner = o.maxBytesPerOwner ? o.maxBytesPerOwner : Number.MAX_SAFE_INTEGER;
+    if (!(this.maxPerOwner >= 1) || !(this.maxBytesPerOwner >= 1)) throw new Error('trace store: the quotas must be positive');
     this.clock = o.now;
     this.orphanGraceMs = o.orphanGraceMs ?? ORPHAN_GRACE_MS;
     if (!(this.orphanGraceMs >= 0)) throw new Error('trace store: the orphan grace period must not be negative');
@@ -318,9 +337,13 @@ export class PgTraceRepo implements TraceRepo {
     const launchM = opts.launchM;
     const mine = adopt(analysis, sha256, bytes);
     const header = JSON.stringify(headerOf({ trace: mine.trace } as StoredTrace));
+    // The quotas before anything is written: an upload that would be refused writes no file. Read without a lock, so it
+    // only spares the common case; the check that holds is the one under the principal's lock below.
+    const { rows: pre } = await this.db.query<Holding>(SQL.TRACE_HOLDING, [this.t(), w.org, w.owner, id]);
+    if (pre[0] && !pre[0].self) this.refuseOverQuota(pre[0], bytes.byteLength);
     // The bytes first, outside any transaction and lock (the blob rule in the header): written only when no intact copy
     // is there, and intact means hashed, so a damaged file of the right size is rewritten here.
-    await this.blobs.put(w.org, bytes);
+    await this.putBytes(w.org, bytes);
     let stored: { row: Row; dropped: string | null } | null = null;
     try {
       for (let attempt = 0; attempt < MAX_ATTEMPTS && !stored; attempt++) {
@@ -336,10 +359,8 @@ export class PgTraceRepo implements TraceRepo {
           // The row is not the one inherit decided on: another write got in first.
           if (!!now !== !!prev || (now && prev && num(now.version) !== num(prev.version))) return RETRY;
           if (!now?.live) {
-            const { rows: held } = await tx.query<{ n: number }>(SQL.TRACE_COUNT_OTHERS, [this.t(), w.org, w.owner, id]);
-            if (Number(held[0]?.n ?? 0) >= this.maxPerOwner) {
-              throw new ServiceError(409, 'quota_exceeded', `You already keep ${this.maxPerOwner} traces, the most one person or key may keep. Delete some, then upload again.`);
-            }
+            const { rows: held } = await tx.query<Holding>(SQL.TRACE_HOLDING, [this.t(), w.org, w.owner, id]);
+            if (held[0]) this.refuseOverQuota(held[0], bytes.byteLength);
           }
           let dropped: string | null = null;
           if (!now || now.sha256 !== sha256) await tx.query(SQL.BLOB_REF, [w.org, sha256, bytes.byteLength]);
@@ -347,7 +368,7 @@ export class PgTraceRepo implements TraceRepo {
           // Size only, no hash: this check is not about damage (the write above hashed the copy a moment ago), only the
           // repair for a release that removed the file since, and it runs holding a connection and the lock.
           await tx.query(SQL.BLOB_LOCK, [w.org, sha256]);
-          if (!(await this.blobs.has(w.org, sha256, bytes.byteLength))) await this.blobs.put(w.org, bytes);
+          if (!(await this.blobs.has(w.org, sha256, bytes.byteLength))) await this.putBytes(w.org, bytes);
           if (now && now.sha256 !== sha256) dropped = (await this.unref(tx, w.org, now.sha256)) ? now.sha256 : null;
           const params = [this.t(), w.org, w.owner, id, sha256, name, bytes.byteLength, launchM ?? null, keep.expected ?? null, header, JSON.stringify(keep.labels), JSON.stringify(keep.added), this.ttlMs];
           // The replace is written only over the version inherit decided on (checked above, and again by the statement).
@@ -375,6 +396,30 @@ export class PgTraceRepo implements TraceRepo {
     if (stored.dropped) await this.releaseBlob(w.org, stored.dropped);
     this.cache.set(cacheKey(w.org, sha256, launchM), mine);
     return this.entryOf(p, stored.row, mine);
+  }
+
+  /** 409 quota_exceeded when one more trace of `size` bytes would take this holding past either quota. */
+  private refuseOverQuota(h: Holding, size: number): void {
+    if (Number(h.n) >= this.maxPerOwner) {
+      throw new ServiceError(409, 'quota_exceeded', `You already keep ${this.maxPerOwner} traces, the most one person or key may keep. Delete some, then upload again.`);
+    }
+    const held = Number(h.bytes);
+    if (held + size > this.maxBytesPerOwner) {
+      throw new ServiceError(409, 'quota_exceeded', `You already keep ${mb(held)} of trace files, and this ${mb(size)} file would take you past ${mb(this.maxBytesPerOwner)}, the most one person or key may keep. Delete some, then upload again.`);
+    }
+  }
+
+  /** The blob store's put, with a full disk (or a full quota on it) answered 507 storage_full instead of an internal error. */
+  private async putBytes(org: string, bytes: Uint8Array): Promise<void> {
+    try {
+      await this.blobs.put(org, bytes);
+    } catch (err) {
+      if (isStorageFull(err)) {
+        this.warn('trace store: the blob storage is full (BLOB_DIR: no space left, or its disk quota reached); uploads are refused until there is room');
+        throw new ServiceError(507, 'storage_full', 'The server has no room left to keep trace files. Try again later; if it goes on, tell the people who run this service.');
+      }
+      throw err;
+    }
   }
 
   /**

@@ -93,7 +93,8 @@ export interface Config {
   traceStore: 'memory' | 'disk' | 'database';
   /**
    * Trace store settings that do nothing in this setup, named in a startup warning: without a database, the database-only
-   * ones (ORG_SLUG, DB_MIGRATE, BLOB_DIR, TRACE_RETENTION_DAYS, TRACE_QUOTA_PER_PERSON, PEOPLE_MAX); with one, TRACE_MAX,
+   * ones (ORG_SLUG, DB_MIGRATE, BLOB_DIR, TRACE_RETENTION_DAYS, TRACE_QUOTA_PER_PERSON, TRACE_BYTES_PER_PERSON, PEOPLE_MAX);
+   * with one, TRACE_MAX,
    * the memory store's own cap.
    */
   ignoredStoreSettings: string[];
@@ -184,6 +185,11 @@ export interface DatabaseSettings {
   retentionDays: number;
   /** TRACE_QUOTA_PER_PERSON: the most traces one person or key keeps; one more upload is refused, nothing is dropped (default 2000). */
   quotaPerPerson: number;
+  /**
+   * TRACE_BYTES_PER_PERSON: the most bytes of trace files one person or key keeps (the sum of their stored traces' file
+   * sizes); an upload past it is refused, nothing is dropped (default 2 GiB). 0: no byte limit.
+   */
+  bytesPerPerson: number;
   /** PEOPLE_MAX: the most people the organization records; a new person past it is refused at sign-in (default 10000). */
   peopleMax: number;
 }
@@ -339,6 +345,8 @@ const EnvSchema = z.object({
   TRACE_RETENTION_DAYS: intStr(365, 1, 3650),
   // At most LIST_MAX_DB (src/http/app.ts), so the list always shows every trace a person keeps and they can delete any of it.
   TRACE_QUOTA_PER_PERSON: intStr(2000, 1, 10000),
+  // Bytes; 0 switches it off. At most 1 TiB.
+  TRACE_BYTES_PER_PERSON: intStr(2 * 1024 ** 3, 0, 1024 ** 4),
   PEOPLE_MAX: intStr(10000, 1, 10000000),
   ANALYZE_WORKERS: intStr(2, 1, 32),
   ANALYZE_TIMEOUT_MS: intStr(10000, 500, 120000),
@@ -881,6 +889,11 @@ function databaseSettings(e: z.infer<typeof EnvSchema>, issues: string[], prod: 
       ok = false;
     }
   }
+  // A byte limit below the largest upload would refuse a file the size limit lets through, whoever sends it.
+  if (!at.local && e.TRACE_BYTES_PER_PERSON !== 0 && e.TRACE_BYTES_PER_PERSON < e.MAX_UPLOAD_MB * 1024 * 1024) {
+    issues.push(`TRACE_BYTES_PER_PERSON must be 0 (no byte limit) or at least MAX_UPLOAD_MB (${e.MAX_UPLOAD_MB} MB, ${e.MAX_UPLOAD_MB * 1024 * 1024} bytes): below it, a file the size limit accepts could never be kept`);
+    ok = false;
+  }
   if (!ok) return null;
   // TLS follows where the database is, not ENVIRONMENT: verify-full for any host off this machine, off for loopback or a
   // socket. Anything weaker to a remote host is refused in production unless DB_ALLOW_INSECURE_TLS=true says it is meant
@@ -904,6 +917,7 @@ function databaseSettings(e: z.infer<typeof EnvSchema>, issues: string[], prod: 
     blobDir,
     retentionDays: e.TRACE_RETENTION_DAYS,
     quotaPerPerson: e.TRACE_QUOTA_PER_PERSON,
+    bytesPerPerson: e.TRACE_BYTES_PER_PERSON,
     peopleMax: e.PEOPLE_MAX,
   };
 }
@@ -911,7 +925,7 @@ function databaseSettings(e: z.infer<typeof EnvSchema>, issues: string[], prod: 
 /** An organization's name (ORG_SLUG): the orgs.slug check in migrations/0001_init.sql. */
 const ORG_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 /** Settings read only with a database; without one they change nothing (named in a startup warning). */
-const DATABASE_ONLY_SETTINGS = ['ORG_SLUG', 'DB_MIGRATE', 'BLOB_DIR', 'TRACE_RETENTION_DAYS', 'TRACE_QUOTA_PER_PERSON', 'PEOPLE_MAX'];
+const DATABASE_ONLY_SETTINGS = ['ORG_SLUG', 'DB_MIGRATE', 'BLOB_DIR', 'TRACE_RETENTION_DAYS', 'TRACE_QUOTA_PER_PERSON', 'TRACE_BYTES_PER_PERSON', 'PEOPLE_MAX'];
 /** The memory store's cap on entries: with a database there is no such store (the analysis cache is held to TRACE_MAX_MB). */
 const MEMORY_ONLY_SETTINGS = ['TRACE_MAX'];
 
@@ -1280,7 +1294,7 @@ export function redactedConfig(c: Config): Record<string, unknown> {
     traceTtlMin: Math.round(c.traceTtlMs / 60000),
     persist: c.persistDir ? 'disk' : 'memory',
     // Only whether one is configured, and only when it is (so a service without one prints exactly what it printed before).
-    ...(c.database ? { database: 'configured', store: { org: c.database.orgSlug, migrate: c.database.migrate, retentionDays: c.database.retentionDays, quotaPerPerson: c.database.quotaPerPerson, peopleMax: c.database.peopleMax } } : {}),
+    ...(c.database ? { database: 'configured', store: { org: c.database.orgSlug, migrate: c.database.migrate, retentionDays: c.database.retentionDays, quotaPerPerson: c.database.quotaPerPerson, bytesPerPerson: c.database.bytesPerPerson, peopleMax: c.database.peopleMax } } : {}),
     publicUrl: c.publicUrl,
     ai: { provider: c.ai.provider, model: c.ai.model, api: agentApi(c), maxSteps: c.ai.maxSteps, keySet: !!c.ai.apiKey },
     mcpFileRoot: c.mcpFileRoot ? 'set' : 'unset',

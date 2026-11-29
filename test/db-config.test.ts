@@ -165,9 +165,19 @@ describe('the trace store settings with a database (backbone step I7)', () => {
     assert.equal(c.traceStore, 'database');
     assert.equal(c.traceTtlMs, 365 * 86_400_000, 'a trace is kept the retention');
     assert.equal(c.traceMaxPerKey, 2000, 'the list and the limits show the quota');
-    assert.deepEqual(redactedConfig(c).store, { org: 'default', migrate: 'check', retentionDays: 365, quotaPerPerson: 2000, peopleMax: 10000 });
+    assert.deepEqual(redactedConfig(c).store, { org: 'default', migrate: 'check', retentionDays: 365, quotaPerPerson: 2000, bytesPerPerson: 2 * 1024 ** 3, peopleMax: 10000 });
     const set = testConfig({ DATABASE_URL: URL_, ORG_SLUG: 'gwi-east', DB_MIGRATE: 'auto', TRACE_RETENTION_DAYS: '30', TRACE_QUOTA_PER_PERSON: '5', PEOPLE_MAX: '3' }).database!;
     assert.deepEqual([set.orgSlug, set.migrate, set.retentionDays, set.quotaPerPerson, set.peopleMax], ['gwi-east', 'auto', 30, 5, 3]);
+  });
+
+  it('TRACE_BYTES_PER_PERSON: 2 GiB by default, 0 for no byte limit, never below MAX_UPLOAD_MB, at most 1 TiB, an integer', () => {
+    assert.equal(testConfig({ DATABASE_URL: URL_ }).database!.bytesPerPerson, 2 * 1024 ** 3);
+    assert.equal(testConfig({ DATABASE_URL: URL_, TRACE_BYTES_PER_PERSON: '0' }).database!.bytesPerPerson, 0);
+    assert.equal(testConfig({ DATABASE_URL: URL_, MAX_UPLOAD_MB: '1', TRACE_BYTES_PER_PERSON: String(1024 * 1024) }).database!.bytesPerPerson, 1024 * 1024);
+    assert.ok(issuesOf({ DATABASE_URL: URL_, MAX_UPLOAD_MB: '20', TRACE_BYTES_PER_PERSON: String(20 * 1024 * 1024 - 1) }).some((i) => /TRACE_BYTES_PER_PERSON must be 0 \(no byte limit\) or at least MAX_UPLOAD_MB/.test(i)));
+    assert.ok(issuesOf({ DATABASE_URL: URL_, TRACE_BYTES_PER_PERSON: String(1024 ** 4 + 1) }).some((i) => /TRACE_BYTES_PER_PERSON/.test(i)));
+    assert.ok(issuesOf({ DATABASE_URL: URL_, TRACE_BYTES_PER_PERSON: '2GB' }).some((i) => /TRACE_BYTES_PER_PERSON/.test(i)));
+    assert.ok(issuesOf({ DATABASE_URL: URL_, TRACE_BYTES_PER_PERSON: '-1' }).some((i) => /TRACE_BYTES_PER_PERSON/.test(i)));
   });
 
   it('BLOB_DIR is required for the service, not for the local entry points (bsx db migrate needs only the connection)', () => {

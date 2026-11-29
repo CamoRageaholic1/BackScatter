@@ -19,7 +19,7 @@ import { agentApi, describeTrustProxy, RATE_COST, redactedConfig, reviewAvailabl
 import { createMcpServer } from '../mcp/server.js';
 import { DEFAULT_ORG_ID, personIdentity, personPrincipal, principalFor, type Principal } from '../principal.js';
 import { ADMIN_SCOPE, roleAndSource, scopesForRole } from '../roles.js';
-import type { BlobStore } from '../blob-store.js';
+import { isStorageFull, type BlobStore } from '../blob-store.js';
 import { openBackbone, type Backbone, type SweepResult } from '../db/backbone.js';
 import { DbError, type Db } from '../db/db.js';
 import type { AdmitInfo } from '../db/principals.js';
@@ -568,6 +568,12 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       const wait = (err as ServiceError & { retryAfterS?: unknown }).retryAfterS;
       if ((err.status === 429 || err.status === 503) && !reply.hasHeader('retry-after')) reply.header('retry-after', typeof wait === 'number' && Number.isFinite(wait) && wait >= 1 ? String(Math.ceil(wait)) : '5');
       return reply.code(err.status).send(errBody(err.code, err.message, req));
+    }
+    // A disk that is full (or a disk quota reached) under a file the service writes: 507, not an internal error. The trace
+    // store says so itself (src/db/pg-trace-repo.ts); this catches any other write that meets it.
+    if (isStorageFull(err)) {
+      req.log.error({ code: err.code }, 'storage full');
+      return reply.code(507).send(errBody('storage_full', 'The server has no room left to keep trace files. Try again later; if it goes on, tell the people who run this service.', req));
     }
     if (err instanceof ZodError) {
       const issues = err.issues.slice(0, 10).map((i) => ({ path: i.path.join('.'), message: i.message }));

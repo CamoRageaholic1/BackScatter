@@ -127,10 +127,14 @@ FROM traces, c
 WHERE org_id = $2 AND owner_id = $3 AND id = $4
 FOR UPDATE OF traces`;
 
-/** This owner's held traces other than this id (the quota). */
-export const TRACE_COUNT_OTHERS = `WITH c AS (SELECT date_trunc('milliseconds', coalesce($1::timestamptz, now())) AS t)
-SELECT count(*)::integer AS n FROM traces, c
-WHERE org_id = $2 AND owner_id = $3 AND id <> $4 AND expires_at > c.t`;
+/**
+ * What this owner holds besides this id (the two quotas): how many traces, and the sum of their file sizes; and whether
+ * this id is held itself (a replace of a held trace is not one more).
+ */
+export const TRACE_HOLDING = `WITH c AS (SELECT date_trunc('milliseconds', coalesce($1::timestamptz, now())) AS t)
+SELECT (count(*) FILTER (WHERE id <> $4))::integer AS n, coalesce(sum(size) FILTER (WHERE id <> $4), 0)::bigint AS bytes, coalesce(bool_or(id = $4), false) AS self
+FROM traces, c
+WHERE org_id = $2 AND owner_id = $3 AND expires_at > c.t`;
 
 /**
  * A new stored trace. $5 sha256, $6 file name, $7 size, $8 launch, $9 expected length, $10 header, $11 labels, $12 added,
