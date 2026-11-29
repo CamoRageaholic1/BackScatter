@@ -361,6 +361,21 @@ describe('terms of use: a click to accept', () => {
     }
   });
 
+  it("the first status read is compared with the version the page shows, not with itself (web recheck of 1dfc106, 2)", async () => {
+    const app = await buildApp({ config: testConfig(), deps: fakeDeps(), logger: false });
+    try {
+      const status = (await app.inject({ method: 'GET', url: '/v1/status', headers: { host: 'localhost', authorization: `Bearer ${KEY}` } })).json();
+      const shell = (byId: (id: string) => { textContent: string; hidden: boolean }) => { byId('tg-ver').textContent = SERVED; byId('tg-key').hidden = true; };
+      // a page served before the server's Privacy text changed: its very first status read already says another version
+      const page = loadPage(app, KEY, { storage: { 'bs-terms': SERVED, 'bs-notice': 'seen', 'bs-units': 'm' }, before: shell, link: (m, url) => (m === 'GET' && url.endsWith('/v1/status') ? { json: { ...status, terms_version: `${TERMS_VERSION}+0badc0de` } } : undefined) });
+      await page.settle();
+      assert.equal(page.byId('terms-gate').open, true);
+      assert.match(page.byId('tg-msg').textContent, /Reload the page to read the new terms, then agree again\./);
+    } finally {
+      await app.close();
+    }
+  });
+
   it('asks for the access key inside the dialog when the server needs one', async () => {
     const app = await buildApp({ config: testConfig(), deps: fakeDeps(), logger: false });
     try {

@@ -213,7 +213,7 @@ export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string,
     try {
       if (slow) await new Promise((r) => setTimeout(r, link!.delayMs));
       if (link?.json !== undefined) {
-        const status = link.status ?? 200, body = JSON.stringify(link.json);
+        const status = link.status ?? 200, body = standInStatus(String(url).split('?')[0], JSON.stringify(link.json));
         rec.status = status;
         rec.raw = Buffer.from(body);
         return { ok: status >= 200 && status < 300, status, type: 'basic', headers: { get: () => null }, json: async () => JSON.parse(body), blob: async () => Buffer.from(body) };
@@ -228,13 +228,31 @@ export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string,
       const r = await app.inject({ method, url, headers, payload: opts.body });
       rec.status = r.statusCode;
       rec.raw = r.rawPayload;
+      const hdrs = standInTerms(r.headers as Record<string, unknown>);
+      const text = standInStatus(String(url).split('?')[0], r.body);
       return {
         ok: r.statusCode >= 200 && r.statusCode < 300, status: r.statusCode, type: 'basic',
-        headers: { get: (n: string) => r.headers[n.toLowerCase()] ?? null },
-        json: async () => JSON.parse(r.body), blob: async () => r.rawPayload,
+        headers: { get: (n: string) => (hdrs[n.toLowerCase()] as string | undefined) ?? null },
+        json: async () => JSON.parse(text), blob: async () => r.rawPayload,
       };
     } finally {
       if (slow) held--; else pending--;
+    }
+  };
+  // The stand-in shell carries a stand-in version (TEST_TERMS, or one a test writes) unless a test fills in a version of the
+  // served shape (2026-11-27+a1b2c3d4): with a stand-in, the server it stands for reports that same version (X-Terms-Version
+  // and /v1/status terms_version), as a real server reports the version its own shell shows. With a served version, what
+  // the server (or a test's stubbed status) says is passed on as it is.
+  const shellVersion = () => byId('tg-ver').textContent;
+  const standIn = () => !/^\d{4}-\d{2}-\d{2}(?:\.\d{1,2})?\+[0-9a-f]{8}$/.test(shellVersion());
+  const standInTerms = (h: Record<string, unknown>): Record<string, unknown> => (standIn() && 'x-terms-version' in h ? { ...h, 'x-terms-version': shellVersion() } : h);
+  const standInStatus = (path: string, body: string): string => {
+    if (!standIn() || path !== '/v1/status') return body;
+    try {
+      const j = JSON.parse(body) as Record<string, unknown>;
+      return 'terms_version' in j ? JSON.stringify({ ...j, terms_version: shellVersion() }) : body;
+    } catch {
+      return body;
     }
   };
   const store: Record<string, string> = opts.storage ?? { 'bs-units': 'm', 'bs-terms': TEST_TERMS };
@@ -267,7 +285,7 @@ export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string,
           const bytes = f.bytes instanceof Uint8Array ? f.bytes : new Uint8Array(await f.arrayBuffer!());
           const r = await app.inject({ method: this.method, url, headers: { ...this.hdrs, authorization: `Bearer ${key}`, 'content-type': 'application/octet-stream' }, payload: Buffer.from(bytes) });
           rec.status = r.statusCode; rec.raw = r.rawPayload;
-          this.status = r.statusCode; this.responseText = r.body; this.responseURL = 'http://localhost' + this.url; this.replyHdrs = r.headers;
+          this.status = r.statusCode; this.responseText = r.body; this.responseURL = 'http://localhost' + this.url; this.replyHdrs = standInTerms(r.headers as Record<string, unknown>) as Record<string, string>;
           this.upload.onload?.();
           this.onload?.();
         } finally {
