@@ -9,6 +9,7 @@
  */
 import pg from 'pg';
 import type { DatabaseSettings } from '../config.js';
+import { TX_BEGIN } from './sql.js';
 
 export interface QueryResult<R> {
   rows: R[];
@@ -128,7 +129,11 @@ export class PgDb extends PgQueryable implements Db {
     };
     client.on('error', onError);
     try {
-      await tx.exec('BEGIN');
+      // READ COMMITTED whatever the server's or the role's default: the locking here (the principal lock, then the counts
+      // and the blob row it reads; the blob rule's look for a committed row) is right only when each statement sees the
+      // rows committed before it began. Under REPEATABLE READ a release could miss an upload's committed row and remove
+      // its file, and the quota and PEOPLE_MAX counts could miss inserts.
+      await tx.exec(TX_BEGIN);
       // What fn throws (a DbError from tx, or the caller's own refusal) goes out as it is.
       const out = await fn(tx);
       await tx.exec('COMMIT');

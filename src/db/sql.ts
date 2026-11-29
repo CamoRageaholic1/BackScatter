@@ -4,6 +4,14 @@
  * value (a dollar sign and an opening brace) anywhere in this file. Each one is written to the PostgreSQL 15 baseline (RDS 15 or newer), whatever newer server runs the tests.
  */
 
+// ── transactions (src/db/db.ts) ──
+
+/**
+ * How every transaction on a real server opens: READ COMMITTED, whatever the server's or the role's
+ * default_transaction_isolation. The locking in src/db/pg-trace-repo.ts and src/db/principals.ts is right only under it.
+ */
+export const TX_BEGIN = `BEGIN ISOLATION LEVEL READ COMMITTED`;
+
 // ── migrations (src/db/migrate.ts) ──
 
 /** One lock for every migration step, whichever instance runs it. Held until the end of the step's transaction. */
