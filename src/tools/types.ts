@@ -9,6 +9,7 @@ import type { Analysis, StoredTrace } from '../store.js';
 import type { TraceRepo } from '../trace-repo.js';
 import type { Units } from '../units.js';
 import type { AnyJob, AnyJobOut } from './measure-job.js';
+import type { CableComputed, CableEntry, CableWorkArgs } from './workbench.js';
 
 export interface Deps {
   parseSor(buf: Uint8Array): SorFile;
@@ -22,6 +23,12 @@ export interface Deps {
    * Without it the job runs in process.
    */
   sampleJob?(sor: SorFile, sha256: string, job: AnyJob, info: { owner: string; units: Units; signal?: AbortSignal }): Promise<AnyJobOut>;
+  /**
+   * The cable batch's work (workbench.ts cableWork: the summary and every fiber's grade and shot quality) off the main
+   * thread with a hard timeout and the per-key cap (the real wiring uses the analysis worker pool). `entries` are the
+   * labeled views the caller read after its owner check, in order. Without it the work runs in process.
+   */
+  cableJob?(entries: CableEntry[], args: CableWorkArgs, info: { owner: string; units: Units }): Promise<CableComputed>;
   /** Release workers and other resources. */
   close?(): Promise<void>;
 }

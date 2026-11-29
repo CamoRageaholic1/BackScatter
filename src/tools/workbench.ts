@@ -410,17 +410,51 @@ export function checkGradeArgs(s: StoredTrace, a: GradeArgs): void {
   }
 }
 
-/** Many fibers of one cable: a row per fiber (graded against the profile), clusters where several fibers break or lose light at the same place, and outliers. */
 /**
- * Many fibers of one cable. `read` holds entries the caller already read (labeled views, by id), such as the ones its own
- * expected length change returned: those are graded as read, the others are read here. Every fiber is graded on the one
- * entry the batch holds for it, so the grade it records rests on that entry's `rev`.
+ * What the cable batch's work reads of one fiber's entry (a labeled view): its id, its analysis and parsed file, and its kept
+ * expected length. Plain data, so it can cross to a worker thread (deps.cableJob); the file's bytes, the owner and the
+ * entry's version stay on the main thread.
  */
-export async function cable(ctx: ServiceCtx, a: CableArgs, read: ReadonlyMap<string, StoredTrace> = new Map()): Promise<{ summary: ReturnType<typeof cableSummary>; grades: Record<string, CableGrade | { error: string }>; stored: StoredTrace[]; rangeWords: Record<string, string> }> {
+export type CableEntry = Pick<StoredTrace, 'id' | 'sha256' | 'fileName' | 'trace' | 'sor' | 'expectedM'>;
+
+/** The batch's own arguments for the work: the batch's expected length, when it gives one, and the profile. */
+export type CableWorkArgs = Pick<CableArgs, 'expected_length_m' | 'profile'>;
+
+/** What the batch's work gives back: the summary, a grade per fiber, and the range sentence of the fibers that need one. */
+export interface CableComputed {
+  summary: ReturnType<typeof cableSummary>;
+  grades: Record<string, CableGrade | { error: string }>;
+  rangeWords: Record<string, string>;
+}
+
+export function cableEntryOf(s: StoredTrace): CableEntry {
+  return { id: s.id, sha256: s.sha256, fileName: s.fileName, trace: s.trace, sor: s.sor, ...(s.expectedM !== undefined ? { expectedM: s.expectedM } : {}) };
+}
+
+/**
+ * Many fibers of one cable: a row per fiber (graded against the profile), clusters where several fibers break or lose
+ * light at the same place, and outliers. `read` holds entries the caller already read (labeled views, by id), such as the
+ * ones its own expected length change returned: those are graded as read, the others are read here. Every fiber is graded
+ * on the one entry the batch holds for it, so the grade it records rests on that entry's `rev`.
+ * The work (cableWork: the summary and every fiber's grade and shot quality) runs in an analysis worker when the service
+ * has one (deps.cableJob: a hard timeout, the per-key cap), so a large batch cannot hold the event loop; in process
+ * otherwise (the test doubles). Both give the same bytes.
+ */
+export async function cable(ctx: ServiceCtx, a: CableArgs, read: ReadonlyMap<string, StoredTrace> = new Map()): Promise<CableComputed & { stored: StoredTrace[] }> {
   const ids = checkCableArgs(a);
   // One at a time, in order, as before: the first id that is not there stops the batch before the rest are read.
   const stored: StoredTrace[] = [];
   for (const id of ids) stored.push(read.get(id) ?? (await getStored(ctx, id)));
+  const args: CableWorkArgs = { ...(a.expected_length_m !== undefined ? { expected_length_m: a.expected_length_m } : {}), ...(a.profile !== undefined ? { profile: a.profile } : {}) };
+  const out = ctx.deps.cableJob ? await ctx.deps.cableJob(stored.map(cableEntryOf), args, { owner: ctx.principal.ownerKey, units: currentUnits() }) : await cableWork(stored.map(cableEntryOf), args);
+  return { ...out, stored };
+}
+
+/**
+ * The cable batch's work on entries already read and checked (cable): no store, no owner, no request. The same code runs
+ * in an analysis worker (analyze-worker.ts) and in process. It reads only what CableEntry carries.
+ */
+export async function cableWork(stored: readonly CableEntry[], a: CableWorkArgs): Promise<CableComputed> {
   const summary = cableSummary(stored.map((s) => s.trace), a.expected_length_m !== undefined ? { expectedLengthM: a.expected_length_m } : {});
   const grades: Record<string, CableGrade | { error: string }> = {};
   for (const s of stored) {
@@ -430,7 +464,8 @@ export async function cable(ctx: ServiceCtx, a: CableArgs, read: ReadonlyMap<str
       // less its launch cable end): the length /v1/ask is given for it, and the one the grade records.
       const row = summary.rows.find((q) => q.traceId === s.id);
       const atM = a.expected_length_m === undefined ? undefined : row?.expectedEndM !== undefined ? Math.round((row.expectedEndM - launchOf(s.trace)) * 1000) / 1000 : a.expected_length_m;
-      const g = await gradeStored(s, { profile: a.profile, ...(atM !== undefined ? { expected_length_m: atM } : {}) });
+      // (gradeStored and endRange read only the entry's id, trace, sor and expectedM, which CableEntry carries)
+      const g = await gradeStored(s as StoredTrace, { profile: a.profile, ...(atM !== undefined ? { expected_length_m: atM } : {}) });
       grades[s.id] = { pass: g.grade.pass, ...(g.grade.notGraded ? { notGraded: true as const } : {}), ...(g.grade.continuity ? { continuity: g.grade.continuity } : {}), summary: g.grade.summary, reasons: g.grade.reasons.slice(0, 5), expected_length_m: atM ?? s.expectedM ?? null };
     } catch (e) {
       grades[s.id] = { error: cleanText((e as Error).message, 200) };
@@ -443,7 +478,7 @@ export async function cable(ctx: ServiceCtx, a: CableArgs, read: ReadonlyMap<str
     if (r.status !== 'short') continue;
     // the stretch the break can be in, as the finding states it (absent when it is the plain +/-)
     const s = stored.find((x) => x.id === r.traceId);
-    const range = s ? endRange(s, r.expectedEndM ?? null) : null;
+    const range = s ? endRange(s as StoredTrace, r.expectedEndM ?? null) : null;
     if (range) { r.rangeFromM = range.fromM; r.rangeToM = range.toM; rangeWords[r.traceId] = range.words; }
     const g = grades[r.traceId];
     // Fiber lengths and the expected length are past the launch cable; the OTDR's own reading is labeled.
@@ -459,7 +494,7 @@ export async function cable(ctx: ServiceCtx, a: CableArgs, read: ReadonlyMap<str
     const g = grades[r.traceId];
     // The far side of the stretch the end can be in, as /v1/ask says it for the same fiber (never a break's near side).
     const s = stored.find((x) => x.id === r.traceId);
-    const range = s && r.expectedEndM !== undefined ? endRange(s, r.expectedEndM, true) : null;
+    const range = s && r.expectedEndM !== undefined ? endRange(s as StoredTrace, r.expectedEndM, true) : null;
     if (range) { r.rangeFromM = range.fromM; r.rangeToM = range.toM; if (range.words) rangeWords[r.traceId] = range.words; }
     const far = range?.words ? [range.words] : [];
     const why = 'The trace does not show this fiber reaching the far end of the cable, and it is not a break either (the light fades into the noise, or the OTDR\'s end is not seen on the trace): the far end is not confirmed. Shoot it from the far end or with a wider pulse.';
@@ -468,7 +503,7 @@ export async function cable(ctx: ServiceCtx, a: CableArgs, read: ReadonlyMap<str
     if (g && 'pass' in g && !g.pass && !g.notGraded) grades[r.traceId] = { ...g, continuity: 'cannot_tell', reasons: (g.reasons.some((x) => /^The far end is not confirmed/.test(x)) ? [...g.reasons, ...far] : [...g.reasons, why, ...far]).slice(0, 6) };
     else grades[r.traceId] = { pass: false, notGraded: true, continuity: 'cannot_tell', summary: 'NOT GRADED: the far end is not confirmed on this trace.', reasons: [why, ...far], ...(g && 'pass' in g ? { expected_length_m: g.expected_length_m } : {}) };
   }
-  return { summary, grades, stored, rangeWords };
+  return { summary, grades, rangeWords };
 }
 
 // ───────────────────────────── reports and exports (src/report) ─────────────────────────────
