@@ -101,6 +101,23 @@ describe('true ghosts are still flagged and never picked', () => {
     }
   });
 
+  it('a real connector 1.5 W past another, a third 2.5 W before them, is no ghost: graded, its -20 dB fails the shot', async () => {
+    // (round fifteen's review: the proof's echo skip asks with half the tolerance, a ghost flag with the whole one; with the
+    // half, the -20 dB connector at 3,040.8 m sat on 3,025.5 + 3,025.5 - 3,000 and was flagged and left ungraded: PASS)
+    const els = [{ t: 'fiber', len: 3000 }, { t: 'connector', loss: 0.3, refl: -40 }, { t: 'fiber', len: 25.5 }, { t: 'connector', loss: 0.3, refl: -40 }, { t: 'fiber', len: 15.3 }, { t: 'connector', loss: 0.1, refl: -20 }, { t: 'fiber', len: 9000 - 3040.8 }, { t: 'end', refl: -14.7 }];
+    const res: any = BSEngine.simulate({ elements: els }, { lambda: 1550, pulseNs: 100, rangeM: 20000, avgSec: 30, seed: 11 });
+    res.timestamp = 1700000000;
+    const n = BSEngine.atLambda(BSEngine.FIBER_TYPES.G652D.n, 1550), d = (m: number) => (m * n) / res.settings.ior;
+    const table = [{ xM: 0, type: 'front', reflDb: -50, lossDb: null }, { xM: d(3000), type: 'reflective', reflDb: -40, lossDb: 0.3 }, { xM: d(3025.5), type: 'reflective', reflDb: -40, lossDb: 0.3 }, { xM: d(3040.8), type: 'reflective', reflDb: -20, lossDb: 0.1 }, { xM: d(9000), type: 'end', reflDb: -14.7, lossDb: null }]
+      .map((e, i) => ({ id: 'e' + i, source: 'sor', index: i, saturated: false, attBeforeDbPerKm: null, flags: [], ...e })) as TraceEvent[];
+    const c = ctx();
+    const st = (await analyzeBytes(c, traceToSor(res, table), 'three.sor')).stored;
+    const conn = st.trace.events.find((e) => Math.abs(e.xM - d(3040.8)) < 3 && e.reflDb !== null && e.reflDb > -25);
+    assert.ok(conn && !conn.flags.includes('possible-ghost'), 'the -20 dB connector is not flagged a ghost');
+    const f = await findFault(c, { traceId: st.id, expectedLengthM: d(9000) });
+    assert.equal(f.grade?.pass, false, 'the -20 dB connector fails the shot');
+  });
+
   it('a ghost past the end, in the noise (listed in the event table), is flagged and not picked', async () => {
     const link = { elements: [{ t: 'fiber', len: 2000 }, { t: 'connector', loss: 0.3, refl: -25 }, { t: 'fiber', len: 3000 }, { t: 'end', refl: -14.7 }] };
     const res = BSEngine.simulate(link, { lambda: 1550, pulseNs: 100, rangeM: 20000, avgSec: 30, seed: 1 });
