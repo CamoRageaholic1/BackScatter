@@ -1033,6 +1033,7 @@
     $('ev-hint').textContent = 'Select a row to zoom to that event';
     setPlot('idle');
     draw();
+    renderLegend();
     renderDownloads();
     renderEvents();
     renderSession();
@@ -3720,7 +3721,7 @@
 $('t-ai').addEventListener('change', function () { state.showAi = $('t-ai').checked; renderLegend(); draw(); });
   function renderLegend() {
     var t = state.trace, ov = ovNow();
-    if (t) $('lg-trace').textContent = t.meta.wavelengthNm + ' nm';
+    $('lg-trace').textContent = t ? t.meta.wavelengthNm + ' nm' : 'Trace';
     $('lg-ovl').hidden = !ov;
     if (ov) { $('lg-ovl').style.color = ov.color; $('lg-ovl').textContent = ov.label; $('lg-ovl').classList.toggle('dashed', !!ov.dash); }
     $('lg-man').hidden = !(t && (t.events || []).some(function (e) { return e.source === 'manual'; }));
