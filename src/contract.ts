@@ -155,6 +155,12 @@ export interface AnalyzedTrace {
    */
   lightProvenToM?: number;
   /**
+   * Where that proof shows light (display m): at the start of the fall that ends it, read with a level test tighter
+   * than the proof's slope test (src/trace/analyze.ts fallStartBefore), never past lightProvenToM less one proof
+   * window. Reaching and the earliest the end can be read the proof here (src/trace/continuity.ts backscatterProofAtM).
+   */
+  lightProvenAtM?: number;
+  /**
    * The furthest reflection the samples show standing out of the floor and of the noise's peaks, pulse-shaped, off
    * every echo position and no lone reflection past a strong end (src/trace/analyze.ts reflectionProof), display m
    * at its rise: light cannot be reflected from a place it did
