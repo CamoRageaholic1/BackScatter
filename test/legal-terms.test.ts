@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { buildApp } from '../src/http/app.js';
 import { loadConfig } from '../src/config.js';
-import { fillLegal, legalFacts, type LegalFacts } from '../src/web/legal.js';
+import { fillLegal, legalFacts, termsVersionOf, type LegalFacts } from '../src/web/legal.js';
 import { TERMS_VERSION } from '../src/web/terms.js';
 import { DIG_SAFE_LINE } from '../src/report/text.js';
 import { cableReportPdf, fiberReportPdf } from '../src/report/index.js';
@@ -122,6 +122,10 @@ async function withAudit(fn: (app: App) => Promise<void>, config = testConfig())
   }
   return audit.map((l) => JSON.parse(l) as Record<string, unknown>);
 }
+/** The version a server with this configuration shows and accepts: TERMS_VERSION, then + and the digest of its Privacy text. */
+const served = (config = testConfig()): string => termsVersionOf(legalFacts(config));
+const SERVED = served();
+
 const accept = (app: App, body: unknown, headers: Record<string, string> = { authorization: `Bearer ${KEY}` }) =>
   app.inject({ method: 'POST', url: '/v1/terms/accept', headers: { host: 'localhost', ...headers, 'content-type': 'application/json' }, payload: JSON.stringify(body) });
 
@@ -153,7 +157,9 @@ describe('terms of use: a click to accept', () => {
   it('shows the version in both dialogs, and its date as the last-updated date', async () => {
     const html = await pageWith();
     const [y, m, d] = TERMS_VERSION.split(/[-.]/).map(Number);
-    const v = TERMS_VERSION.replace('.', '\\.');
+    // the version is the wording's date, then + and the digest of this server's Privacy text
+    assert.match(SERVED, new RegExp(`^${TERMS_VERSION.replace('.', '\\.')}\\+[0-9a-f]{8}$`));
+    const v = SERVED.replace('.', '\\.').replace('+', '\\+');
     assert.match(legalOf(html), new RegExp(`Last updated ${MONTHS[m - 1]} ${d}, ${y} \\(terms version <span class="terms-ver">${v}</span>\\)`));
     assert.match(gateOf(html), new RegExp(`Terms version <span class="terms-ver" id="tg-ver">${v}</span>\\.`));
     assert.ok(!html.includes('<!--legal:'), 'every slot is filled');
@@ -195,35 +201,38 @@ describe('terms of use: a click to accept', () => {
 
   it('records the agreement: current version only, any read credential, audited as terms_accept with the who-fields', async () => {
     const recs = await withAudit(async (app) => {
-      const ok = await accept(app, { version: TERMS_VERSION }, { authorization: `Bearer ${KEY}`, 'x-request-id': 'page-req-0001' });
+      const ok = await accept(app, { version: SERVED }, { authorization: `Bearer ${KEY}`, 'x-request-id': 'page-req-0001' });
       assert.equal(ok.statusCode, 200, ok.body);
       const body = JSON.parse(ok.body) as { accepted: boolean; version: string; accepted_at: string };
       assert.equal(body.accepted, true);
-      assert.equal(body.version, TERMS_VERSION);
+      assert.equal(body.version, SERVED);
       assert.ok(!Number.isNaN(Date.parse(body.accepted_at)));
       const old = await accept(app, { version: '2020-01-01' });
       assert.equal(old.statusCode, 409);
+      // the wording's version alone, or with another server's digest, is not the text this server shows
+      for (const v of [TERMS_VERSION, `${TERMS_VERSION}+00000000`]) assert.equal((await accept(app, { version: v })).statusCode, 409, v);
       assert.equal((JSON.parse(old.body) as { error: { code: string } }).error.code, 'terms_outdated');
-      for (const bad of [{}, { version: 'latest' }, { version: TERMS_VERSION, extra: 1 }]) assert.equal((await accept(app, bad)).statusCode, 400, JSON.stringify(bad));
-      assert.equal((await accept(app, { version: TERMS_VERSION }, {})).statusCode, 401, 'the same credential as any other route');
+      for (const bad of [{}, { version: 'latest' }, { version: SERVED, extra: 1 }, { version: `${TERMS_VERSION}+ABCDEF12` }]) assert.equal((await accept(app, bad)).statusCode, 400, JSON.stringify(bad));
+      assert.equal((await accept(app, { version: SERVED }, {})).statusCode, 401, 'the same credential as any other route');
     });
     const t = recs.filter((r) => r.action === 'terms_accept');
     assert.equal(t.length, 1, 'only the accepted agreement is recorded');
-    assert.equal(t[0].terms_version, TERMS_VERSION);
+    assert.equal(t[0].terms_version, SERVED, 'the record names the text that was shown');
     assert.match(String(t[0].key_id), /^k[0-9a-f]{10}$/);
     assert.equal(t[0].client_request_id, 'page-req-0001');
     assert.match(String(t[0].request_id), /^[0-9a-f-]{36}$/);
     assert.equal(t[0].ip, undefined, 'no address: the privacy text lists where the address is kept, and this is not one');
     // A read-only key may agree; the no-key home-network mode too (recorded as anon).
     const READ = 'read-only-key-0123456789abcdef';
+    const readConfig = loadConfig({ AUTH_MODE: 'apikey', API_KEYS: `${READ}:read`, LOG_LEVEL: 'silent' });
     const scoped = await withAudit(async (app) => {
-      assert.equal((await accept(app, { version: TERMS_VERSION }, { authorization: `Bearer ${READ}` })).statusCode, 200);
-    }, loadConfig({ AUTH_MODE: 'apikey', API_KEYS: `${READ}:read`, LOG_LEVEL: 'silent' }));
+      assert.equal((await accept(app, { version: served(readConfig) }, { authorization: `Bearer ${READ}` })).statusCode, 200);
+    }, readConfig);
     assert.equal(scoped.filter((r) => r.action === 'terms_accept').length, 1);
     const lan = await withAudit(async (app) => {
-      assert.equal((await accept(app, { version: TERMS_VERSION }, {})).statusCode, 200);
+      assert.equal((await accept(app, { version: served(testConfig(LAN)) }, {})).statusCode, 200);
     }, testConfig(LAN));
-    assert.deepEqual(lan.filter((r) => r.action === 'terms_accept').map((r) => [r.key_id, r.terms_version]), [['anon', TERMS_VERSION]]);
+    assert.deepEqual(lan.filter((r) => r.action === 'terms_accept').map((r) => [r.key_id, r.terms_version]), [['anon', served(testConfig(LAN))]]);
   });
 
   it('is in the API description and the docs', async () => {
@@ -245,7 +254,7 @@ describe('terms of use: a click to accept', () => {
   it('runs on the page: blocks until I agree, then shows the notice, and an agreed browser is not asked again', async () => {
     const app = await buildApp({ config: testConfig(), deps: fakeDeps(), logger: false });
     // what the page shell carries: the version, and the key box hidden until the server asks for a key
-    const shell = (byId: (id: string) => { textContent: string; hidden: boolean }) => { byId('tg-ver').textContent = TERMS_VERSION; byId('tg-key').hidden = true; };
+    const shell = (byId: (id: string) => { textContent: string; hidden: boolean }) => { byId('tg-ver').textContent = SERVED; byId('tg-key').hidden = true; };
     try {
       const page = loadPage(app, KEY, { storage: { 'bs-units': 'm' }, before: shell });
       await page.settle();
@@ -256,14 +265,14 @@ describe('terms of use: a click to accept', () => {
       assert.equal(page.byId('terms-gate').open, true, 'closing it without agreeing opens it again');
       page.byId('tg-form').dispatch('submit');
       await page.settle();
-      assert.equal(page.storage['bs-terms'], TERMS_VERSION);
+      assert.equal(page.storage['bs-terms'], SERVED);
       assert.equal(page.byId('terms-gate').open, false);
       assert.equal(page.byId('store-note').hidden, false, 'the notice shows once the terms are accepted');
       page.byId('store-note-ok').click();
       assert.equal(page.storage['bs-notice'], 'seen');
       assert.equal(page.byId('store-note').hidden, true, 'Got it dismisses it and remembers');
 
-      const again = loadPage(app, KEY, { storage: { 'bs-terms': TERMS_VERSION, 'bs-notice': 'seen' }, before: shell });
+      const again = loadPage(app, KEY, { storage: { 'bs-terms': SERVED, 'bs-notice': 'seen' }, before: shell });
       await again.settle();
       assert.equal(again.byId('terms-gate').open, false, 'this version was agreed to in this browser');
       assert.equal(again.byId('store-note').hidden, true);
@@ -276,11 +285,40 @@ describe('terms of use: a click to accept', () => {
     }
   });
 
+  it('a setting that changes the Privacy text is a new version: a browser that agreed under one configuration is asked again under the other', async () => {
+    // the version as the served page carries it (#tg-ver), for two servers whose Privacy text differs only by a setting
+    const shown = async (app: App) => /id="tg-ver">([^<]*)</.exec((await app.inject({ method: 'GET', url: '/', headers: { host: 'localhost' } })).body)?.[1] ?? '';
+    const one = await buildApp({ config: testConfig(), deps: fakeDeps(), logger: false });
+    const two = await buildApp({ config: testConfig({ TRACE_TTL_MIN: '120' }), deps: fakeDeps(), logger: false });
+    try {
+      const v1 = await shown(one), v2 = await shown(two);
+      assert.equal(v1, SERVED);
+      assert.equal(v2, served(testConfig({ TRACE_TTL_MIN: '120' })));
+      assert.notEqual(v1, v2, 'two Privacy texts, two versions');
+      assert.equal(v1.split('+')[0], v2.split('+')[0], 'the same wording');
+      const shell = (v: string) => (byId: (id: string) => { textContent: string; hidden: boolean }) => { byId('tg-ver').textContent = v; byId('tg-key').hidden = true; };
+      const agreed = { 'bs-terms': v1, 'bs-notice': 'seen' };
+      const same = loadPage(one, KEY, { storage: { ...agreed }, before: shell(v1) });
+      await same.settle();
+      assert.equal(same.byId('terms-gate').open, false, 'agreed under this text');
+      const other = loadPage(two, KEY, { storage: { ...agreed }, before: shell(v2) });
+      await other.settle();
+      assert.equal(other.byId('terms-gate').open, true, 'the other server says something else in its Privacy section: asked again');
+      other.byId('tg-form').dispatch('submit');
+      await other.settle();
+      assert.equal(other.storage['bs-terms'], v2, 'and the agreement names that text');
+      assert.equal((await accept(two, { version: v1 })).statusCode, 409, 'the first text is not the one this server shows');
+    } finally {
+      await one.close();
+      await two.close();
+    }
+  });
+
   it('asks for the access key inside the dialog when the server needs one', async () => {
     const app = await buildApp({ config: testConfig(), deps: fakeDeps(), logger: false });
     try {
       // the stand-in browser sends no key (an unknown one)
-      const page = loadPage(app, 'not-a-key', { storage: {}, before: (byId) => { byId('tg-ver').textContent = TERMS_VERSION; byId('tg-key').hidden = true; } });
+      const page = loadPage(app, 'not-a-key', { storage: {}, before: (byId) => { byId('tg-ver').textContent = SERVED; byId('tg-key').hidden = true; } });
       await page.settle();
       assert.equal(page.byId('tg-key').hidden, false, 'the status answered 401: the key box is in the dialog');
       assert.equal(page.byId('tg-msg').textContent, '', 'no error yet: the box carries its own help line');
@@ -303,7 +341,7 @@ describe('nothing leaves the page before I agree', () => {
     const app = await buildApp({ config: testConfig(), deps: fakeDeps(), logger: false });
     try {
       // a first visit: nothing stored, the dialog up
-      const page = loadPage(app, KEY, { storage: {}, before: (byId) => { byId('tg-ver').textContent = TERMS_VERSION; } });
+      const page = loadPage(app, KEY, { storage: {}, before: (byId) => { byId('tg-ver').textContent = SERVED; } });
       await page.settle();
       assert.equal(page.byId('terms-gate').open, true);
       // a drag over the page shows no drop cursor and no drop highlight while the dialog is up
@@ -323,7 +361,7 @@ describe('nothing leaves the page before I agree', () => {
       // the same drop after I agree is uploaded (so the check above can see an upload when there is one)
       page.byId('tg-form').dispatch('submit');
       await page.settle();
-      assert.equal(page.storage['bs-terms'], TERMS_VERSION);
+      assert.equal(page.storage['bs-terms'], SERVED);
       assert.ok(said(page.requests).includes('POST /v1/terms/accept'));
       assert.ok(said(page.requests).includes('GET /v1/traces'), 'the trace list is read once the terms are agreed');
       page.dispatchDoc('drop', { dataTransfer: { files: [sor] } });
@@ -374,7 +412,7 @@ describe('cookies and the storage notice, by auth mode', () => {
         const rs = [
           await app.inject({ method: 'GET', url: '/', headers: { host: 'localhost' } }),
           await app.inject({ method: 'GET', url: '/v1/status', headers: { host: 'localhost', authorization: `Bearer ${KEY}` } }),
-          await accept(app, { version: TERMS_VERSION }),
+          await accept(app, { version: served(config) }),
         ];
         for (const r of rs) assert.equal(r.headers['set-cookie'], undefined);
       }, config);

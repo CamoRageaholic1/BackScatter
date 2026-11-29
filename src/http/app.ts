@@ -49,8 +49,7 @@ import type { AuditEvent, Deps, ServiceCtx } from '../tools/types.js';
 import { openAudit, RefusalBound, type AuditIo, type AuditSink } from './audit.js';
 import { auditNotice } from './startup.js';
 import { loadPage } from '../web/page.js';
-import { fillLegal, legalFacts } from '../web/legal.js';
-import { TERMS_VERSION } from '../web/terms.js';
+import { fillLegal, legalFacts, termsVersionOf } from '../web/legal.js';
 import { SECURITY_TXT_EXPIRES, SECURITY_TXT_PATH, securityTxt, securityTxtNeedsRenewal } from '../web/security-txt.js';
 import { PUBLIC_ASSET_ROUTES, registerAssets } from '../web/assets.js';
 import { buildOpenApi } from './openapi.js';
@@ -206,7 +205,10 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   const { config, deps } = opts;
   const page = loadPage();
   // The Legal dialog's privacy text states this server's own settings (retention, disk, AI service).
-  const pageHtml = fillLegal(page.html, legalFacts(config));
+  const facts = legalFacts(config);
+  const pageHtml = fillLegal(page.html, facts);
+  // The version the page shows and a person agrees to: the wording's and this server's own Privacy text (src/web/legal.ts).
+  const termsVersion = termsVersionOf(facts);
   const asksByKey = new Map<string, number>();
   let asksTotal = 0;
   const limiter = new RateLimiter(config.rateLimit.perMin, config.rateLimit.burst);
@@ -644,11 +646,11 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   // clients are not asked: their organization's agreement covers them (docs/data-handling.md).
   app.post('/v1/terms/accept', async (req) => {
     const b = parse(TermsAcceptBody, req.body);
-    if (b.version !== TERMS_VERSION) {
-      throw new ServiceError(409, 'terms_outdated', `These are not the current terms (version ${TERMS_VERSION}). Reload the page, read the current terms and agree again.`);
+    if (b.version !== termsVersion) {
+      throw new ServiceError(409, 'terms_outdated', `These are not the current terms (version ${termsVersion}). Reload the page, read the current terms and agree again.`);
     }
-    auditFor(req)({ action: 'terms_accept', terms_version: TERMS_VERSION });
-    return { accepted: true, version: TERMS_VERSION, accepted_at: new Date().toISOString() };
+    auditFor(req)({ action: 'terms_accept', terms_version: termsVersion });
+    return { accepted: true, version: termsVersion, accepted_at: new Date().toISOString() };
   });
 
   let openapi: Record<string, unknown> | null = null;

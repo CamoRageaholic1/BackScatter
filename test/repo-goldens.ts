@@ -233,7 +233,9 @@ const events = (t: any) => (t?.trace?.events ?? []) as Array<{ id: string; type:
 {
   const { app, deps } = await makeApp(bedrockEnv, { persist: true });
   await call(app, 'status', { method: 'GET', url: '/v1/status', headers: H(KEY) });
-  await call(app, 'terms ok', { method: 'POST', url: '/v1/terms/accept', headers: json(KEY), payload: { version: TERMS_VERSION } });
+  // the version the served page shows (#tg-ver): on a tree whose version carries the Privacy digest, that one
+  const shownTerms = /id="tg-ver">([^<]*)</.exec((await app.inject({ method: 'GET', url: '/', headers: { host: 'localhost' } })).body)?.[1] ?? TERMS_VERSION;
+  await call(app, 'terms ok', { method: 'POST', url: '/v1/terms/accept', headers: json(KEY), payload: { version: shownTerms } });
   await call(app, 'terms old', { method: 'POST', url: '/v1/terms/accept', headers: json(KEY), payload: { version: '2020-01-01' } });
 
   const A = await call(app, 'upload apc', { method: 'POST', url: '/v1/traces?name=apc.sor', headers: octet(KEY), payload: Buffer.from(shots.apc) });

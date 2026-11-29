@@ -48,10 +48,10 @@ Common error codes: `invalid_request`, `invalid_units`, `invalid_json`, `invalid
 The web page's click to accept the terms of use. Before a browser has agreed to the current terms version, the page shows the terms in a dialog that blocks the rest of the page, and **I agree** sends this request. Scope `read` (any credential the server accepts, including the no-key modes); rate-limit cost 1.
 
 ```json
-{ "version": "2026-11-27" }
+{ "version": "2026-11-27+a1b2c3d4" }
 ```
 
-`200`: `{ "accepted": true, "version": "2026-11-27", "accepted_at": "2026-11-27T15:04:05.000Z" }`, and one `terms_accept` audit record with `terms_version` and the usual who-fields (`key_id`, `user` behind a gate, `request_id`, `client_request_id`; no client address). Only the current version (`TERMS_VERSION` in `src/web/terms.ts`) is accepted: any other well-formed version is `409 terms_outdated` (reload the page and read the current terms), and nothing is recorded. A malformed body is `400 invalid_request`. With `AUDIT_REQUIRED=true` and the audit file failing, it is refused with `503 audit_unavailable` like the other audited requests.
+`200`: `{ "accepted": true, "version": "2026-11-27+a1b2c3d4", "accepted_at": "2026-11-27T15:04:05.000Z" }`, and one `terms_accept` audit record with `terms_version` and the usual who-fields (`key_id`, `user` behind a gate, `request_id`, `client_request_id`; no client address). Only the version the page shows is accepted: `TERMS_VERSION` in `src/web/terms.ts` (the wording), then `+` and 8 hex of a sha256 of the Privacy text this server's settings fill in (`termsVersionOf` in `src/web/legal.ts`), so a setting that changes what the Privacy section says is a new version; any other well-formed version is `409 terms_outdated` (reload the page and read the current terms), and nothing is recorded. A malformed body is `400 invalid_request`. With `AUDIT_REQUIRED=true` and the audit file failing, it is refused with `503 audit_unavailable` like the other audited requests.
 
 API and MCP clients are not asked to accept anything: their organization's agreement for that access covers them. What this records, and what it does not, is in [data-handling.md](data-handling.md#agreement-to-the-terms).
 

@@ -28,7 +28,7 @@ Not held anywhere: passwords or payment data. No log holds the trace's samples. 
 
 ## Agreement to the terms
 
-The web page asks each browser to agree to the terms of use before it can be used: a dialog with a short summary, a link to the full terms and one **I agree** button, in every `AUTH_MODE` (the no-key `local` and `lan` modes included). The click sends `POST /v1/terms/accept` with the terms version (`TERMS_VERSION` in `src/web/terms.ts`; scope `read`), the server writes a `terms_accept` audit record with the version and the usual who-fields, and the page then keeps the version in `bs-terms`. A new version (any change to the wording) asks again.
+The web page asks each browser to agree to the terms of use before it can be used: a dialog with a short summary, a link to the full terms and one **I agree** button, in every `AUTH_MODE` (the no-key `local` and `lan` modes included). The click sends `POST /v1/terms/accept` with the terms version (scope `read`): `TERMS_VERSION` in `src/web/terms.ts`, then `+` and 8 hex of a digest of the Privacy text this server's settings fill in, for example `2026-11-27+a1b2c3d4`. The server writes a `terms_accept` audit record with that version and the usual who-fields, so the record names the text that was shown, and the page then keeps the version in `bs-terms`. A new version asks again: any change to the wording, and any change of setting that changes what the Privacy section says (an AI service turned on, a database, another retention).
 
 What that is, today, without a database:
 

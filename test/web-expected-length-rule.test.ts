@@ -16,7 +16,7 @@ import { describe, it } from 'node:test';
 import { inflateSync } from 'node:zlib';
 import { buildApp } from '../src/http/app.js';
 import { defaultDeps } from '../src/tools/deps.js';
-import { TERMS_VERSION } from '../src/web/terms.js';
+import { legalFacts, termsVersionOf } from '../src/web/legal.js';
 import { loadPage, said, type Page } from './page-dom.js';
 import { cutShot } from './page-shots.js';
 import { KEY, testConfig } from './service-doubles.js';
@@ -26,6 +26,8 @@ const auth = { authorization: `Bearer ${KEY}` };
 const A = cutShot('A', 21);
 const B = cutShot('B', 22);
 const FT = 0.3048;
+/** The terms version the served page shows for this configuration (src/web/legal.ts, termsVersionOf). */
+const SHOWN_TERMS = termsVersionOf(legalFacts(testConfig({ RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000' })));
 
 async function withApp(run: (a: App) => Promise<void>) {
   const config = testConfig({ RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000' });
@@ -249,7 +251,7 @@ describe('page: the length box and the server hold one length, and every surface
       await keepOnServer(a, id, 4000);
       await a.inject({ method: 'GET', url: `/v1/traces/${id}`, headers: auth });
       // the shell carries the server's terms version (so the agreement is recorded), and this browser has not agreed yet
-      const page = loadPage(a, KEY, { storage: { 'bs-units': 'm' }, before: (byId) => { byId('tg-ver').textContent = TERMS_VERSION; } });
+      const page = loadPage(a, KEY, { storage: { 'bs-units': 'm' }, before: (byId) => { byId('tg-ver').textContent = SHOWN_TERMS; } });
       await page.settle();
       assert.equal(page.byId('terms-gate').open, true, 'a first visit: the terms dialog is up');
       setBox(page, '');
@@ -261,7 +263,7 @@ describe('page: the length box and the server hold one length, and every surface
       assert.equal(await kept(a, id), 4000, 'the server still keeps the length');
       page.byId('tg-form').dispatch('submit');
       await page.settle();
-      assert.equal(page.storage['bs-terms'], TERMS_VERSION);
+      assert.equal(page.storage['bs-terms'], SHOWN_TERMS);
       assert.ok(said(page.requests).includes('GET /v1/traces'), 'the list is read once the terms are agreed');
       assert.equal(page.byId('expected').value, '4000', 'the box shows the length the server keeps, not what was typed behind the dialog');
       assert.equal(await kept(a, id), 4000);
