@@ -112,24 +112,50 @@ export class BodyBudget {
     if (!(o.totalBytes > 0 && o.perKeyBytes > 0)) throw new RangeError('body budget: totalBytes and perKeyBytes must be positive');
   }
 
-  /** Reserve `bytes` for `key`: a release function (safe to call more than once), or which budget is spent. */
-  take(key: string, bytes: number): { ok: true; release: () => void } | { ok: false; why: 'key' | 'total' } {
-    const n = Math.max(0, Math.ceil(bytes));
+  /**
+   * Why `key` may not hold `n` more bytes beside `own` it holds already for the same body (0 for a new one), or null when
+   * it may: the key's own budget unless the body is all the key holds, then the total unless the body is all the server
+   * holds or is small.
+   */
+  private refusal(key: string, own: number, n: number): 'key' | 'total' | null {
     const mine = this.byKey.get(key) ?? 0;
-    if (mine > 0 && mine + n > this.o.perKeyBytes) return { ok: false, why: 'key' };
-    if (this.total > 0 && this.total + n > this.o.totalBytes && n > (this.o.smallBytes ?? 0)) return { ok: false, why: 'total' };
-    this.byKey.set(key, mine + n);
+    if (mine - own > 0 && mine + n > this.o.perKeyBytes) return 'key';
+    if (this.total - own > 0 && this.total + n > this.o.totalBytes && own + n > (this.o.smallBytes ?? 0)) return 'total';
+    return null;
+  }
+
+  private add(key: string, n: number): void {
+    const left = (this.byKey.get(key) ?? 0) + n;
+    if (left <= 0) this.byKey.delete(key);
+    else this.byKey.set(key, left);
     this.total += n;
+  }
+
+  /**
+   * Reserve `bytes` for `key`: a release function (safe to call more than once) and grow (a body whose size was not known
+   * reserves more as it arrives, by the same rules), or which budget is spent.
+   */
+  take(key: string, bytes: number): { ok: true; release: () => void; grow: (more: number) => 'key' | 'total' | null } | { ok: false; why: 'key' | 'total' } {
+    let own = Math.max(0, Math.ceil(bytes));
+    const why = this.refusal(key, 0, own);
+    if (why) return { ok: false, why };
+    this.add(key, own);
     let held = true;
     return {
       ok: true,
       release: () => {
         if (!held) return;
         held = false;
-        this.total -= n;
-        const left = (this.byKey.get(key) ?? n) - n;
-        if (left <= 0) this.byKey.delete(key);
-        else this.byKey.set(key, left);
+        this.add(key, -own);
+      },
+      grow: (more: number) => {
+        const n = Math.max(0, Math.ceil(more));
+        if (!held) return null;
+        const no = this.refusal(key, own, n);
+        if (no) return no;
+        this.add(key, n);
+        own += n;
+        return null;
       },
     };
   }

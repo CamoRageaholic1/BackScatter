@@ -103,6 +103,8 @@ declare module 'fastify' {
     clientRequestId: string | null;
     /** Whose rate-limit bucket this request paid from and how much (POST /mcp pays the rest once it knows the tool); null on the public paths. */
     rate: { key: string; paid: number } | null;
+    /** A body counted against the budget without Content-Length on POST /mcp: it reserves more as it arrives (mcpGrowing). */
+    bodyHold: { reserved: number; grow: (more: number) => 'key' | 'total' | null } | null;
   }
   interface FastifyInstance {
     /** What main.ts needs to stop the service and reopen the audit file. */
@@ -476,6 +478,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   app.decorateRequest('clientRequestId', null);
   app.decorateRequest('principal', null);
   app.decorateRequest('rate', null);
+  app.decorateRequest('bodyHold', null);
 
   // ── request pipeline: ids, host check, CORS, auth, rate limit ──
   app.addHook('onRequest', async (req, reply) => {
@@ -491,6 +494,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     req.user = null;
     req.principal = null;
     req.rate = null;
+    req.bodyHold = null;
     req.via = 'public';
     const sent = req.headers['x-request-id'];
     req.clientRequestId = typeof sent === 'string' && REQ_ID_RE.test(sent) ? sent : null;
@@ -645,7 +649,11 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       const ct = String(req.headers['content-type'] ?? '').toLowerCase();
       const file = routeKey === 'POST /mcp' || ct.startsWith('multipart/') || (routeKey === 'POST /v1/traces' && ct.startsWith('application/octet-stream'));
       const bodyCap = routeCap === undefined ? (req.routeOptions?.bodyLimit ?? 1024 * 1024) : file ? routeCap : UPLOAD_JSON_MAX;
-      const held = bodies.take(rateKey, length === null ? bodyCap : Math.min(length, bodyCap));
+      // POST /mcp without Content-Length: the JSON cap first, more as the body arrives (mcpGrowing), so a small chunked call
+      // does not reserve the whole base64 file limit; a call that carries a file reserves it as it comes.
+      const mcpChunked = routeKey === 'POST /mcp' && length === null;
+      const first = mcpChunked ? UPLOAD_JSON_MAX : length === null ? bodyCap : Math.min(length, bodyCap);
+      const held = bodies.take(rateKey, first);
       if (!held.ok) {
         reply.header('retry-after', '5').header('connection', 'close');
         return held.why === 'key'
@@ -659,6 +667,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
         return;
       }
       reply.raw.once('close', held.release);
+      if (mcpChunked) req.bodyHold = { reserved: first, grow: held.grow };
       watchStall(req, reply, held.release);
     }
   });
@@ -1374,7 +1383,32 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       }
     }
   };
-  app.post('/mcp', { bodyLimit: mcpBodyLimit }, mcpHandler);
+  /**
+   * POST /mcp sent without Content-Length reserved only the JSON cap: as more arrives it reserves more, a megabyte at a time
+   * up to the route's limit, by the same rules as a new body. Refused, the body is cut off with the budget's answer (429
+   * too_many_uploads or 503 uploads_busy, Connection: close).
+   */
+  const mcpGrowing = async (req: FastifyRequest, _reply: FastifyReply, payload: Readable): Promise<Readable> => {
+    const hold = req.bodyHold;
+    if (!hold) return payload;
+    let seen = 0;
+    const counted = new Transform({
+      transform(chunk: Buffer, _enc, cb) {
+        seen += chunk.length;
+        if (seen > hold.reserved && hold.reserved < mcpBodyLimit) {
+          const more = Math.min(mcpBodyLimit - hold.reserved, Math.max(seen - hold.reserved, 1024 * 1024));
+          const no = hold.grow(more);
+          if (no === 'key') return cb(new ServiceError(429, 'too_many_uploads', `This key is already sending as much as it may at once (${config.bodies.perKeyBytes / (1024 * 1024)} MB of uploads and other request bodies). Wait for them to finish, then send this one.`));
+          if (no === 'total') return cb(new ServiceError(503, 'uploads_busy', 'The server is receiving as many uploads as it can hold right now. Retry in a few seconds.'));
+          hold.reserved += more;
+        }
+        cb(null, chunk);
+      },
+    });
+    payload.on('error', (e) => counted.destroy(e));
+    return payload.pipe(counted);
+  };
+  app.post('/mcp', { bodyLimit: mcpBodyLimit, preParsing: mcpGrowing }, mcpHandler);
 
   const mcpNotAllowed = async (_req: FastifyRequest, reply: FastifyReply) =>
     reply.code(405).header('allow', 'POST').send({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed: this MCP endpoint is stateless, use POST.' }, id: null });
