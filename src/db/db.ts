@@ -118,6 +118,15 @@ export class PgDb extends PgQueryable implements Db {
     }
     const tx = new PgQueryable(client);
     let broken = false;
+    // A connection lost while this transaction holds it (a failover, pg_terminate_backend, a network cut, the server's
+    // idle_in_transaction_session_timeout) makes the client emit 'error', mid-statement or between statements. The pool
+    // takes its own idle listener off a client it hands out, so without this one the event would end the process. With
+    // it, the running statement (or the next one) fails with its own error, which leaves as DbError('conn'), and the
+    // connection is destroyed below instead of going back to the pool.
+    const onError = (): void => {
+      broken = true;
+    };
+    client.on('error', onError);
     try {
       await tx.exec('BEGIN');
       // What fn throws (a DbError from tx, or the caller's own refusal) goes out as it is.
@@ -133,6 +142,8 @@ export class PgDb extends PgQueryable implements Db {
       }
       throw err;
     } finally {
+      // Off before the release, which puts the pool's idle listener back on (synchronously, so no event falls between).
+      client.off('error', onError);
       client.release(broken);
     }
   }
