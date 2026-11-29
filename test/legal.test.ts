@@ -309,7 +309,10 @@ describe('the Privacy text names what else is kept (whole-branch audit, web find
       const p = privacy(f);
       assert.match(p, /Pictures of a trace that the server draws for the page stay in its memory for a while after the trace is deleted/);
       assert.match(p, /when you give none and you are signed in through a sign-in service, it prints the name or email of your account as the technician, and as the PDF's author\./);
+      assert.match(p, /So do the samples of a trace that the server's measuring threads keep, as numbers only, for up to 32 traces in each thread\./);
     }
+    assert.match(privacy({ ...base, db: true, ttlMin: 365 * 1440, quota: 2000 }), /Each server instance also keeps the analysis of a trace it opened in its memory for up to an hour: after a delete, the instance that deleted it drops it unless another trace uses the same file, and another instance can still hold it for that hour\./);
+    assert.doesNotMatch(html, /is never saved/, 'no key text says never saved');
   });
   it('with a database: when each trace was last opened, and the person record\'s role source, status and first-seen time', () => {
     const p = privacy({ ...base, db: true, ttlMin: 365 * 1440, quota: 2000, bytesQuota: 2 * 1024 ** 3 });
