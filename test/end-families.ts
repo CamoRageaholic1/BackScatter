@@ -593,6 +593,19 @@ export const FAMILIES: Record<string, () => Generator<FamilyCase>> = {
 };
 
 /**
+ * Families the default suite leaves to `npm run test:end-full` while they are open (owner decision, 2026-11-29: full run
+ * only while open). The full run judges every run of them as any family, red where they are wrong; nothing here is
+ * pinned or skipped there. The flag comes off when the rows are fixed.
+ */
+export const FULL_RUN_ONLY: Readonly<Record<string, string>> = {
+  // the open limit of the receiver model: 53 runs read wrong, 32 grade PASS (3 us, a 3 dB -45 dB connector 1.5 W before
+  // a -30 dB break, the pulse 10 and 20 % longer) and 21 reaches with FAIL (20 us, the pulse 20 % longer, a 0.3 dB -20 dB
+  // connector 3 W before a -14.7 dB break: the break merged into the connector's tail and its 2B - A echo read as light).
+  // It comes off when the echo-position piece (a break merged into another event) and the measured rise lag (riseD) fix them.
+  'the edge of the allowance, a pulse longer than declared': 'open: 53 named runs wrong until the echo-position piece and the measured rise lag',
+};
+
+/**
  * Family cases the default suite always runs (the sampled stride misses them), each the gate for one term of the
  * rule: the term's name, the family and the case's name.
  */
