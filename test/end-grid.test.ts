@@ -20,7 +20,7 @@ import { parseSor } from '../src/sor/parse.js';
 import { analyzeTrace, pickFaultEvent } from '../src/trace/analyze.js';
 import { TraceStore } from '../src/store.js';
 import { makeAnalyzer } from '../src/tools/service.js';
-import { FAMILIES, FAMILY_GATES, UNBROKEN_BASE_BREAKS, type FamilyCase } from './end-families.js';
+import { FAMILIES, FAMILY_GATES, FULL_RUN_ONLY, UNBROKEN_BASE_BREAKS, type FamilyCase } from './end-families.js';
 import { gradeLabel, KNOWN_FAMILY_ROWS, KNOWN_GRID_ROWS, knownMismatch } from './end-known.js';
 
 /** A distance as the answer writes it in meters ("9,797.5 m", "10.000 km"), in meters. */
@@ -185,6 +185,8 @@ describe('end-of-fiber grid', () => {
   describe('the reviewers\' families', { concurrency: 4 }, () => {
     const stride = process.env.END_FAMILY_FULL ? 1 : Number(process.env.FAMILY_STRIDE ?? 97);
     for (const [family, gen] of Object.entries(FAMILIES)) {
+      // (an open family runs in the full run only, test/end-families.ts FULL_RUN_ONLY says why)
+      if (FULL_RUN_ONLY[family] && !process.env.END_FAMILY_FULL) continue;
       it(`${family}: no broken fiber reads reaches or PASS, every break inside its stated range, no +/- wider than the shot's, no unbroken fiber reads a break the base does not`, async () => {
         const bad: string[] = [];
         let n = 0, i = 0;
