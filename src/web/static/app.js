@@ -1693,7 +1693,9 @@
   function autoFind(again) {
     if (!state.traceId || aiOn() || !canAsk()) return Promise.resolve();
     if (again && !state.finding) return Promise.resolve();
-    return runAsk(true);
+    // always deterministic: a find nobody pressed never reaches a model, even when the server turned the AI on since
+    // this tab read its status (the Privacy text: data goes to the AI service only when you click Find the fault)
+    return runAsk(true, true);
   }
   function expectedValue() {
     var el = $('expected'), v = el.value.trim();
