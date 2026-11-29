@@ -738,6 +738,8 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       service: 'backscatter-api',
       version: config.version,
       environment: config.environment,
+      // the terms version the page shows and the server accepts (src/web/legal.ts termsVersionOf): an open tab compares it
+      terms_version: termsVersion,
       auth: { mode: config.auth.mode, via: req.via, key_id: req.keyId, scopes: req.scopes, user: req.user?.email ?? null, name: req.user?.name ?? null, gate: config.auth.gate?.preset ?? null },
       ai: { provider: config.ai.provider, model: config.ai.provider === 'off' ? null : config.ai.model, api: agentApi(config), max_steps: config.ai.maxSteps, review: reviewStatus },
       store: { entries: s.entries, held, persist: backbone ? 'database' : s.persist ? 'disk' : 'memory', ttl_min: Math.round(s.ttlMs / 60000) },
