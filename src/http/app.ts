@@ -607,7 +607,9 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
 
   app.get('/', async (_req, reply) => {
     reply.header('content-security-policy', page.csp);
-    reply.header('cache-control', 'no-store');
+    // no-transform: a proxy in front (Cloudflare's Email Address Obfuscation or Rocket Loader) must not rewrite the page,
+    // or the script it adds is blocked by the hash-only CSP and the Legal dialog's address shows as "[email protected]"
+    reply.header('cache-control', 'no-store, no-transform');
     return reply.type('text/html; charset=utf-8').send(pageHtml);
   });
   registerAssets(app);
