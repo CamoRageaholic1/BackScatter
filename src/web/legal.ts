@@ -4,8 +4,9 @@
  * uploaded traces are kept and where, which AI service (if any) receives data, who can get in (access key,
  * sign-in, this computer only, or no sign-in on a test server), which cookies are involved (none from this
  * server; a sign-in service sets its own), the same in one sentence for the storage notice bar, and the
- * terms version the page asks a person to agree to. Every slot text is fixed here; only a whole number of
- * minutes comes from the configuration, and nothing from a request or a file reaches the page this way.
+ * terms version the page asks a person to agree to. Every slot text is fixed here; only whole numbers (the minutes, and
+ * with a database the most traces and bytes one person keeps) come from the configuration, and nothing from a request or
+ * a file reaches the page this way.
  */
 import { createHash } from 'node:crypto';
 import { reviewAvailable, type Config } from '../config.js';
@@ -21,6 +22,8 @@ export interface LegalFacts {
   db: boolean;
   /** With a database: the most traces one person or key keeps. */
   quota: number | null;
+  /** With a database: the most bytes of trace files one person or key keeps (TRACE_BYTES_PER_PERSON); 0 is no byte limit. */
+  bytesQuota: number | null;
   /** The AI service that receives data, or 'off' when none is set up (no provider, or no key). */
   ai: 'anthropic' | 'bedrock_mantle' | 'off';
   /** The AI second opinion is available (Anthropic only). */
@@ -40,6 +43,7 @@ export function legalFacts(config: Config): LegalFacts {
     onDisk: !!config.persistDir,
     db: config.traceStore === 'database',
     quota: config.traceStore === 'database' ? config.traceMaxPerKey : null,
+    bytesQuota: config.traceStore === 'database' && config.database ? config.database.bytesPerPerson : null,
     ai,
     review: reviewAvailable(config).available,
     auth: config.auth.mode,
@@ -54,6 +58,13 @@ function idpOf(config: Config): LegalFacts['idp'] {
   if (g.preset === 'iap') return ['Google'];
   if (g.preset !== 'oidc') return [];
   return [...(g.entra ? (['Microsoft'] as const) : []), ...(g.google ? (['Google'] as const) : [])];
+}
+
+/** 2147483648 -> "2 GiB", 524288000 -> "500 MiB", 1500000000 -> "1,500,000,000 bytes": exact, never rounded. */
+export function bytesText(n: number): string {
+  if (n % 1024 ** 3 === 0) return `${n / 1024 ** 3} GiB`;
+  if (n % 1024 ** 2 === 0) return `${n / 1024 ** 2} MiB`;
+  return `${String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',')} bytes`;
 }
 
 /** 60 -> "1 hour", 90 -> "90 minutes", 2880 -> "2 days". */
@@ -81,7 +92,9 @@ function retention(f: LegalFacts): string {
       `<p>Trace files you upload are kept so they can be analyzed and opened again: in this server's database and its file storage. ` +
       `Other users of the service cannot open them; the people who run the database and its backups can. ` +
       `Each one is deleted ${ttl} after it was last uploaded (uploading the same file again restarts the clock), or when you delete it. ` +
-      `One person keeps at most ${f.quota} traces: past that, a new upload is refused, and nothing is deleted to make room. ` +
+      (f.bytesQuota
+        ? `One person keeps at most ${f.quota} traces and ${bytesText(f.bytesQuota)} of trace files: past either, a new upload is refused, and nothing is deleted to make room. `
+        : `One person keeps at most ${f.quota} traces, with no limit on their total size: past that, a new upload is refused, and nothing is deleted to make room. `) +
       `Labels and events you add, and the expected length you give for a trace, are deleted with the trace.</p>` +
       `<p>Each trace's record also holds when it was last opened. For each person who signs in, the database also keeps the account id the sign-in service gives (its issuer and subject), the email and name it states, the role worked out from them and where that role came from, the account's status (in use, or turned off by an administrator), when it was first seen and the last day it was used. These records are not deleted yet, not even when your traces are.</p>`
     );

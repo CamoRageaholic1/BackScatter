@@ -56,11 +56,19 @@ const PINNED_PRIVACY_SHOWN: Record<string, Record<string, string>> = {
     // the database readings, added with backbone step I7 (the first build that keeps traces in a database) and re-pinned in
     // its fix round with what is kept about a person: no deployment showed them, and no tag holds this version, so nobody
     // agreed to another text under it; the readings above are unchanged
-    'no AI, traces in the database': '55de43a7b7b3608b56b18c59693ec047de0c4ca64fdbf8ba92a90aa3419bb5f5',
-    'Anthropic, traces in the database': '5d9f28470e7943455ee5a6fd77ebbe879ddd28c0216e2f7badddcfaa1bba1abc',
-    'Anthropic with second opinion, traces in the database': 'e7a29ea8cfeb75cecb0f7e9f3fa207605bb7f0ac138fb66cfe7b43356a90fa05',
-    'Bedrock, traces in the database': '93ef3956d7fe7b12b6bc138dc41b72199944268c6118627cd9dfbd1d9a4544a9',
-    'Bedrock with second opinion, traces in the database': 'd90ec23cf6cba9f338d2128313ff4f3f1dfd879a6982e7f7282727e864103a5c',
+    // re-pinned again before any release: the quota sentence also names the per-person byte limit (TRACE_BYTES_PER_PERSON,
+    // 2 GiB by default), and the readings with no byte limit (TRACE_BYTES_PER_PERSON=0) are added; nothing was released under
+    // the earlier text, so the version stays, and the readings in memory and on disk are unchanged
+    'no AI, traces in the database': '40921123b56dee9acda181ae98b70446434b0a043a6918ed3cc234b40ccbf511',
+    'no AI, traces in the database with no byte limit': '19e85f51460718768a2426ad0c34c12835822dd3098c331558b28536ca6c4639',
+    'Anthropic, traces in the database': 'd321d06abf6f399edfd5b5c69a194f622741a22bcda77e65bc98810d0d891da2',
+    'Anthropic, traces in the database with no byte limit': '39fb16952ac1644c1d5e472d18bbe8c2acee6b7dabf58299dcea77d73f856637',
+    'Anthropic with second opinion, traces in the database': 'b7529a99a7cf5d2a8d9f7f8a3a35d55c71ecab3653328901684f6ba2b68185ef',
+    'Anthropic with second opinion, traces in the database with no byte limit': '6938bcc5b390ba649e82b6e18fafb0e869069eabbf62911544e02c06f89d0d86',
+    'Bedrock, traces in the database': '842c1d09246929c73d8bfa5ff0d327e31473eff58a6b63ba553c9f0cf48925f3',
+    'Bedrock, traces in the database with no byte limit': '18ba011a3f554645a3bbe5f08e6f2f1533a520bb577cf91c58b7c5ef3f8e2680',
+    'Bedrock with second opinion, traces in the database': '3328ec193f1c7bf9a3dd4a1f98d9c98c07b39f331e43de5df581138c9d32372b',
+    'Bedrock with second opinion, traces in the database with no byte limit': 'a304bf036baddc4f5aff5b3aad3782a961ded04d38d3cf8ba5a3c92458a484b7',
   },
 };
 const AI_MODES: Array<[string, LegalFacts['ai'], boolean]> = [
@@ -70,11 +78,15 @@ const AI_MODES: Array<[string, LegalFacts['ai'], boolean]> = [
   ['Bedrock', 'bedrock_mantle', false],
   ['Bedrock with second opinion', 'bedrock_mantle', true],
 ];
-/** Where traces are kept, as the Privacy slot reads it: memory, disk, or the database (365 days, 2000 a person: the defaults). */
-const KEPT: Array<[string, Pick<LegalFacts, 'ttlMin' | 'onDisk' | 'db' | 'quota'>]> = [
-  ['in memory', { ttlMin: 60, onDisk: false, db: false, quota: null }],
-  ['on disk', { ttlMin: 60, onDisk: true, db: false, quota: null }],
-  ['in the database', { ttlMin: 365 * 1440, onDisk: false, db: true, quota: 2000 }],
+/**
+ * Where traces are kept, as the Privacy slot reads it: memory, disk, or the database (365 days, 2000 traces and 2 GiB a
+ * person: the defaults), and the database with TRACE_BYTES_PER_PERSON=0 (no byte limit).
+ */
+const KEPT: Array<[string, Pick<LegalFacts, 'ttlMin' | 'onDisk' | 'db' | 'quota' | 'bytesQuota'>]> = [
+  ['in memory', { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null }],
+  ['on disk', { ttlMin: 60, onDisk: true, db: false, quota: null, bytesQuota: null }],
+  ['in the database', { ttlMin: 365 * 1440, onDisk: false, db: true, quota: 2000, bytesQuota: 2 * 1024 ** 3 }],
+  ['in the database with no byte limit', { ttlMin: 365 * 1440, onDisk: false, db: true, quota: 2000, bytesQuota: 0 }],
 ];
 /** Every fact set the Privacy section can read differently for, by label. */
 function privacyCases(): Array<[string, LegalFacts]> {
