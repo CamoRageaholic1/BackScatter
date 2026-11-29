@@ -364,7 +364,8 @@ export class TraceStore {
     }
     this.insert(entry);
     if (this.opts.persistDir) {
-      this.persist(entry);
+      // a new upload always writes its bytes; the other changes below rewrite only the metadata when the file is in place
+      this.persist(entry, { bytes: 'always' });
       this.enforceDiskCap(owner, id);
     }
     return entry;
@@ -846,11 +847,23 @@ export class TraceStore {
    * Write the .sor bytes and the metadata file. Each goes to a temporary name in the same directory, is flushed to disk,
    * then renamed over the final path (a rename in one directory is atomic), so a crash leaves the old file or the new
    * one, never half of either. Files are 0600, as before.
+   * The .sor is written for a new upload (`bytes: 'always'`), and otherwise only when it is missing or not the size of the
+   * entry's bytes: a label, an event, an expected length or a fresh expiry rewrites the small metadata file alone, not a
+   * file of up to MAX_UPLOAD_MB on the event loop. (Its content was checked against the sha256 when it was read back.)
    */
-  private persist(e: StoredTrace): void {
+  private persist(e: StoredTrace, opts: { bytes?: 'always' } = {}): void {
     const dir = join(this.opts.persistDir!, e.owner);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    writeAtomic(this.filePath(e.owner, e.id, 'sor'), e.bytes);
+    const sorPath = this.filePath(e.owner, e.id, 'sor');
+    let inPlace = false;
+    if (opts.bytes !== 'always') {
+      try {
+        inPlace = statSync(sorPath).size === e.bytes.byteLength;
+      } catch {
+        inPlace = false;
+      }
+    }
+    if (!inPlace) writeAtomic(sorPath, e.bytes);
     writeAtomic(
       this.filePath(e.owner, e.id, 'json'),
       JSON.stringify({ id: e.id, sha256: e.sha256, fileName: e.fileName, size: e.size, launchM: e.launchM ?? null, createdAt: e.createdAt, expiresAt: e.expiresAt, header: headerOf(e), ...(e.labels ? { labels: e.labels } : {}), ...(e.added ? { added: e.added } : {}), ...(e.expectedM !== undefined ? { expectedM: e.expectedM } : {}) }),
