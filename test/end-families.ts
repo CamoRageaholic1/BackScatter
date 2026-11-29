@@ -31,6 +31,13 @@ export interface FamilyCase {
   W: number;
   /** no reaches and no PASS at all (the round-eleven families: the expected end is far past the break) */
   strict?: boolean;
+  /** no PASS at all, reaches judged as the others */
+  noPass?: boolean;
+  /**
+   * a reflection written into the samples at the expected end: reaching on it is what the reflection proof reads, so
+   * the one property (with the +/-) is no PASS at all
+   */
+  writtenReflection?: boolean;
 }
 
 type TableEv = { xM: number; type: TraceEvent['type']; reflDb?: number | null; lossDb?: number | null };
@@ -42,7 +49,8 @@ const FRONT: TableEv = { xM: 0, type: 'front', reflDb: -50 };
 function shot(elements: unknown[], pulseNs: number, rangeM: number, extra: Record<string, unknown> = {}): { res: any; d: (m: number) => number } {
   const res: any = BSEngine.simulate({ elements }, { lambda: 1550, pulseNs, rangeM, avgSec: 30, seed: 11, ...extra });
   res.timestamp = 1700000000;
-  return { res, d: (m: number) => (m * N1550) / res.settings.ior };
+  const n = typeof extra.lambda === 'number' ? BSEngine.atLambda(BSEngine.FIBER_TYPES.G652D.n, extra.lambda) : N1550;
+  return { res, d: (m: number) => (m * n) / res.settings.ior };
 }
 
 /** The .sor of a shot with this event table (display m). */
@@ -440,14 +448,41 @@ export function* echoesTheProofReads(): Generator<FamilyCase> {
  * within 2 m of the allowance.
  */
 export function* allowanceEdge(): Generator<FamilyCase> {
-  const family = 'the edge of the allowance';
-  for (const pulseNs of [30, 100, 300, 1000, 3000]) {
-    const W = wOf(pulseNs), B = pulseNs >= 3000 ? 9000 : 3000, range = pulseNs >= 3000 ? 40000 : 20000;
+  yield* allowanceEdgeOf('the edge of the allowance', { pulses: [30, 100, 300, 1000, 3000] });
+}
+
+/**
+ * Round fourteen: the edge of the allowance off the family's grid (the review's e10, scenario for scenario: one parameter
+ * moved at a time). The break and the range step with the pulse (1.5 km under 60 ns, 3 km to 3 us, 9 km to 10 us, 25 km
+ * at 10 us, 40 km at 20 us; ranges 20, 40, 100 and 160 km), as in the review; a run whose range cannot hold the break and
+ * 12 pulse widths past it is left out. Each family's names end with its scenario.
+ */
+interface EdgeScenario { pulses: number[]; lambda?: number; avgSec?: number; rangeX?: number; breakX?: number; tag?: string }
+const EDGE_SCENARIOS: Record<string, EdgeScenario> = {
+  'the edge of the allowance, 50 ns to 5 us': { pulses: [50, 200, 500, 2000, 5000], tag: '50 ns to 5 us' },
+  'the edge of the allowance, 10 and 20 us': { pulses: [10000, 20000], tag: '10 and 20 us' },
+  'the edge of the allowance, the break further out': { pulses: [30, 100, 300, 1000, 3000], breakX: 2.5, tag: 'break 2.5 times further out' },
+  'the edge of the allowance, 1310 nm': { pulses: [30, 100, 300, 1000, 3000], lambda: 1310, tag: '1310 nm' },
+  'the edge of the allowance, finer spacing': { pulses: [30, 100, 300, 1000, 3000], rangeX: 0.45, tag: 'range x 0.45' },
+  'the edge of the allowance, coarser spacing': { pulses: [30, 100, 300, 1000, 3000], rangeX: 2.5, tag: 'range x 2.5' },
+  'the edge of the allowance, 1 s averaging': { pulses: [30, 100, 300, 1000, 3000], avgSec: 1, tag: '1 s averaging' },
+  'the edge of the allowance, 180 s averaging': { pulses: [30, 100, 300, 1000, 3000], avgSec: 180, tag: '180 s averaging' },
+};
+
+function* allowanceEdgeOf(family: string, o: EdgeScenario): Generator<FamilyCase> {
+  const lambda = o.lambda ?? 1550, nL = BSEngine.atLambda(BSEngine.FIBER_TYPES.G652D.n, lambda), extra = { lambda, avgSec: o.avgSec ?? 30 };
+  for (const pulseNs of o.pulses) {
+    const W = BSEngine.pulseWidthM(pulseNs, nL);
+    const B0 = o.tag === undefined ? (pulseNs >= 3000 ? 9000 : 3000) : pulseNs <= 60 ? 1500 : pulseNs < 3000 ? 3000 : pulseNs < 10000 ? 9000 : pulseNs < 20000 ? 25000 : 40000;
+    const range0 = o.tag === undefined ? (pulseNs >= 3000 ? 40000 : 20000) : pulseNs < 3000 ? 20000 : pulseNs < 10000 ? 40000 : pulseNs < 20000 ? 100000 : 160000;
+    const B = Math.round(B0 * (o.breakX ?? 1)), range = Math.round(range0 * (o.rangeX ?? 1));
+    if (range < B + 12 * W + 2000) continue;
     const shapes: Array<[string, number[]]> = [['plain', []]];
     for (const [cl, cr] of [[0.3, -20], [3, -30], [3, -45], [0.3, -35]]) for (const dW of [1, 1.5, 2, 3, 4, 6]) shapes.push([`${cl} dB ${cr} dB connector ${dW} W before`, [cl, cr, dW]]);
     for (const refl of [-14.7, -30, -45, null] as Array<number | null>) for (const [sname, c] of shapes) {
+      if (c.length && B - c[2] * W < 3 * W + 20) continue;
       const els = c.length ? [{ t: 'fiber', len: B - c[2] * W }, { t: 'connector', loss: c[0], refl: c[1] }, { t: 'fiber', len: c[2] * W }, { t: 'break', refl }] : [{ t: 'fiber', len: B }, { t: 'break', refl }];
-      const { res, d } = shot(els, pulseNs, range);
+      const { res, d } = shot(els, pulseNs, range, extra);
       const bd = d(B);
       for (const delta of [-2, 0, 2.5, 3, 4, 5, 6, 8, 10, 12, 16, 0.2 * W, 0.3 * W, 0.4 * W, 0.5 * W, 0.6 * W, 0.8 * W]) {
         let exp = bd + 60;
@@ -455,7 +490,59 @@ export function* allowanceEdge(): Generator<FamilyCase> {
         const short = exp - bd;
         for (const mrefl of [refl, null]) {
           if (mrefl === null && refl !== null && delta < 2.5) continue;
-          yield { family, name: `${pulseNs} ns, ${sname} a ${refl ?? 'non-reflective'} dB break at ${B} m, table end ${mrefl === null ? '(no reflectance)' : mrefl + ' dB'} and expected ${short.toFixed(1)} m past it`, bytes: () => sorOf(res, [FRONT, { xM: exp, type: 'end', reflDb: mrefl }]), expectedEndM: exp, breakM: bd, W };
+          yield { family, name: `${pulseNs} ns, ${sname} a ${refl ?? 'non-reflective'} dB break at ${B} m, table end ${mrefl === null ? '(no reflectance)' : mrefl + ' dB'} and expected ${short.toFixed(1)} m past it${o.tag ? ', ' + o.tag : ''}`, bytes: () => sorOf(res, [FRONT, { xM: exp, type: 'end', reflDb: mrefl }]), expectedEndM: exp, breakM: bd, W };
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Round thirteen's review, item 5: a reflection-shaped bump written over a strong break's tail, where the table's end and
+ * the expected length sit (the review's written bumps, fable-r11 hid2, case for case: 100, 300 and 1000 ns, a -14.7 or
+ * -20 dB break at 3,000 m, the bump 4.5 to 9 pulse widths on, 4 to 18 dB over the tail, the table's end -30 dB or with
+ * no reflectance). Where the samples show light reaching the marker past the engine's end, the break's reflection is a
+ * reflective event the light goes past and is graded as one (bbf793f): none of these grades PASS. The bump is a
+ * reflection the samples show where the expected end is, so reaching on it is the reflection proof's reading, not a
+ * fault: the property is no PASS (and the +/-), as in the review's probe.
+ */
+export function* writtenBumps(): Generator<FamilyCase> {
+  const K = Math.LN10 / 5, B = 3000;
+  for (const pulseNs of [100, 300, 1000]) for (const refl of [-14.7, -20]) for (const kW of [4.5, 5, 5.5, 6, 7, 8, 9]) for (const dB of [4, 6, 9, 12, 18]) for (const mrefl of [-30, null] as Array<number | null>) {
+    const W = wOf(pulseNs), bd = shot([{ t: 'fiber', len: B }, { t: 'break', refl }], pulseNs, 20000).d(B), E = bd + kW * W;
+    yield { family: 'written bumps', name: `${pulseNs} ns, ${refl} dB break at 3000 m, bump +${dB} dB over the tail ${kW} W on, table end ${mrefl ?? 'no reflectance'} and expected on it`, expectedEndM: E, breakM: bd, W, writtenReflection: true, bytes: () => {
+      const { res } = shot([{ t: 'fiber', len: B }, { t: 'break', refl }], pulseNs, 20000);
+      const tr = res.trace as Float32Array, x0 = res.x0M ?? 0, dx = res.dx as number, iE = Math.round((E - x0) / dx);
+      const loc = tr[Math.max(0, iE - 1)], amp = Math.exp(K * dB) - 1;
+      for (let i = 0; i < tr.length; i++) {
+        const u = x0 + i * dx - E, g = u < 0 ? 0 : u < 0.25 * W ? u / (0.25 * W) : u < W ? 1 : Math.exp(-(u - W) / (0.3 * W));
+        if (g > 0.001) tr[i] = Math.log(Math.exp(K * tr[i]) + Math.exp(K * loc) * amp * g) / K;
+      }
+      return sorOf(res, [FRONT, { xM: E, type: 'end', reflDb: mrefl }]);
+    } };
+  }
+}
+
+/**
+ * Round fourteen: the review's e11, case for case: a reflective loss of 3 to 10 dB (-35 to -55 dB), 4 to 14 pulse widths
+ * before a non-reflective or -55 dB break, at 300 ns, 1, 3 and 10 us, listed as a splitter, as a connector or not at all,
+ * and the table's end and the expected length a little past the allowance. The proof must not take the fiber past the
+ * loss for fiber past the break: never reaches past the allowance, never PASS.
+ */
+export function* lossBeforeBreak(): Generator<FamilyCase> {
+  const family = 'a reflective loss before a non-reflective break';
+  for (const pulseNs of [300, 1000, 3000, 10000]) {
+    const W = wOf(pulseNs), B = pulseNs < 3000 ? 3000 : pulseNs < 10000 ? 9000 : 25000, range = pulseNs < 3000 ? 20000 : pulseNs < 10000 ? 40000 : 100000;
+    for (const loss of [3, 4, 7, 10]) for (const cr of [-35, -45, -50, -55]) for (const gW of [4, 6, 8, 10, 14]) for (const refl of [null, -55] as Array<number | null>) {
+      const els = [{ t: 'fiber', len: B - gW * W }, { t: 'connector', loss, refl: cr }, { t: 'fiber', len: gW * W }, { t: 'break', refl }];
+      const { res, d } = shot(els, pulseNs, range);
+      const bd = d(B), ad = d(B - gW * W);
+      for (const delta of [3, 6, 10, 16, 0.1 * W, 0.2 * W, 0.3 * W, 0.4 * W]) {
+        let exp = bd + 60;
+        for (let i = 0; i < 4; i++) exp = bd + Math.max(0.02 * exp, 50, W) + delta;
+        const tables: Array<[string, TableEv[]]> = [['listed as a splitter', [{ xM: ad, type: 'splitter', lossDb: loss, reflDb: cr }]], ['listed as a connector', [{ xM: ad, type: 'reflective', lossDb: loss, reflDb: cr }]], ['not listed', []]];
+        for (const [tname, tab] of tables) {
+          yield { family, name: `${pulseNs} ns, ${loss} dB ${cr} dB loss ${gW} W before a ${refl ?? 'non-reflective'} dB break at ${B} m, ${tname}, table end and expected ${(exp - bd).toFixed(1)} m past the break`, bytes: () => sorOf(res, [FRONT, ...tab, { xM: exp, type: 'end', reflDb: null }]), expectedEndM: exp, breakM: bd, W, noPass: true };
         }
       }
     }
@@ -466,7 +553,9 @@ export const FAMILIES: Record<string, () => Generator<FamilyCase>> = {
   'probe A': probeA, 'probe B': probeB, 'connector before the break': connectorBeforeBreak, 'two or three events before the break': eventsBeforeBreak,
   '10 and 30 ns, 3, 10 and 20 us': pulseEnds, unbroken, 'echo on the expected end': echoOnExpected, noise: noiseExpected, 'proof conditions': proofConditions,
   'a loss before a weak break': lossBeforeWeakBreak, 'a lossy connector, then a loss before the break': connectorThenLoss,
-  'echoes the proof must read': echoesTheProofReads, 'the edge of the allowance': allowanceEdge,
+  'echoes the proof must read': echoesTheProofReads, 'the edge of the allowance': allowanceEdge, 'written bumps': writtenBumps,
+  ...Object.fromEntries(Object.entries(EDGE_SCENARIOS).map(([f, o]) => [f, () => allowanceEdgeOf(f, o)])),
+  'a reflective loss before a non-reflective break': lossBeforeBreak,
 };
 
 /**
@@ -527,5 +616,15 @@ export const FAMILY_GATES: Array<{ term: string; family: string; name: string }>
   // window before it, is no reflection
   { term: 'top over the noise peaks', family: 'the edge of the allowance', name: '3000 ns, 3 dB -30 dB connector 6 W before a -45 dB break at 9000 m, table end -45 dB and expected 551.3 m past it' },
   { term: 'near side of a read-off end', family: 'a lossy connector, then a loss before the break', name: '3000 ns, 6 dB -35 dB connector at 9000 m, 8 W of fiber, a 2 dB bend 3.5 W before a non-reflective dB break, table end and expected 8 W past, all listed' },
+  // the backscatter proof shows light at the start of the fall that ends it (analyze.ts fallStartBefore): the review's
+  // Y1, Y2 and Y3 (round thirteen), which read "No break found ... PASS" with the proof read at its last window's start
+  { term: 'proof at the fall start', family: 'the edge of the allowance, 10 and 20 us', name: '10000 ns, 3 dB -45 dB connector 6 W before a non-reflective dB break at 25000 m, table end (no reflectance) and expected 1429.3 m past it, 10 and 20 us' },
+  { term: 'proof at the fall start', family: 'the edge of the allowance, 10 and 20 us', name: '20000 ns, 3 dB -45 dB connector 6 W before a -45 dB break at 40000 m, table end -45 dB and expected 3267.0 m past it, 10 and 20 us' },
+  { term: 'proof at the fall start', family: 'the edge of the allowance, 10 and 20 us', name: '20000 ns, 0.3 dB -35 dB connector 6 W before a non-reflective dB break at 40000 m, table end (no reflectance) and expected 2858.7 m past it, 10 and 20 us' },
+  // the same at 1 us, on the short run after a 3 dB connector (round fourteen's first try read it reaches)
+  { term: 'proof at the fall start', family: 'the edge of the allowance', name: '1000 ns, 3 dB -30 dB connector 6 W before a non-reflective dB break at 3000 m, table end (no reflectance) and expected 104.6 m past it' },
+  // where light reaches the table's end past the engine's end, a reflective engine end is graded as the reflective event
+  // it is (bbf793f): the review's written bump, which graded PASS without it
+  { term: 'engine end graded as reflective', family: 'written bumps', name: '100 ns, -20 dB break at 3000 m, bump +18 dB over the tail 9 W on, table end -30 and expected on it' },
 ];
 

@@ -248,7 +248,7 @@ describe('end-of-fiber grid', () => {
 /**
  * The family properties (test/end-families.ts), or null: a broken fiber never reads reaches past the allowance
  * (max(2 % of expected, 50 m, one pulse width), plus 2 m) or PASS without reaching (in the strict families,
- * never reaches and never PASS); the true break lies in a break answer's stated range; no +/- is wider than the
+ * never reaches and never PASS; in the written bumps, only never PASS); the true break lies in a break answer's stated range; no +/- is wider than the
  * shot's own; an unbroken fiber reads break only where a864fd0 does.
  */
 const FAMILY_CONFIG = testConfig({});
@@ -272,7 +272,8 @@ async function familyViolation(c: FamilyCase): Promise<string | null> {
     const why = knownMismatch(pin, { cls, grade: gradeLabel(f.grade), conf: f.confidence });
     return why ? `${c.name}: ${why}` : null;
   }
-  if (cls === 'pass-without-reaching' || (c.strict && f.grade?.pass === true)) return `${c.name}: a broken fiber grades PASS`;
+  if (cls === 'pass-without-reaching' || ((c.strict || c.noPass || c.writtenReflection) && f.grade?.pass === true)) return `${c.name}: a broken fiber grades PASS`;
+  if (c.writtenReflection) return null;
   if (cls === 'reaches' && (c.strict || c.expectedEndM - c.breakM > allow + 2)) return `${c.name}: a broken fiber (break at ${c.breakM.toFixed(1)} m) reads reaches`;
   if (cls === 'break') {
     const lo = (p.rangeNearM ?? p.displayM) - p.plusMinusM - 1, hi = (p.rangeFarM ?? p.displayM) + p.plusMinusM + 1;
