@@ -3,8 +3,9 @@
  *
  * `ownerKey` is the owner id the store has always used: the API key's id (`k` and 10 hex), `anon` in the no-key modes,
  * or the signed-in account's id from the gate (src/http/gate.ts). It names the PERSIST_DIR folder, so it must not change
- * for an existing key or account. `orgId` is the organization; until the database step there is one, `default`, and the
- * memory store refuses any other (src/trace-repo.ts), so a second organization cannot quietly share one owner namespace.
+ * for an existing key or account. `orgId` is the organization: ORG_SLUG with a database (default `default`), where each
+ * organization's principals and traces are rows of their own; without one there is one, `default`, and the memory store
+ * refuses any other (src/trace-repo.ts), so a second organization cannot quietly share one owner namespace.
  * The trace store reads only those two fields.
  *
  * A person (signed in through the gate) is keyed by `issuer` and `subject` from the signed token, never by an email. Their
