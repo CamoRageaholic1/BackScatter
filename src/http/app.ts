@@ -132,8 +132,11 @@ const SHUTDOWN_REASON = new Error('shutting_down');
 const shutdownError = () => new ServiceError(503, 'shutting_down', 'The service is shutting down and stopped this request. Send it again in a few seconds; another instance will take it.');
 const stoppedByShutdown = (signal: AbortSignal) => signal.aborted && signal.reason === SHUTDOWN_REASON;
 
-/** The requests that write an audit record: refused with 503 audit_unavailable while the audit file cannot be written. */
-const AUDITED_ROUTE = /^(POST \/v1\/(traces|ask|compare|cable|cable\/report\.(pdf|csv)|traces\/:id\/(labels|events|review|grade)|terms\/accept)|PUT \/v1\/traces\/:id\/expected-length|DELETE \/v1\/traces\/:id(\/labels|\/events\/:eventId)?|GET \/v1\/traces\/:id\/(report\.pdf|events\.csv|labeled\.sor|plot\.png)|POST \/mcp)$/;
+/**
+ * The requests that write an audit record: refused with 503 audit_unavailable while the audit file cannot be written. HEAD on
+ * an export runs its GET handler (Fastify's HEAD routes), so it writes the record too.
+ */
+export const AUDITED_ROUTE = /^(POST \/v1\/(traces|ask|compare|cable|cable\/report\.(pdf|csv)|traces\/:id\/(labels|events|review|grade)|terms\/accept)|PUT \/v1\/traces\/:id\/expected-length|DELETE \/v1\/traces\/:id(\/labels|\/events\/:eventId)?|(GET|HEAD) \/v1\/traces\/:id\/(report\.pdf|events\.csv|labeled\.sor|plot\.png)|POST \/mcp)$/;
 /** An upload, a deletion or a change to a trace: these records also carry the client's address. */
 const WRITE_ACTIONS = new Set<string>(['upload', 'delete', 'label', 'event_add', 'event_remove', 'expected_length']);
 
@@ -736,7 +739,8 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       store: { entries: s.entries, held, persist: backbone ? 'database' : s.persist ? 'disk' : 'memory', ttl_min: Math.round(s.ttlMs / 60000) },
       // With a database only: the byte quota (TRACE_BYTES_PER_PERSON), or null when it is off. Without one the field is absent.
       limits: { max_upload_mb: config.maxUploadMb, trace_max_per_key: config.traceMaxPerKey, rate_limit_per_min: config.rateLimit.perMin, ...(backbone && config.database ? { trace_bytes_per_person: config.database.bytesPerPerson || null } : {}) },
-      mcp: { http: '/mcp', file_root: !!config.mcpFileRoot },
+      // (MCP_FILE_ROOT is offered only over stdio, never over HTTP, so it is not said here)
+      mcp: { http: '/mcp' },
       config: redactedConfig(config),
     };
   });

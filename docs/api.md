@@ -36,7 +36,7 @@ Common error codes: `invalid_request`, `invalid_units`, `invalid_json`, `invalid
   "ai": { "provider": "anthropic", "model": "claude-sonnet-5-5", "api": "messages", "max_steps": 8, "review": { "available": true, "model": "claude-opus-5-5" } },
   "store": { "entries": 3, "held": 2, "persist": "memory", "ttl_min": 60 },
   "limits": { "max_upload_mb": 20, "trace_max_per_key": 200, "rate_limit_per_min": 120 },
-  "mcp": { "http": "/mcp", "file_root": false },
+  "mcp": { "http": "/mcp" },
   "config": { "...": "the settings, with every secret left out" }
 }
 ```
