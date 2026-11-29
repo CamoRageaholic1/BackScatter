@@ -376,6 +376,25 @@ describe('terms of use: a click to accept', () => {
     }
   });
 
+  it('every answer carries the terms version (X-Terms-Version): a page whose version is not the server\'s asks again, with no extra request (web recheck of 1dfc106, 3)', async () => {
+    // the page was served by a server with one Privacy text; the server now runs with another (a longer retention)
+    const now = await buildApp({ config: testConfig({ TRACE_TTL_MIN: '120' }), deps: fakeDeps(), logger: false });
+    try {
+      const r = await now.inject({ method: 'GET', url: '/healthz' });
+      assert.equal(r.headers['x-terms-version'], served(testConfig({ TRACE_TTL_MIN: '120' })), 'on every answer');
+      assert.notEqual(served(testConfig({ TRACE_TTL_MIN: '120' })), SERVED);
+      const status = (await now.inject({ method: 'GET', url: '/v1/status', headers: { host: 'localhost', authorization: `Bearer ${KEY}` } })).json();
+      const shell = (byId: (id: string) => { textContent: string; hidden: boolean }) => { byId('tg-ver').textContent = SERVED; byId('tg-key').hidden = true; };
+      // the status is stubbed to the page's own version, so only the header can tell
+      const page = loadPage(now, KEY, { storage: { 'bs-terms': SERVED, 'bs-notice': 'seen', 'bs-units': 'm' }, before: shell, link: (m, url) => (m === 'GET' && url.endsWith('/v1/status') ? { json: { ...status, terms_version: SERVED } } : undefined) });
+      await page.settle();
+      assert.equal(page.byId('terms-gate').open, true, 'a request answered with another version: asked again');
+      assert.ok(!said(page.requests).some((x) => /terms/.test(x) && !/accept/.test(x)), 'no request of its own to ask');
+    } finally {
+      await now.close();
+    }
+  });
+
   it('asks for the access key inside the dialog when the server needs one', async () => {
     const app = await buildApp({ config: testConfig(), deps: fakeDeps(), logger: false });
     try {
