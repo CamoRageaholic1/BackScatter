@@ -649,7 +649,7 @@
   }
   function setStatus(s) {
     state.status = s;
-    noteTermsOnServer(s);
+    noteTermsOnServer(s && s.terms_version);
   }
   function sizeText(n) { return n >= 1048576 ? fmt(n / 1048576, 1) + ' MB' : fmt(Math.max(1, n / 1024), 0) + ' KB'; }
   function maxMb() { return state.status && state.status.limits ? state.status.limits.max_upload_mb : 20; }
@@ -3924,14 +3924,11 @@ $('t-ai').addEventListener('change', function () { state.showAi = $('t-ai').chec
   var termsGate = $('terms-gate');
   var termsOk = false, termsFrom = null, termsBusy = false;
   function termsVersion() { return String($('tg-ver').textContent || '').trim(); }
-  // The terms version the server reports (/v1/status terms_version) on the first status read of this tab; a later read that
-  // reports another version means the server's terms or its Privacy text changed while the tab was open: the agreement
-  // no longer stands, and this page carries the old text, so the person is asked to reload and agree again.
-  var termsAtLoad = null;
-  function noteTermsOnServer(s) {
-    if (!s || typeof s.terms_version !== 'string') return;
-    if (termsAtLoad === null) { termsAtLoad = s.terms_version; return; }
-    if (s.terms_version === termsAtLoad || !termsOk) return;
+  // The terms version the server reports (/v1/status terms_version) against
+  // the version this page shows: another one means the server's terms or its Privacy text changed after this page was
+  // loaded: the agreement no longer stands, and this page carries the old text, so the person is asked to reload and agree.
+  function noteTermsOnServer(v) {
+    if (typeof v !== 'string' || !v || !termsVersion() || v === termsVersion() || !termsOk) return;
     termsOk = false;
     showStoreNote();
     termsSay('The terms of use or the privacy text on this server changed while this page was open. Reload the page to read the new terms, then agree again.');
