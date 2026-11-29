@@ -631,6 +631,10 @@ export const FAMILY_GATES: Array<{ term: string; family: string; name: string }>
   // a reflection rising out of a connector's fall is read at its rise no later than the dip less the lag when the dip
   // is on that fall (reflectionProof's onFall, round fifteen): without it this run grades PASS 105 m short
   { term: 'rise out of a fall', family: "a reflection rising out of a connector's fall", name: '1000 ns, 0.3 dB -35 dB connector 2 W before a -42.5 dB break at 3000 m, table end -42.5 dB and expected 105.2 m past it' },
+  // every reflection the samples or a table show is a walk-back candidate from four pulse widths before the end, a weak
+  // one read as weak (round fifteen): at coarse spacing the -45 dB connector reads -45.04 dB and was left out, and the
+  // break was stated 11 m past its range
+  { term: 'weak walk-back candidate', family: 'the edge of the allowance, coarser spacing', name: '30 ns, 3 dB -45 dB connector 3 W before a -45 dB break at 1500 m, table end -45 dB and expected 66.0 m past it, range x 2.5' },
   // a lone reflection past a strong reflective end, with only noise between them, never proves light past the end:
   // cannot tell, the range from the end to the reflection (analyze.ts loneAfterStrongEnd): the review's case 2c
   { term: 'lone reflection past a strong end', family: 'echoes the proof must read', name: '10000 ns, a 1 dB -45 dB connector 8 W before a -14.7 dB break at 33168 m, not listed, table end on its echo, expected far' },
