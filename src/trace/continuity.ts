@@ -27,6 +27,12 @@ export const notSeenOnTrace = (e: TraceEvent): boolean => e.flags.includes('end-
 export const endUnconfirmed = (e: TraceEvent): boolean =>
   e.flags.includes('in-noise') || e.flags.includes('near-noise') || e.flags.includes('end-unconfirmed') || notSeenOnTrace(e);
 
+/**
+ * The analysis ran out of its work bound and stopped reading (src/trace/analyze.ts ANALYSIS_WORK): it proves no light
+ * past the front panel and confirms no end, and an answer on it is never more than low confidence.
+ */
+export const analysisStopped = (t: AnalyzedTrace): boolean => (t.events ?? []).some((e) => e.flags.includes('analysis-stopped'));
+
 /** The end of the light the analysis found, as an event on the labeled view (the end pickFaultEvent uses). */
 export function lightEndOf(t: AnalyzedTrace): TraceEvent | null {
   const ends = (t.events ?? []).filter((e) => e.type === 'end' && !e.flags.includes('beyond-end') && !e.flags.includes('ignored') && e.role !== 'ghost');
