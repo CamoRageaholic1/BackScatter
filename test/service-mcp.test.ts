@@ -149,3 +149,19 @@ describe('MCP over stdio (real modules)', { skip: REAL_MODULES ? false : 'SOR / 
     }
   });
 });
+
+describe('analyze_trace: launch_m with a stored trace (whole-branch audit, tools finding 6)', () => {
+  it('trace_id with launch_m is refused with a clear message, not silently ignored; each alone still works', async () => {
+    const { callTool } = await import('../src/tools/defs.js');
+    const { analyzeBytes } = await import('../src/tools/service.js');
+    const { testCtx } = await import('./service-doubles.js');
+    const ctx = testCtx();
+    const { stored } = await analyzeBytes(ctx, fakeSor({ comment: 'launch' }), 'l.sor');
+    const both = await callTool('analyze_trace', { trace_id: stored.id, launch_m: 120 }, ctx, 'mcp');
+    assert.equal(both.ok, false);
+    assert.ok(!both.ok && both.code === 'invalid_request', JSON.stringify(both));
+    assert.ok(!both.ok && /launch_m applies only when a file is read \(sor_base64 or file_path\)/.test(both.error), JSON.stringify(both));
+    assert.equal((await callTool('analyze_trace', { trace_id: stored.id }, ctx, 'mcp')).ok, true);
+    assert.equal((await callTool('analyze_trace', { sor_base64: Buffer.from(fakeSor({ comment: 'launch-2' })).toString('base64'), launch_m: 120 }, ctx, 'mcp')).ok, true);
+  });
+});
