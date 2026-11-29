@@ -8,7 +8,7 @@ import type { SorFile } from '../contract.js';
 import type { StoredTrace } from '../store.js';
 import { renderEnds, renderEndsAsync, renderOverview, renderOverviewAsync, type PlotImage, type PlotInput } from '../report/trace-png.js';
 import { findFault } from './finding.js';
-import { getStored } from './service.js';
+import { getStored, ServiceError } from './service.js';
 import type { ServiceCtx } from './types.js';
 
 export type PlotView = 'overview' | 'ends';
@@ -32,7 +32,9 @@ export function plotInputOf(s: StoredTrace, faultId: string | null): PlotInput {
 export async function deterministicFaultId(ctx: ServiceCtx, traceId: string, expectedLengthM?: number, stored?: StoredTrace): Promise<string | null> {
   try {
     return (await findFault(ctx, { traceId, expectedLengthM, ...(stored ? { stored } : {}) })).fault.event.id;
-  } catch {
+  } catch (e) {
+    // a refusal to come back later (busy, rate limited) fails the picture: drawn without its fault line it would mislead
+    if (e instanceof ServiceError && (e.status === 429 || e.status === 503)) throw e;
     return null;
   }
 }

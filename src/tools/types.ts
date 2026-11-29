@@ -22,7 +22,7 @@ export interface Deps {
    * real wiring uses the measure worker pool). `sor` and `sha256` are the entry the caller read after its owner check.
    * Without it the job runs in process.
    */
-  sampleJob?(sor: SorFile, sha256: string, job: AnyJob, info: { owner: string; units: Units; signal?: AbortSignal }): Promise<AnyJobOut>;
+  sampleJob?(sor: SorFile, sha256: string, job: AnyJob, info: { owner: string; units: Units; signal?: AbortSignal; deadlineMs?: number }): Promise<AnyJobOut>;
   /**
    * The cable batch's work (workbench.ts cableWork: the summary and every fiber's grade and shot quality) off the main
    * thread with a hard timeout and the per-key cap (the real wiring uses the analysis worker pool). `entries` are the

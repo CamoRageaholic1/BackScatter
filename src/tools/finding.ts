@@ -422,8 +422,9 @@ export const GAINER_STEP = 'Shoot from the other end and use the two-way average
  *
  * The readings run as one gainers job on the stored samples (measure-job.ts): in a measure worker when the service has
  * the pool (deps.sampleJob: the hard timeout, the key's work budget, nothing heavy on the main thread), else in process.
- * `unread` counts the candidates the job did not read (its ceiling was reached, or it was stopped in its worker): the
- * answer then says the check is incomplete. A refusal of the pool (busy, the key's caps or work budget) fails the answer.
+ * `unread` counts the candidates the job did not read (its ceiling was reached, it was stopped in its worker, or the pool
+ * did not run it: busy, the key's caps or work budget, or no worker within GAINERS_QUEUE_MS): the answer then says the
+ * check is incomplete, at low confidence. A fault answer never fails because the pool is busy.
  */
 export interface GainerCheck {
   gainers: Array<{ event: TraceEvent; lossDb: number }>;
@@ -457,11 +458,12 @@ export async function possibleGainers(ctx: ServiceCtx, stored: StoredTrace, pick
   const job: GainersJob = { op: 'gainers', neighbors, xs: candidates.map((e) => e.xM) };
   let readings: GainerReading[];
   try {
-    const out = ctx.deps.sampleJob ? await ctx.deps.sampleJob(stored.sor, stored.sha256, job, { owner: ctx.principal.ownerKey, units: currentUnits(), signal: ctx.signal }) : runSampleJob(stored.sor, job);
+    const out = ctx.deps.sampleJob ? await ctx.deps.sampleJob(stored.sor, stored.sha256, job, { owner: ctx.principal.ownerKey, units: currentUnits(), signal: ctx.signal, deadlineMs: GAINERS_QUEUE_MS }) : runSampleJob(stored.sor, job);
     readings = out.op === 'gainers' ? out.readings : [];
   } catch (e) {
-    // stopped in its worker (the timeout, or the worker died): no reading is known
-    if (e instanceof ServiceError && (e.code === 'measure_timeout' || e.code === 'measure_failed')) return { gainers: [], unread: candidates.length, of: candidates.length };
+    // stopped in its worker (the timeout, or the worker died), or not run (the pool busy, the key's share used, the wait
+    // past GAINERS_QUEUE_MS): no reading is known, and the answer says the check was not read, at low confidence
+    if (e instanceof ServiceError && (e.code === 'measure_timeout' || e.code === 'measure_failed' || e.status === 429 || e.status === 503)) return { gainers: [], unread: candidates.length, of: candidates.length };
     throw e;
   }
   if (readings.length !== candidates.length) throw new Error('gainers: the job returned a different number of readings');
@@ -475,9 +477,12 @@ export async function possibleGainers(ctx: ServiceCtx, stored: StoredTrace, pick
   return { gainers, unread, of: candidates.length };
 }
 
+/** How long the gainers job may wait for a measure worker: past it the check is not read (the answer says so). */
+export const GAINERS_QUEUE_MS = 5000;
+
 /** Said when the gainer check did not read every candidate: the answer must not look safer than what was checked. */
 function unreadGainerWarning(g: GainerCheck): string {
-  return `The possible-gainer check read ${g.of - g.unread} of the ${g.of} events that read as a gain up to this pick and stopped at the measuring work limit for this trace: a gainer among the others would make this pick the wrong splice. Low confidence until the two-way average (Compare: The other end) confirms it.`;
+  return `The possible-gainer check read ${g.of - g.unread} of the ${g.of} events that read as a gain up to this pick and stopped there (the measuring work limit for this trace, or the measuring service was busy): a gainer among the others would make this pick the wrong splice. Low confidence until the two-way average (Compare: The other end) confirms it.`;
 }
 
 function gainerWarning(t: AnalyzedTrace, g: Array<{ event: TraceEvent; lossDb: number }>): string {
