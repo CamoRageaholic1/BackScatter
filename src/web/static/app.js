@@ -393,7 +393,7 @@
 
   function loadStatus() {
     return api('/v1/status').then(function (s) {
-      state.status = s;
+      setStatus(s);
       state.reviewGone = false;
       renderReview();
       // With no choice made in this browser, start in the server's unit (DEFAULT_UNITS); the choice is not saved.
@@ -647,6 +647,10 @@
     while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
     return (Math.round(n * 10) / 10) + ' ' + units[i];
   }
+  function setStatus(s) {
+    state.status = s;
+    noteTermsOnServer(s);
+  }
   function sizeText(n) { return n >= 1048576 ? fmt(n / 1048576, 1) + ' MB' : fmt(Math.max(1, n / 1024), 0) + ' KB'; }
   function maxMb() { return state.status && state.status.limits ? state.status.limits.max_upload_mb : 20; }
   function capInfo() {
@@ -759,7 +763,7 @@
     if (!files.length) return;
     if (!termsOk) { termsSay('Agree to the terms first, then add your files.'); return; }
     clear($('file-msg'));
-    api('/v1/status').then(function (s) { state.status = s; }, function () { /* keep the numbers from the last look */ }).then(function () {
+    api('/v1/status').then(function (s) { setStatus(s); }, function () { /* keep the numbers from the last look */ }).then(function () {
       var c = capInfo();
       var sor = files.filter(function (f) { return /\.sor$/i.test(f.name || ''); });
       var free = c ? Math.max(0, c.cap - c.held - uploadQ.pending()) : Infinity;
@@ -806,7 +810,7 @@
     renderSession();
     renderDrop();
     if (!done.length) return;
-    api('/v1/status').then(function (s) { state.status = s; renderDrop(); }, function () { });
+    api('/v1/status').then(function (s) { setStatus(s); renderDrop(); }, function () { });
     var group = cableGroup(done.map(function (it) { return it.result; }).filter(Boolean).map(function (r) { return r.id; }));
     if (group.length < 2) return;
     var autoOpened = state.traceId;
@@ -968,7 +972,7 @@
     setUnsent(id, undefined);
     dropSession(id);
     renderDrop();
-    api('/v1/status').then(function (s) { state.status = s; renderDrop(); }, function () { });
+    api('/v1/status').then(function (s) { setStatus(s); renderDrop(); }, function () { });
     showDeleted(name);
     if (!wasOpen) return;
     // nothing of the deleted trace stays on screen, even when the next one fails to open
@@ -1317,7 +1321,7 @@
           if (i === 2) cancelBusy = false;
           if (all || cancelKept) showCancelNote(all, i === 2);
           renderSession();
-          api('/v1/status').then(function (st) { state.status = st; renderDrop(); }, function () { /* keep the numbers from the last look */ });
+          api('/v1/status').then(function (st) { setStatus(st); renderDrop(); }, function () { /* keep the numbers from the last look */ });
         }).catch(function (err) { if (i === 2 && round === cancelSyncs) { cancelBusy = false; renderSession(); } needKey(err); });
       }, ms);
     });
@@ -3913,6 +3917,19 @@ $('t-ai').addEventListener('change', function () { state.showAi = $('t-ai').chec
   var termsGate = $('terms-gate');
   var termsOk = false, termsFrom = null, termsBusy = false;
   function termsVersion() { return String($('tg-ver').textContent || '').trim(); }
+  // The terms version the server reports (/v1/status terms_version) on the first status read of this tab; a later read that
+  // reports another version means the server's terms or its Privacy text changed while the tab was open: the agreement
+  // no longer stands, and this page carries the old text, so the person is asked to reload and agree again.
+  var termsAtLoad = null;
+  function noteTermsOnServer(s) {
+    if (!s || typeof s.terms_version !== 'string') return;
+    if (termsAtLoad === null) { termsAtLoad = s.terms_version; return; }
+    if (s.terms_version === termsAtLoad || !termsOk) return;
+    termsOk = false;
+    showStoreNote();
+    termsSay('The terms of use or the privacy text on this server changed while this page was open. Reload the page to read the new terms, then agree again.');
+    openTermsGate();
+  }
   function openTermsGate() {
     if (termsGate.open) return;
     if (!termsFrom) termsFrom = document.activeElement;

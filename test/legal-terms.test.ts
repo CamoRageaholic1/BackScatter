@@ -331,6 +331,30 @@ describe('terms of use: a click to accept', () => {
     }
   });
 
+  it('/v1/status names the terms version; when it changes while a tab is open, the tab asks again (web recheck i)', async () => {
+    const app = await buildApp({ config: testConfig(), deps: fakeDeps(), logger: false });
+    try {
+      const status = (await app.inject({ method: 'GET', url: '/v1/status', headers: { host: 'localhost', authorization: `Bearer ${KEY}` } })).json();
+      assert.equal(status.terms_version, SERVED, 'the version the page shows and the server accepts');
+      let reads = 0;
+      const shell = (byId: (id: string) => { textContent: string; hidden: boolean }) => { byId('tg-ver').textContent = SERVED; byId('tg-key').hidden = true; };
+      const page = loadPage(app, KEY, {
+        storage: { 'bs-terms': SERVED, 'bs-notice': 'seen', 'bs-units': 'm' },
+        before: shell,
+        link: (m, url) => (m === 'GET' && url.endsWith('/v1/status') && ++reads > 1 ? { json: { ...status, terms_version: `${TERMS_VERSION}+0badc0de` } } : undefined),
+      });
+      await page.settle();
+      assert.equal(page.byId('terms-gate').open, false, 'agreed to what the server shows');
+      page.upload('a.sor', fakeSor({ comment: 'terms-change' }));
+      await page.settle();
+      assert.ok(reads >= 2, 'the status was read again after the upload');
+      assert.equal(page.byId('terms-gate').open, true, 'the server now shows other terms: asked again');
+      assert.match(page.byId('tg-msg').textContent, /changed while this page was open\. Reload the page to read the new terms, then agree again\./);
+    } finally {
+      await app.close();
+    }
+  });
+
   it('asks for the access key inside the dialog when the server needs one', async () => {
     const app = await buildApp({ config: testConfig(), deps: fakeDeps(), logger: false });
     try {
