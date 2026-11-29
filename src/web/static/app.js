@@ -937,20 +937,22 @@
     var ent = sessionEntry(id);
     delAsk = null;
     if (!ent || ent.deleting) { renderSession(); return Promise.resolve(); }
+    // the name and the place in the list, read now: a 404 marks the row gone (noteGone) before the answer comes back
+    var name = ent.fileName, list = realSession(), at = -1;
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) at = i;
     ent.deleting = true;
     clear($('file-msg'));
     renderSession();
-    return api('/v1/traces/' + id, { method: 'DELETE' }).then(function () { return deleted(id); }, function (err) {
+    return api('/v1/traces/' + id, { method: 'DELETE' }).then(function () { return deleted(id, name, at); }, function (err) {
       ent.deleting = false;
       // already gone from the server: the same end as a delete
-      if (err && err.code === 'trace_not_found') return deleted(id);
+      if (err && err.code === 'trace_not_found') return deleted(id, name, at);
       renderSession();
       showFileError('Not deleted: ' + err.message, function () { deleteTrace(id); });
     });
   }
-  function deleted(id) {
-    var list = realSession(), at = -1;
-    for (var i = 0; i < list.length; i++) if (list[i].id === id) at = i;
+  // `at`: the row's place in the list before the delete, so the neighbour opens (the row after it, else the one before)
+  function deleted(id, name, at) {
     var wasOpen = state.traceId === id;
     if (state.cable && state.cable.body && (state.cable.body.trace_ids || []).indexOf(id) >= 0) { state.cable = null; renderCable(); }
     if (state.overlay && state.overlay.id === id) { state.overlay = null; draw(); }
@@ -959,20 +961,20 @@
     dropSession(id);
     renderDrop();
     api('/v1/status').then(function (s) { state.status = s; renderDrop(); }, function () { });
-    $('file-msg').appendChild(h('div', { class: 'callout', role: 'status' }, h('p', { text: 'Deleted ' + (sessionName(list, id) || 'the trace') + ' from the server.' })));
+    showDeleted(name);
     if (!wasOpen) return;
+    // nothing of the deleted trace stays on screen, even when the next one fails to open
+    closeTrace();
     var rest = realSession();
     var next = rest.length ? rest[Math.min(Math.max(at, 0), rest.length - 1)] : null;
-    if (next) return openTrace(next.id).then(function () { showDeleted(list, id); });
-    closeTrace();
+    if (next) return openTrace(next.id).then(function () { showDeleted(name); });
   }
-  function sessionName(list, id) {
-    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i].fileName;
-    return '';
-  }
-  // (opening the next trace clears the message box: say it again there)
-  function showDeleted(list, id) {
-    clear($('file-msg')).appendChild(h('div', { class: 'callout', role: 'status' }, h('p', { text: 'Deleted ' + (sessionName(list, id) || 'the trace') + ' from the server.' })));
+  // Said in the message box, beside whatever else is there (an error opening the next trace stays): once.
+  function showDeleted(name) {
+    var box = $('file-msg'), text = 'Deleted ' + (name || 'the trace') + ' from the server.';
+    var old = box.querySelector('[data-deleted]');
+    if (old) old.parentNode.removeChild(old);
+    box.appendChild(h('div', { class: 'callout', role: 'status', 'data-deleted': '' }, h('p', { text: text })));
   }
   // The open trace was deleted and no other is left: the page as it starts, with nothing open.
   function closeTrace() {
