@@ -23,8 +23,9 @@ export const SWEEP_INTERVAL_MS = 10 * 60_000;
 /** The first try after startup: soon, so a service that restarts often still sweeps, but not during the start itself. */
 export const SWEEP_FIRST_MS = 30_000;
 /**
- * How long an analysis (and the file's bytes with it) stays in this instance's memory after its last use. The trace itself
- * is kept TRACE_RETENTION_DAYS in the database; a read after this re-analyzes from the blob in the worker pool.
+ * How long an analysis (and the file's bytes with it) stays in this instance's memory: an hour after it was stored in the
+ * cache, read or not (src/db/analysis-cache.ts), or less when the byte budget pushes it out. The trace itself is kept
+ * TRACE_RETENTION_DAYS in the database; a read after this re-analyzes from the blob in the worker pool.
  */
 export const CACHE_MAX_AGE_MS = 60 * 60_000;
 

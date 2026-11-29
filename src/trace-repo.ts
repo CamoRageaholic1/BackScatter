@@ -1,8 +1,9 @@
 /**
  * The trace store seam (the backbone plan, section A): every caller reads and writes stored traces through this async
- * interface, never through TraceStore itself. Today one driver exists, MemoryTraceRepo, a thin async facade over the
- * synchronous TraceStore (memory, and PERSIST_DIR when it is set), so the service behaves exactly as before. A database
- * driver is the next step; it must pass the same contract tests (test/trace-repo.test.ts).
+ * interface, never through TraceStore itself. Two drivers: MemoryTraceRepo, a thin async facade over the synchronous
+ * TraceStore (memory, and PERSIST_DIR when it is set), and with DATABASE_URL the database driver, PgTraceRepo
+ * (src/db/pg-trace-repo.ts). Both pass the same contract tests (test/suites/repo-contract.ts, run by
+ * test/trace-repo.test.ts and test/pg-trace-repo.test.ts).
  *
  * The contract, which a driver that is not synchronous has to keep by other means:
  *  - Every read returns a snapshot. Its own fields, the labels and the hand-added events are copies: a later write never
