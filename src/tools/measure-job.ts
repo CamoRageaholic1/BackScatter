@@ -44,8 +44,12 @@ export type CheckedMeasure =
 
 /** A measure job: checked cursor measurements on the samples. */
 export type SampleJob = { op: 'measure'; neighbors: number[]; calls: CheckedMeasure[] };
-/** A gainers job: the 5-point splice loss at each position `xs`, in order (finding.ts, possibleGainers). */
-export type GainersJob = { op: 'gainers'; neighbors: number[]; xs: number[] };
+/**
+ * A gainers job: the 5-point splice loss at each position `xs`, in order (finding.ts, possibleGainers). `timeMs`: the time
+ * the job may take (set under the pool's timeout): a reading is not started when the time left is less than the longest
+ * reading so far, so a job ends with what it read instead of being stopped at the timeout (and its worker replaced).
+ */
+export type GainersJob = { op: 'gainers'; neighbors: number[]; xs: number[]; timeMs?: number };
 /** Any job a measure worker runs. */
 export type AnyJob = SampleJob | GainersJob;
 
@@ -126,16 +130,21 @@ export function measureCall(sor: MeasureSor, a: CheckedMeasure, neighbors: numbe
 }
 
 /** The gainers job: each position's splice loss in order, under the job's ceiling (GAINER_JOB_UNITS). */
-function gainerReadings(sor: MeasureSor, neighbors: number[], xs: number[]): GainerReading[] {
+function gainerReadings(sor: MeasureSor, neighbors: number[], xs: number[], timeMs?: number): GainerReading[] {
   let spent = 0;
   let stopped = false;
+  const t0 = Date.now();
+  let longestMs = 0;
   return xs.map((x): GainerReading => {
-    // (a position is started only while a whole splice budget still fits: a started reading can spend all of it)
-    if (stopped || spent + MEASURE_LIMITS.toolBudget.splice > GAINER_JOB_UNITS) {
+    // (a position is started only while a whole splice budget still fits: a started reading can spend all of it; and,
+    // with a time for the job, only while the time left covers the longest reading so far)
+    const late = timeMs !== undefined && longestMs > 0 && Date.now() - t0 + longestMs > timeMs;
+    if (stopped || late || spent + MEASURE_LIMITS.toolBudget.splice > GAINER_JOB_UNITS) {
       stopped = true;
       return { ok: false, unread: true, units: 0 };
     }
     let r: GainerReading;
+    const t1 = Date.now();
     try {
       const m = spliceLoss(sor, x, { neighbors: neighbors.slice() });
       r = { ok: true, lossDb: typeof m.lossDb === 'number' ? m.lossDb : null, lossSeDb: typeof m.lossSeDb === 'number' ? m.lossSeDb : null, units: measureWork.units };
@@ -143,6 +152,7 @@ function gainerReadings(sor: MeasureSor, neighbors: number[], xs: number[]): Gai
       r = { ok: false, unread: false, units: measureWork.units };
     }
     spent += r.units;
+    longestMs = Math.max(longestMs, Date.now() - t1);
     return r;
   });
 }
@@ -152,7 +162,7 @@ export function runSampleJob<J extends AnyJob>(sor: MeasureSor, job: J): JobOutO
 }
 
 function runJob(sor: MeasureSor, job: AnyJob): AnyJobOut {
-  if (job.op === 'gainers') return { op: 'gainers', readings: gainerReadings(sor, job.neighbors, job.xs) };
+  if (job.op === 'gainers') return { op: 'gainers', readings: gainerReadings(sor, job.neighbors, job.xs, job.timeMs) };
   if (job.op === 'measure') {
     const outcomes = job.calls.map((c): CallOutcome => {
       try {

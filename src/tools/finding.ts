@@ -455,7 +455,8 @@ export async function possibleGainers(ctx: ServiceCtx, stored: StoredTrace, pick
   );
   if (!candidates.length) return none;
   const neighbors = t.events.filter((e) => e.type !== 'front').map((e) => e.xM);
-  const job: GainersJob = { op: 'gainers', neighbors, xs: candidates.map((e) => e.xM) };
+  // (in a measure worker the job ends with what it read a second before the pool's timeout would stop it)
+  const job: GainersJob = { op: 'gainers', neighbors, xs: candidates.map((e) => e.xM), ...(ctx.deps.sampleJob ? { timeMs: Math.max(1000, ctx.config.measure.timeoutMs - 1000) } : {}) };
   let readings: GainerReading[];
   try {
     const out = ctx.deps.sampleJob ? await ctx.deps.sampleJob(stored.sor, stored.sha256, job, { owner: ctx.principal.ownerKey, units: currentUnits(), signal: ctx.signal, deadlineMs: GAINERS_QUEUE_MS }) : runSampleJob(stored.sor, job);
