@@ -13,7 +13,7 @@ import { BSEngine } from '../engine.js';
 import { atLambdaInClass, BSC_PLAUSIBLE_DB, MM_CABLED_MAX_ATT_DBKM, MM_OTDR_BSC_DB, MULTIMODE_FIBER, wavelengthClass } from './fiber.js';
 import { timeToM } from '../sor/parse.js';
 import { writeSor } from '../sor/write.js';
-import { estimateBackscatterStart, estimateDetectionNoise, estimateEndTail, estimateFloor, estimateSaturation, floorClip, median, paddingAtEnd, type DetectionNoise, type TailEstimate } from './levels.js';
+import { estimateBackscatterStart, estimateDetectionNoise, estimateEndTail, estimateFloor, estimateSaturation, floorClip, kthSmallest, median, paddingAtEnd, type DetectionNoise, type TailEstimate } from './levels.js';
 import { fmtDist as fm } from '../units.js';
 import { lightEndOf, proofWindowM, seenToM, SPLITTER_STEP_DB } from './continuity.js';
 
@@ -412,8 +412,9 @@ function stepDownAt(res: SorEngineResult, x: number, notBefore = -Infinity): boo
 function quantileBetween(res: SorEngineResult, a: number, b: number, q: number): number | null {
   const i0 = Math.max(0, Math.floor((a - res.x0M) / res.dx)), i1 = Math.min(res.n, Math.ceil((b - res.x0M) / res.dx));
   if (i1 - i0 < 4) return null;
-  const s = Float32Array.from(res.trace.subarray(i0, i1)).sort();
-  return s[Math.min(s.length - 1, Math.floor(q * s.length))];
+  const s = Float32Array.from(res.trace.subarray(i0, i1)), k = Math.min(s.length - 1, Math.floor(q * s.length));
+  // (one order statistic: selected, the value a sort puts at k; sorted when a sample is NaN)
+  return s.some(Number.isNaN) ? s.sort()[k] : kthSmallest(s, k);
 }
 
 /**
@@ -476,26 +477,8 @@ function levelAndError(res: SorEngineResult, a: number, b: number): { level: num
   let finite = true;
   for (let i = 0; i < n; i++) { resid[i] = Math.abs(res.trace[i0 + i] - (icpt + slope * i)); if (Number.isNaN(resid[i])) finite = false; }
   // (the median residual: selected in linear time, the same element a sort puts at n / 2; a sort when a sample is NaN)
-  const k = Math.floor(n / 2), med = finite ? selectKth(resid, k) : resid.sort()[k];
+  const k = Math.floor(n / 2), med = finite ? kthSmallest(resid, k) : resid.sort()[k];
   return { level: icpt + slope * (n - 1) / 2, se: (1.4826 * med) / Math.sqrt(n) };
-}
-
-/** The k-th smallest of a (0-based), reordering a: the value a.sort()[k] holds, for values that are not NaN (Hoare's selection). */
-function selectKth(a: Float32Array, k: number): number {
-  let lo = 0, hi = a.length - 1;
-  while (lo < hi) {
-    const pivot = a[(lo + hi) >> 1];
-    let i = lo, j = hi;
-    while (i <= j) {
-      while (a[i] < pivot) i++;
-      while (a[j] > pivot) j--;
-      if (i <= j) { const t = a[i]; a[i] = a[j]; a[j] = t; i++; j--; }
-    }
-    if (k <= j) hi = j;
-    else if (k >= i) lo = i;
-    else return a[k];
-  }
-  return a[k];
 }
 
 /**
