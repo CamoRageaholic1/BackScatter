@@ -448,6 +448,18 @@ function endStepAt(res: SorEngineResult, x: number): number | null {
 }
 
 /**
+ * The most work one analysis spends reading tails and echo positions: samples read by levelAndError plus
+ * ECHO_PAIR_WORK for each pair of reflections an echo search tries. A cost bound, not a reading rule (round fifteen,
+ * the parse review's H2: a crafted file chose the cost, 6 s for 87 KB): about half a second of reading on the build
+ * machine. No end family, grid cell or eval case comes within a two-hundredth of it. Past it the analysis stops reading, says
+ * so, proves no light past the front panel and confirms no end (analyzeTrace), so the answer is cannot tell.
+ */
+const ANALYSIS_WORK = 100_000_000;
+const ECHO_PAIR_WORK = 4;
+/** What the running analysis has left (Infinity outside analyzeTrace). */
+const meter = { left: Infinity };
+
+/**
  * The level over display metres [a, b) and its standard error, from a straight-line fit (the level at the
  * window's middle): the noise is read from the scatter about the line (MAD of the residuals), so a steep
  * tail does not pass its own slope off as noise. Null under 4 samples.
@@ -456,13 +468,44 @@ function levelAndError(res: SorEngineResult, a: number, b: number): { level: num
   const i0 = Math.max(0, Math.floor((a - res.x0M) / res.dx)), i1 = Math.min(res.n, Math.ceil((b - res.x0M) / res.dx));
   const n = i1 - i0;
   if (n < 4) return null;
+  meter.left -= n;
   let sx = 0, sy = 0, sxx = 0, sxy = 0;
   for (let i = 0; i < n; i++) { const y = res.trace[i0 + i]; sx += i; sy += y; sxx += i * i; sxy += i * y; }
   const slope = (n * sxy - sx * sy) / (n * sxx - sx * sx), icpt = (sy - slope * sx) / n;
   const resid = new Float32Array(n);
-  for (let i = 0; i < n; i++) resid[i] = Math.abs(res.trace[i0 + i] - (icpt + slope * i));
-  resid.sort();
-  return { level: icpt + slope * (n - 1) / 2, se: (1.4826 * resid[Math.floor(n / 2)]) / Math.sqrt(n) };
+  let finite = true;
+  for (let i = 0; i < n; i++) { resid[i] = Math.abs(res.trace[i0 + i] - (icpt + slope * i)); if (Number.isNaN(resid[i])) finite = false; }
+  // (the median residual: selected in linear time, the same element a sort puts at n / 2; a sort when a sample is NaN)
+  const k = Math.floor(n / 2), med = finite ? selectKth(resid, k) : resid.sort()[k];
+  return { level: icpt + slope * (n - 1) / 2, se: (1.4826 * med) / Math.sqrt(n) };
+}
+
+/** The k-th smallest of a (0-based), reordering a: the value a.sort()[k] holds, for values that are not NaN (Hoare's selection). */
+function selectKth(a: Float32Array, k: number): number {
+  let lo = 0, hi = a.length - 1;
+  while (lo < hi) {
+    const pivot = a[(lo + hi) >> 1];
+    let i = lo, j = hi;
+    while (i <= j) {
+      while (a[i] < pivot) i++;
+      while (a[j] > pivot) j--;
+      if (i <= j) { const t = a[i]; a[i] = a[j]; a[j] = t; i++; j--; }
+    }
+    if (k <= j) hi = j;
+    else if (k >= i) lo = i;
+    else return a[k];
+  }
+  return a[k];
+}
+
+/**
+ * The last index i in [lo, hi] where ok(i) holds, for a test that holds up to some index and fails after it (lo - 1
+ * when it holds nowhere): bisection.
+ */
+function lastIndexWhere(lo: number, hi: number, ok: (i: number) => boolean): number {
+  let a = lo - 1, b = hi;
+  while (a < b) { const mid = (a + b + 1) >> 1; if (ok(mid)) a = mid; else b = mid - 1; }
+  return a;
 }
 
 /** The end of a strong reflection's receiver tail, and the light seen after it (see tailAfter). */
@@ -574,7 +617,7 @@ function tailAfter(res: SorEngineResult, x: number, fiber: FiberSlope, reflectiv
     low = Infinity;
     return true;
   };
-  for (; s <= stop; s += Lw / 2) {
+  for (; s <= stop && meter.left > 0; s += Lw / 2) {
     const here = levelAndError(res, s, s + Lw);
     if (!here) break;
     if (here.level <= floor) return { tailEndM: s, lightToM: null, toFloor: true, topM, tops, fallM };
@@ -594,7 +637,7 @@ function tailAfter(res: SorEngineResult, x: number, fiber: FiberSlope, reflectiv
       // fiber-like light after the tail: follow it until it falls END_STEP_DB under its own line, or rises
       // END_STEP_DB over it into a reflection
       let lightTo = s + W, rise: number | null = null;
-      for (let u = s + W; u <= recEnd - Lw; u += Lw / 2) {
+      for (let u = s + W; u <= recEnd - Lw && meter.left > 0; u += Lw / 2) {
         const v = levelAndError(res, u, u + Lw);
         const line = on.level - (fiberRef * (u - s - W)) / 1000;
         if (v && v.level > line + END_STEP_DB) { rise = u; break; }
@@ -781,6 +824,7 @@ function reflectionProof(res: SorEngineResult, xs: number[], noiseFromM: number,
   const span = Math.max(2, Math.ceil((1.25 * W) / dx));
   const meanFrom = (i0: number, len: number): number => {
     let acc = 0, m = 0;
+    meter.left -= len;
     for (let i = Math.max(0, i0); i < Math.min(n, i0 + len); i++) { acc += Math.exp(K5 * res.trace[i]); m++; }
     return m ? Math.log(acc / m) / K5 : -Infinity;
   };
@@ -797,6 +841,7 @@ function reflectionProof(res: SorEngineResult, xs: number[], noiseFromM: number,
   const near = Math.max(W, 2 * dx), fallBy = Math.ceil((4 * W + 8 * dx + 3 * res.rx.tauRecM) / dx), m = Math.max(1, Math.round(0.25 * W / dx));
   const rises: number[] = [];
   for (const x of xs) {
+    if (meter.left <= 0) break;
     if (skip(x)) continue;
     // (where it rises from: the lowest sample from a quarter pulse width before the listed position to half a
     // pulse width on, the dip after a stronger reflection's tail when it rides on one; its top: the highest
@@ -874,7 +919,7 @@ export const HIDDEN_TO_FLOOR_DB = END_STEP_DB;
 function floorAfter(res: SorEngineResult, x: number): { atM: number; toFloor: boolean } {
   const W = res.pulseWidthM, Lw = Math.max(0.5 * W, 6 * res.dx);
   const recEnd = res.x0M + (res.n - res.levels.padSamples) * res.dx;
-  for (let s = x + W; s + Lw <= recEnd; s += Lw / 2) {
+  for (let s = x + W; s + Lw <= recEnd && meter.left > 0; s += Lw / 2) {
     const v = levelAndError(res, s, s + Lw);
     if (v && v.level <= res.floorDb + HIDDEN_TO_FLOOR_DB) return { atM: s, toFloor: true };
   }
@@ -890,6 +935,15 @@ function backscatterBefore(res: SorEngineResult, x: number): boolean {
 
 /** Analyze a parsed .sor file. */
 export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedTrace & { agreement?: Agreement } {
+  meter.left = ANALYSIS_WORK;
+  try {
+    return analyzeWithin(sor, opts);
+  } finally {
+    meter.left = Infinity;
+  }
+}
+
+function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { agreement?: Agreement } {
   const res = sorToResult(sor);
   const W = res.pulseWidthM, dx = res.dx, ior = res.settings.ior;
   const uoM = timeToM(sor.general.userOffset, ior);
@@ -1079,10 +1133,20 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
   const echoEndIn = (fromM: number, toM: number, extra: number[] = []): number | null => {
     const P = extra.length ? [...echoSources, ...extra].sort((p, q) => p - q) : echoSources, tolG = Math.max(2 * W, 5, 2 * dx);
     let out: number | null = null;
-    for (let c = 0; c < P.length; c++) for (let a = c + 1; a < P.length; a++) for (let b = a; b < P.length; b++) {
+    // (every bounce z = P[a] + P[b] - P[c], c < a <= b, between two distinct reflections (a reflection and its own top are
+    // one) from sources all before the window, in [fromM - tolG, toM + tolG]: the furthest. z grows with P[b], so for each
+    // pair the furthest is the last b under both upper bounds, found by bisection, and no other b of the pair can be in
+    // the window when that one is under it: the same answer as trying every b)
+    const bTop = lastIndexWhere(0, P.length - 1, (b) => P[b] < fromM - tolG);
+    // (out of work: every position counts as an echo, so nothing read after it is proof; the analysis says so)
+    if (meter.left <= 0) return toM + 3 * W;
+    meter.left -= ECHO_PAIR_WORK * Math.max(0, bTop) * (bTop + 1) / 2;
+    for (let c = 0; c < P.length; c++) for (let a = c + 1; a <= bTop; a++) {
+      if (!(P[a] - P[c] >= Math.max(W, 5, 2 * dx))) continue;
+      const b = lastIndexWhere(a, bTop, (j) => P[a] + P[j] - P[c] <= toM + tolG);
+      if (b < a) continue;
       const z = P[a] + P[b] - P[c];
-      // (the bounce is between two distinct reflections: a reflection and its own top are one)
-      if (P[a] - P[c] >= Math.max(W, 5, 2 * dx) && z >= fromM - tolG && z <= toM + tolG && P[b] < fromM - tolG) out = Math.max(out ?? -Infinity, z + 3 * W);
+      if (z >= fromM - tolG) out = Math.max(out ?? -Infinity, z + 3 * W);
     }
     return out;
   };
@@ -1090,9 +1154,14 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
   /** Display x lies on the bump of a double bounce (from its position to 3 pulse widths on) of reflections all before it. */
   const onEchoBump = (x: number, extra: number[] = []): boolean => {
     const P = [...echoSources, ...extra].sort((p, q) => p - q), tolG = Math.max(2 * W, 5, 2 * dx);
-    for (let c = 0; c < P.length; c++) for (let a = c + 1; a < P.length; a++) for (let b = a; b < P.length; b++) {
-      const z = P[a] + P[b] - P[c];
-      if (P[a] - P[c] >= Math.max(W, 5, 2 * dx) && P[b] < x - W && x >= z - tolG && x <= z + 3 * W) return true;
+    // (as echoEndIn: per pair, the last b whose bounce is not past x + tolG is the furthest one that can hold x)
+    const bTop = lastIndexWhere(0, P.length - 1, (b) => P[b] < x - W);
+    if (meter.left <= 0) return true;
+    meter.left -= ECHO_PAIR_WORK * Math.max(0, bTop) * (bTop + 1) / 2;
+    for (let c = 0; c < P.length; c++) for (let a = c + 1; a <= bTop; a++) {
+      if (!(P[a] - P[c] >= Math.max(W, 5, 2 * dx))) continue;
+      const b = lastIndexWhere(a, bTop, (j) => x >= P[a] + P[j] - P[c] - tolG);
+      if (b >= a && x <= P[a] + P[b] - P[c] + 3 * W) return true;
     }
     return false;
   };
@@ -1173,8 +1242,11 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
     let fellAt: number | null = null;
     // (an end the engine reads as a reflection at least as strong as the earlier one, and not where a double
     // bounce falls, is a reflection the light reaches: it is not walked back to a weaker one before it)
-    const endStrongerThan = (c: TraceEvent) => !isEcho(xe, xe) && (engEnd!.saturated || (engEnd!.reflDb !== null && (c.saturated ? Infinity : (c.reflDb ?? -Infinity)) <= engEnd!.reflDb));
+    // (whether the end is on an echo position does not change from one candidate to the next: read once)
+    let endOnEcho: boolean | null = null;
+    const endStrongerThan = (c: TraceEvent) => !(endOnEcho ??= isEcho(xe, xe)) && (engEnd!.saturated || (engEnd!.reflDb !== null && (c.saturated ? Infinity : (c.reflDb ?? -Infinity)) <= engEnd!.reflDb));
     for (const c of cands) {
+      if (meter.left <= 0) break;
       if (endStrongerThan(c)) continue;
       const r = readTail(c.xM, reflectiveEv(c));
       if (r && covers(r)) under = { ev: c, read: r };
@@ -1337,6 +1409,10 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
    * not show over the backscatter of a long pulse), and if it is light, the fiber past it is under the noise too.
    */
   const strongRefl = (e: TraceEvent) => e.saturated || (e.reflDb !== null && e.reflDb >= -45) || e.flags.includes('end-at-reflection-top');
+  // (where the trace past a strong reflection first stands at the floor depends on that reflection only: read once
+  // for each, not again for every position the proof asks about)
+  const floorMemo = new Map<number, { atM: number; toFloor: boolean }>();
+  const floorAfterOnce = (x: number) => { let f = floorMemo.get(x); if (!f) { f = floorAfter(res, x); floorMemo.set(x, f); } return f; };
   const loneAfterStrongEnd = (end: TraceEvent | null, x: number): boolean => {
     if (!end) return false;
     // (the end itself, or a strong reflection merged with it: an end placed at the foot of the fall into the break's
@@ -1345,7 +1421,7 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
     const strong = [end, ...merged0, ...eEv].filter((e) => strongRefl(e) && e.type !== 'front' && Math.abs(e.xM - end.xM) <= near);
     return strong.some((s) => {
       if (x <= s.xM + near || (provenTo !== null && provenTo > s.xM + near)) return false;
-      const f = floorAfter(res, s.xM);
+      const f = floorAfterOnce(s.xM);
       if (!f.toFloor || f.atM > x - 2 * W) return false;
       const q = quantileBetween(res, f.atM, x - W, 0.5);
       return q !== null && q <= res.floorDb + END_STEP_DB;
@@ -1632,6 +1708,12 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
     locationB: sor.general.locationB, operator: sor.general.operator, comment: sor.general.comment,
     supplier: sor.supplier.name, mainframe: [sor.supplier.mainframeId, sor.supplier.moduleId].filter(Boolean).join(' / '), softwareRev: sor.supplier.softwareRev,
   };
+  // (out of work: the readings stopped part way, so no proof of light past the front stands and no end is confirmed)
+  const outOfWork = meter.left <= 0;
+  if (outOfWork) {
+    warn('This trace has more reflections than the analysis can read in its time: it stopped reading their tails and echo positions, so the trace is not taken as proof that the light goes past the front panel, and the end it shows is not confirmed. Check the trace by hand, or shoot it again.');
+    for (const e of merged) if (e.type === 'end') addFlag(e, 'end-unconfirmed');
+  }
   const out: AnalyzedTrace & { agreement?: Agreement } = {
     id: (opts.sha256 ?? '').slice(0, 16),
     fileName: opts.fileName ?? '',
@@ -1647,8 +1729,8 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
     warnings,
     ...(endTail ? { endTail } : {}),
     ...(endFrom ? { endFrom } : {}),
-    ...(proof ? { lightProvenToM: proof.toM, lightProvenAtM: proof.atM } : {}),
-    ...(rises.length ? { lightReflectedAtM: rises[rises.length - 1], lightRisesM: rises } : {}),
+    ...(outOfWork ? { lightProvenToM: res.x0M, lightProvenAtM: res.x0M } : proof ? { lightProvenToM: proof.toM, lightProvenAtM: proof.atM } : {}),
+    ...(rises.length && !outOfWork ? { lightReflectedAtM: rises[rises.length - 1], lightRisesM: rises } : {}),
     agreement: {
       sorEvents: sEv.length, comparable: sorComparable, confirmed: matchedSor,
       engineOnly: eEv.filter((e) => e.flags.includes('engine-only') && !e.flags.includes('not-reproduced')).length,
