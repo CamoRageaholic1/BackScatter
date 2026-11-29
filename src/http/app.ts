@@ -532,13 +532,6 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       if (status === 503) reply.header('retry-after', '5');
       return refuse(status, code, message);
     };
-    // An address that has used up its failed sign-ins is refused before its credential is checked, so a right guess after
-    // many wrong ones is not told apart from them (the throttle slows guessing, not only the answers).
-    const throttled = authFails.peek(ipKey);
-    if (!throttled.ok) {
-      reply.header('retry-after', String(throttled.retryAfterS));
-      return refuse(429, 'rate_limited', 'Too many failed authentication attempts. Try again later.');
-    }
     let auth: { keyId: string; scopes: Scope[] };
     let principal: Principal;
     /** What the database records about the principal (display only; nothing is decided from it). */

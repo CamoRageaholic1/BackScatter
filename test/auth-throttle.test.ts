@@ -1,6 +1,6 @@
-// The failed sign-in throttle refuses an address that has used up its failures before its credential is checked: the
-// right key after many wrong ones from the same address is 429 too, so guessing gets no answer while it lasts. Another
-// address is not affected.
+// The failed sign-in throttle: after the failures an address may make, further wrong keys from it get 429, and a right
+// key from the same address still works (a shared address is not locked out by someone else's guesses). peek reads a
+// bucket without taking from it.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { buildApp } from '../src/http/app.js';
@@ -8,20 +8,23 @@ import { RateLimiter } from '../src/http/security.js';
 import { fakeDeps, KEY, testConfig } from './service-doubles.js';
 
 describe('the failed sign-in throttle', () => {
-  it('answers 429 to the right key after 30 wrong ones from the same address, and lets another address in', async () => {
+  it('answers 429 to wrong keys after 30 of them from one address, and 200 to the right key from the same address', async () => {
     const app = await buildApp({ config: testConfig({ RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000' }), deps: fakeDeps(), logger: false });
     const status = (key: string, remoteAddress: string) => app.inject({ method: 'GET', url: '/v1/status', headers: { authorization: `Bearer ${key}` }, remoteAddress });
     try {
       const seen = new Set<number>();
       for (let i = 0; i < 30; i++) seen.add((await status(`wrong-key-${i}-0123456789`, '198.51.100.7')).statusCode);
       assert.deepEqual([...seen].sort(), [401, 429]);
-      const right = await status(KEY, '198.51.100.7');
-      assert.equal(right.statusCode, 429, 'the right key is not checked while the address is throttled');
-      assert.equal(right.json().error.code, 'rate_limited');
-      assert.ok(Number(right.headers['retry-after']) >= 1);
-      assert.equal((await status(KEY, '198.51.100.8')).statusCode, 200, 'another address is let in');
-      // the public paths are not behind the throttle
-      assert.equal((await app.inject({ method: 'GET', url: '/healthz', remoteAddress: '198.51.100.7' })).statusCode, 200);
+      const wrong = await status('wrong-key-again-0123456789', '198.51.100.7');
+      assert.equal(wrong.statusCode, 429);
+      assert.equal(wrong.json().error.code, 'rate_limited');
+      assert.ok(Number(wrong.headers['retry-after']) >= 1);
+      // one wrong key a second (the reviewer's probe, faster): the right key keeps working between them
+      for (let i = 0; i < 20; i++) {
+        await status(`wrong-${i}-0123456789abcdef`, '198.51.100.7');
+        assert.equal((await status(KEY, '198.51.100.7')).statusCode, 200, `the right key, round ${i}`);
+      }
+      assert.equal((await status(KEY, '198.51.100.8')).statusCode, 200, 'another address too');
     } finally {
       await app.close();
     }
