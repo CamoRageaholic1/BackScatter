@@ -151,6 +151,10 @@ describe('DATABASE_URL set', () => {
     assert.equal(p.connectionString, URL_);
     assert.deepEqual([p.max, p.connectionTimeoutMillis, p.statement_timeout, p.query_timeout, p.idle_in_transaction_session_timeout], [7, 2500, 3000, 4000, 10000]);
     assert.deepEqual(p.ssl, { rejectUnauthorized: true, ca });
+    // The migrations' own pool (bsx db migrate, DB_MIGRATE=auto): an hour a statement on the server, no client timer.
+    const m = pgPoolConfig(c.database!, 'migrate');
+    assert.deepEqual([m.max, m.statement_timeout, 'query_timeout' in m, m.idle_in_transaction_session_timeout, m.application_name], [1, 3_600_000, false, 10000, 'backscatter-api-migrate']);
+    assert.deepEqual(m.ssl, p.ssl);
     assert.deepEqual(pgPoolConfig(testConfig({ DATABASE_URL: URL_ }).database!).ssl, { rejectUnauthorized: true });
     assert.equal(pgPoolConfig(testConfig({ DATABASE_URL: 'postgres://bsx@localhost/db' }).database!).ssl, false);
     assert.deepEqual(pgPoolConfig(testConfig({ DATABASE_URL: URL_, DB_SSL: 'require' }).database!).ssl, { rejectUnauthorized: false });

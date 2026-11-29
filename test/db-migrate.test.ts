@@ -4,13 +4,16 @@
  * The backbone plan's two named checks: a rerun applies nothing, and a migration whose file changed is refused.
  */
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { DbError, SQLSTATE, type Db } from '../src/db/db.js';
-import { checksumOf, loadMigrations, migrate, MigrationError, migrationsDir, pendingMigrations } from '../src/db/migrate.js';
+import pg from 'pg';
+import { DbError, PgDb, pgPoolConfig, SQLSTATE, type Db } from '../src/db/db.js';
+import { checksumOf, loadMigrations, migrate, MIGRATE_LOCK_TIMEOUT_MS, MigrationError, migrationsDir, pendingMigrations } from '../src/db/migrate.js';
 import { sharedTestDb, type TestDb } from './pg-kit.js';
+import { testConfig } from './service-doubles.js';
 
 let tdb: TestDb;
 before(async () => {
@@ -126,6 +129,47 @@ describe('the migration runner', () => {
     const d = folder({ '0002_view.sql': 'CREATE MATERIALIZED VIEW org_count AS SELECT 1 AS one;\nCREATE UNIQUE INDEX org_count_one ON org_count (one);\nREFRESH MATERIALIZED VIEW CONCURRENTLY org_count;\n' });
     assert.deepEqual((await migrate(db, loadMigrations(d))).applied, [1, 2]);
   });
+
+  it('a migration step waits at most MIGRATE_LOCK_TIMEOUT_MS for a lock, set inside its transaction after the migration lock', async () => {
+    const db = await tdb.scratch();
+    const d = folder({ '0002_lock_wait.sql': "CREATE TABLE lock_wait AS SELECT current_setting('lock_timeout') AS v;" });
+    await migrate(db, loadMigrations(d));
+    assert.equal((await db.query<{ v: string }>('SELECT v FROM lock_wait')).rows[0].v, '10s');
+    assert.equal(MIGRATE_LOCK_TIMEOUT_MS, 10_000);
+  });
+
+  it(
+    'on a real server: a migration statement longer than DB_STATEMENT_TIMEOUT_MS applies with the migration pool; the service pool stops it',
+    { skip: !process.env.TEST_DATABASE_URL && 'needs TEST_DATABASE_URL' },
+    async () => {
+      // A schema of its own, migrated through pools opened as the service and bsx db migrate open them (default settings).
+      const url = process.env.TEST_DATABASE_URL!;
+      const settings = testConfig({ DATABASE_URL: url, BLOB_DIR: '/nonexistent-not-opened' }).database!;
+      assert.equal(settings.statementTimeoutMs, 5000, 'the default request limit');
+      const schema = 't_' + randomBytes(6).toString('hex');
+      const admin = new pg.Client({ connectionString: url });
+      await admin.connect();
+      await admin.query(`CREATE SCHEMA ${schema}`);
+      const open = (purpose: 'service' | 'migrate') => {
+        const pool = new pg.Pool({ ...pgPoolConfig(settings, purpose), options: `-c search_path=${schema}` });
+        pool.on('error', () => undefined);
+        return new PgDb(pool);
+      };
+      const files = loadMigrations(folder({ '0002_slow.sql': 'SELECT pg_sleep(7);\nCREATE TABLE after_the_wait (a int);\n' }));
+      const service = open('service');
+      const job = open('migrate');
+      try {
+        await assert.rejects(migrate(service, files), (e: unknown) => e instanceof DbError, 'the request limits stop it');
+        assert.deepEqual(await migrate(job, files), { applied: [2], current: 2 });
+        assert.ok((await tables(job)).includes('after_the_wait'));
+      } finally {
+        await service.close();
+        await job.close();
+        await admin.query(`DROP SCHEMA ${schema} CASCADE`);
+        await admin.end();
+      }
+    },
+  );
 
   it('refuses badly named and out-of-sequence files before touching the database', () => {
     assert.throws(() => loadMigrations(folder({ '0002_Bad-Name.sql': 'SELECT 1;' })), (e: unknown) => e instanceof MigrationError && /not named NNNN_name\.sql/.test(e.message));
