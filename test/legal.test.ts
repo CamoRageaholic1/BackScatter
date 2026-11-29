@@ -141,6 +141,8 @@ describe('Legal dialog', () => {
       unauthorized: /wrong or missing key or sign-in/, signin_required: /wrong or missing key or sign-in/, account_not_allowed: /missing permission/, forbidden: /missing permission/,
       cross_site: /another site/, rate_limited: /too many requests/, not_local: /outside the allowed network/, not_lan: /outside the allowed network/, host_not_allowed: /unexpected host name/,
       auth_unavailable: /cannot check sign-ins/, audit_unavailable: /write its audit log/,
+      // the upload budget (src/http/app.ts, BodyBudget): too many uploads at once, for the key or for the server
+      too_many_uploads: /too many requests/, uploads_busy: /too many requests/,
     };
     const src = readFileSync(join(process.cwd(), 'src/http/app.ts'), 'utf8');
     const codes = new Set([...src.matchAll(/refuse\(\d{3}, '([a-z_]+)'/g), ...src.matchAll(/fail\(\d{3}, '([a-z_]+)'/g)].map((m) => m[1]));
