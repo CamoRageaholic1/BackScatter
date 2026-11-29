@@ -286,6 +286,8 @@ async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: strin
   const seen = new Map<string, number>();
   let invalid = 0;
   let rejected = 0;
+  // calls or reports on another trace (refused): the model's words are then withheld, as after a rejected report
+  let otherTraceTries = 0;
   let nudged = false;
   let steps = 0;
   let report: (ReportFinding & { matched: ToolFinding }) | null = null;
@@ -362,6 +364,7 @@ async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: strin
         // The ask is about one trace: a tool call or a report on another (even the same owner's) is refused, so no other
         // fiber's file text reaches the provider and no other fiber's event comes back as this one's answer.
         invalid++;
+        otherTraceTries++;
         output = JSON.stringify({ ok: false, error: `This question is about one trace only. Use trace_id ${input.traceId}.` });
         entry.error = TRACE_ERR.otherTrace;
       } else if (call.name === 'report_finding') {
@@ -470,7 +473,7 @@ async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: strin
       // Agreement: everything the tech acts on is the deterministic find_fault's (the caller's expected
       // length and launch), never the model's tool call. The model adds only its labelled note, and can
       // only lower the confidence.
-      const withhold = rejected > 0;
+      const withhold = rejected > 0 || otherTraceTries > 0;
       if (withhold) warnings.push(WITHHELD);
       return {
         ...base,
@@ -510,7 +513,7 @@ async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: strin
         fallbackReason: "the deterministic finding was not available to check the model's pick",
         latencyMs: Date.now() - t0,
         warnings: cleanList([`The model's pick was not used: the deterministic finding failed (${cleanText(detError, 160)}), so it could not be checked. Ask again.`, ...warnings], 8, 300),
-        ...(rejected > 0 ? { modelNoteWithheld: true } : {}),
+        ...(rejected > 0 || otherTraceTries > 0 ? { modelNoteWithheld: true } : {}),
       };
     }
 
@@ -556,7 +559,7 @@ async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: strin
       fallbackReason,
       latencyMs: Date.now() - t0,
       warnings: cleanList([`AI did not finish (${fallbackReason}); this is the deterministic answer.`, ...warnings, ...det.warnings], 8, 600),
-      ...(rejected > 0 ? { modelNoteWithheld: true } : {}),
+      ...(rejected > 0 || otherTraceTries > 0 ? { modelNoteWithheld: true } : {}),
     };
   }
   return {
