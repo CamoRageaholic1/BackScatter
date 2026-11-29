@@ -59,6 +59,15 @@ function stored(v: string, max: number): string | null {
   return cleanText(v, max).replace(LONE_SURROGATE, '\uFFFD') || null;
 }
 
+/**
+ * As `stored`, for a value that must never be cut (an email): the limit applies to the cleaned value, which NFKC can make
+ * longer than the token's, and a value over it is not kept at all (null), never shortened with "...".
+ */
+function storedWhole(v: string, max: number): string | null {
+  const c = stored(v, max * 4);
+  return c !== null && Array.from(c).length <= max ? c : null;
+}
+
 const REFUSED = {
   disabled: { ok: false, status: 403, code: 'account_disabled', message: 'This account is turned off on this service. Ask the administrator.' },
   limit: { ok: false, status: 403, code: 'people_limit_reached', message: 'This service already has the most people it is set up for, so a new account cannot be added. Ask the administrator.' },
@@ -96,7 +105,7 @@ export class PrincipalDirectory {
     // As the row will hold them, so the comparison below matches the stored value and the row is not written again on
     // every request: an email too long for its column is not kept at all (never a cut address), a name is cut at whole
     // characters by cleanText.
-    const email = info.email && Array.from(info.email).length <= EMAIL_MAX ? stored(info.email, EMAIL_MAX) : null;
+    const email = info.email ? storedWhole(info.email, EMAIL_MAX) : null;
     const name = info.name ? stored(info.name, NAME_MAX) : null;
     let row = await this.find(p);
     let created = false;

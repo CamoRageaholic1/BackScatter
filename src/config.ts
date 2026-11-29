@@ -337,7 +337,8 @@ const EnvSchema = z.object({
   DB_MIGRATE: z.enum(['check', 'auto']).optional(),
   BLOB_DIR: optStr,
   TRACE_RETENTION_DAYS: intStr(365, 1, 3650),
-  TRACE_QUOTA_PER_PERSON: intStr(2000, 1, 1000000),
+  // At most LIST_MAX_DB (src/http/app.ts), so the list always shows every trace a person keeps and they can delete any of it.
+  TRACE_QUOTA_PER_PERSON: intStr(2000, 1, 10000),
   PEOPLE_MAX: intStr(10000, 1, 10000000),
   ANALYZE_WORKERS: intStr(2, 1, 32),
   ANALYZE_TIMEOUT_MS: intStr(10000, 500, 120000),

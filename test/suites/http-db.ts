@@ -155,8 +155,9 @@ export function httpDbSuite(tdb: TestDb): void {
       assert.match(missing.json().error.message, /Traces are kept 30 days after their last upload/);
     });
 
-    it('GET /v1/traces asks the store for at most LIST_MAX_DB rows with a database, whatever TRACE_QUOTA_PER_PERSON allows', async () => {
-      assert.equal(LIST_MAX_DB, 1000);
+    it('GET /v1/traces lists every trace a person may keep with a database: the quota is never above LIST_MAX_DB', async () => {
+      assert.equal(LIST_MAX_DB, 10000);
+      assert.throws(() => testConfig({ DATABASE_URL: 'postgres://bsx@localhost/bsx_test', BLOB_DIR: '/nonexistent-not-opened', TRACE_QUOTA_PER_PERSON: String(LIST_MAX_DB + 1) }), /TRACE_QUOTA_PER_PERSON/);
       const limits: number[] = [];
       const repo = new MemoryTraceRepo(new TraceStore({ ttlMs: 3600_000, maxEntries: 10, maxBytes: 1 << 24, analyze: makeAnalyzer(fakeDeps()), sweepIntervalMs: 0 }));
       const listRows = repo.listRows.bind(repo);
@@ -164,7 +165,7 @@ export function httpDbSuite(tdb: TestDb): void {
         limits.push(limit);
         return listRows(p, limit);
       };
-      for (const quota of ['1000000', '5']) {
+      for (const quota of [String(LIST_MAX_DB), '2000', '5']) {
         const config = testConfig({ DATABASE_URL: 'postgres://bsx@localhost/bsx_test', BLOB_DIR: '/nonexistent-not-opened', TRACE_QUOTA_PER_PERSON: quota });
         const app = await buildApp({ config, deps: fakeDeps(), repo, logger: false });
         try {
@@ -173,7 +174,7 @@ export function httpDbSuite(tdb: TestDb): void {
           await app.close();
         }
       }
-      assert.deepEqual(limits, [1000, 5]);
+      assert.deepEqual(limits, [LIST_MAX_DB, 2000, 5], 'the default quota of 2000 is listed whole');
     });
 
     it('keys are recorded once, on their first request; a key is an admin only with an explicit :admin', async () => {
@@ -286,6 +287,30 @@ export function httpDbSuite(tdb: TestDb): void {
         assert.deepEqual(rows, [{ slug: 'default', n: 5 }, { slug: 'second-org', n: 1 }]);
         const keyRows = await a.db.query<{ n: number }>(`SELECT count(*)::integer AS n FROM principals WHERE owner_key = $1`, [a.keyId(KEY)]);
         assert.equal(keyRows.rows[0].n, 2, 'the same key is one principal per organization');
+      });
+
+      it("another organization's deployment: the same person (Entra) does not reach their own trace of the first organization on any route", async () => {
+        const entra = others.find((o) => o.kind === 'another person at Entra')!;
+        const theirsThere = (await upload(b.app, shot(31), entra.headers(), 'f31.sor', 1000)).json().id;
+        assert.match(theirsThere, /^[0-9a-f]{16}$/);
+        for (const r of routes(entra.mine, theirsThere).filter((x) => x.method !== 'DELETE' || !x.url.endsWith(entra.mine))) {
+          const res = await send(b.app, r, entra.headers());
+          assert.equal(res.statusCode, 404, `${r.pattern}: ${res.body.slice(0, 200)}`);
+          assert.equal(res.json().error.code, 'trace_not_found', r.pattern);
+        }
+        const del = await b.app.inject({ method: 'DELETE', url: `/v1/traces/${entra.mine}`, headers: entra.headers() });
+        assert.equal(del.statusCode, 404);
+        assert.deepEqual((await b.app.inject({ method: 'GET', url: '/v1/traces', headers: entra.headers() })).json().traces.map((x: { id: string }) => x.id), [theirsThere], 'the list there is only that organization\'s');
+        assert.equal((await a.app.inject({ method: 'GET', url: `/v1/traces/${entra.mine}`, headers: entra.headers() })).statusCode, 200, 'still theirs in the first organization');
+        const persons = await a.db.query<{ n: number }>(`SELECT count(*)::integer AS n FROM principals WHERE subject = 'oid-other'`);
+        assert.equal(persons.rows[0].n, 2, 'the same person is one principal per organization');
+      });
+
+      it("the list: another person (Entra or Google) and another key see only their own trace, never the owner's", async () => {
+        for (const o of others) {
+          const ids = (await a.app.inject({ method: 'GET', url: '/v1/traces', headers: o.headers() })).json().traces.map((x: { id: string }) => x.id);
+          assert.deepEqual(ids, [o.mine], o.kind);
+        }
       });
 
       it('MCP: for every kind of caller, every tool that takes a trace id answers the owner\'s id as "No trace"; the owner reaches it', async () => {
@@ -546,13 +571,19 @@ export function httpDbSuite(tdb: TestDb): void {
       const name = 'a'.repeat(199) + '\u{1F600}';
       const who = () => ({ authorization: `Bearer ${entraTok({ oid: 'oid-emoji', preferred_username: 'd\u{1F600}@example.net', name })}` });
       const lone = () => ({ authorization: `Bearer ${entraTok({ oid: 'oid-lone', preferred_username: 'lone@example.net', name: 'Dave \uD800 B' })}` });
+      // 313 characters as the token states it, 330 once NFKC writes out U+FDFA: over the column's 320, so not kept, never cut.
+      const longEmail = 'a'.repeat(300) + '\uFDFA@example.net';
+      const wide = () => ({ authorization: `Bearer ${entraTok({ oid: 'oid-wide', preferred_username: longEmail })}` });
       for (let i = 0; i < 4; i++) {
         assert.equal((await app.inject({ method: 'GET', url: '/v1/status', headers: who() })).statusCode, 200);
         assert.equal((await app.inject({ method: 'GET', url: '/v1/status', headers: lone() })).statusCode, 200);
+        assert.equal((await app.inject({ method: 'GET', url: '/v1/status', headers: wide() })).statusCode, 200);
       }
       assert.equal(db.ran.get(SQL.PRINCIPAL_SEEN) ?? 0, 0, 'recorded at creation, never written again the same day');
+      const w = await inner.query<{ email: string | null }>(`SELECT email FROM principals WHERE subject = 'oid-wide'`);
+      assert.deepEqual(w.rows, [{ email: null }], 'an email too long once cleaned is not kept, never shortened');
       const { rows } = await inner.query<{ subject: string; display_name: string; email: string }>(`SELECT subject, display_name, email FROM principals WHERE kind = 'person' ORDER BY subject`);
-      assert.deepEqual(rows.map((r) => r.subject), ['oid-emoji', 'oid-lone']);
+      assert.deepEqual(rows.map((r) => r.subject), ['oid-emoji', 'oid-lone', 'oid-wide']);
       assert.equal(rows[0].display_name, name, 'the whole name, emoji included');
       assert.equal(rows[0].email, 'd\u{1F600}@example.net');
       assert.equal(rows[1].display_name, 'Dave \uFFFD B');

@@ -155,8 +155,11 @@ export function scopeFor(method: string, path: string): Scope {
   return 'read';
 }
 
-/** The most rows GET /v1/traces returns with a database: the newest ones (the page lists them; the rest stay stored). */
-export const LIST_MAX_DB = 1000;
+/**
+ * The most rows GET /v1/traces returns with a database. TRACE_QUOTA_PER_PERSON cannot be set above it (src/config.ts), so
+ * the list always holds every trace a person keeps, and each can be opened or deleted from the page.
+ */
+export const LIST_MAX_DB = 10000;
 
 /** What the database records for an API key: an admin only with an explicit :admin (from API_KEYS: config). */
 function keySeen(scopes: readonly Scope[]): AdmitInfo {
@@ -700,7 +703,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   // The caller's own traces (never another key's): enough to rebuild the page's list after a reload. The full trace is
   // GET /v1/traces/:id.
   app.get('/v1/traces', async (req) => {
-    // With a database one person may keep up to TRACE_QUOTA_PER_PERSON traces (up to 1,000,000); the list stays bounded.
+    // With a database: every trace the person keeps (TRACE_QUOTA_PER_PERSON, at most LIST_MAX_DB), and never more than that.
     const rows = await repo.listRows(principalOf(req), config.traceStore === 'database' ? Math.min(config.traceMaxPerKey, LIST_MAX_DB) : config.traceMaxPerKey);
     return { traces: rows, count: rows.length };
   });
