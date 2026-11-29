@@ -1,6 +1,6 @@
 /**
- * Real wiring of the service dependencies: the SOR parser and the trace analysis (in a worker pool), and the jobs on a
- * stored trace's samples, the cursor measurements (in a second worker pool).
+ * Real wiring of the service dependencies: the SOR parser and the trace analysis (in a worker pool, which also works out the
+ * cable batch), and the jobs on a stored trace's samples, the cursor measurements (in a second worker pool).
  */
 import type { Config } from '../config.js';
 import { parseSor } from '../sor/parse.js';
@@ -17,6 +17,8 @@ export function defaultDeps(config: Config): Deps {
   const measures = new MeasurePool({ size: m.workers, timeoutMs: m.timeoutMs, deadlineMs: m.deadlineMs, queue: m.queue, perOwner: m.perKey ?? undefined, runningPerOwner: m.runningPerKey, fairBy: m.fairBy, work: m.work });
   return {
     analyzeAsync: (bytes, info) => pool.run(bytes, info),
+    // The cable batch's work runs in the same pool: it needs whole analyses, and it gets a file's timeout and caps.
+    cableJob: (entries, args, info) => pool.cable(entries, args, info),
     sampleJob: (sor, sha256, job, info) => measures.run(sor, sha256, job, info),
     close: async () => {
       await Promise.all([pool.close(), measures.close()]);

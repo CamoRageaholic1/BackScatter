@@ -1,21 +1,25 @@
 /**
  * The worker pool for .sor parse + analysis (analyze-worker.ts), on the shared mechanics in worker-pool.ts: at most `size`
- * files at once, at most `queue` waiting, a hard per-file timeout (the worker is terminated and replaced), and a heap cap
- * per worker. Fair across keys: each owner has at most `perOwner` files in flight (running + waiting; beyond it 429 for
- * that owner only), and waiting files are served round-robin by owner.
- * Failures come back as ServiceErrors: 422 for a bad or too-slow file, 429 / 503 when busy.
+ * jobs at once, at most `queue` waiting, a hard per-job timeout (the worker is terminated and replaced), and a heap cap
+ * per worker. Fair across keys: each owner has at most `perOwner` jobs in flight (running + waiting; beyond it 429 for
+ * that owner only), and waiting jobs are served round-robin by owner.
+ * Two kinds of job: one file's parse + analysis (run), and the cable batch's work on traces already analyzed (cable:
+ * workbench.ts cableWork), which needs whole analyses and parsed files, as an analysis gives back.
+ * Failures come back as ServiceErrors: 422 for a bad or too-slow file or batch, 429 / 503 when busy.
  */
 import type { Worker } from 'node:worker_threads';
 import type { Analysis } from '../store.js';
+import type { Units } from '../units.js';
 import { cleanText } from './sanitize.js';
 import { ServiceError } from './service.js';
+import type { CableComputed, CableEntry, CableWorkArgs } from './workbench.js';
 import { WorkerPool } from './worker-pool.js';
 
 export interface PoolOptions {
   size: number;
   timeoutMs: number;
   queue: number;
-  /** most files one owner (API key) may have running or waiting */
+  /** most jobs one owner (API key) may have running or waiting */
   perOwner?: number;
   /** heap cap per worker, MB */
   maxHeapMb?: number;
@@ -29,6 +33,9 @@ interface Reply {
   message?: string;
   sor?: unknown;
   trace?: unknown;
+  /** the cable job asks for its next entry */
+  need?: number;
+  out?: unknown;
 }
 
 /** The name and code of what stopped a worker, for the service log only, when they have the plain shape of a name or a code. */
@@ -40,10 +47,12 @@ function withWorkerLog(e: ServiceError, err: { message?: unknown; name?: unknown
 }
 
 export class AnalyzerPool {
-  private pool: WorkerPool<Analysis>;
+  private pool: WorkerPool<Analysis | CableComputed>;
+  private timeoutMs: number;
 
   constructor(o: PoolOptions) {
-    this.pool = new WorkerPool<Analysis>({
+    this.timeoutMs = o.timeoutMs;
+    this.pool = new WorkerPool<Analysis | CableComputed>({
       size: o.size,
       timeoutMs: o.timeoutMs,
       queue: o.queue,
@@ -64,6 +73,7 @@ export class AnalyzerPool {
 
   run(bytes: Uint8Array, info: { fileName: string; sha256: string; launchM?: number; owner?: string }): Promise<Analysis> {
     const { owner, ...payload } = info;
+    // (a job of this kind settles only with an Analysis: its reply handler below gives nothing else)
     return this.pool.run(owner ?? 'local', () => ({
       // copy: the worker gets its own buffer, the caller keeps the original bytes
       message: { ...payload, bytes: new Uint8Array(bytes) },
@@ -73,7 +83,31 @@ export class AnalyzerPool {
         if (m.stage === 'parse') return { fail: new ServiceError(422, 'unreadable_sor', 'This file could not be read as an OTDR trace file (.sor): ' + cleanText(m.message, 160)) };
         return { fail: new ServiceError(422, 'analysis_failed', 'The trace was read but could not be analyzed: ' + cleanText(m.message, 160)) };
       },
-    }));
+    })) as Promise<Analysis>;
+  }
+
+  /**
+   * The cable batch's work (cableWork) on `entries`, in a worker, under the same timeout, caps and turns as a file. The
+   * entries cross one at a time, each when the worker asks for it, so no single copy holds the event loop for the whole
+   * batch; only analyses, parsed files, ids and lengths cross (no bytes, no owner). The result comes back as plain data.
+   */
+  async cable(entries: CableEntry[], args: CableWorkArgs, info: { owner: string; units: Units }): Promise<CableComputed> {
+    try {
+      return (await this.pool.run(info.owner, () => ({
+        message: { op: 'cable', count: entries.length, args, units: info.units },
+        reply: (raw) => {
+          const m = raw as Reply;
+          if (typeof m.need === 'number' && Number.isInteger(m.need) && m.need >= 0 && m.need < entries.length) return { post: { entry: entries[m.need] } };
+          if (m.ok && m.out && typeof m.out === 'object') return { done: m.out as CableComputed };
+          return { fail: new ServiceError(422, 'cable_failed', 'The cable batch could not be worked out: ' + cleanText(m.message ?? 'no result', 160)) };
+        },
+      }))) as CableComputed;
+    } catch (e) {
+      // The pool's words are about one file; a batch says so in its own.
+      if (e instanceof ServiceError && e.code === 'analysis_timeout') throw new ServiceError(422, 'cable_timeout', `The cable batch took longer than ${Math.round(this.timeoutMs / 1000)} s and was stopped. Send fewer traces at once.`);
+      if (e instanceof ServiceError && e.code === 'analysis_failed') throw new ServiceError(422, 'cable_failed', 'The cable batch stopped before it was worked out. Send fewer traces at once.');
+      throw e;
+    }
   }
 
   stats(): { workers: number; busy: number; waiting: number } {
