@@ -1058,7 +1058,9 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       const pinned = viewOf(entry);
       expectedLengthM = pinned.expectedM;
       const askCtx: ServiceCtx = { ...ctx, pinned };
-      const run = () => ask(askCtx, { traceId, note, expectedLengthM }, { ...(opts.modelClient ? { client: opts.modelClient } : {}), signal });
+      // a failed model call is logged by its kind only (src/agent/loop.ts providerErrorKind), never the provider's text
+      const onEvent = (e: { type: string; detail?: string }) => { if (e.type === 'model_error') req.log.warn({ trace: traceId, provider_error: e.detail }, 'model call failed'); };
+      const run = () => ask(askCtx, { traceId, note, expectedLengthM }, { ...(opts.modelClient ? { client: opts.modelClient } : {}), signal, onEvent });
       // A multipart form can carry units too; it is read after the hook, so it applies here.
       // Ended by shutdown: the model may already have had the trace data, so the record is written, saying how it ended.
       const stopped = async () => {

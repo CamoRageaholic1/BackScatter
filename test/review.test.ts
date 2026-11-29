@@ -200,6 +200,15 @@ describe('AI second opinion: the model call', () => {
     await assert.rejects(reviewTrace(ctx, { traceId: id }, { model: 'review-slow', deadlineMs: 500 }), (e: unknown) => e instanceof ServiceError && e.status === 504 && e.code === 'review_timeout');
     mock.failNext(5, 500);
     await assert.rejects(reviewTrace(ctx, { traceId: id }, { model: 'review-good' }), (e: unknown) => e instanceof ServiceError && e.status === 502 && e.code === 'review_failed');
+    // the status only: the provider's own error text never reaches the caller (whole-branch audit, tools finding 7)
+    mock.failNext(5, 500);
+    await assert.rejects(reviewTrace(ctx, { traceId: id }, { model: 'review-good' }), (e: unknown) => {
+      assert.ok(e instanceof ServiceError);
+      assert.equal(e.message, 'The AI second opinion failed (HTTP 500).');
+      assert.match(e.logFields?.provider_error ?? '', /status 500/);
+      assert.doesNotMatch(e.logFields?.provider_error ?? '', /scripted/);
+      return true;
+    });
     mock.failNext(0);
   });
 
