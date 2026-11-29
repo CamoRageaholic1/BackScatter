@@ -618,9 +618,9 @@ const LEVEL_READ_DB = 0.03;
  * as fiber does (the nominal slope, as tailAfter, within the levels' own error) is proven fiber. Across an event the proof goes on only where proven fiber resumes within 40 pulse widths at or
  * under the level of the fiber before it (plus 1 dB, for a gainer): a reflection's tail stands over that level,
  * a double bounce lasts under two pulse widths, and the noise is under the floor gate, so none of them is
- * proof. Null when no fiber is seen at all.
+ * proof. Null when no fiber is seen at all. `atM` is where that proof shows light (fallStartBefore).
  */
-function lightProvenTo(res: SorEngineResult, fiber: FiberSlope): number | null {
+function lightProvenTo(res: SorEngineResult, fiber: FiberSlope): { toM: number; atM: number } | null {
   const W = res.pulseWidthM, dx = res.dx, Lw = proofWindowM(W, dx), step = Lw / 2;
   if (!Number.isFinite(res.floorDb)) return null;
   const recEnd = res.x0M + (res.n - res.levels.padSamples) * dx;
@@ -647,12 +647,18 @@ function lightProvenTo(res: SorEngineResult, fiber: FiberSlope): number | null {
     return w[0].level;
   };
   let s = res.x0M + 2 * W, proven: number | null = null, level = Infinity;
+  // (the start of the last proven stretch, and of the run of proven stretches it ends, no gap between them)
+  let last = s, runFrom = s;
   // the first proven stretch past the front's dead zone
-  for (; s + span + Lw <= recEnd && proven === null; s += step) { const l = fiberAt(s); if (l !== null) { proven = s + span + Lw; level = l; } }
+  for (; s + span + Lw <= recEnd && proven === null; s += step) { const l = fiberAt(s); if (l !== null) { proven = s + span + Lw; level = l; last = runFrom = s; } }
   if (proven === null) return null;
   for (s = proven - span - Lw + step; s + span + Lw <= recEnd; s += step) {
     const l = fiberAt(s);
-    if (l !== null && l <= level + 1) { proven = Math.max(proven, s + span + Lw); level = Math.min(level, l); continue; }
+    if (l !== null && l <= level + 1) {
+      if (s - last > 1.5 * step) runFrom = s;
+      last = s;
+      proven = Math.max(proven, s + span + Lw); level = Math.min(level, l); continue;
+    }
     if (l !== null) continue;
     // past the proof's end: proven fiber must resume within 40 pulse widths, at or under its level before
     if (s > proven) {
@@ -664,7 +670,71 @@ function lightProvenTo(res: SorEngineResult, fiber: FiberSlope): number | null {
       if (!resumed) break;
     }
   }
-  return proven;
+  return { toM: proven, atM: Math.min(proven - Lw, fallStartBefore(res, fiber, runFrom, last, span, Lw) ?? Infinity) };
+}
+
+/**
+ * Where the backscatter proof shows light (display m), read at the start of the fall that ends it (review 13: the
+ * slope test allows a third of the most fiber falls per kilometre, so at long pulses its last window rides down the
+ * fall, or over a weak reflection at the break, up to 0.76 pulse widths past the break at 10 us). The level test is
+ * tighter: from the middle of the last proven stretch on, each window's level (one proof window long, a sample apart)
+ * is held against the straight line through the proven fiber before it (from the run's start or two pulse widths
+ * back, whichever is later, to there), within three standard errors of the two (each read no better than
+ * LEVEL_READ_DB; the line's slope held to what fiber can fall, as the proof's own slope test). The first window to
+ * fall off it is where the fall shows: a level on the line is light from fiber the shot's response delay before it, on average
+ * (half the pulse plus the receiver's own delay, nBox stages of tauLpM, the lag the engine places ends with), so the
+ * proof shows light at the middle of the last window on the line, less that delay. A weak reflection at the break can
+ * hold the level on the line while the fall begins, by up to three quarters of a pulse width past the break at 3 to
+ * 20 us, under that delay. The first window to rise off it is a reflection's light, read as reflectionProof reads a
+ * rise: half a pulse width and part of the receiver's rise before its half-height edge over the line, the edge at the
+ * start of the first window whose mean stands at half height. Null when the
+ * trace never leaves the line before the record ends.
+ */
+function fallStartBefore(res: SorEngineResult, fiber: FiberSlope, runFrom: number, last: number, span: number, Lw: number): number | null {
+  const W = res.pulseWidthM, dx = res.dx;
+  const recEnd = res.x0M + (res.n - res.levels.padSamples) * dx;
+  // (the line: window levels at their centres, least squares, from the run's start or two pulse widths before the
+  // last stretch to its middle, half a window apart)
+  const refTo = last + span / 2 - Lw;
+  let m = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+  const ses: number[] = [];
+  for (let a = Math.max(runFrom, last - 2 * W); a <= refTo + 1e-6; a += Lw / 2) {
+    const v = levelAndError(res, a, a + Lw);
+    if (!v) return null;
+    const x = a + Lw / 2;
+    m++; sx += x; sy += v.level; sxx += x * x; sxy += x * v.level;
+    ses.push(v.se);
+  }
+  if (m < 2 || m * sxx - sx * sx <= 0) return null;
+  // (the fitted slope, held to what fiber can fall, as the proof's own slope test: over a short run after a strong
+  // reflection the windows still carry its receiver's recovery, which is no slope of the fiber)
+  const sNom = -fiber.nominalDbKm / 1000, sTol = fiber.maxDbKm / 3000;
+  const slope = Math.min(sNom + sTol, Math.max(sNom - sTol, (m * sxy - sx * sy) / (m * sxx - sx * sx))), icpt = (sy - slope * sx) / m;
+  // (the line's own error: the median of its windows' errors, so a window on an event's edge at the run's start does
+  // not widen the test)
+  const seRef = Math.max(LEVEL_READ_DB, ses.sort((p, q) => p - q)[ses.length >> 1]) / Math.sqrt(m);
+  const st = Math.max(dx, Lw / 8);
+  const delay = 0.5 * W + (res.rx?.nBox ?? 3) * (res.rx?.tauLpM ?? 0.3 * W) / 2;
+  const offAt = (a: number): number | null => { const v = levelAndError(res, a, a + Lw); return v ? v.level - (icpt + slope * (a + Lw / 2)) : null; };
+  for (let a = refTo + st; a + Lw <= recEnd; a += st) {
+    const v = levelAndError(res, a, a + Lw);
+    if (!v) return null;
+    const off = v.level - (icpt + slope * (a + Lw / 2)), tol = 3 * Math.hypot(Math.max(v.se, LEVEL_READ_DB), seRef);
+    if (off < -tol) return a - st + Lw / 2 - delay;
+    if (off > tol) {
+      // (a rise off the line is a reflection's light: it is read as reflectionProof reads a rise, half a pulse width and
+      // part of the receiver's rise before its half-height edge, here over the line, from the windows; a fall that
+      // follows it within a pulse width only lowers its top and brings that edge earlier)
+      let top = -Infinity, aTop = a;
+      for (let b = a; b <= a + W + 2 * Lw && b + Lw <= recEnd; b += st) { const o = offAt(b); if (o === null) break; if (o > top) { top = o; aTop = b; } }
+      const half = 1 + 0.5 * (Math.exp(K5 * top) - 1);
+      let edge = aTop;
+      while (edge - st > a - st - 1e-6) { const o = offAt(edge - st); if (o === null || Math.exp(K5 * o) < half) break; edge -= st; }
+      // (at the start of the first window whose mean stands at half height: some sample in it may be the first there)
+      return Math.min(a - st + Lw / 2, edge - 0.5 * W - RISE_LAG_TAU * res.rx.tauRecM);
+    }
+  }
+  return null;
 }
 
 /**
@@ -987,7 +1057,7 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
     nominalDbKm: multimode ? (res.settings.lambda < 1000 ? 2.5 : 0.8) : res.settings.lambda < 1400 ? 0.35 : 0.22,
   };
   // (how far fiber-like backscatter is seen without a gap from the front: the positive proof of light)
-  const provenTo = lightProvenTo(res, fiberSlope);
+  const proof = lightProvenTo(res, fiberSlope), provenTo = proof?.toM ?? null;
   let endTail: AnalyzedTrace['endTail'];
   // (echo positions: x_a + x_b - x_c over the front and the reflections 45 dB or stronger, as flagGhosts)
   // (the engine's events too: a marker can sit off the reflection it marks)
@@ -1560,7 +1630,7 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
     warnings,
     ...(endTail ? { endTail } : {}),
     ...(endFrom ? { endFrom } : {}),
-    ...(provenTo !== null ? { lightProvenToM: provenTo } : {}),
+    ...(proof ? { lightProvenToM: proof.toM, lightProvenAtM: proof.atM } : {}),
     ...(rises.length ? { lightReflectedAtM: rises[rises.length - 1], lightRisesM: rises } : {}),
     agreement: {
       sorEvents: sEv.length, comparable: sorComparable, confirmed: matchedSor,
