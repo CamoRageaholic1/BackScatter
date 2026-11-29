@@ -242,6 +242,42 @@ describe('the in-flight body budget', () => {
     }
   });
 
+  it('declared bodies that send nothing are dropped after BODY_STALL_MS with 408, and a real upload then gets in', async () => {
+    // four keys' worth of holders: two keys, two each, all of the 3 MB total, sending nothing after their first bytes
+    const { app, port } = await listen({ ...env, BODY_STALL_MS: '1000' });
+    const open: Array<{ socket: Socket; got: () => string }> = [];
+    try {
+      open.push(held(port, octetHead('/v1/traces', KEY, MB)), held(port, octetHead('/v1/traces', KEY, MB)), held(port, octetHead('/v1/traces', KEY2, MB)));
+      // and one that keeps sending, a byte every 200 ms: slow, not stalled
+      const slow = held(port, octetHead('/v1/ask', KEY2, 50 * 1024).replace('application/octet-stream', 'application/json'), '{');
+      const drip = setInterval(() => slow.socket.write(' '), 200);
+      try {
+        await quiet(300);
+        const blocked = held(port, octetHead('/v1/traces', KEY2, 200 * 1024));
+        assert.match(await head(blocked), /^HTTP\/1\.1 503 [\s\S]*uploads_busy/, 'the holders fill the total');
+        blocked.socket.destroy();
+        await quiet(2500);
+        for (const h of open) {
+          assert.match(h.got(), /^HTTP\/1\.1 408 /, h.got().slice(0, 120));
+          assert.match(h.got(), /body_stalled/);
+          assert.match(h.got(), /connection: close/i);
+          assert.match(h.got(), /x-content-type-options: nosniff/i);
+          assert.ok(h.socket.destroyed || h.socket.readableEnded, 'the connection is closed');
+        }
+        assert.equal(slow.got(), '', 'a body that keeps arriving is not dropped');
+        assert.equal(app.lifecycle.bodiesHeld(), 50 * 1024, 'only the slow one is still counted');
+      } finally {
+        clearInterval(drip);
+        slow.socket.destroy();
+      }
+      const up = await fetch(`http://127.0.0.1:${port}/v1/traces`, { method: 'POST', headers: { authorization: `Bearer ${KEY}`, 'content-type': 'application/octet-stream' }, body: Buffer.from(fakeSor({ pad: 200 * 1024 })) });
+      assert.equal(up.status, 201, await up.text());
+    } finally {
+      for (const h of open) h.socket.destroy();
+      await app.close();
+    }
+  });
+
   it('past the total, every key is refused with 503 before its body is read', async () => {
     const { app, port } = await listen(env);
     const open: Array<{ socket: Socket; got: () => string }> = [];

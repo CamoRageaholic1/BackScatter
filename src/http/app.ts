@@ -654,10 +654,53 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       }
       // The hook awaited before this point (the gate's key fetch, the database admit): a client that closed meanwhile has
       // already had its 'close', so its share is given back at once instead of waiting for an event that will not come.
-      if (reply.raw.destroyed || req.raw.destroyed || req.raw.socket?.destroyed) held.release();
-      else reply.raw.once('close', held.release);
+      if (reply.raw.destroyed || req.raw.destroyed || req.raw.socket?.destroyed) {
+        held.release();
+        return;
+      }
+      reply.raw.once('close', held.release);
+      watchStall(req, reply, held.release);
     }
   });
+
+  /**
+   * A counted body that makes no progress (no byte read from its connection) for BODY_STALL_MS is dropped: 408 body_stalled
+   * with Connection: close when nothing has been answered yet, the connection closed, its share given back. So declared but
+   * unsent bodies cannot hold the budget for REQUEST_TIMEOUT_MS. A body that keeps arriving, however slowly, is not
+   * touched; once it has all arrived the watch ends. (An injected request has no socket to watch.)
+   */
+  function watchStall(req: FastifyRequest, reply: FastifyReply, release: () => void): void {
+    const sock = req.raw.socket as (typeof req.raw.socket & { bytesRead?: number }) | undefined;
+    if (!sock || typeof sock.bytesRead !== 'number') return;
+    const stallMs = config.bodies.stallMs;
+    let lastRead = sock.bytesRead;
+    let lastAt = Date.now();
+    const timer = setInterval(() => {
+      if (req.raw.complete || sock.destroyed) {
+        clearInterval(timer);
+        return;
+      }
+      if (sock.bytesRead !== lastRead) {
+        lastRead = sock.bytesRead;
+        lastAt = Date.now();
+        return;
+      }
+      if (Date.now() - lastAt < stallMs) return;
+      clearInterval(timer);
+      release();
+      req.log.info({ stalled_ms: Date.now() - lastAt }, 'request body stalled: dropped');
+      const res = reply.raw;
+      if (res.headersSent) {
+        sock.destroy();
+        return;
+      }
+      const body = JSON.stringify(errBody('body_stalled', `The request body stopped arriving (nothing for ${Math.round(stallMs / 1000)} s), so the request was dropped. Send it again.`, req));
+      res.writeHead(408, { ...secHeaders, 'content-security-policy': JSON_CSP, 'x-request-id': req.id, 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(body), connection: 'close' });
+      res.end(body, () => sock.destroy());
+    }, Math.min(5000, Math.max(100, Math.floor(stallMs / 4))));
+    timer.unref();
+    reply.raw.once('close', () => clearInterval(timer));
+  }
 
   // Feet or meters for the words and files the server writes: ?units=ft|m, or "units" in a JSON body, else
   // DEFAULT_UNITS. Everything the handler does runs inside it (src/units.ts). Anything else is a 400.
