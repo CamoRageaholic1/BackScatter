@@ -583,3 +583,34 @@ describe('AUDIT_REQUIRED needs a file', () => {
     assert.equal(cfg().auditRequired, false);
   });
 });
+
+describe('MCP records (whole-branch audit, tools finding 5)', () => {
+  it('trace_plot is recorded as an export with its view, and compare_traces names its first trace, as the HTTP routes do', async () => {
+    const { fakeDeps, fakeSor, KEY, testConfig } = await import('./service-doubles.js');
+    const lines: string[] = [];
+    const app = await buildApp({ config: testConfig(), deps: fakeDeps(), logger: false, auditStream: { write: (l: string) => void lines.push(l) } });
+    const auth = { authorization: `Bearer ${KEY}` };
+    const mcp = (id: number, name: string, args: Record<string, unknown>) =>
+      app.inject({ method: 'POST', url: '/mcp', headers: { ...auth, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, payload: { jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } } });
+    try {
+      const ids: string[] = [];
+      for (const c of ['p1', 'p2']) {
+        const r = await app.inject({ method: 'POST', url: `/v1/traces?name=${c}.sor`, headers: { ...auth, 'content-type': 'application/octet-stream' }, payload: Buffer.from(fakeSor({ comment: c })) });
+        assert.equal(r.statusCode, 201, r.body);
+        ids.push(r.json().id);
+      }
+      assert.equal((await mcp(1, 'trace_plot', { trace_id: ids[0], view: 'ends' })).statusCode, 200);
+      assert.equal((await mcp(2, 'compare_traces', { kind: 'baseline', a: ids[0], b: ids[1] })).statusCode, 200);
+      const recs = lines.map((l) => JSON.parse(l) as Record<string, unknown>);
+      const plot = recs.filter((r) => r.action === 'export' && r.tool === 'trace_plot');
+      assert.equal(plot.length, 1, JSON.stringify(recs.map((r) => r.action)));
+      assert.equal(plot[0].trace_id, ids[0]);
+      assert.equal(plot[0].format, 'plot-ends');
+      const cmp = recs.filter((r) => r.action === 'mcp_tool' && r.tool === 'compare_traces');
+      assert.equal(cmp.length, 1);
+      assert.equal(cmp[0].trace_id, ids[0], 'the first trace, as POST /v1/compare records it');
+    } finally {
+      await app.close();
+    }
+  });
+});
