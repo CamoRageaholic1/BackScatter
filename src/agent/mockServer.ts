@@ -20,6 +20,7 @@
  *   mock-liar            the right finding, with an explanation that claims something else
  *   mock-wrong-event     describes an alternative event instead of the finding and reports it
  *   mock-mixed-args      reports the finding's trace_id with an alternative's event_id (no tool produced that pair)
+ *   mock-other-trace     find_fault, describe_event and report_finding on the trace the note names ("other trace <id>"), then the good script
  *   mock-drops-length    find_fault WITHOUT the expected length the message gives, then reports it (the verdict must not weaken)
  *   mock-describe-drops-length  describe_event "end" WITHOUT the expected length, then reports it (same check)
  *   mock-long            the first attempt at a small budget is truncated (finish_reason length / incomplete)
@@ -141,6 +142,15 @@ export function script(behavior: string, evs: Ev[]): Action {
       const ff = outOf('find_fault');
       const alt = altOf(ff);
       if (ff && alt) return { tool: 'report_finding', args: { trace_id: traceId, event_id: alt, confidence: 'high', explanation: 'At the other event.' } };
+      break;
+    }
+    case 'mock-other-trace': {
+      const other = /other trace ([a-f0-9]{16})/.exec(user?.text ?? '')?.[1];
+      if (other) {
+        if (!calls.some((c) => c.name === 'find_fault' && c.args.includes(other))) return { tool: 'find_fault', args: { trace_id: other } };
+        if (!calls.some((c) => c.name === 'describe_event' && c.args.includes(other))) return { tool: 'describe_event', args: { trace_id: other, event_id: 'end' } };
+        if (!calls.some((c) => c.name === 'report_finding' && c.args.includes(other))) return { tool: 'report_finding', args: { trace_id: other, event_id: 'end', confidence: 'high', explanation: 'On the other fiber.' } };
+      }
       break;
     }
     case 'mock-drops-length':

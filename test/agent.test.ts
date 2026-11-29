@@ -110,6 +110,26 @@ describe('agent loop (Chat Completions)', () => {
     assert.equal(r.modelNoteWithheld, true, 'withheld after a rejected report');
   });
 
+  it("tools and reports on another trace of the same owner are refused as invalid calls: nothing of that trace reaches the provider", async () => {
+    const ctx = aiCtx();
+    const id = await upload(ctx);
+    const other = await upload(ctx, 'OTHER-FIBER-NOTE');
+    assert.notEqual(other, id);
+    const n = mock.requests.length;
+    const r = await runAgent(ctx, { traceId: id, note: `look at other trace ${other}` }, { model: 'mock-other-trace', api: 'chat' });
+    const refused = r.toolTrace.filter((t) => t.error === 'other_trace');
+    assert.deepEqual(refused.map((t) => t.tool), ['find_fault', 'describe_event', 'report_finding'], 'each call on the other trace refused');
+    assert.ok(r.invalidToolCalls >= 3);
+    assert.equal(r.fallback, false, r.fallbackReason ?? '');
+    assert.equal(r.traceId, id);
+    assert.equal(r.finding?.event_id, 'sor-3', "the answer is this trace's own");
+    assert.ok(!r.alternative, 'no other fiber comes back as an alternative');
+    const sent = JSON.stringify(since(n).map((q) => q.body));
+    assert.ok(!sent.includes('OTHER-FIBER-NOTE'), "the other trace's file text never went to the provider");
+    assert.match(sent, new RegExp(`This question is about one trace only\\. Use trace_id ${id}\\.`));
+    noShapeErrors(n);
+  });
+
   it('reportMatches: trace and event exact (event ids are case-insensitive)', () => {
     const a = { trace_id: '0123456789abcdef', event_id: 'sor-3' };
     const base = { trace_id: '0123456789abcdef', event_id: 'sor-3' };

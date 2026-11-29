@@ -76,11 +76,14 @@ const TRACE_ERR = {
   noFinding: 'report_before_finding',
   unmatched: 'report_unmatched',
   repeated: 'repeated_call',
+  otherTrace: 'other_trace',
 } as const;
 const ERR_CODE_RE = /^[a-z][a-z0-9_]{0,39}$/;
 const traceErrorCode = (code: string): string => (ERR_CODE_RE.test(code) ? code : 'tool_error');
 const MAX_REJECTED_REPORTS = 2;
 const FINDING_TOOLS = new Set(['find_fault', 'describe_event']);
+/** A trace_id that is not the ask's trace (ids are lowercase hex; any spelling of the same id is the same trace). */
+const otherTrace = (args: Record<string, unknown>, traceId: string): boolean => typeof args.trace_id === 'string' && args.trace_id.trim().toLowerCase() !== traceId.toLowerCase();
 
 class ChatDriver implements Driver {
   private messages: Array<Record<string, unknown>>;
@@ -340,6 +343,12 @@ async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: strin
         invalid++;
         output = JSON.stringify({ ok: false, error: 'Tool arguments must be a JSON object.' });
         entry.error = TRACE_ERR.notObject;
+      } else if (otherTrace(args as Record<string, unknown>, input.traceId)) {
+        // The ask is about one trace: a tool call or a report on another (even the same owner's) is refused, so no other
+        // fiber's file text reaches the provider and no other fiber's event comes back as this one's answer.
+        invalid++;
+        output = JSON.stringify({ ok: false, error: `This question is about one trace only. Use trace_id ${input.traceId}.` });
+        entry.error = TRACE_ERR.otherTrace;
       } else if (call.name === 'report_finding') {
         if (report) {
           output = JSON.stringify({ ok: false, error: 'report_finding was already accepted. You are done.' });
