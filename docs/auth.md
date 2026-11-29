@@ -103,7 +103,7 @@ ID tokens last about an hour; when the gate lets one expire, the page shows "Sig
 
 ### Who a signed-in person is
 
-Every preset reads the same few things from the signed token, and nothing from any other header. A person is the token's issuer plus their id at that issuer, never an email: the same email at Entra and at Google is two people, and an email given to a new hire is a new person. Their traces stay under the id the service has always given the account, so nothing moves. The organization claim and the Entra app roles are read for the organization and role mapping that comes with the database; today, with one organization, nothing is decided by them.
+Every preset reads the same few things from the signed token, and nothing from any other header. A person is the token's issuer plus their id at that issuer, never an email: the same email at Entra and at Google is two people, and an email given to a new hire is a new person. Their traces stay under the id the service has always given the account, so nothing moves. The organization claim is read for the organization mapping that comes later; today, with one organization per deployment (`ORG_SLUG`), nothing is decided by it. The Entra app roles decide one thing today: whether the person is an admin, through `AUTH_ADMIN_ROLE` ([Roles](#roles)).
 
 | Preset | Issuer | Id at the issuer | Organization claim | Roles from the token |
 |---|---|---|---|---|
