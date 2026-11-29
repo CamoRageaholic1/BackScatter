@@ -293,6 +293,19 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     genReqId: () => randomUUID(),
     // Shutdown has its own refusal (the onRequest hook below: JSON error, and GET /healthz keeps answering as before).
     return503OnClosing: false,
+    // A URL the router cannot read (a bad percent escape, a path part over the length limit) is answered before any hook
+    // runs: with the service's error body, request id and security headers, as every other answer.
+    frameworkErrors: (err, req, reply) => {
+      const code = (err as { code?: string }).code;
+      const [status, ours, message]: [number, string, string] =
+        code === 'FST_ERR_BAD_URL' ? [400, 'bad_url', 'The request path is not a valid URL (a percent escape is broken).']
+        : code === 'FST_ERR_MAX_PARAM_LENGTH' ? [414, 'path_too_long', 'A part of the request path is too long.']
+        : [500, 'internal_error', 'Internal error. Quote the request id when reporting it.'];
+      const r = reply as unknown as FastifyReply;
+      for (const [k, v] of Object.entries(secHeaders)) r.header(k, v);
+      r.header('content-security-policy', JSON_CSP).header('x-request-id', req.id);
+      void r.code(status).send(errBody(ours, message, { id: req.id }));
+    },
   });
 
   // The stored traces. With a database (DATABASE_URL, the HTTP service): PostgreSQL and BLOB_DIR, the principals admitted
