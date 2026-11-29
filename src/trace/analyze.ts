@@ -303,17 +303,22 @@ function flagGhosts(events: TraceEvent[], echoes: EchoTable, lightEnds: Readonly
     if (g.type === 'front' || g.type === 'launch' || !isRefl(g) || lightEnds.has(g)) continue;
     const past = g.flags.includes('beyond-end');
     if (g.lossDb !== null && Math.abs(g.lossDb) > 0.15 && !past) continue;
-    const hit = past ? echoes.all(g.xM) : echoes.strong(g.xM);
+    // (a flag asks with the whole tolerance: a real connector 1 to 2 pulse widths past another is no echo of them)
+    const hit = past ? echoes.all(g.xM, 'ghost') : echoes.strong(g.xM, 'ghost');
     if (hit) { addFlag(g, 'possible-ghost'); addFlag(g, 'ghost-at ' + hit); }
   }
 }
 
 /** Where an echo can fall on one trace (echoTable). */
 export interface EchoTable {
-  /** the label of an echo of the strong reflections (front, saturated, >= -45 dB) at display x, or null */
-  strong(x: number): string | null;
+  /**
+   * the label of an echo of the strong reflections (front, saturated, >= -45 dB) at display x, or null. For the proof
+   * (the default) the bounce's last reflection lies more than half the tolerance before x; for a ghost flag, more than
+   * the whole tolerance, so a reflection 1 to 2 pulse widths past another is not flagged (round fifteen's review)
+   */
+  strong(x: number, scope?: 'proof' | 'ghost'): string | null;
   /** the same over every reflection (for the noise past the end) */
-  all(x: number): string | null;
+  all(x: number, scope?: 'proof' | 'ghost'): string | null;
 }
 
 /**
@@ -341,19 +346,20 @@ export function echoTable(events: TraceEvent[], frontX: number, tol: number): Ec
     }
     return g.sort((p, q) => p.z - q.z);
   };
-  const find = (g: Array<{ z: number; last: number; label: string }>, x: number): string | null => {
+  const find = (g: Array<{ z: number; last: number; label: string }>, x: number, scope: 'proof' | 'ghost' = 'proof'): string | null => {
     let lo = 0, hi = g.length;
     while (lo < hi) { const mid = (lo + hi) >> 1; if (g[mid].z < x - tol) lo = mid + 1; else hi = mid; }
     // (x is an echo of a bounce whose last reflection lies more than half the tolerance before it: positions that far
     // apart are two reflections, as `sources` keeps them, so x is not that reflection itself. A connector's double
     // bounce off a break two pulse widths after it rises out of the break's own tail, under the whole tolerance past
     // the break's top, and read as light reaching the expected length)
-    for (let i = lo; i < g.length && g[i].z <= x + tol; i++) if (g[i].last < x - tol / 2) return g[i].label;
+    const apart = scope === 'ghost' ? tol : tol / 2;
+    for (let i = lo; i < g.length && g[i].z <= x + tol; i++) if (g[i].last < x - apart) return g[i].label;
     return null;
   };
   const strong = table(sources(events.filter((e) => e.type === 'front' || e.saturated || (e.reflDb !== null && e.reflDb >= -45))));
   const all = table(sources(events.filter((e) => isRefl(e))));
-  return { strong: (x) => find(strong, x), all: (x) => find(all, x) };
+  return { strong: (x, scope) => find(strong, x, scope), all: (x, scope) => find(all, x, scope) };
 }
 
 const K5 = Math.LN10 / 5;
