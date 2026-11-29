@@ -299,7 +299,11 @@ export async function gradeStored(s: StoredTrace, a: GradeArgs = {}): Promise<Gr
 }
 
 export async function traceQuality(ctx: ServiceCtx, traceId: string, a: { expected_length_m?: number; other_wavelengths_nm?: number[] } = {}): Promise<{ stored: StoredTrace; worst: string; findings: Finding[] }> {
-  const s = await getStored(ctx, traceId);
+  return qualityOf(await getStored(ctx, traceId), a);
+}
+
+/** traceQuality on an entry the caller already read. */
+export function qualityOf(s: StoredTrace, a: { expected_length_m?: number; other_wavelengths_nm?: number[] } = {}): { stored: StoredTrace; worst: string; findings: Finding[] } {
   const findings = shotQuality(s.trace, s.sor, {
     ...(a.expected_length_m !== undefined ? { expectedLengthM: a.expected_length_m } : {}),
     ...(a.other_wavelengths_nm?.length ? { otherWavelengthsNm: a.other_wavelengths_nm } : {}),
