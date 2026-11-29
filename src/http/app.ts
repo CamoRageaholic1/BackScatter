@@ -263,7 +263,9 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     ({
       level: config.logLevel,
       redact: {
-        paths: ['req.headers.authorization', 'req.headers["x-api-key"]', 'req.headers.cookie', 'req.headers["x-amzn-oidc-data"]', 'req.headers["cf-access-jwt-assertion"]', 'req.headers["x-goog-iap-jwt-assertion"]', 'req.headers["x-ms-token-aad-id-token"]', 'req.headers["x-ms-token-google-id-token"]'],
+        // Every logged headers object, whole: the request's own, and the ones a plugin logs at trace level (@fastify/multipart
+        // logs busboyOptions with every request header: the key, the gate's cookie, a signed sign-in token).
+        paths: ['req.headers', 'headers', '*.headers', 'busboyOptions.headers'],
         censor: '[redacted]',
       },
       ...(opts.logStream ? { stream: opts.logStream } : {}),
