@@ -562,8 +562,13 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     // (/v1/%74races is /v1/traces). A request that matches no route has no handler; it keeps its raw path.
     const matched = req.routeOptions?.url ?? (req.url ?? '').split('?')[0];
     const need = scopeFor(req.method, matched);
-    if (!auth.scopes.includes(need)) {
-      return refuse(403, 'forbidden', req.via === 'gate' ? `Your account is not allowed to do this here (it needs the "${need}" permission). Ask the administrator.` : `This API key does not have the "${need}" scope.`);
+    // /v1/ask with a file stores it, as an upload does: it needs locate as well as ask (decided from the Content-Type,
+    // before the body is read).
+    const needs = req.method === 'POST' && matched === '/v1/ask' && String(req.headers['content-type'] ?? '').toLowerCase().startsWith('multipart/') ? [need, 'locate' as const] : [need];
+    const missing = needs.find((s) => !auth.scopes.includes(s));
+    if (missing) {
+      if (missing !== need) reply.header('connection', 'close');
+      return refuse(403, 'forbidden', req.via === 'gate' ? `Your account is not allowed to do this here (it needs the "${missing}" permission). Ask the administrator.` : `This API key does not have the "${missing}" scope.`);
     }
     // The audit file has been unwritable for a sustained period: what must be audited is refused until it can be written.
     if (AUDITED_ROUTE.test(`${req.method} ${matched}`) && audit.refusing()) {
