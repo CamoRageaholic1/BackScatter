@@ -220,6 +220,16 @@ export const RETENTION_LOCK = `SELECT pg_try_advisory_xact_lock(hashtextextended
  * (org_id, expires_at - last_upload_at) (migrations/0003_traces_last_upload.sql): a sweep with nothing to change reads
  * only the index. Like the sweep, no request runs it, it returns nothing, and it finds no row by an id.
  */
+/**
+ * The last upload time of this organization's ($1) traces stored before migrations/0003_traces_last_upload.sql, or by a
+ * service older than it: least(expires_at - N, last_access_at), N ($2, ms) the configured retention. Its reasons are in that
+ * migration: exact when the trace was stored under N, and never a time that would move the expiry past the one the trace
+ * was given. At most $3 rows, skipping a locked one; no request runs it, it returns nothing, and it finds no row by an id.
+ */
+export const TRACE_BACKFILL = `WITH todo AS (SELECT traces.org_id, traces.owner_id, traces.id FROM traces WHERE traces.org_id = $1 AND traces.last_upload_at IS NULL LIMIT $3 FOR UPDATE OF traces SKIP LOCKED)
+UPDATE traces SET last_upload_at = least(traces.expires_at - ($2::bigint * interval '1 millisecond'), traces.last_access_at) FROM todo
+WHERE traces.org_id = todo.org_id AND traces.owner_id = todo.owner_id AND traces.id = todo.id`;
+
 export const TRACE_RETIME = `WITH off AS (SELECT traces.org_id, traces.owner_id, traces.id FROM traces WHERE traces.org_id = $1 AND ((traces.expires_at - traces.last_upload_at) < $2::bigint * interval '1 millisecond' OR (traces.expires_at - traces.last_upload_at) > $2::bigint * interval '1 millisecond') LIMIT $3 FOR UPDATE OF traces SKIP LOCKED)
 UPDATE traces SET expires_at = traces.last_upload_at + ($2::bigint * interval '1 millisecond') FROM off
 WHERE traces.org_id = off.org_id AND traces.owner_id = off.owner_id AND traces.id = off.id`;

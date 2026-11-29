@@ -579,8 +579,10 @@ export class PgTraceRepo implements TraceRepo {
    * `swept` is false only when the lock was not had. A blob file that cannot be removed is logged (its digest's first
    * characters) and left: no row uses it, so nothing can read it.
    *
-   * Before it deletes anything, the sweep gives every trace of the organization the retention this instance is configured
-   * with (TRACE_RETIME, under the same lock, at most `retimeBatch` x `maxRetimeBatches` rows a run): after a change of
+   * Before it deletes anything, the sweep fills in the last upload time of traces that have none (TRACE_BACKFILL, the
+   * reasons in migrations/0003_traces_last_upload.sql), then gives every trace of the organization the retention this
+   * instance is configured with (TRACE_RETIME), each under the same lock, at most `retimeBatch` x `maxRetimeBatches` rows a
+   * run: after a change of
    * TRACE_RETENTION_DAYS, in either direction, each trace expires that many days after its last upload, and one past its
    * new expiry is deleted by the same run. While instances with two settings run side by side (a rolling deploy), each
    * sweep sets its own; the last setting standing wins once the old instances are gone. `retimed` counts those rows.
@@ -605,16 +607,24 @@ export class PgTraceRepo implements TraceRepo {
     let traces = 0;
     let blobs = 0;
     let retimed = 0;
-    for (let i = 0; i < maxRetimeBatches; i++) {
-      const n = await this.db.transaction(async (tx) => {
-        const { rows: lock } = await tx.query<{ got: boolean }>(SQL.RETENTION_LOCK, [org]);
-        if (lock[0]?.got !== true) return null;
-        return (await tx.query(SQL.TRACE_RETIME, [org, this.ttlMs, retimeBatch])).rowCount;
-      });
-      if (n === null) break;
-      swept = true;
-      retimed += n;
-      if (n < retimeBatch) break;
+    // First the last upload time of traces that have none (stored before migration 0003, or by an older instance), then
+    // the expiry of every trace whose retention is not the configured one. Each step in its own bounded transactions.
+    let held = true;
+    for (const step of [SQL.TRACE_BACKFILL, SQL.TRACE_RETIME]) {
+      for (let i = 0; held && i < maxRetimeBatches; i++) {
+        const n = await this.db.transaction(async (tx) => {
+          const { rows: lock } = await tx.query<{ got: boolean }>(SQL.RETENTION_LOCK, [org]);
+          if (lock[0]?.got !== true) return null;
+          return (await tx.query(step, [org, this.ttlMs, retimeBatch])).rowCount;
+        });
+        if (n === null) {
+          held = false;
+          break;
+        }
+        swept = true;
+        if (step === SQL.TRACE_RETIME) retimed += n;
+        if (n < retimeBatch) break;
+      }
     }
     for (let i = 0; i < maxBatches; i++) {
       const r = await this.db.transaction(async (tx) => {
