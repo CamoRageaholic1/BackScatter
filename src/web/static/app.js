@@ -957,7 +957,8 @@
     if (state.cable && state.cable.body && (state.cable.body.trace_ids || []).indexOf(id) >= 0) { state.cable = null; renderCable(); }
     if (state.overlay && state.overlay.id === id) { state.overlay = null; draw(); }
     delete state.forms[id];
-    delete state.expUnsent[id];
+    // (its unsent length goes with it, and with it the leave-page prompt when it was the last one)
+    setUnsent(id, undefined);
     dropSession(id);
     renderDrop();
     api('/v1/status').then(function (s) { state.status = s; renderDrop(); }, function () { });
