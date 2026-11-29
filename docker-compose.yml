@@ -34,7 +34,9 @@ services:
       # key files, read-only: ANTHROPIC_API_KEY_FILE=/run/secrets/anthropic-key, BEDROCK_API_KEY_FILE,
       # API_KEYS_FILE=/run/secrets/...  (the container runs as uid 10001: the files must be readable by it, e.g. chmod 644)
       - ./secrets:/run/secrets:ro
-    mem_limit: 1g
+    # The worst case of the defaults (docs/operations.md, Memory): a 512 MB store, 2 analysis workers (576 MB each), 2 measure
+    # workers (185 MB each), 160 MB of uploads being received and a 256 MB allowance for the main process = 2450 MB.
+    mem_limit: 3g
     restart: unless-stopped
     # docker stop waits 10 s by default, then kills: a running ask (up to 3 minutes with its upload and analysis) would be cut with no
     # answer and no audit record. SHUTDOWN_DEADLINE_MS defaults to 200 s, then about 8 s to answer and exit: wait 240 s.

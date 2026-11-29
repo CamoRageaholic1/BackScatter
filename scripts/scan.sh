@@ -52,15 +52,17 @@ if [ -n "${TRIVY_EXPECT_VERSION:-}" ] && [ "$have" != "$TRIVY_EXPECT_VERSION" ];
 fi
 
 SKIP_DIRS=node_modules,dist,coverage,.git,.claude,.claude-flow,.swarm,secrets,config,deploy/eks/.build
+# The filled-in secret files beside their .example files hold real keys and the OIDC client secret: never read them.
+SKIP_FILES=.env,deploy/eks/secrets.env,deploy/eks/oidc.env
 
 echo "scan: repository vulnerabilities (HIGH and CRITICAL)"
 trivy fs --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --skip-version-check \
-  --skip-dirs "$SKIP_DIRS" --skip-files .env \
+  --skip-dirs "$SKIP_DIRS" --skip-files "$SKIP_FILES" \
   .
 
 echo "scan: repository secrets and misconfigurations (every severity)"
 trivy fs --scanners secret,misconfig --exit-code 1 --skip-version-check \
-  --skip-dirs "$SKIP_DIRS" --skip-files .env \
+  --skip-dirs "$SKIP_DIRS" --skip-files "$SKIP_FILES" \
   .
 
 if [ -z "$image" ]; then

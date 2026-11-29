@@ -8,6 +8,7 @@ Entries are written by hand: nothing generates them from `git log` or the tag me
 
 ### Security
 
+- Smaller guards: `HEAD` on an export (`report.pdf`, `events.csv`, `labeled.sor`, `plot.png`) is an audited route like its `GET`, so it is refused while the audit file cannot be written; `AUTH_MODE=proxy` without `TRUST_PROXY` warns at startup (every client would look like the proxy); `/v1/status` no longer reports `mcp.file_root`, a stdio-only setting; `npm run scan` never reads `deploy/eks/secrets.env` or `oidc.env`; `docker-compose.yml` raises `mem_limit` from 1 GiB to 3 GiB, above the 2450 MB the defaults can use.
 - The rate limiters keep at most 50,000 buckets (the one used longest ago goes first), and a client address is limited by its IPv6 /64: one bucket per new address (a failed sign-in, a request in a no-key mode) could grow the map without bound.
 - A URL the router cannot read (`GET /v1/traces/%zz`, a path part over its length limit) is answered with the service's error body (`400 bad_url`, `414 path_too_long`), a request id and the security headers; Fastify used to answer it with its own body and none of the headers.
 - The failed sign-in throttle now refuses before it checks: an address that has used up its failures gets `429` for any credential until a failure comes back, so the right key after 30 wrong ones is no longer answered `200` (the throttle used to change only the answers to wrong ones).
