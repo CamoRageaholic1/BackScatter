@@ -149,9 +149,9 @@ Things to know:
 - **Not a backup.** One volume in one zone, holding data that expires in hours. If you need the files to outlast the claim, that is your choice to make: a class with `reclaimPolicy: Retain` keeps the volume after the claim is deleted, and EBS volume snapshots copy it elsewhere. The templates set neither.
 - **The class of an existing claim cannot change.** Delete the claim (you lose the traces) and apply again.
 
-## A database (later releases)
+## A database
 
-The PostgreSQL trace store is not switched on yet (`DATABASE_URL` is read and checked, then not used: `docs/configuration.md`). When it is, on RDS:
+With `DATABASE_URL` (or `DATABASE_URL_FILE`) set, the service keeps people, keys and traces in PostgreSQL and the trace files under `BLOB_DIR` ([configuration.md](configuration.md), the `DATABASE_URL` row). The templates here do not set it up yet: they mount no database secret and run no migration job. To switch it on you add a secret mounted as a file and `DATABASE_URL_FILE` pointing at it, set `BLOB_DIR` to a folder on the volume, take out `TRACE_TTL_MIN` and `TRACE_MAX_PER_KEY` (refused with a database), and run `bsx db migrate` as a Kubernetes Job with the migration role before each rollout that adds a migration (`DB_MIGRATE=check`, the default, refuses to start while one is pending). Keep one replica: `BLOB_DIR` is on the pod's `ReadWriteOnce` volume. On RDS:
 
 - **TLS.** `DB_SSL` defaults to `verify-full` for any host off the pod, and production refuses anything weaker unless `DB_ALLOW_INSECURE_TLS=true`. RDS certificates are signed by the RDS certificate authorities, which are not in Node's list, so mount the RDS certificate bundle for your region (from the RDS documentation, "Using SSL/TLS to encrypt a connection to a DB instance") and set `DB_SSL_CA_FILE` to it; without it every connection fails the certificate check.
 - **`DATABASE_URL`** comes from a mounted secret (`DATABASE_URL_FILE`), with no `?...` parameters: the `DB_*` settings carry the timeouts and TLS.
