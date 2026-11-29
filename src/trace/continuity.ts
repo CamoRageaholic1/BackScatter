@@ -177,12 +177,34 @@ export function hiddenAfter(t: AnalyzedTrace, end: TraceEvent | null): { fromM: 
   return { fromM: h.reflectionM, toM: h.tailEndM };
 }
 
-/** With an expected far end: cannot tell because the reflection at the end hides the fiber the answer turns on. */
+/**
+ * With an expected far end: cannot tell because the reflection at the end hides the fiber the answer turns on. Not when
+ * the end itself reaches and only the proof stops short of it (proofShortfall says why then, review 13).
+ */
 export function hiddenShortfall(t: AnalyzedTrace, expectedEndM: number | null): { fromM: number; toM: number } | null {
   if (expectedEndM === null) return null;
   const end = lightEndOf(t);
   const h = hiddenAfter(t, end);
-  return h && end && continuityOfEnd(t, end, expectedEndM) === 'cannot_tell' && !endUnconfirmed(end) ? h : null;
+  return h && end && continuityOfEnd0(t, end, expectedEndM) === 'cannot_tell' && !endUnconfirmed(end) ? h : null;
+}
+
+/**
+ * With an expected far end: cannot tell because the samples prove light only short of an end that is itself at the
+ * expected length (within the allowance): the end (a reflection, or where the trace shows the light ending) is no
+ * proof that the fiber under it is whole. Either reaching's proof of light stops short (proofOfLightM), or the end can
+ * be as early as the last proof before it (earliestEndM). Not for a hidden stretch, a shortfall the pulse cannot
+ * resolve or an end that is no proof of a break, which say their own reason. provenToM is how far the light is proven,
+ * endM where the trace shows the end (seenToM).
+ */
+export function proofShortfall(t: AnalyzedTrace, expectedEndM: number | null): { provenToM: number; endM: number; reflective: boolean } | null {
+  if (expectedEndM === null) return null;
+  const end = lightEndOf(t);
+  if (!end || endUnconfirmed(end) || hiddenShortfall(t, expectedEndM) || unresolvedShortfall(t, expectedEndM)) return null;
+  if (continuityOfEnd(t, end, expectedEndM) !== 'cannot_tell') return null;
+  const a = endAllowance(t, expectedEndM), seen = seenToM(t, end);
+  if (expectedEndM - seen > Math.max(a.recordsM, a.plusMinusM)) return null;
+  // (a reflection: saturated or -50 dB or stronger, the echo sources' bound; a -60 dB far end is no reflection to the words)
+  return { provenToM: Math.min(earliestEndM(t, end), proofOfLightM(t)), endM: seen, reflective: end.saturated || (end.reflDb !== null && end.reflDb >= -50) };
 }
 
 /** Continuity of one end event against an expected far end (display m). */
