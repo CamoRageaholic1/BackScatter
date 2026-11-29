@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { parseSor, SorParseError, MAX_KEY_EVENTS, MAX_SAMPLES } from '../src/sor/parse.js';
 import { writeSor } from '../src/sor/write.js';
 import { analyzeTrace, pickFaultEvent } from '../src/trace/analyze.js';
+import { continuityOf } from '../src/trace/continuity.js';
 import type { SorWriteInput } from '../src/contract.js';
 
 const BUDGET_MS = 2000;
@@ -85,4 +86,57 @@ test('worst-case noise: white noise, noise over a slope, and a clipped floor', (
     const s = new Float32Array(n).map((_, i) => Math.max(-65, -20 - 0.0002 * i * dx + 5 * (r() - 0.5)));
     timed(`noisy slope n=${n}`, writeSor(base(s, dx, pulse)));
   }
+});
+
+// The parse review's H2 (round fifteen): the walk-back over the reflections before the end, the echo searches and the
+// reflection proof cost what the file's author chose (6.3 s for 87 KB). A comb of "saturated" -20 dB events, each a
+// reflection in the samples when bumpDb is set, before a reflective end halfway along the record.
+function reflectionComb(o: { n: number; dx: number; pulseNs: number; events: number; bumpDb: number }): Uint8Array {
+  const r = rng(5), W = (o.pulseNs * 0.299792458) / (2 * 1.4682), endM = (o.n * o.dx) / 2, iEnd = Math.round(endM / o.dx);
+  const bs = (i: number) => -15 - 0.0015 * i * o.dx;
+  const y = new Float32Array(o.n);
+  for (let i = 0; i < o.n; i++) y[i] = i < iEnd ? bs(i) + 0.02 * (r() - 0.5) : i < iEnd + Math.round((1.1 * W) / o.dx) ? -8 : -60 + 0.5 * (r() - 0.5);
+  const gap = (endM - 500 - 5 * W) / Math.max(1, o.events - 1);
+  const evs: SorWriteInput['events'] = [];
+  for (let j = 0; j < o.events; j++) {
+    const x = 500 + j * gap;
+    if (x >= endM - W) break;
+    evs.push({ distanceM: x, spliceLossDb: 0.01, reflectanceDb: -20, slopeDbPerKm: 0.2, isEnd: false, kind: 'saturated' });
+    if (!o.bumpDb) continue;
+    const c = Math.round(x / o.dx);
+    for (let i = c; i < Math.min(iEnd, c + Math.round((4 * W) / o.dx)); i++) {
+      const u = (i - c) * o.dx;
+      y[i] = Math.max(y[i], bs(i) + (u < W ? o.bumpDb : o.bumpDb * Math.exp(-(u - W) / (0.3 * W))));
+    }
+  }
+  evs.push({ distanceM: endM, spliceLossDb: 0, reflectanceDb: -14.7, slopeDbPerKm: 0.2, isEnd: true, kind: 'reflective' });
+  return writeSor(base(y, o.dx, o.pulseNs, evs));
+}
+
+test('the review\'s crafted file: 165 saturated -20 dB table events before a reflective end at 20 km, 10 us, 40,000 samples at 1 m (6.3 s)', () => {
+  // (the review's generator, case for case: backscatter falling 1.5 dB/km, faster than fiber, so no backscatter proof, and
+  // every table event within 200 pulse widths of the end is read for a tail that covers it; no reflection in the samples)
+  const r = rng(7), n = 40000, endI = 20000, y = new Float32Array(n);
+  for (let i = 0; i < n; i++) y[i] = i < endI ? -15 - 0.0015 * i + 0.005 * (r() - 0.5) : i < endI + 1100 ? -8 : -60 + 3 * (r() - 0.5);
+  y[0] = -5; y[1] = -5; y[2] = -6;
+  const evs: SorWriteInput['events'] = Array.from({ length: 165 }, (_, j) => ({ distanceM: 500 + (j * (endI - 5500)) / 165, spliceLossDb: 0.01, reflectanceDb: -20, slopeDbPerKm: 0.2, isEnd: false, kind: 'saturated' as const }));
+  evs.push({ distanceM: endI, spliceLossDb: 0, reflectanceDb: -14, slopeDbPerKm: 0.2, isEnd: true, kind: 'reflective' });
+  const bytes = writeSor(base(y, 1, 10000, evs));
+  assert.equal(bytes.length, 87511);
+  timed('the review\'s 165 saturated events (87 KB)', bytes);
+});
+
+test('999 reflections in the samples before the end, 10 us at 0.5 m (the echo searches were cubic in them: 282 s)', () => {
+  timed('999 reflections, 10 us', reflectionComb({ n: 200000, dx: 0.5, pulseNs: 10000, events: 999, bumpDb: 10 }));
+});
+
+test('past the analysis\' work bound the reading stops, says so, and proves no light: never reaches', () => {
+  const bytes = reflectionComb({ n: 400000, dx: 0.1, pulseNs: 20000, events: 999, bumpDb: 20 });
+  timed('999 reflections, 20 us at 0.1 m', bytes);
+  const t = analyzeTrace(parseSor(bytes));
+  assert.ok(t.warnings.some((w) => /more reflections than the analysis can read/.test(w)), t.warnings.join(' | '));
+  assert.equal(t.lightReflectedAtM, undefined);
+  const end = (t.events ?? []).find((e) => e.type === 'end' && e.flags.includes('end-unconfirmed'));
+  assert.ok(end, 'the end is not confirmed');
+  assert.notEqual(continuityOf(t, (400000 * 0.1) / 2), 'reaches');
 });
