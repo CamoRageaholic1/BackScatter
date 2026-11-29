@@ -132,10 +132,10 @@ FOR UPDATE OF traces`;
 
 /**
  * What this owner holds besides this id (the two quotas): how many traces, and the sum of their file sizes; and whether
- * this id is held itself (a replace of a held trace is not one more).
+ * this id is held itself, and with which bytes (a replace of a held trace by the same bytes is not one more).
  */
 export const TRACE_HOLDING = `WITH c AS (SELECT date_trunc('milliseconds', coalesce($1::timestamptz, now())) AS t)
-SELECT (count(*) FILTER (WHERE id <> $4))::integer AS n, coalesce(sum(size) FILTER (WHERE id <> $4), 0)::bigint AS bytes, coalesce(bool_or(id = $4), false) AS self
+SELECT (count(*) FILTER (WHERE id <> $4))::integer AS n, coalesce(sum(size) FILTER (WHERE id <> $4), 0)::bigint AS bytes, coalesce(bool_or(id = $4), false) AS self, max(sha256) FILTER (WHERE id = $4) AS self_sha256
 FROM traces, c
 WHERE org_id = $2 AND owner_id = $3 AND expires_at > c.t`;
 

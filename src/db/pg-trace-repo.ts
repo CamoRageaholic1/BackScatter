@@ -135,11 +135,21 @@ const ms = (v: Date | string): number => {
 };
 /** An error's kind for a log line: a DbError's SQLSTATE, else its name (never its message, which can quote a value). */
 const errName = (err: unknown): string => (err instanceof DbError ? `SQLSTATE ${err.code}` : err instanceof Error ? err.name : 'error');
+/**
+ * Whether an upload of these bytes must pass the quotas: always, unless it replaces a held trace of the same id with the
+ * same bytes (another launch length), which keeps neither one more trace nor one more byte. A held id with other bytes
+ * (two files whose SHA-256 share the first 16 hex characters) is checked: the others plus the new size.
+ */
+export function quotaApplies(held: { live: boolean; sha256: string } | null, sha256: string): boolean {
+  return !held?.live || held.sha256 !== sha256;
+}
+
 /** What an owner holds besides one id (SQL.TRACE_HOLDING). */
 interface Holding {
   n: number | string;
   bytes: number | string;
   self: boolean;
+  self_sha256: string | null;
 }
 /** Bytes as megabytes for a message: one decimal below 10 MB, whole above. */
 const mb = (n: number): string => {
@@ -354,7 +364,7 @@ export class PgTraceRepo implements TraceRepo {
     // The quotas before anything is written: an upload that would be refused writes no file. Read without a lock, so it
     // only spares the common case; the check that holds is the one under the principal's lock below.
     const { rows: pre } = await this.db.query<Holding>(SQL.TRACE_HOLDING, [this.t(), w.org, w.owner, id]);
-    if (pre[0] && !pre[0].self) this.refuseOverQuota(pre[0], bytes.byteLength);
+    if (pre[0] && quotaApplies(pre[0].self ? { live: true, sha256: pre[0].self_sha256 ?? '' } : null, sha256)) this.refuseOverQuota(pre[0], bytes.byteLength);
     // The bytes first, outside any transaction and lock (the blob rule in the header): written only when no intact copy
     // is there, and intact means hashed, so a damaged file of the right size is rewritten here.
     await this.putBytes(w.org, bytes);
@@ -374,7 +384,7 @@ export class PgTraceRepo implements TraceRepo {
           const now = cur[0] ?? null;
           // The row is not the one inherit decided on: another write got in first.
           if (!!now !== !!prev || (now && prev && num(now.version) !== num(prev.version))) return RETRY;
-          if (!now?.live) {
+          if (quotaApplies(now, sha256)) {
             const { rows: held } = await tx.query<Holding>(SQL.TRACE_HOLDING, [this.t(), w.org, w.owner, id]);
             if (held[0]) this.refuseOverQuota(held[0], bytes.byteLength);
           }
