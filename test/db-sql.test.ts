@@ -42,7 +42,7 @@ describe('the SQL (src/db/sql.ts)', () => {
 
   it('every statement on traces names the organization and the owner (the 404 rule)', () => {
     const onTraces = statements.filter(([, sql]) => /\btraces\b/.test(sql));
-    assert.deepEqual(statements.filter(([, sql]) => /\btraces\b/.test(sql) && !/WHERE org_id = \$2 AND owner_id = \$3\b/.test(sql) && !/^\s*INSERT INTO traces\b/m.test(sql)).map((e) => e[0]).sort(), ['BLOB_DROP_UNUSED', 'BLOB_RECOUNT', 'TRACE_SWEEP_EXPIRED'], 'the sweep and its two blob checks are the only statements on traces that are not one owner\'s');
+    assert.deepEqual(statements.filter(([, sql]) => /\btraces\b/.test(sql) && !/WHERE org_id = \$2 AND owner_id = \$3\b/.test(sql) && !/^\s*INSERT INTO traces\b/m.test(sql)).map((e) => e[0]).sort(), ['BLOB_DROP_UNUSED', 'BLOB_RECOUNT', 'TRACE_RETIME', 'TRACE_SWEEP_EXPIRED'], 'the sweep, its retention reset and its two blob checks are the only statements on traces that are not one owner\'s');
     assert.ok(onTraces.length >= 14, onTraces.map((s) => s[0]).join(', '));
     for (const [name, sql] of onTraces) {
       if (name === 'TRACE_SWEEP_EXPIRED') {
@@ -50,6 +50,15 @@ describe('the SQL (src/db/sql.ts)', () => {
         // returns no trace id and nothing a request could read, and finds no row by an id.
         assert.match(sql, /WHERE traces\.org_id = \$3 AND traces\.expires_at <= c\.t ORDER BY traces\.expires_at LIMIT \$2 FOR UPDATE OF traces SKIP LOCKED/, name);
         assert.match(sql, /RETURNING traces\.org_id, traces\.sha256$/, name);
+        assert.doesNotMatch(sql, /\bid = \$/, name);
+        continue;
+      }
+      if (name === 'TRACE_RETIME') {
+        // The sweep's retention reset (no request runs it): one organization's rows ($1) whose retention is not the
+        // configured one ($2), set from their own last upload. It returns nothing and finds no row by an id.
+        assert.match(sql, /FROM traces WHERE traces\.org_id = \$1 AND \(\(traces\.expires_at - traces\.last_upload_at\) < \$2::bigint \* interval '1 millisecond' OR \(traces\.expires_at - traces\.last_upload_at\) > \$2::bigint \* interval '1 millisecond'\) LIMIT \$3 FOR UPDATE OF traces SKIP LOCKED/, name);
+        assert.match(sql, /SET expires_at = traces\.last_upload_at \+ \(\$2::bigint \* interval '1 millisecond'\)/, name);
+        assert.doesNotMatch(sql, /RETURNING/, name);
         assert.doesNotMatch(sql, /\bid = \$/, name);
         continue;
       }

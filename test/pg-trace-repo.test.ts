@@ -15,7 +15,7 @@ import { sha256Of } from '../src/blob-store.js';
 import type { Db, Queryable } from '../src/db/db.js';
 import { ensureOrg, PgTraceRepo } from '../src/db/pg-trace-repo.js';
 import * as SQL from '../src/db/sql.js';
-import { principalFor, type Principal } from '../src/principal.js';
+import { DEFAULT_ORG_ID, principalFor, type Principal } from '../src/principal.js';
 import type { AnalyzeFn } from '../src/store.js';
 import { analyzeBytes, getStored, makeAnalyzer, sameStoredTrace, ServiceError, setEventLabel } from '../src/tools/service.js';
 import type { ServiceCtx } from '../src/tools/types.js';
@@ -44,6 +44,7 @@ httpDbSuite(tdb);
 
 const me = principalFor('test');
 const T0 = Date.UTC(2026, 10, 20, 12);
+const DAY = 86_400_000;
 const kits: DatabaseKitRepo[] = [];
 after(async () => {
   for (const k of kits) await k.close();
@@ -522,5 +523,52 @@ describe(`the database driver (${tdb.kind})`, () => {
     assert.equal(c.calls() - before, 1);
     assert.ok(reads.every((r) => r && r.trace === reads[0]!.trace), 'every reader shares the one frozen analysis');
     assert.equal((await cold.stats()).entries, 1);
+  });
+
+  it('a change of TRACE_RETENTION_DAYS applies to the traces already stored, both ways: each expires that many days after its last upload', async () => {
+    const k = await open({ ttlMs: 365 * DAY });
+    const a = (await analyzeBytes(k.ctx, fakeSor({ comment: 'kept-a' }), 'a.sor')).stored;
+    k.clock.t = T0 + 10 * DAY;
+    const b = (await analyzeBytes(k.ctx, fakeSor({ comment: 'kept-b' }), 'b.sor')).stored;
+    // The same file again five days later is an upload: its retention starts again from then.
+    k.clock.t = T0 + 15 * DAY;
+    assert.equal((await analyzeBytes(k.ctx, fakeSor({ comment: 'kept-b' }), 'b.sor')).reused, true);
+    const upload = async (id: string) => new Date((await k.db.query<{ up: Date | string }>(`SELECT last_upload_at AS up FROM traces WHERE id = $1`, [id])).rows[0].up).getTime();
+    assert.equal(await upload(a.id), T0);
+    assert.equal(await upload(b.id), T0 + 15 * DAY);
+    assert.equal((await k.repo.get(me, a.id))!.expiresAt, T0 + 365 * DAY);
+
+    // Lowered to 30 days (the same database, an instance started with the new setting), 40 days after the first upload.
+    k.clock.t = T0 + 40 * DAY;
+    const low = k.another({ ttlMs: 30 * DAY });
+    assert.deepEqual(await low.sweepExpired({ orgSlug: DEFAULT_ORG_ID }), { swept: true, traces: 1, blobs: 1, retimed: 2 });
+    assert.equal(await low.get(me, a.id), null, 'past 30 days since its last upload: deleted by the same sweep');
+    const lowB = (await low.get(me, b.id))!;
+    assert.ok(lowB.expiresAt <= (await upload(b.id)) + 30 * DAY, 'at most its last upload plus 30 days');
+    assert.equal(lowB.expiresAt, T0 + 45 * DAY);
+
+    // Raised to 365 days again: the trace still held gets the longer retention, from its own last upload.
+    const high = k.another({ ttlMs: 365 * DAY });
+    assert.deepEqual(await high.sweepExpired({ orgSlug: DEFAULT_ORG_ID }), { swept: true, traces: 0, blobs: 0, retimed: 1 });
+    assert.equal((await high.get(me, b.id))!.expiresAt, T0 + 15 * DAY + 365 * DAY);
+    assert.deepEqual(await high.sweepExpired({ orgSlug: DEFAULT_ORG_ID }), { swept: true, traces: 0, blobs: 0, retimed: 0 }, 'a rerun changes nothing');
+    assert.deepEqual(await invariants(k), { refMismatch: 0, rowWithoutFile: 0, fileWithoutRow: 0, traceWithoutBlob: 0 });
+  });
+
+  it('the retention reset is bounded per transaction and per run, and an instance without the lock changes nothing', async () => {
+    const k = await open({ ttlMs: 365 * DAY });
+    for (const c of ['r1', 'r2', 'r3', 'r4', 'r5']) await analyzeBytes(k.ctx, fakeSor({ comment: c }), `${c}.sor`);
+    const low = k.another({ ttlMs: 30 * DAY });
+    assert.deepEqual(await low.sweepExpired({ orgSlug: DEFAULT_ORG_ID, retimeBatch: 2, maxRetimeBatches: 2 }), { swept: true, traces: 0, blobs: 0, retimed: 4 });
+    assert.deepEqual(await low.sweepExpired({ orgSlug: DEFAULT_ORG_ID, retimeBatch: 2, maxRetimeBatches: 2 }), { swept: true, traces: 0, blobs: 0, retimed: 1 });
+    const left = Number((await k.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM traces WHERE expires_at <> last_upload_at + interval '30 days'`)).rows[0].n);
+    assert.equal(left, 0);
+    // Another instance holding the retention lock: this one changes nothing and says it did not sweep.
+    const held = k.another({
+      ttlMs: 365 * DAY,
+      db: { ...k.db, query: (q, p) => k.db.query(q, p), exec: (q) => k.db.exec(q), close: async () => undefined, transaction: (fn) => k.db.transaction((tx) => fn({ exec: (q) => tx.exec(q), query: async (q, p) => (q === SQL.RETENTION_LOCK ? ({ rows: [{ got: false }], rowCount: 1 } as never) : tx.query(q, p)) })) },
+    });
+    assert.deepEqual(await held.sweepExpired({ orgSlug: DEFAULT_ORG_ID }), { swept: false, traces: 0, blobs: 0, retimed: 0 });
+    assert.equal(Number((await k.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM traces WHERE expires_at = last_upload_at + interval '30 days'`)).rows[0].n), 5);
   });
 });

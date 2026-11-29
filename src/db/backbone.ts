@@ -34,7 +34,7 @@ export interface SweepLog {
   error(msg: string): void;
 }
 
-export type SweepResult = { swept: boolean; traces: number; blobs: number };
+export type SweepResult = { swept: boolean; traces: number; blobs: number; retimed: number };
 
 /**
  * Runs a sweep every `intervalMs` (and once `firstMs` after start), never two at once in this process, and never lets an
@@ -71,6 +71,7 @@ export class RetentionSweeper {
     this.running ??= (async () => {
       try {
         const r = await this.sweep();
+        if (r.retimed > 0) this.log.info(`retention sweep: set the expiry of ${r.retimed} stored trace${r.retimed === 1 ? '' : 's'} to the configured retention (TRACE_RETENTION_DAYS) after their last upload`);
         if (r.traces > 0 || r.blobs > 0) this.log.info(`retention sweep: deleted ${r.traces} expired trace${r.traces === 1 ? '' : 's'} and ${r.blobs} file${r.blobs === 1 ? '' : 's'} no trace uses`);
         return r;
       } catch (err) {

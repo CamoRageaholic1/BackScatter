@@ -107,9 +107,9 @@ export const TRACE_TOUCH = `WITH c AS (SELECT date_trunc('milliseconds', coalesc
 UPDATE traces SET last_access_at = c.t FROM c
 WHERE org_id = $2 AND owner_id = $3 AND id = $4 AND expires_at > c.t AND last_access_at < c.t - interval '60 seconds'`;
 
-/** The same bytes and launch stored again: a fresh expiry, nothing else. $5 sha256, $6 TTL in ms, $7 launch. */
+/** The same bytes and launch stored again: an upload (its time and a fresh expiry), nothing else. $5 sha256, $6 TTL in ms, $7 launch. */
 export const TRACE_REUSE = `WITH c AS (SELECT date_trunc('milliseconds', coalesce($1::timestamptz, now())) AS t)
-UPDATE traces SET expires_at = c.t + ($6::bigint * interval '1 millisecond'), last_access_at = c.t FROM c
+UPDATE traces SET last_upload_at = c.t, expires_at = c.t + ($6::bigint * interval '1 millisecond'), last_access_at = c.t FROM c
 WHERE org_id = $2 AND owner_id = $3 AND id = $4 AND sha256 = $5 AND launch_m IS NOT DISTINCT FROM $7::float8 AND expires_at > c.t
 RETURNING id, sha256, file_name, size, launch_m, expected_length_m, header, labels, added, last_grade_pass, version, gen, created_at, last_access_at, expires_at`;
 
@@ -138,8 +138,8 @@ WHERE org_id = $2 AND owner_id = $3 AND id <> $4 AND expires_at > c.t`;
  */
 export const TRACE_INSERT = `WITH c AS (SELECT date_trunc('milliseconds', coalesce($1::timestamptz, now())) AS t),
   v AS (SELECT nextval('trace_version_seq') AS n)
-INSERT INTO traces (org_id, owner_id, id, sha256, file_name, size, launch_m, expected_length_m, header, labels, added, last_grade_pass, version, gen, created_at, last_access_at, expires_at)
-SELECT $2::uuid, $3::uuid, $4::text, $5::text, $6::text, $7::bigint, $8::float8, $9::float8, $10::jsonb, $11::jsonb, $12::jsonb, NULL::boolean, v.n, v.n, c.t, c.t, c.t + ($13::bigint * interval '1 millisecond')
+INSERT INTO traces (org_id, owner_id, id, sha256, file_name, size, launch_m, expected_length_m, header, labels, added, last_grade_pass, version, gen, created_at, last_access_at, last_upload_at, expires_at)
+SELECT $2::uuid, $3::uuid, $4::text, $5::text, $6::text, $7::bigint, $8::float8, $9::float8, $10::jsonb, $11::jsonb, $12::jsonb, NULL::boolean, v.n, v.n, c.t, c.t, c.t, c.t + ($13::bigint * interval '1 millisecond')
 FROM c, v
 ON CONFLICT (org_id, owner_id, id) DO NOTHING
 RETURNING id, sha256, file_name, size, launch_m, expected_length_m, header, labels, added, last_grade_pass, version, gen, created_at, last_access_at, expires_at`;
@@ -149,7 +149,7 @@ export const TRACE_REPLACE = `WITH c AS (SELECT date_trunc('milliseconds', coale
   v AS (SELECT nextval('trace_version_seq') AS n)
 UPDATE traces SET sha256 = $5, file_name = $6, size = $7, launch_m = $8::float8, expected_length_m = $9::float8, header = $10::jsonb,
   labels = $11::jsonb, added = $12::jsonb, last_grade_pass = NULL, version = v.n, gen = v.n,
-  created_at = c.t, last_access_at = c.t, expires_at = c.t + ($13::bigint * interval '1 millisecond')
+  created_at = c.t, last_access_at = c.t, last_upload_at = c.t, expires_at = c.t + ($13::bigint * interval '1 millisecond')
 FROM c, v
 WHERE org_id = $2 AND owner_id = $3 AND id = $4 AND version = $14
 RETURNING id, sha256, file_name, size, launch_m, expected_length_m, header, labels, added, last_grade_pass, version, gen, created_at, last_access_at, expires_at`;
@@ -205,6 +205,18 @@ export const RETENTION_LOCK = `SELECT pg_try_advisory_xact_lock(hashtextextended
  * BLOB_DIR, which only its own sweep can remove. It returns no trace id and nothing a request could read: only which bytes
  * lost a reference. No request runs it; test/db-sql.test.ts holds it to this shape.
  */
+/**
+ * The retention a setting change asks for (TRACE_RETENTION_DAYS, $2 in ms), on the traces of this organization ($1) that
+ * were given another: their expiry becomes their last upload plus it, in both directions, so the rule "deleted that many
+ * days after it was last uploaded" holds for every stored trace and not only for later uploads. At most $3 rows, skipping
+ * a row another transaction holds (an upload, which writes the new expiry itself). Found by the index on
+ * (org_id, expires_at - last_upload_at) (migrations/0003_traces_last_upload.sql): a sweep with nothing to change reads
+ * only the index. Like the sweep, no request runs it, it returns nothing, and it finds no row by an id.
+ */
+export const TRACE_RETIME = `WITH off AS (SELECT traces.org_id, traces.owner_id, traces.id FROM traces WHERE traces.org_id = $1 AND ((traces.expires_at - traces.last_upload_at) < $2::bigint * interval '1 millisecond' OR (traces.expires_at - traces.last_upload_at) > $2::bigint * interval '1 millisecond') LIMIT $3 FOR UPDATE OF traces SKIP LOCKED)
+UPDATE traces SET expires_at = traces.last_upload_at + ($2::bigint * interval '1 millisecond') FROM off
+WHERE traces.org_id = off.org_id AND traces.owner_id = off.owner_id AND traces.id = off.id`;
+
 export const TRACE_SWEEP_EXPIRED = `WITH c AS (SELECT date_trunc('milliseconds', coalesce($1::timestamptz, now())) AS t),
   gone AS (SELECT traces.org_id, traces.owner_id, traces.id FROM traces, c WHERE traces.org_id = $3 AND traces.expires_at <= c.t ORDER BY traces.expires_at LIMIT $2 FOR UPDATE OF traces SKIP LOCKED)
 DELETE FROM traces USING gone

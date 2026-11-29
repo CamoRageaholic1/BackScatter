@@ -481,17 +481,39 @@ export class PgTraceRepo implements TraceRepo {
    * go after the commit, under the blob rule (releaseBlob), so an upload of the same bytes in between keeps them.
    * `swept` is false only when the lock was not had. A blob file that cannot be removed is logged (its digest's first
    * characters) and left: no row uses it, so nothing can read it.
+   *
+   * Before it deletes anything, the sweep gives every trace of the organization the retention this instance is configured
+   * with (TRACE_RETIME, under the same lock, at most `retimeBatch` x `maxRetimeBatches` rows a run): after a change of
+   * TRACE_RETENTION_DAYS, in either direction, each trace expires that many days after its last upload, and one past its
+   * new expiry is deleted by the same run. While instances with two settings run side by side (a rolling deploy), each
+   * sweep sets its own; the last setting standing wins once the old instances are gone. `retimed` counts those rows.
    */
-  async sweepExpired(o: { orgSlug: string; batch?: number; maxBatches?: number }): Promise<{ swept: boolean; traces: number; blobs: number }> {
+  async sweepExpired(o: { orgSlug: string; batch?: number; maxBatches?: number; retimeBatch?: number; maxRetimeBatches?: number }): Promise<{ swept: boolean; traces: number; blobs: number; retimed: number }> {
     const batch = o.batch ?? 500;
     const maxBatches = o.maxBatches ?? 20;
-    if (!Number.isSafeInteger(batch) || batch < 1 || !Number.isSafeInteger(maxBatches) || maxBatches < 1) throw new Error('trace store: the sweep batch and count must be positive whole numbers');
+    const retimeBatch = o.retimeBatch ?? 1000;
+    const maxRetimeBatches = o.maxRetimeBatches ?? 100;
+    for (const n of [batch, maxBatches, retimeBatch, maxRetimeBatches]) {
+      if (!Number.isSafeInteger(n) || n < 1) throw new Error('trace store: the sweep batch and count must be positive whole numbers');
+    }
     // This deployment's organization only: its files are in this BLOB_DIR, and another organization's are not.
     const org = await this.orgOf(o.orgSlug);
     if (!org) throw new Error('trace store: the organization is not in the database');
     let swept = false;
     let traces = 0;
     let blobs = 0;
+    let retimed = 0;
+    for (let i = 0; i < maxRetimeBatches; i++) {
+      const n = await this.db.transaction(async (tx) => {
+        const { rows: lock } = await tx.query<{ got: boolean }>(SQL.RETENTION_LOCK, [org]);
+        if (lock[0]?.got !== true) return null;
+        return (await tx.query(SQL.TRACE_RETIME, [org, this.ttlMs, retimeBatch])).rowCount;
+      });
+      if (n === null) break;
+      swept = true;
+      retimed += n;
+      if (n < retimeBatch) break;
+    }
     for (let i = 0; i < maxBatches; i++) {
       const r = await this.db.transaction(async (tx) => {
         const { rows: lock } = await tx.query<{ got: boolean }>(SQL.RETENTION_LOCK, [org]);
@@ -534,7 +556,7 @@ export class PgTraceRepo implements TraceRepo {
       }
       if (r.n < batch) break;
     }
-    return { swept, traces, blobs };
+    return { swept, traces, blobs, retimed };
   }
 
   /** This instance's analysis cache (what it holds in memory); the traces themselves are in the database. */
