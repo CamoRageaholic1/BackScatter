@@ -123,4 +123,51 @@ describe('page: delete a trace from its row', () => {
       assert.deepEqual(await list(a), ['mine.sor'], 'still on the server');
     });
   });
+
+  it('when the next trace fails to open, nothing of the deleted one stays on screen, and the note and the error are both shown (web recheck b)', async () => {
+    await withApp({}, async (a) => {
+      let failNext = '';
+      const page = loadPage(a, KEY, { link: (m, url) => (m === 'GET' && failNext && url.endsWith('/v1/traces/' + failNext) ? { status: 500 } : undefined) });
+      await page.settle();
+      page.upload('one.sor', shot('1', 11));
+      await page.settle();
+      page.upload('two.sor', shot('2', 12));
+      await page.settle();
+      page.openRow('one.sor');
+      await page.settle();
+      failNext = (await a.inject({ method: 'GET', url: '/v1/traces', headers: auth(KEY) })).json().traces.find((t: { file_name: string }) => t.file_name === 'two.sor').id;
+      press(page, 'Delete one.sor from the server');
+      await page.settle();
+      press(page, 'Delete one.sor now');
+      await page.settle();
+      assert.equal(page.byId('trace-file').textContent, '', 'the deleted trace is not shown');
+      assert.equal(page.byId('result-h').textContent, 'No trace loaded');
+      assert.match(page.byId('file-msg').textContent, /The test link answered 500\./, 'the error opening the next one is shown');
+      assert.match(page.byId('file-msg').textContent, /Deleted one\.sor from the server\./, 'and so is the note');
+    });
+  });
+
+  it('a trace already gone (404) keeps its name in the note, and the neighbour opens, not the first trace (web recheck d)', async () => {
+    await withApp({}, async (a) => {
+      let gone = '';
+      const page = loadPage(a, KEY, { link: (m, url) => (m === 'DELETE' && gone && url.endsWith('/v1/traces/' + gone) ? { status: 404, json: { error: { code: 'trace_not_found', message: `No trace ${gone}.` } } } : undefined) });
+      await page.settle();
+      for (const [f, s] of [['one.sor', 1], ['two.sor', 2], ['three.sor', 3]] as const) {
+        page.upload(f, shot(String(s), 10 + s));
+        await page.settle();
+      }
+      const rows = (await a.inject({ method: 'GET', url: '/v1/traces', headers: auth(KEY) })).json().traces as Array<{ id: string; file_name: string }>;
+      page.openRow('two.sor');
+      await page.settle();
+      gone = rows.find((t) => t.file_name === 'two.sor')!.id;
+      const order = page.byId('session-list').all().filter((e) => e.className.split(/\s+/).includes('tname')).map((e) => e.textContent);
+      const at = order.indexOf('two.sor');
+      press(page, 'Delete two.sor from the server');
+      await page.settle();
+      press(page, 'Delete two.sor now');
+      await page.settle();
+      assert.match(page.byId('file-msg').textContent, /Deleted two\.sor from the server\./, 'the name stays');
+      assert.equal(page.byId('trace-file').textContent, order[at + 1] ?? order[at - 1], 'the neighbour opens');
+    });
+  });
 });
