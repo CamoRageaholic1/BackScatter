@@ -8,6 +8,7 @@ Entries are written by hand: nothing generates them from `git log` or the tag me
 
 ### Security
 
+- The rate limiters keep at most 50,000 buckets (the one used longest ago goes first), and a client address is limited by its IPv6 /64: one bucket per new address (a failed sign-in, a request in a no-key mode) could grow the map without bound.
 - A URL the router cannot read (`GET /v1/traces/%zz`, a path part over its length limit) is answered with the service's error body (`400 bad_url`, `414 path_too_long`), a request id and the security headers; Fastify used to answer it with its own body and none of the headers.
 - The failed sign-in throttle now refuses before it checks: an address that has used up its failures gets `429` for any credential until a failure comes back, so the right key after 30 wrong ones is no longer answered `200` (the throttle used to change only the answers to wrong ones).
 - `POST /v1/ask` with a file attached needs the `locate` scope as well as `ask`: it stores the file as an upload does. An ask-only key could store traces it could not delete. **Upgrade note:** a key or account scoped `read+ask` can still ask about stored traces, but not attach a file (`403 forbidden`); the page asks with JSON only.

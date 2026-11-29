@@ -55,7 +55,7 @@ import { SECURITY_TXT_EXPIRES, SECURITY_TXT_PATH, securityTxt, securityTxtNeedsR
 import { PUBLIC_ASSET_ROUTES, registerAssets } from '../web/assets.js';
 import { buildOpenApi } from './openapi.js';
 import { AskJsonBody, PlotQuery, ReviewBody, CableBody, CableReportBody, ExpectedLengthBody, CompareBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, QualityQuery, ReportQuery, SamplesQuery, TermsAcceptBody, TraceIdParam, UploadQuery } from './schemas.js';
-import { BodyBudget, corsHeaders, crossSiteWrite, hostAllowed, JSON_CSP, peerIsLocal, presentedKey, RateLimiter, securityHeaders } from './security.js';
+import { addressKey, BodyBudget, corsHeaders, crossSiteWrite, hostAllowed, JSON_CSP, peerIsLocal, presentedKey, RateLimiter, securityHeaders } from './security.js';
 import { Gate, looksLikeJwt, type FetchText } from './gate.js';
 
 export interface AppOptions {
@@ -512,9 +512,11 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       return;
     }
     const ip = req.ip || 'unknown';
+    // What the address is limited by (an IPv6 address by its /64, src/http/security.ts addressKey); the audit keeps the address.
+    const ipKey = 'ip:' + addressKey(ip);
     const fail = (status: 401 | 403 | 503, code: string, message: string) => {
       if (status === 401) {
-        const t = authFails.take('ip:' + ip);
+        const t = authFails.take(ipKey);
         if (!t.ok) {
           reply.header('retry-after', String(t.retryAfterS));
           return refuse(429, 'rate_limited', 'Too many failed authentication attempts. Try again later.');
@@ -526,7 +528,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     };
     // An address that has used up its failed sign-ins is refused before its credential is checked, so a right guess after
     // many wrong ones is not told apart from them (the throttle slows guessing, not only the answers).
-    const throttled = authFails.peek('ip:' + ip);
+    const throttled = authFails.peek(ipKey);
     if (!throttled.ok) {
       reply.header('retry-after', String(throttled.retryAfterS));
       return refuse(429, 'rate_limited', 'Too many failed authentication attempts. Try again later.');
@@ -601,7 +603,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     // POST /mcp: the default cost now, or the heavy one for a large (or unannounced) body; the handler takes the rest of
     // what its tool costs once the body says which tool it is (mcpToolCost).
     const cost = routeKey === 'POST /mcp' ? (length !== null && length <= MCP_HEAVY_BYTES ? RATE_COST.default : RATE_COST.heavy) : costFor(req.method, matched);
-    const rateKey = req.via === 'none' ? 'ip:' + ip : auth.keyId;
+    const rateKey = req.via === 'none' ? ipKey : auth.keyId;
     const rl = limiter.take(rateKey, cost);
     if (!rl.ok) {
       reply.header('retry-after', String(rl.retryAfterS));
