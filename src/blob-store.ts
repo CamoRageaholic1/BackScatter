@@ -85,6 +85,12 @@ export function isSha256(v: unknown): v is string {
   return typeof v === 'string' && SHA_RE.test(v);
 }
 
+/** A write that failed for want of room: no space left on the device (ENOSPC), or a disk quota reached (EDQUOT). */
+export function isStorageFull(err: unknown): boolean {
+  const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+  return code === 'ENOSPC' || code === 'EDQUOT';
+}
+
 export function sha256Of(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex');
 }

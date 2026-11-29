@@ -25,7 +25,7 @@ import { after, before, describe, it } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { FastifyInstance } from 'fastify';
-import { sha256Of } from '../../src/blob-store.js';
+import { FolderBlobStore, sha256Of, type BlobStore } from '../../src/blob-store.js';
 import { DbError, type Db, type QueryResult, type Queryable } from '../../src/db/db.js';
 import { MigrationError } from '../../src/db/migrate.js';
 import { startAnthropicMockServer } from '../../src/agent/anthropicMockServer.js';
@@ -87,13 +87,13 @@ export function httpDbSuite(tdb: TestDb): void {
   });
 
   /** An app on the test database with DATABASE_URL set (the URL is never dialed: the database is handed in). */
-  async function rig(env: Record<string, string> = {}, o: { deps?: Deps; db?: Db; root?: string; auditStream?: { write(s: string): void } } = {}) {
+  async function rig(env: Record<string, string> = {}, o: { deps?: Deps; db?: Db; root?: string; auditStream?: { write(s: string): void }; blobs?: BlobStore } = {}) {
     const db = o.db ?? (await tdb.scratch());
     const root = o.root ?? mkdtempSync(join(tmpdir(), 'bsx-httpdb-'));
     if (!o.root) cleanups.push(() => rmSync(root, { recursive: true, force: true }));
     const config = testConfig({ API_KEYS, DATABASE_URL: 'postgres://bsx@localhost/bsx_test', BLOB_DIR: root, DB_MIGRATE: 'auto', RATE_LIMIT_BURST: '100000', RATE_LIMIT_PER_MIN: '100000', ...env });
     const deps = o.deps ?? fakeDeps();
-    const app = await buildApp({ config, deps, db, logger: false, gateFetch: fetchText, ...(o.auditStream ? { auditStream: o.auditStream } : {}) });
+    const app = await buildApp({ config, deps, db, logger: false, gateFetch: fetchText, ...(o.auditStream ? { auditStream: o.auditStream } : {}), ...(o.blobs ? { blobs: o.blobs } : {}) });
     cleanups.push(() => app.close());
     const keyId = (k: string) => config.auth.keyIds[[KEY, KEY2, ADMIN_KEY].indexOf(k)];
     return { app, db, root, config, deps, keyId };
@@ -128,7 +128,7 @@ export function httpDbSuite(tdb: TestDb): void {
       assert.equal(s.store.ttl_min, 365 * 1440);
       assert.equal(s.limits.trace_max_per_key, 2000);
       assert.equal(s.config.database, 'configured');
-      assert.deepEqual(s.config.store, { org: 'default', migrate: 'auto', retentionDays: 365, quotaPerPerson: 2000, peopleMax: 10000 });
+      assert.deepEqual(s.config.store, { org: 'default', migrate: 'auto', retentionDays: 365, quotaPerPerson: 2000, bytesPerPerson: 2 * 1024 ** 3, peopleMax: 10000 });
       assert.ok(existsSync(root));
       // A second instance on the migrated schema starts with the default check.
       const again = await rig({ DB_MIGRATE: 'check' }, { db });
@@ -673,6 +673,35 @@ export function httpDbSuite(tdb: TestDb): void {
         }
       },
     );
+
+    it('a full disk under BLOB_DIR (ENOSPC, EDQUOT) answers 507 storage_full, not 500, and stores nothing; with room again the upload goes through', async () => {
+      const root = mkdtempSync(join(tmpdir(), 'bsx-httpdb-full-'));
+      cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+      const real = await FolderBlobStore.open({ root });
+      let full: string | null = 'ENOSPC';
+      const blobs: BlobStore = {
+        put: async (org, b) => {
+          if (full) throw Object.assign(new Error('the disk ate it'), { code: full });
+          return real.put(org, b);
+        },
+        get: (org, sha) => real.get(org, sha),
+        has: (org, sha, size) => real.has(org, sha, size),
+        delete: (org, sha) => real.delete(org, sha),
+        list: (org, after, limit) => real.list(org, after, limit),
+      };
+      const { app } = await rig({}, { root, blobs });
+      for (const code of ['ENOSPC', 'EDQUOT']) {
+        full = code;
+        const r = await upload(app, fakeSor({ comment: 'no room' }), bearer(KEY));
+        assert.equal(r.statusCode, 507, `${code}: ${r.body}`);
+        assert.equal(r.json().error.code, 'storage_full');
+        assert.doesNotMatch(r.body, /ENOSPC|EDQUOT|disk ate it/);
+      }
+      assert.equal((await app.inject({ method: 'GET', url: '/v1/traces', headers: bearer(KEY) })).json().traces.length, 0, 'no row');
+      assert.deepEqual(blobFiles(root), [], 'no file');
+      full = null;
+      assert.equal((await upload(app, fakeSor({ comment: 'no room' }), bearer(KEY))).statusCode, 201);
+    });
 
     it("a delete whose file cannot be removed right away still answers 204 and is audited; the sweep removes the file later", async () => {
       const inner = await tdb.scratch();

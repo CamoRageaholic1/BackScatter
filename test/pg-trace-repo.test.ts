@@ -63,9 +63,9 @@ function counting(): { analyze: AnalyzeFn; calls: () => number } {
   };
 }
 
-async function open(o: { analyze?: AnalyzeFn; ttlMs?: number; maxPerOwner?: number } = {}) {
+async function open(o: { analyze?: AnalyzeFn; ttlMs?: number; maxPerOwner?: number; maxBytesPerOwner?: number } = {}) {
   const clock = { t: T0 };
-  const k = await databaseKit(tdb, o.maxPerOwner ? { maxPerOwner: o.maxPerOwner } : {}).open({ analyze: o.analyze ?? makeAnalyzer(fakeDeps()), ttlMs: o.ttlMs ?? 3600_000, now: () => clock.t });
+  const k = await databaseKit(tdb, { ...(o.maxPerOwner ? { maxPerOwner: o.maxPerOwner } : {}), ...(o.maxBytesPerOwner ? { maxBytesPerOwner: o.maxBytesPerOwner } : {}) }).open({ analyze: o.analyze ?? makeAnalyzer(fakeDeps()), ttlMs: o.ttlMs ?? 3600_000, now: () => clock.t });
   kits.push(k);
   const ctxOf = (repo: PgTraceRepo, principal: Principal = me): ServiceCtx => ({ config: testConfig(), repo, deps: fakeDeps(), principal });
   return { ...k, clock, ctx: ctxOf(k.repo), ctxOf };
@@ -316,8 +316,10 @@ describe(`the database driver (${tdb.kind})`, () => {
     const a = (await analyzeBytes(k.ctx, fakeSor({ comment: 'q1' }), 'q1.sor')).stored;
     await analyzeBytes(k.ctx, fakeSor({ comment: 'q2' }), 'q2.sor');
     const files = blobFiles(k.root);
+    const writes = k.blobs.writes;
     await assert.rejects(analyzeBytes(k.ctx, fakeSor({ comment: 'q3' }), 'q3.sor'), (e: unknown) => e instanceof ServiceError && e.status === 409 && e.code === 'quota_exceeded');
     assert.deepEqual(blobFiles(k.root), files, 'the refused upload left no file');
+    assert.equal(k.blobs.writes, writes, 'and wrote none: the quota is checked before the file is written');
     assert.equal(await k.repo.heldBy(me), 2);
     assert.ok(await k.repo.get(me, a.id), 'the oldest is still there');
     await analyzeBytes(k.ctx, fakeSor({ comment: 'q1' }), 'q1.sor', { launchM: 900 });
@@ -647,5 +649,52 @@ describe(`the database driver (${tdb.kind})`, () => {
     age(k.root, 2 * 3600_000);
     assert.equal((await k.repo.sweepExpired({ orgSlug: DEFAULT_ORG_ID })).orphans, 1);
     assert.deepEqual(blobFiles(k.root), []);
+  });
+
+  it('the byte quota refuses an upload past it (409 quota_exceeded) before any file is written, and drops nothing', async () => {
+    const files = ['b1', 'b2', 'b3'].map((c) => fakeSor({ comment: c }));
+    const size = Math.max(...files.map((f) => f.byteLength));
+    const k = await open({ maxBytesPerOwner: 2 * size + 1 });
+    const a = (await analyzeBytes(k.ctx, files[0], 'b1.sor')).stored;
+    await analyzeBytes(k.ctx, files[1], 'b2.sor');
+    const writes = k.blobs.writes;
+    const before = blobFiles(k.root);
+    await assert.rejects(
+      analyzeBytes(k.ctx, files[2], 'b3.sor'),
+      (e: unknown) => e instanceof ServiceError && e.status === 409 && e.code === 'quota_exceeded' && /of trace files, and this .* MB file would take you past .* MB, the most one person or key may keep/.test(e.message),
+    );
+    assert.equal(k.blobs.writes, writes, 'no file was written for the refused upload');
+    assert.deepEqual(blobFiles(k.root), before);
+    assert.equal(await k.repo.heldBy(me), 2, 'nothing dropped');
+    await analyzeBytes(k.ctx, files[0], 'b1.sor', { launchM: 900 });
+    assert.equal((await k.repo.get(me, a.id))!.launchM, 900, 'a replace of a held trace is not one more');
+    const bob = principalFor('k0000000bob', { kind: 'key' });
+    assert.ok((await analyzeBytes(k.ctxOf(k.repo, bob), files[2], 'b3.sor')).stored, 'the quota is per person or key');
+    await k.repo.delete(me, a.id);
+    assert.ok((await analyzeBytes(k.ctx, files[2], 'b3.sor')).stored, 'room again after a delete');
+  });
+
+  it('the byte quota holds under the principal lock: an upload that passed the first look is refused when another filled the quota meanwhile, and leaves no file', async () => {
+    const files = ['c1', 'c2', 'c3'].map((c) => fakeSor({ comment: c }));
+    const size = Math.max(...files.map((f) => f.byteLength));
+    const k = await open({ maxBytesPerOwner: 2 * size + 1 });
+    await analyzeBytes(k.ctx, files[0], 'c1.sor');
+    // After its first look and its file write, before its transaction: another upload by the same person fills the quota.
+    const racing = k.another({ maxBytesPerOwner: 2 * size + 1, db: hookDb(k.db, SQL.TRACE_PEEK, async () => void (await analyzeBytes(k.ctx, files[1], 'c2.sor'))) });
+    await assert.rejects(analyzeBytes(k.ctxOf(racing), files[2], 'c3.sor'), (e: unknown) => e instanceof ServiceError && e.code === 'quota_exceeded');
+    assert.equal(await k.repo.heldBy(me), 2);
+    assert.deepEqual(await invariants(k), { refMismatch: 0, rowWithoutFile: 0, fileWithoutRow: 0, traceWithoutBlob: 0 });
+  });
+
+  it('a full disk under the blob store answers 507 storage_full (ENOSPC and EDQUOT), says so once in the log, and stores no row', async () => {
+    const k = await open();
+    const said: string[] = [];
+    for (const code of ['ENOSPC', 'EDQUOT']) {
+      const full = k.another({ warn: (m) => said.push(m), blobs: { ...k.blobs, put: async () => Promise.reject(Object.assign(new Error('the disk ate it'), { code })), get: (o, s) => k.blobs.get(o, s), has: (o, s, n) => k.blobs.has(o, s, n), delete: (o, s) => k.blobs.delete(o, s), list: (o, a, n) => k.blobs.list(o, a, n) } });
+      await assert.rejects(analyzeBytes(k.ctxOf(full), fakeSor({ comment: 'full' }), 'full.sor'), (e: unknown) => e instanceof ServiceError && e.status === 507 && e.code === 'storage_full' && !/ENOSPC|EDQUOT|disk ate it/.test(e.message));
+    }
+    assert.equal(await k.repo.heldBy(me), 0);
+    assert.equal(said.length, 2);
+    assert.match(said[0], /blob storage is full/);
   });
 });

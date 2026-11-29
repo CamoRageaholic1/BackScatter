@@ -175,6 +175,8 @@ With the defaults those caps add up to more than 1 GiB, which is the memory limi
 
 **Disk, only with `PERSIST_DIR`.** Each trace is its `.sor` file plus a small metadata file (about 0.4 KB for a trace without labels). `TRACE_MAX` limits memory, not disk. Disk per owner is bounded by `TRACE_MAX_PER_KEY` files, so the worst case is owners times `TRACE_MAX_PER_KEY` times `MAX_UPLOAD_MB` (200 times 20 MB is 4 GB for one owner), and a sweep every minute removes expired traces. The sample files in `test/fixtures/sor/` are 25 KB to 240 KB, so that worst case is a ceiling far above them.
 
+**Disk with `DATABASE_URL` (`BLOB_DIR`).** Each trace is its `.sor` file under `BLOB_DIR`, stored once however many traces of the organization use the same bytes; the rows are in the database. One person or key keeps at most `TRACE_QUOTA_PER_PERSON` traces (2000) and `TRACE_BYTES_PER_PERSON` bytes of files (2 GiB), and an upload past either is refused with `409 quota_exceeded`, so the worst case is the number of people times 2 GiB (with `TRACE_BYTES_PER_PERSON=0`, people times 2000 x `MAX_UPLOAD_MB`, 40 GB each). Size the volume for the people you expect, not for that ceiling, and watch its free space: when it fills, uploads get `507 storage_full` (reads and deletes go on). Expired traces and files no trace uses are removed by the retention sweep every 10 minutes.
+
 **After a restart with `PERSIST_DIR`.** A persisted trace is analyzed again, on the main thread, the first time it is read. A burst of reads of many persisted traces right after a restart is slower than normal reads and is not protected by the worker time limit.
 
 ## Key rotation
