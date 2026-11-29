@@ -100,6 +100,8 @@ export interface FolderBlobOptions {
   root: string;
   /** Largest file read back (a larger one is damaged, not ours). Default 512 MB. */
   maxBytes?: number;
+  /** Where the store's warnings go (the service's logger). Default: console.warn. A digest prefix at most, never bytes. */
+  warn?: (msg: string) => void;
 }
 
 async function lstatOrNull(path: string): Promise<Stats | null> {
@@ -115,6 +117,7 @@ export class FolderBlobStore implements BlobStore {
   private readonly root: string;
   private readonly maxBytes: number;
   private readonly warned = new Set<string>();
+  private readonly warn: (msg: string) => void;
   /** How many times put wrote a file (the tests count them). */
   writes = 0;
 
@@ -122,6 +125,7 @@ export class FolderBlobStore implements BlobStore {
     if (!isAbsolute(opts.root)) throw new Error('blob store: the root must be an absolute path');
     this.root = resolve(opts.root);
     this.maxBytes = opts.maxBytes ?? 512 * 1024 * 1024;
+    this.warn = opts.warn ?? ((m) => console.warn(m));
   }
 
   /** The store, with the temporary files that a crash left behind removed: what a service does at startup. */
@@ -304,7 +308,7 @@ export class FolderBlobStore implements BlobStore {
     if (!this.warned.has(file) && this.warned.size < 1000) {
       this.warned.add(file);
       // The digest's first 12 characters only: enough to find the file, nothing of what is in it.
-      console.warn(`blob store: the stored file ${sha256.slice(0, 12)}... is damaged (wrong size or content); it reads as missing`);
+      this.warn(`blob store: the stored file ${sha256.slice(0, 12)}... is damaged (wrong size or content); it reads as missing`);
     }
     return null;
   }
