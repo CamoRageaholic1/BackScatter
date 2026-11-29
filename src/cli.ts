@@ -244,7 +244,8 @@ async function cmdDb(a: Args): Promise<void> {
   if (!config.database) die('bsx db needs DATABASE_URL (or DATABASE_URL_FILE): the database to migrate.', 2);
   const { DbError, openPgDb } = await import('./db/db.js');
   const { migrate, MigrationError, pendingMigrations } = await import('./db/migrate.js');
-  const db = openPgDb(config.database, (m) => process.stderr.write(m + '\n'));
+  // Its own timeouts: a migration statement may run far longer than a request's (src/db/db.ts, MIGRATE_STATEMENT_TIMEOUT_MS).
+  const db = openPgDb(config.database, (m) => process.stderr.write(m + '\n'), 'migrate');
   try {
     if (sub === 'migrate') {
       const r = await migrate(db);

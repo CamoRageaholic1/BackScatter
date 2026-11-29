@@ -18,7 +18,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Db } from './db.js';
-import { MIGRATE_LOCK, MIGRATION_ONE, MIGRATION_RECORD, MIGRATION_XACT, MIGRATIONS_APPLIED, MIGRATIONS_TABLE, MIGRATIONS_TABLE_EXISTS } from './sql.js';
+import { MIGRATE_LOCK, MIGRATION_LOCK_WAIT, MIGRATION_ONE, MIGRATION_RECORD, MIGRATION_XACT, MIGRATIONS_APPLIED, MIGRATIONS_TABLE, MIGRATIONS_TABLE_EXISTS } from './sql.js';
 
 export interface Migration {
   version: number;
@@ -186,7 +186,18 @@ export async function pendingMigrations(db: Db, files: Migration[] = loadMigrati
   return compare(await appliedRows(db), files);
 }
 
-/** Apply every pending migration, each in its own transaction. Returns the versions this call applied. */
+/**
+ * How long a migration step waits for a lock on a table (lock_timeout, set in the step's transaction once the migration
+ * lock is held, so a second runner still waits for the first). A DDL statement waiting on a lock makes every later query
+ * on that table wait behind it, so the step fails (SQLSTATE 55P03) rather than stall the service; run it again when the
+ * table is quieter.
+ */
+export const MIGRATE_LOCK_TIMEOUT_MS = 10_000;
+
+/**
+ * Apply every pending migration, each in its own transaction. Returns the versions this call applied. Give it a pool
+ * opened for migrations (openPgDb(..., 'migrate')): the service's pool stops any statement after DB_STATEMENT_TIMEOUT_MS.
+ */
 export async function migrate(db: Db, files: Migration[] = loadMigrations()): Promise<{ applied: number[]; current: number }> {
   await db.transaction(async (tx) => {
     await tx.query(MIGRATE_LOCK);
@@ -197,6 +208,7 @@ export async function migrate(db: Db, files: Migration[] = loadMigrations()): Pr
   for (const m of pending) {
     const did = await db.transaction(async (tx) => {
       await tx.query(MIGRATE_LOCK);
+      await tx.query(MIGRATION_LOCK_WAIT, [`${MIGRATE_LOCK_TIMEOUT_MS}ms`]);
       // Another instance may have applied it since the check above: then it must be the same file.
       const { rows } = await tx.query<{ checksum: string }>(MIGRATION_ONE, [m.version]);
       if (rows.length) {

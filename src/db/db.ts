@@ -62,19 +62,35 @@ export function toDbError(err: unknown): DbError {
   return new DbError(typeof code === 'string' && SQLSTATE_RE.test(code) ? code : 'conn');
 }
 
+/**
+ * The longest one statement of a migration may run (`bsx db migrate`, DB_MIGRATE=auto): an index or a backfill on a full
+ * table takes far longer than a request's DB_STATEMENT_TIMEOUT_MS. How long a migration may wait for a table lock is
+ * bounded apart (MIGRATE_LOCK_TIMEOUT_MS in src/db/migrate.ts), so a migration never queues every request behind it.
+ */
+export const MIGRATE_STATEMENT_TIMEOUT_MS = 60 * 60_000;
+
+/**
+ * What a pool is for: the service's requests (`service`: DB_STATEMENT_TIMEOUT_MS on the server and a client timer just
+ * past it), or the migrations (`migrate`: MIGRATE_STATEMENT_TIMEOUT_MS on the server and no client timer, so a long index
+ * build is not cut off by the request limits).
+ */
+export type PoolPurpose = 'service' | 'migrate';
+
 /** The pool settings `pg` gets from the configuration (DATABASE_URL and the DB_* settings). */
-export function pgPoolConfig(s: DatabaseSettings): pg.PoolConfig {
+export function pgPoolConfig(s: DatabaseSettings, purpose: PoolPurpose = 'service'): pg.PoolConfig {
+  const statementMs = purpose === 'migrate' ? MIGRATE_STATEMENT_TIMEOUT_MS : s.statementTimeoutMs;
   return {
     connectionString: s.connectionString(),
-    max: s.poolMax,
+    max: purpose === 'migrate' ? 1 : s.poolMax,
     connectionTimeoutMillis: s.connectTimeoutMs,
     // Server side, per session: no statement runs longer, and no transaction sits open and idle longer (a stuck request
     // must not hold a row lock for ever).
-    statement_timeout: s.statementTimeoutMs,
+    statement_timeout: statementMs,
     idle_in_transaction_session_timeout: Math.max(2 * s.statementTimeoutMs, 10_000),
-    // Client side too, in case the server never answers.
-    query_timeout: s.statementTimeoutMs + 1000,
-    application_name: 'backscatter-api',
+    // Client side too, in case the server never answers (the service only: a migration's statement can run for minutes,
+    // and the server's own limit above ends it).
+    ...(purpose === 'service' ? { query_timeout: s.statementTimeoutMs + 1000 } : {}),
+    application_name: purpose === 'migrate' ? 'backscatter-api-migrate' : 'backscatter-api',
     ssl: s.ssl === 'off' ? false : { rejectUnauthorized: s.ssl === 'verify-full', ...(s.sslCa ? { ca: s.sslCa } : {}) },
   };
 }
@@ -167,9 +183,9 @@ export function idleErrorLogger(log: (msg: string) => void = (m) => console.warn
   return (err) => log(`database: an idle connection failed (SQLSTATE ${toDbError(err).code})`);
 }
 
-/** Open a pool from the configuration. Nothing connects until the first statement. */
-export function openPgDb(s: DatabaseSettings, log?: (msg: string) => void): PgDb {
-  const pool = new pg.Pool(pgPoolConfig(s));
+/** Open a pool from the configuration, for the service or for the migrations. Nothing connects until the first statement. */
+export function openPgDb(s: DatabaseSettings, log?: (msg: string) => void, purpose: PoolPurpose = 'service'): PgDb {
+  const pool = new pg.Pool(pgPoolConfig(s, purpose));
   pool.on('error', idleErrorLogger(log));
   return new PgDb(pool);
 }

@@ -131,7 +131,14 @@ export async function openBackbone(config: Config, deps: Deps, o: BackboneOption
       if (s.migrate !== 'auto') {
         throw new MigrationError(`The database is missing ${pending.length === 1 ? 'a migration' : `${pending.length} migrations`}: ${list}. Run "bsx db migrate" first, as the role that owns the schema (DB_MIGRATE=check, the default), or set DB_MIGRATE=auto to apply them at startup.`);
       }
-      const done = await migrate(db);
+      // On a pool of its own with the migration timeouts (the service's stops a statement after DB_STATEMENT_TIMEOUT_MS).
+      const mdb = own ? openPgDb(s, (m) => o.log.warn(m), 'migrate') : db;
+      let done: Awaited<ReturnType<typeof migrate>>;
+      try {
+        done = await migrate(mdb);
+      } finally {
+        if (own) await mdb.close();
+      }
       o.log.info(`database: applied migration${done.applied.length === 1 ? '' : 's'} ${done.applied.join(', ') || 'none (another instance had)'}; schema at ${done.current}`);
     }
     const orgId = await ensureOrg(db, s.orgSlug);
