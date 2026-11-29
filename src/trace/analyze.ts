@@ -344,7 +344,11 @@ export function echoTable(events: TraceEvent[], frontX: number, tol: number): Ec
   const find = (g: Array<{ z: number; last: number; label: string }>, x: number): string | null => {
     let lo = 0, hi = g.length;
     while (lo < hi) { const mid = (lo + hi) >> 1; if (g[mid].z < x - tol) lo = mid + 1; else hi = mid; }
-    for (let i = lo; i < g.length && g[i].z <= x + tol; i++) if (g[i].last < x - tol) return g[i].label;
+    // (x is an echo of a bounce whose last reflection lies more than half the tolerance before it: positions that far
+    // apart are two reflections, as `sources` keeps them, so x is not that reflection itself. A connector's double
+    // bounce off a break two pulse widths after it rises out of the break's own tail, under the whole tolerance past
+    // the break's top, and read as light reaching the expected length)
+    for (let i = lo; i < g.length && g[i].z <= x + tol; i++) if (g[i].last < x - tol / 2) return g[i].label;
     return null;
   };
   const strong = table(sources(events.filter((e) => e.type === 'front' || e.saturated || (e.reflDb !== null && e.reflDb >= -45))));
