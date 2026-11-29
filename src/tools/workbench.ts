@@ -79,9 +79,9 @@ function checkMeasure(sor: SorFile, a: MeasureArgs): CheckedMeasure {
  * here: the entry's samples (by its sha256), its events as positions (or the caller's `neighbors`), the calls and the
  * request's unit. A refusal of the pool (busy, the key's caps or work budget) throws; a tool's own failure is its outcome.
  */
-export async function measureCalls(ctx: ServiceCtx, s: StoredTrace, calls: CheckedMeasure[], neighbors: number[] = s.trace.events.filter((e) => e.type !== 'front').map((e) => e.xM)): Promise<CallOutcome[]> {
+export async function measureCalls(ctx: ServiceCtx, s: StoredTrace, calls: CheckedMeasure[], neighbors: number[] = s.trace.events.filter((e) => e.type !== 'front').map((e) => e.xM), deadlineMs?: number): Promise<CallOutcome[]> {
   const job: SampleJob = { op: 'measure', neighbors, calls };
-  const out = ctx.deps.sampleJob ? await ctx.deps.sampleJob(s.sor, s.sha256, job, { owner: ctx.principal.ownerKey, units: currentUnits(), signal: ctx.signal }) : runSampleJob(s.sor, job);
+  const out = ctx.deps.sampleJob ? await ctx.deps.sampleJob(s.sor, s.sha256, job, { owner: ctx.principal.ownerKey, units: currentUnits(), signal: ctx.signal, ...(deadlineMs !== undefined ? { deadlineMs } : {}) }) : runSampleJob(s.sor, job);
   if (out.op !== 'measure' || out.outcomes.length !== calls.length) throw new Error('measure: the job returned a different number of results');
   return out.outcomes;
 }

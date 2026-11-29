@@ -459,6 +459,26 @@ describe('AI second opinion: a refusal of the measure pool after the provider an
     }
   });
 
+  it('the readings wait a few seconds for a worker, and a spot withdrawn at that deadline counts as refused (tools recheck Low 1)', async () => {
+    const { REVIEW_UNMEASURED } = await import('../src/agent/review.js');
+    const { GAINERS_QUEUE_MS } = await import('../src/tools/finding.js');
+    const deadlines: Array<number | undefined> = [];
+    const withdrawn = {
+      ...fakeDeps(),
+      sampleJob: async (_s: unknown, _h: string, job: { op: string; calls?: unknown[] }, info: { deadlineMs?: number }) => {
+        deadlines.push(info.deadlineMs);
+        return { op: 'measure' as const, outcomes: (job.calls ?? []).map(() => ({ ok: false as const, error: { name: 'ServiceError', status: 503, code: 'measure_busy', message: 'Not measured: this measurement waited 5 s for a free measure worker. Retry in a few seconds.' }, units: 0 })) };
+      },
+    };
+    const ctx = { ...ctxWith({ ANTHROPIC_REVIEW_MODEL: 'review-good' }), deps: withdrawn } as unknown as ServiceCtx;
+    const id = await upload(ctx);
+    const r = await reviewTrace(ctx, { traceId: id }, { model: 'review-good' });
+    assert.ok(deadlines.length >= 1, 'the readings were posted');
+    assert.ok(deadlines.every((d) => d === GAINERS_QUEUE_MS), JSON.stringify(deadlines));
+    assert.ok((r.warnings ?? []).includes(REVIEW_UNMEASURED), JSON.stringify(r.warnings));
+    assert.ok(!r.observations.some((o) => o.measured?.method === '5-point LSA'));
+  });
+
   it('a review that fails after the provider was called is audited too (502 review_failed)', async () => {
     const lines: string[] = [];
     const app = await buildApp({ config: testConfig({ ...reviewEnv({ ANTHROPIC_REVIEW_MODEL: 'review-good' }), RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000' }), deps: fakeDeps(), logger: false, auditStream: { write: (l: string) => void lines.push(l) } });

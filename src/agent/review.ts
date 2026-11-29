@@ -25,7 +25,7 @@ import type { SorFile, TraceEvent } from '../contract.js';
 import type { PlotImage } from '../report/trace-png.js';
 import type { StoredTrace } from '../store.js';
 import { compactEvent } from '../tools/compact.js';
-import { findFault } from '../tools/finding.js';
+import { findFault, GAINERS_QUEUE_MS } from '../tools/finding.js';
 import { plotInputOf, renderPlotCached } from '../tools/plot.js';
 import { cleanText, round, untrustedBlock } from '../tools/sanitize.js';
 import { allEvents, getStored, resolutionM, sameStoredTrace, ServiceError, traceNotFound } from '../tools/service.js';
@@ -363,7 +363,10 @@ async function measureAll(ctx: ServiceCtx, stored: StoredTrace, kept: CheckedObs
   let outcomes: Awaited<ReturnType<typeof measureCalls>> = [];
   let refused = false;
   try {
-    outcomes = spots.length ? await measureCalls(ctx, stored, spots.map((o) => ({ tool: 'splice' as const, x_m: o.x_m })), sn.events.map((e) => e.xM)) : [];
+    // (a short wait for a worker, as the possible-gainer check: the review holds an ask slot meanwhile)
+    outcomes = spots.length ? await measureCalls(ctx, stored, spots.map((o) => ({ tool: 'splice' as const, x_m: o.x_m })), sn.events.map((e) => e.xM), GAINERS_QUEUE_MS) : [];
+    // a spot that waited past it, or whose client left, is withdrawn (an entry, not a throw): refused as well
+    if (outcomes.some((o) => !o.ok && o.error.code === 'measure_busy')) refused = true;
   } catch (e) {
     // the provider has answered already: a busy or rate-limited pool leaves those spots unmeasured, it does not fail the review
     if (!(e instanceof ServiceError && (e.status === 429 || e.status === 503))) throw e;
