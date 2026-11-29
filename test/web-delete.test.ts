@@ -224,4 +224,37 @@ describe('page: delete a trace from its row', () => {
       assert.deepEqual(await list(a), ['kept.sor']);
     });
   });
+
+  it('a comparison with the deleted trace and a Restored callout for it are cleared (web recheck g)', async () => {
+    await withApp({}, async (a) => {
+      const page = loadPage(a, KEY);
+      await page.settle();
+      const one = shot('1', 11), two = shot('2', 12);
+      page.upload('one.sor', one);
+      await page.settle();
+      page.upload('two.sor', two);
+      await page.settle();
+      const rows = (await a.inject({ method: 'GET', url: '/v1/traces', headers: auth(KEY) })).json().traces as Array<{ id: string; file_name: string }>;
+      const idTwo = rows.find((t) => t.file_name === 'two.sor')!.id;
+      // a hand-added event on two.sor, then two.sor again: the page says what came back, with Undo
+      assert.equal((await a.inject({ method: 'POST', url: `/v1/traces/${idTwo}/events`, headers: auth(KEY), payload: { x_m: 1200 } })).statusCode, 201);
+      page.upload('two.sor', two);
+      await page.settle();
+      assert.notEqual(page.byId('restore-msg').textContent, '', 'the Restored callout is up');
+      // one.sor open, compared with two.sor
+      page.openRow('one.sor');
+      await page.settle();
+      page.byId('cmp-with').value = idTwo;
+      page.byId('cmp-form').dispatch('submit');
+      await page.settle();
+      assert.notEqual(page.byId('cmp-out').textContent, '', 'a comparison is shown');
+      press(page, 'Delete two.sor from the server');
+      await page.settle();
+      press(page, 'Delete two.sor now');
+      await page.settle();
+      assert.equal(page.byId('trace-file').textContent, 'one.sor', 'the open trace stays');
+      assert.equal(page.byId('cmp-out').textContent, '', 'the comparison with the deleted trace is gone');
+      assert.equal(page.byId('restore-msg').textContent, '', 'so is its Restored callout');
+    });
+  });
 });

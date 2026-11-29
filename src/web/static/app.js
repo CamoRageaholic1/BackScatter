@@ -967,6 +967,9 @@
     var wasOpen = state.traceId === id;
     if (state.cable && state.cable.body && (state.cable.body.trace_ids || []).indexOf(id) >= 0) { state.cable = null; renderCable(); }
     if (state.overlay && state.overlay.id === id) { state.overlay = null; draw(); }
+    // a comparison with the deleted trace, and a re-upload's Restored callout (its Undo would act on a trace that is gone)
+    if ((state.compare && state.compare.other === id) || (state.compareErr && state.compareOther === id)) { state.compare = null; state.compareErr = null; state.overlay = null; renderCompare(); renderLegend(); draw(); }
+    if (state.restored[id] || state.dropped[id]) { delete state.restored[id]; delete state.dropped[id]; renderRestored(); }
     delete state.forms[id];
     // (its unsent length goes with it, and with it the leave-page prompt when it was the last one)
     setUnsent(id, undefined);
@@ -2708,6 +2711,8 @@
     btn.disabled = true;
     btn.classList.add('busy');
     state.compareErr = null;
+    // which trace the shown comparison (or its error) is with
+    state.compareOther = other;
     api('/v1/compare', { json: body }).then(function (r) {
       if (id !== state.traceId) return;
       state.compare = { res: r, other: other };
