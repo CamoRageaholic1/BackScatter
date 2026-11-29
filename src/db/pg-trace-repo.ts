@@ -57,7 +57,7 @@ import type { Analysis, AnalyzeFn, InheritFn, ManualEventRecord, PutOptions, Sto
 import { cleanExpected, cleanManual, headerFromMeta, headerOf, isTraceId, traceIdOf } from '../store.js';
 import type { MutateResult, RepoStats, TraceRepo } from '../trace-repo.js';
 import { adopt, AnalysisCache, cacheKey, type CachedAnalysis } from './analysis-cache.js';
-import { DbError, type Db, type Queryable } from './db.js';
+import { DbError, SQLSTATE, type Db, type Queryable } from './db.js';
 import * as SQL from './sql.js';
 
 /** Tries of one read-modify-write before it gives up (each try is a fresh read after another write got in first). */
@@ -147,6 +147,9 @@ const mb = (n: number): string => {
   return `${v < 10 ? v.toFixed(1) : Math.round(v)} MB`;
 };
 const RETRY = Symbol('retry');
+const STALE = Symbol('stale');
+/** Thrown inside an upload's transaction when the principal id this instance remembers names no row. */
+class StaleOwner extends Error {}
 /** Thrown inside a transaction to roll back what it wrote and try again. */
 class Retry extends Error {}
 
@@ -227,9 +230,7 @@ export class PgTraceRepo implements TraceRepo {
       return null;
     }
     if (p.kind === 'person' && !p.person) throw new Error('trace store: a person principal without an identity');
-    // The organization is part of the key: the same owner id or person asked for under another organization is looked up
-    // again (and is not this one's principal).
-    const key = p.kind === 'person' ? `${org}\np\n${p.person!.issuer}\n${p.person!.subject}` : `${org}\n${p.kind}\n${p.ownerKey}`;
+    const key = this.ownerCacheKey(org, p);
     const known = this.ownerIds.get(key);
     if (known) return { org, owner: known };
     const find = async () => {
@@ -250,6 +251,19 @@ export class PgTraceRepo implements TraceRepo {
     if (this.ownerIds.size >= 10_000) this.ownerIds.clear();
     this.ownerIds.set(key, id);
     return { org, owner: id };
+  }
+
+  /** The organization is part of the key: the same owner id or person under another organization is another principal. */
+  private ownerCacheKey(org: string, p: Principal): string {
+    return p.kind === 'person' ? `${org}\np\n${p.person!.issuer}\n${p.person!.subject}` : `${org}\n${p.kind}\n${p.ownerKey}`;
+  }
+
+  /**
+   * The principal's row is not there any more under the id this instance remembers (someone deleted it by hand; the
+   * service never does): forget the id, so the next lookup finds the row admission records again, or records one.
+   */
+  private forgetOwner(org: string, p: Principal): void {
+    this.ownerIds.delete(this.ownerCacheKey(org, p));
   }
 
   // ── entries ──
@@ -331,7 +345,7 @@ export class PgTraceRepo implements TraceRepo {
   /** put and putAnalyzed (no public method calls another, so a wrapper around one sees only its own callers). */
   private async store(p: Principal, bytes: Uint8Array, fileName: string, sha256: string, analysis: Analysis, opts: PutOptions): Promise<StoredTrace> {
     if (sha256Of(bytes) !== sha256) throw new Error('trace store: the sha256 given is not the bytes\' own');
-    const w = (await this.who(p, true))!;
+    let w = (await this.who(p, true))!;
     const id = traceIdOf(sha256);
     const name = cleanFileName(fileName);
     const launchM = opts.launchM;
@@ -345,6 +359,7 @@ export class PgTraceRepo implements TraceRepo {
     // is there, and intact means hashed, so a damaged file of the right size is rewritten here.
     await this.putBytes(w.org, bytes);
     let stored: { row: Row; dropped: string | null } | null = null;
+    let relooked = false;
     try {
       for (let attempt = 0; attempt < MAX_ATTEMPTS && !stored; attempt++) {
         // Outside any transaction: the row being replaced, and what the new entry keeps from it (inherit may throw).
@@ -353,7 +368,8 @@ export class PgTraceRepo implements TraceRepo {
         const keep = await this.carried(p, w, prev, sha256, bytes, mine, opts.inherit);
         const r = await this.db.transaction(async (tx) => {
           // Lock order, the same in every transaction here: the principal, its trace row, the blob row, the blob's lock.
-          await tx.query(SQL.PRINCIPAL_LOCK, [w.owner]);
+          const { rows: owner } = await tx.query<{ id: string }>(SQL.PRINCIPAL_LOCK, [w.owner]);
+          if (!owner[0]) throw new StaleOwner();
           const { rows: cur } = await tx.query<{ version: number | string; sha256: string; live: boolean }>(SQL.TRACE_LOCK, [this.t(), w.org, w.owner, id]);
           const now = cur[0] ?? null;
           // The row is not the one inherit decided on: another write got in first.
@@ -376,10 +392,20 @@ export class PgTraceRepo implements TraceRepo {
           // An insert that met a row created meanwhile wrote nothing: roll back the blob reference counted above, and retry.
           if (!out[0]) throw new Retry();
           return { row: out[0], dropped };
-        }).catch((err: unknown): typeof RETRY => {
+        }).catch((err: unknown): typeof RETRY | typeof STALE => {
           if (err instanceof Retry) return RETRY;
+          // The remembered principal id names no row (PRINCIPAL_LOCK found none, or the insert's foreign key refused it).
+          if (err instanceof StaleOwner || (err instanceof DbError && err.code === SQLSTATE.foreignKeyViolation)) return STALE;
           throw err;
         });
+        if (r === STALE) {
+          // Look the principal up again, once: a second miss is not a stale id but a row that keeps going away.
+          if (relooked) throw new Error('trace store: this principal\'s row went away twice during one upload');
+          relooked = true;
+          this.forgetOwner(w.org, p);
+          w = (await this.who(p, true))!;
+          continue;
+        }
         if (r !== RETRY) stored = r;
       }
     } catch (err) {
