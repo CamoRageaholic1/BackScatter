@@ -57,7 +57,7 @@ import type { Analysis, AnalyzeFn, InheritFn, ManualEventRecord, PutOptions, Sto
 import { cleanExpected, cleanManual, headerFromMeta, headerOf, isTraceId, traceIdOf } from '../store.js';
 import type { MutateResult, RepoStats, TraceRepo } from '../trace-repo.js';
 import { adopt, AnalysisCache, cacheKey, type CachedAnalysis } from './analysis-cache.js';
-import type { Db, Queryable } from './db.js';
+import { DbError, type Db, type Queryable } from './db.js';
 import * as SQL from './sql.js';
 
 /** Tries of one read-modify-write before it gives up (each try is a fresh read after another write got in first). */
@@ -79,7 +79,17 @@ export interface PgTraceRepoOptions {
   cacheMaxAgeMs?: number;
   /** A fixed clock (the tests). Unset: the database's own clock, so every instance agrees on what has expired. */
   now?: () => number;
+  /**
+   * How old a stored file with no blob row must be before the retention sweep removes it (default ORPHAN_GRACE_MS). Its
+   * age is by the file system's clock, not `now`.
+   */
+  orphanGraceMs?: number;
+  /** Where the driver's warnings go (the service's logger). Default: console.warn. One line, a digest prefix at most. */
+  warn?: (msg: string) => void;
 }
+
+/** A file older than this with no blob row belongs to no upload still running: the orphan pass may remove it. */
+export const ORPHAN_GRACE_MS = 60 * 60_000;
 
 /** A trace row as the statements return it (bigint and timestamp columns come back as the driver parses them). */
 interface Row {
@@ -118,6 +128,8 @@ const ms = (v: Date | string): number => {
   if (!Number.isFinite(t)) throw new Error('trace store: a timestamp the database returned could not be read');
   return t;
 };
+/** An error's kind for a log line: a DbError's SQLSTATE, else its name (never its message, which can quote a value). */
+const errName = (err: unknown): string => (err instanceof DbError ? `SQLSTATE ${err.code}` : err instanceof Error ? err.name : 'error');
 const RETRY = Symbol('retry');
 /** Thrown inside a transaction to roll back what it wrote and try again. */
 class Retry extends Error {}
@@ -139,6 +151,10 @@ export class PgTraceRepo implements TraceRepo {
   private readonly clock?: () => number;
   private readonly cache: AnalysisCache;
   private sweepTimer: NodeJS.Timeout | null;
+  private readonly orphanGraceMs: number;
+  private readonly warn: (msg: string) => void;
+  /** Where this instance's next orphan pass goes on from (the last digest it looked at; null: from the first). */
+  private orphanCursor: string | null = null;
   /** Ids that never change once the database has them (an organization's, a principal's): rows of either are never deleted. */
   private readonly orgIds = new Map<string, string>();
   private readonly ownerIds = new Map<string, string>();
@@ -152,6 +168,9 @@ export class PgTraceRepo implements TraceRepo {
     this.ttlMs = o.ttlMs;
     this.maxPerOwner = o.maxPerOwner ?? Number.MAX_SAFE_INTEGER;
     this.clock = o.now;
+    this.orphanGraceMs = o.orphanGraceMs ?? ORPHAN_GRACE_MS;
+    if (!(this.orphanGraceMs >= 0)) throw new Error('trace store: the orphan grace period must not be negative');
+    this.warn = o.warn ?? ((m) => console.warn(m));
     const maxAgeMs = o.cacheMaxAgeMs ?? o.ttlMs;
     this.cache = new AnalysisCache({ maxBytes: o.cacheBytes ?? 512 * 1024 * 1024, maxAgeMs, ...(o.now ? { now: o.now } : {}) });
     // An instance nobody asks still lets go of old entries; the timer never keeps the process alive.
@@ -222,7 +241,7 @@ export class PgTraceRepo implements TraceRepo {
     return this.cache.through(cacheKey(w.org, row.sha256, launchM), async () => {
       const b = bytes ?? (await this.blobs.get(w.org, row.sha256));
       if (!b) {
-        console.warn(`trace store: the file of a stored trace (${row.sha256.slice(0, 12)}...) is missing; the trace reads as absent until the same file is uploaded again`);
+        this.warn(`trace store: the file of a stored trace (${row.sha256.slice(0, 12)}...) is missing; the trace reads as absent until the same file is uploaded again`);
         return null;
       }
       const info = { fileName: row.file_name, sha256: row.sha256, launchM };
@@ -344,8 +363,8 @@ export class PgTraceRepo implements TraceRepo {
       }
     } catch (err) {
       // The refusal or the failure is what the caller must see. If the clean-up fails too (the database is gone), the bytes
-      // stay behind with no row: unreachable by any trace, used again if the same file is uploaded, and left for the
-      // retention sweep (the plan's step I9) otherwise.
+      // stay behind with no row: unreachable by any trace, used again if the same file is uploaded, and otherwise removed
+      // by the retention sweep's orphan pass once older than its grace period (sweepOrphans).
       await this.releaseBlob(w.org, sha256).catch(() => undefined);
       throw err;
     }
@@ -459,7 +478,14 @@ export class PgTraceRepo implements TraceRepo {
     if (!r) return false;
     if (r.dropped) {
       this.cache.dropBytes(w.org, r.sha256);
-      await this.releaseBlob(w.org, r.sha256);
+      // The trace is deleted (committed): that is what the caller is told, and what the route audits. A file that cannot
+      // be removed now (the database or the disk failed between the two steps) has no blob row, so nothing can read it,
+      // and the retention sweep's orphan pass removes it later.
+      try {
+        await this.releaseBlob(w.org, r.sha256);
+      } catch (err) {
+        this.warn(`trace store: the file of a deleted trace (${r.sha256.slice(0, 12)}...) could not be removed now (${errName(err)}); the retention sweep removes it later`);
+      }
     }
     return r.live;
   }
@@ -487,13 +513,18 @@ export class PgTraceRepo implements TraceRepo {
    * TRACE_RETENTION_DAYS, in either direction, each trace expires that many days after its last upload, and one past its
    * new expiry is deleted by the same run. While instances with two settings run side by side (a rolling deploy), each
    * sweep sets its own; the last setting standing wins once the old instances are gone. `retimed` counts those rows.
+   *
+   * After it, when it had the lock, the orphan pass (sweepOrphans, at most `orphanFiles` files a run): a file under this
+   * organization's folder with no blob row and older than the grace period is removed under the blob rule. Such a file is
+   * left when the removal after a delete or a failed upload could not run. `orphans` counts the files it removed.
    */
-  async sweepExpired(o: { orgSlug: string; batch?: number; maxBatches?: number; retimeBatch?: number; maxRetimeBatches?: number }): Promise<{ swept: boolean; traces: number; blobs: number; retimed: number }> {
+  async sweepExpired(o: { orgSlug: string; batch?: number; maxBatches?: number; retimeBatch?: number; maxRetimeBatches?: number; orphanFiles?: number }): Promise<{ swept: boolean; traces: number; blobs: number; retimed: number; orphans: number }> {
     const batch = o.batch ?? 500;
     const maxBatches = o.maxBatches ?? 20;
     const retimeBatch = o.retimeBatch ?? 1000;
     const maxRetimeBatches = o.maxRetimeBatches ?? 100;
-    for (const n of [batch, maxBatches, retimeBatch, maxRetimeBatches]) {
+    const orphanFiles = o.orphanFiles ?? 5000;
+    for (const n of [batch, maxBatches, retimeBatch, maxRetimeBatches, orphanFiles]) {
       if (!Number.isSafeInteger(n) || n < 1) throw new Error('trace store: the sweep batch and count must be positive whole numbers');
     }
     // This deployment's organization only: its files are in this BLOB_DIR, and another organization's are not.
@@ -536,7 +567,7 @@ export class PgTraceRepo implements TraceRepo {
             else {
               // The count drifted low: a trace still names these bytes. Keep them, set the count right, and go on.
               const { rows: fixed } = await tx.query<{ refs: number | string }>(SQL.BLOB_RECOUNT, [b.org, b.sha256]);
-              console.warn(`trace store: the retention sweep found the reference count of a stored file (${b.sha256.slice(0, 12)}...) too low and set it to ${Number(fixed[0]?.refs ?? 0)}; the file is kept`);
+              this.warn(`trace store: the retention sweep found the reference count of a stored file (${b.sha256.slice(0, 12)}...) too low and set it to ${Number(fixed[0]?.refs ?? 0)}; the file is kept`);
             }
           }
         }
@@ -551,12 +582,43 @@ export class PgTraceRepo implements TraceRepo {
           // Counted only when a file was there and is gone (the release keeps it when an upload took it back meanwhile).
           if (await this.releaseBlob(d.org, d.sha256)) blobs++;
         } catch (err) {
-          console.warn(`trace store: the retention sweep could not remove the file of an expired trace (${d.sha256.slice(0, 12)}...): ${err instanceof Error ? err.name : 'error'}`);
+          this.warn(`trace store: the retention sweep could not remove the file of an expired trace (${d.sha256.slice(0, 12)}...): ${errName(err)}`);
         }
       }
       if (r.n < batch) break;
     }
-    return { swept, traces, blobs, retimed };
+    const orphans = swept ? await this.sweepOrphans(org, orphanFiles) : 0;
+    return { swept, traces, blobs, retimed, orphans };
+  }
+
+  /**
+   * One orphan pass: the next `limit` files of the organization's folder, going on from where this instance's last pass
+   * stopped (and from the first again after the last), so every file is looked at in turn however many there are. A file
+   * with a blob row is in use. One with none, older than the grace period, is removed by releaseBlob: under the blob's
+   * lock, and only if no row appeared meanwhile. The grace period keeps the files of uploads still running out of it (an
+   * upload writes its file before its row; the blob rule would put the file back anyway). A file that cannot be removed is
+   * logged and looked at again on a later pass. Returns how many it removed.
+   */
+  private async sweepOrphans(org: string, limit: number): Promise<number> {
+    const listed = await this.blobs.list(org, this.orphanCursor, limit);
+    this.orphanCursor = listed.length < limit ? null : listed[listed.length - 1].sha256;
+    if (!listed.length) return 0;
+    const { rows } = await this.db.query<{ sha256: string }>(SQL.BLOB_ROWS_AMONG, [org, listed.map((f) => f.sha256)]);
+    const used = new Set(rows.map((r) => r.sha256));
+    const before = Date.now() - this.orphanGraceMs;
+    let removed = 0;
+    for (const f of listed) {
+      if (used.has(f.sha256) || f.mtimeMs > before) continue;
+      try {
+        if (await this.releaseBlob(org, f.sha256)) {
+          this.cache.dropBytes(org, f.sha256);
+          removed++;
+        }
+      } catch (err) {
+        this.warn(`trace store: the retention sweep could not remove a stored file no trace uses (${f.sha256.slice(0, 12)}...): ${errName(err)}`);
+      }
+    }
+    return removed;
   }
 
   /** This instance's analysis cache (what it holds in memory); the traces themselves are in the database. */

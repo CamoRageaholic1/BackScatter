@@ -252,5 +252,8 @@ RETURNING refs`;
 
 export const BLOB_ROW = `SELECT refs FROM blobs WHERE org_id = $1 AND sha256 = $2`;
 
+/** Which of these digests ($2, the files one orphan pass looks at) the organization ($1) has a blob row for. */
+export const BLOB_ROWS_AMONG = `SELECT sha256 FROM blobs WHERE org_id = $1 AND sha256 = ANY($2::text[])`;
+
 /** The lock every change to one blob's file takes, for the rest of its transaction (src/db/pg-trace-repo.ts, the blob rule). */
 export const BLOB_LOCK = `SELECT pg_advisory_xact_lock(hashtextextended('backscatter-api:blob:' || $1::text || ':' || $2::text, 0))`;

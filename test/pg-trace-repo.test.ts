@@ -8,11 +8,11 @@
  * simulated plant only.
  */
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { sha256Of } from '../src/blob-store.js';
-import type { Db, Queryable } from '../src/db/db.js';
+import { DbError, type Db, type Queryable } from '../src/db/db.js';
 import { ensureOrg, PgTraceRepo } from '../src/db/pg-trace-repo.js';
 import * as SQL from '../src/db/sql.js';
 import { DEFAULT_ORG_ID, principalFor, type Principal } from '../src/principal.js';
@@ -541,7 +541,7 @@ describe(`the database driver (${tdb.kind})`, () => {
     // Lowered to 30 days (the same database, an instance started with the new setting), 40 days after the first upload.
     k.clock.t = T0 + 40 * DAY;
     const low = k.another({ ttlMs: 30 * DAY });
-    assert.deepEqual(await low.sweepExpired({ orgSlug: DEFAULT_ORG_ID }), { swept: true, traces: 1, blobs: 1, retimed: 2 });
+    assert.deepEqual(await low.sweepExpired({ orgSlug: DEFAULT_ORG_ID }), { swept: true, traces: 1, blobs: 1, retimed: 2, orphans: 0 });
     assert.equal(await low.get(me, a.id), null, 'past 30 days since its last upload: deleted by the same sweep');
     const lowB = (await low.get(me, b.id))!;
     assert.ok(lowB.expiresAt <= (await upload(b.id)) + 30 * DAY, 'at most its last upload plus 30 days');
@@ -549,9 +549,9 @@ describe(`the database driver (${tdb.kind})`, () => {
 
     // Raised to 365 days again: the trace still held gets the longer retention, from its own last upload.
     const high = k.another({ ttlMs: 365 * DAY });
-    assert.deepEqual(await high.sweepExpired({ orgSlug: DEFAULT_ORG_ID }), { swept: true, traces: 0, blobs: 0, retimed: 1 });
+    assert.deepEqual(await high.sweepExpired({ orgSlug: DEFAULT_ORG_ID }), { swept: true, traces: 0, blobs: 0, retimed: 1, orphans: 0 });
     assert.equal((await high.get(me, b.id))!.expiresAt, T0 + 15 * DAY + 365 * DAY);
-    assert.deepEqual(await high.sweepExpired({ orgSlug: DEFAULT_ORG_ID }), { swept: true, traces: 0, blobs: 0, retimed: 0 }, 'a rerun changes nothing');
+    assert.deepEqual(await high.sweepExpired({ orgSlug: DEFAULT_ORG_ID }), { swept: true, traces: 0, blobs: 0, retimed: 0, orphans: 0 }, 'a rerun changes nothing');
     assert.deepEqual(await invariants(k), { refMismatch: 0, rowWithoutFile: 0, fileWithoutRow: 0, traceWithoutBlob: 0 });
   });
 
@@ -559,8 +559,8 @@ describe(`the database driver (${tdb.kind})`, () => {
     const k = await open({ ttlMs: 365 * DAY });
     for (const c of ['r1', 'r2', 'r3', 'r4', 'r5']) await analyzeBytes(k.ctx, fakeSor({ comment: c }), `${c}.sor`);
     const low = k.another({ ttlMs: 30 * DAY });
-    assert.deepEqual(await low.sweepExpired({ orgSlug: DEFAULT_ORG_ID, retimeBatch: 2, maxRetimeBatches: 2 }), { swept: true, traces: 0, blobs: 0, retimed: 4 });
-    assert.deepEqual(await low.sweepExpired({ orgSlug: DEFAULT_ORG_ID, retimeBatch: 2, maxRetimeBatches: 2 }), { swept: true, traces: 0, blobs: 0, retimed: 1 });
+    assert.deepEqual(await low.sweepExpired({ orgSlug: DEFAULT_ORG_ID, retimeBatch: 2, maxRetimeBatches: 2 }), { swept: true, traces: 0, blobs: 0, retimed: 4, orphans: 0 });
+    assert.deepEqual(await low.sweepExpired({ orgSlug: DEFAULT_ORG_ID, retimeBatch: 2, maxRetimeBatches: 2 }), { swept: true, traces: 0, blobs: 0, retimed: 1, orphans: 0 });
     const left = Number((await k.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM traces WHERE expires_at <> last_upload_at + interval '30 days'`)).rows[0].n);
     assert.equal(left, 0);
     // Another instance holding the retention lock: this one changes nothing and says it did not sweep.
@@ -568,7 +568,84 @@ describe(`the database driver (${tdb.kind})`, () => {
       ttlMs: 365 * DAY,
       db: { ...k.db, query: (q, p) => k.db.query(q, p), exec: (q) => k.db.exec(q), close: async () => undefined, transaction: (fn) => k.db.transaction((tx) => fn({ exec: (q) => tx.exec(q), query: async (q, p) => (q === SQL.RETENTION_LOCK ? ({ rows: [{ got: false }], rowCount: 1 } as never) : tx.query(q, p)) })) },
     });
-    assert.deepEqual(await held.sweepExpired({ orgSlug: DEFAULT_ORG_ID }), { swept: false, traces: 0, blobs: 0, retimed: 0 });
+    assert.deepEqual(await held.sweepExpired({ orgSlug: DEFAULT_ORG_ID }), { swept: false, traces: 0, blobs: 0, retimed: 0, orphans: 0 });
     assert.equal(Number((await k.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM traces WHERE expires_at = last_upload_at + interval '30 days'`)).rows[0].n), 5);
+  });
+
+  /** A Db whose blob lock fails: the step that removes a file after its last trace went cannot run. */
+  const lockFails = (db: Db): Db => {
+    const wrap = (q: Queryable): Queryable => ({ exec: (x) => q.exec(x), query: async (x, p) => (x === SQL.BLOB_LOCK ? Promise.reject(new DbError('57P01')) : q.query(x, p)) });
+    return { ...wrap(db), transaction: (fn) => db.transaction((tx) => fn(wrap(tx))), close: async () => undefined };
+  };
+  const age = (root: string, ms: number) => {
+    const t = new Date(Date.now() - ms);
+    for (const f of blobFiles(root)) utimesSync(join(root, f), t, t);
+  };
+
+  it("a delete whose file cannot be removed still deletes and says so; the sweep's orphan pass removes the file once past its grace period", async () => {
+    const k = await open();
+    const a = (await analyzeBytes(k.ctx, fakeSor({ comment: 'orphan' }), 'a.sor')).stored;
+    const said: string[] = [];
+    const broken = k.another({ db: lockFails(k.db), warn: (m) => said.push(m) });
+    assert.equal(await broken.delete(me, a.id), true, 'the trace is deleted, and the caller told so');
+    assert.equal(said.length, 1);
+    assert.match(said[0], /could not be removed now \(SQLSTATE 57P01\); the retention sweep removes it later/);
+    assert.doesNotMatch(said[0], new RegExp(a.sha256), 'a digest prefix only');
+    const count = async (t: string) => Number((await k.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${t}`)).rows[0].n);
+    assert.deepEqual([await count('traces'), await count('blobs'), blobFiles(k.root).length], [0, 0, 1], 'no row, one file');
+    assert.deepEqual(await k.repo.sweepExpired({ orgSlug: DEFAULT_ORG_ID }), { swept: true, traces: 0, blobs: 0, retimed: 0, orphans: 0 }, 'younger than the grace period: kept');
+    assert.equal(blobFiles(k.root).length, 1);
+    age(k.root, 2 * 3600_000);
+    assert.deepEqual(await k.repo.sweepExpired({ orgSlug: DEFAULT_ORG_ID }), { swept: true, traces: 0, blobs: 0, retimed: 0, orphans: 1 });
+    assert.deepEqual(blobFiles(k.root), [], 'files 0');
+    assert.deepEqual(await invariants(k), { refMismatch: 0, rowWithoutFile: 0, fileWithoutRow: 0, traceWithoutBlob: 0 });
+  });
+
+  it('the orphan pass keeps a file a trace uses, however old, and one an upload brought back under the lock', async () => {
+    const k = await open();
+    const a = (await analyzeBytes(k.ctx, fakeSor({ comment: 'held' }), 'held.sor')).stored;
+    age(k.root, 30 * 86_400_000);
+    assert.deepEqual(await k.repo.sweepExpired({ orgSlug: DEFAULT_ORG_ID }), { swept: true, traces: 0, blobs: 0, retimed: 0, orphans: 0 });
+    assert.equal(blobFiles(k.root).length, 1, 'a file with a row stays');
+    assert.ok(await k.another().get(me, a.id));
+    // A row that appears between the pass's look and its removal (an upload of the same bytes) keeps the file: the
+    // removal checks again under the blob's lock.
+    const b = fakeSor({ comment: 'raced' });
+    const gone = (await analyzeBytes(k.ctx, b, 'raced.sor')).stored;
+    await k.another({ db: lockFails(k.db), warn: () => undefined }).delete(me, gone.id);
+    age(k.root, 2 * 3600_000);
+    const racing = k.another({ db: hookDb(k.db, SQL.BLOB_ROWS_AMONG, async () => void (await analyzeBytes(k.ctx, b, 'raced.sor'))) });
+    assert.deepEqual(await racing.sweepExpired({ orgSlug: DEFAULT_ORG_ID }), { swept: true, traces: 0, blobs: 0, retimed: 0, orphans: 0 });
+    assert.equal(blobFiles(k.root).length, 2);
+    assert.deepEqual(await invariants(k), { refMismatch: 0, rowWithoutFile: 0, fileWithoutRow: 0, traceWithoutBlob: 0 });
+  });
+
+  it('the orphan pass is bounded per run and goes on from where it stopped, so every file is looked at in turn', async () => {
+    const k = await open();
+    const ids: string[] = [];
+    for (const c of ['o1', 'o2', 'o3']) ids.push((await analyzeBytes(k.ctx, fakeSor({ comment: c }), `${c}.sor`)).stored.id);
+    const broken = k.another({ db: lockFails(k.db), warn: () => undefined });
+    for (const id of ids) await broken.delete(me, id);
+    age(k.root, 2 * 3600_000);
+    const sweeper = k.another();
+    const run = async () => (await sweeper.sweepExpired({ orgSlug: DEFAULT_ORG_ID, orphanFiles: 2 })).orphans;
+    assert.deepEqual([await run(), blobFiles(k.root).length], [2, 1]);
+    assert.deepEqual([await run(), blobFiles(k.root).length], [1, 0]);
+    assert.equal(await run(), 0);
+  });
+
+  it('a failed upload whose clean-up fails too leaves its file to the orphan pass', async () => {
+    const k = await open();
+    // The upload's transaction fails, and so does the removal of the file it wrote.
+    const failing: Db = (() => {
+      const wrap = (q: Queryable): Queryable => ({ exec: (x) => q.exec(x), query: async (x, p) => (x === SQL.TRACE_INSERT || x === SQL.BLOB_LOCK ? Promise.reject(new DbError('57P01')) : q.query(x, p)) });
+      return { ...wrap(k.db), transaction: (fn) => k.db.transaction((tx) => fn(wrap(tx))), close: async () => undefined };
+    })();
+    const up = k.another({ db: failing });
+    await assert.rejects(analyzeBytes(k.ctxOf(up), fakeSor({ comment: 'failed' }), 'f.sor'), (e: unknown) => e instanceof DbError);
+    assert.equal(blobFiles(k.root).length, 1, 'the file stayed behind');
+    age(k.root, 2 * 3600_000);
+    assert.equal((await k.repo.sweepExpired({ orgSlug: DEFAULT_ORG_ID })).orphans, 1);
+    assert.deepEqual(blobFiles(k.root), []);
   });
 });

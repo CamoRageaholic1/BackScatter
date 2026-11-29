@@ -38,6 +38,18 @@ export interface BlobStore {
   has(orgId: string, sha256: string, size: number): Promise<boolean>;
   /** Remove the bytes stored under this digest. False when there were none. */
   delete(orgId: string, sha256: string): Promise<boolean>;
+  /**
+   * The digests stored for the organization in digest order, after `after` (null: from the first), at most `limit`, each
+   * with its file's modification time (the retention sweep's look for files no trace uses). Plain files with a digest
+   * name only: temporary files, links and anything else are not listed.
+   */
+  list(orgId: string, after: string | null, limit: number): Promise<StoredBlob[]>;
+}
+
+export interface StoredBlob {
+  sha256: string;
+  /** The file's modification time (ms since the epoch, the file system's clock). */
+  mtimeMs: number;
 }
 
 /** A blob key that is not one: a caller bug or a hostile value, refused before any path is built. */
@@ -58,6 +70,8 @@ export class BlobLayoutError extends Error {
 
 const ORG_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SHA_RE = /^[a-f0-9]{64}$/;
+/** A prefix folder: the digest's first two hex characters. */
+const PREFIX_RE = /^[a-f0-9]{2}$/;
 /** A temporary file of an unfinished write: <digest>.<16 hex>.tmp. */
 const TMP_RE = /^[a-f0-9]{64}\.[a-f0-9]{16}\.tmp$/;
 /** A temporary file older than this belongs to no write still running. */
@@ -202,6 +216,40 @@ export class FolderBlobStore implements BlobStore {
     await rm(p.file, { force: true });
     this.warned.delete(p.file);
     return true;
+  }
+
+  /**
+   * The organization folder must be a plain folder (BlobLayoutError otherwise, as everywhere). A prefix folder that is not
+   * one (a link, a file) is skipped, never followed: the sweep that calls this goes on past it.
+   */
+  async list(orgId: string, after: string | null, limit: number): Promise<StoredBlob[]> {
+    if (!isBlobOrg(orgId)) throw new BlobKeyError('organization');
+    if (after !== null && !isSha256(after)) throw new BlobKeyError('digest');
+    if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('blob store: the list limit must be a positive whole number');
+    const org = join(this.root, orgId);
+    const st = await lstatOrNull(org);
+    if (!st) return [];
+    if (!st.isDirectory()) throw new BlobLayoutError();
+    const from = after ? after.slice(0, 2) : '';
+    const prefixes = (await readdir(org)).filter((p) => PREFIX_RE.test(p) && p >= from).sort();
+    const out: StoredBlob[] = [];
+    for (const pre of prefixes) {
+      const dir = join(org, pre);
+      if (!(await lstatOrNull(dir))?.isDirectory()) continue;
+      let names: string[];
+      try {
+        names = await readdir(dir);
+      } catch {
+        continue;
+      }
+      for (const n of names.filter((x) => SHA_RE.test(x) && x.startsWith(pre) && (!after || x > after)).sort()) {
+        const fst = await lstatOrNull(join(dir, n));
+        if (!fst?.isFile()) continue;
+        out.push({ sha256: n, mtimeMs: fst.mtimeMs });
+        if (out.length >= limit) return out;
+      }
+    }
+    return out;
   }
 
   /**
