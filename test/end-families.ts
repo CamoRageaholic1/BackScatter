@@ -599,6 +599,9 @@ export const FAMILY_GATES: Array<{ term: string; family: string; name: string }>
   { term: 'echo skip reads the tail tops', family: 'echoes the proof must read', name: '1000 ns, -20 dB connector 1.5 W before a -14.7 dB break at 3000 m, port -35 dB, expected 2B +0 allowance, end on the echo' },
   { term: 'echo sources a pulse width apart', family: 'echoes the proof must read', name: '100 ns, -35 dB connector 1.5 W before a -14.7 dB break at 3000 m, port -35 dB, expected 2B +0 allowance, end on the echo' },
   { term: 'echo sources a pulse width apart', family: 'echoes the proof must read', name: "100 ns, a 500 m launch cable compensated by a user offset, a -35 dB connector 1.5 W before a -14.7 dB break at 3000 m past it, port -35 dB, seed 11, expected and table end on the port's echo" },
+  // an echo whose last reflection lies more than half the tolerance before it is an echo (echoTable's find, round
+  // fifteen): the connector and break's double bounce rises out of the break's tail 1.45 W past the break's top
+  { term: 'echo past its last reflection', family: 'the edge of the allowance, the break further out', name: '3000 ns, 0.3 dB -20 dB connector 2 W before a -30 dB break at 22500 m, table end -30 dB and expected 584.2 m past it, break 2.5 times further out' },
   // a lone reflection past a strong reflective end, with only noise between them, never proves light past the end:
   // cannot tell, the range from the end to the reflection (analyze.ts loneAfterStrongEnd): the review's case 2c
   { term: 'lone reflection past a strong end', family: 'echoes the proof must read', name: '10000 ns, a 1 dB -45 dB connector 8 W before a -14.7 dB break at 33168 m, not listed, table end on its echo, expected far' },
