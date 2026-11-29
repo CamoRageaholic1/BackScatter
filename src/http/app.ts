@@ -5,6 +5,7 @@
  * request ids, security headers, per-key rate limit, and no secrets or file contents in logs.
  */
 import { randomUUID } from 'node:crypto';
+import { Transform, type Readable } from 'node:stream';
 import multipart from '@fastify/multipart';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
@@ -54,7 +55,7 @@ import { SECURITY_TXT_EXPIRES, SECURITY_TXT_PATH, securityTxt, securityTxtNeedsR
 import { PUBLIC_ASSET_ROUTES, registerAssets } from '../web/assets.js';
 import { buildOpenApi } from './openapi.js';
 import { AskJsonBody, PlotQuery, ReviewBody, CableBody, CableReportBody, ExpectedLengthBody, CompareBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, QualityQuery, ReportQuery, SamplesQuery, TermsAcceptBody, TraceIdParam, UploadQuery } from './schemas.js';
-import { corsHeaders, crossSiteWrite, hostAllowed, JSON_CSP, peerIsLocal, presentedKey, RateLimiter, securityHeaders } from './security.js';
+import { BodyBudget, corsHeaders, crossSiteWrite, hostAllowed, JSON_CSP, peerIsLocal, presentedKey, RateLimiter, securityHeaders } from './security.js';
 import { Gate, looksLikeJwt, type FetchText } from './gate.js';
 
 export interface AppOptions {
@@ -100,6 +101,8 @@ declare module 'fastify' {
     principal: Principal | null;
     /** The X-Request-Id the client sent, when it matches the id pattern. Never the request's own id (`req.id` is always the server's). */
     clientRequestId: string | null;
+    /** Whose rate-limit bucket this request paid from and how much (POST /mcp pays the rest once it knows the tool); null on the public paths. */
+    rate: { key: string; paid: number } | null;
   }
   interface FastifyInstance {
     /** What main.ts needs to stop the service and reopen the audit file. */
@@ -167,7 +170,7 @@ function keySeen(scopes: readonly Scope[]): AdmitInfo {
 }
 
 /** The rate-limit cost of a route, from the matched route pattern (see scopeFor). */
-function costFor(method: string, path: string): number {
+export function costFor(method: string, path: string): number {
   const route = `${method} ${path}`;
   return route === 'POST /v1/traces/:id/review' ? RATE_COST.review
     : route.startsWith('POST /v1/ask') ? RATE_COST.ask
@@ -183,6 +186,28 @@ function costFor(method: string, path: string): number {
  * the count is spelled out as a function, and the socket peer itself (hop 0) counts as a proxy only when its
  * address is loopback or private: a public peer that connects directly cannot choose its own client address.
  */
+/**
+ * What one MCP tool call costs, the same as the HTTP route that does the same work: an upload (analyze_trace with a file),
+ * a comparison or a picture costs `heavy`, the cable batch `cable`, everything else `default`. POST /mcp pays `default` (or
+ * `heavy` for a body over MCP_HEAVY_BYTES) before its body is read; the handler takes the rest once it knows the tool.
+ */
+export function mcpToolCost(body: unknown): number {
+  const b = body && typeof body === 'object' && !Array.isArray(body) ? (body as { method?: unknown; params?: { name?: unknown; arguments?: unknown } }) : null;
+  if (!b || b.method !== 'tools/call' || !b.params || typeof b.params !== 'object') return RATE_COST.default;
+  const name = b.params.name;
+  if (name === 'cable_summary') return RATE_COST.cable;
+  if (name === 'compare_traces' || name === 'trace_plot') return RATE_COST.heavy;
+  if (name === 'analyze_trace') {
+    const a = b.params.arguments;
+    return a && typeof a === 'object' && typeof (a as { sor_base64?: unknown }).sor_base64 === 'string' ? RATE_COST.heavy : RATE_COST.default;
+  }
+  return RATE_COST.default;
+}
+/** An MCP body larger than this pays the heavy cost before it is read, whatever it asks for. */
+export const MCP_HEAVY_BYTES = 1024 * 1024;
+/** The most a JSON body may carry on the two upload routes (POST /v1/traces, POST /v1/ask): the file goes as multipart or octet-stream. */
+export const UPLOAD_JSON_MAX = 64 * 1024;
+
 const trustHops = (n: number) => (address: string, hop: number) => hop < n && (hop > 0 || peerIsLocal(address));
 
 const PUBLIC = new Set(['GET /healthz', 'HEAD /healthz', 'GET /', 'HEAD /', 'GET /favicon.svg', 'HEAD /favicon.svg', `GET ${SECURITY_TXT_PATH}`, `HEAD ${SECURITY_TXT_PATH}`, ...PUBLIC_ASSET_ROUTES]);
@@ -212,6 +237,20 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   const asksByKey = new Map<string, number>();
   let asksTotal = 0;
   const limiter = new RateLimiter(config.rateLimit.perMin, config.rateLimit.burst);
+  // Request bodies being received at once (BODY_IN_FLIGHT, BODY_IN_FLIGHT_PER_KEY), checked before a body is read.
+  const bodies = new BodyBudget(config.bodies);
+  const uploadBodyLimit = config.maxUploadBytes + 64 * 1024;
+  // base64 of the largest file, plus room for the JSON-RPC envelope
+  const mcpBodyLimit = Math.ceil((config.maxUploadBytes * 4) / 3) + 256 * 1024;
+  /**
+   * What a body may count against the budget on the routes that take a file, when it sends no Content-Length: its route's
+   * limit (a multipart upload: the file and its few form fields). Other routes take at most the 1 MB JSON default.
+   */
+  const BODY_ROUTES = new Map<string, number>([
+    ['POST /v1/traces', config.maxUploadBytes + 256 * 1024],
+    ['POST /v1/ask', config.maxUploadBytes + 256 * 1024],
+    ['POST /mcp', mcpBodyLimit],
+  ]);
   const authFails = new RateLimiter(20, 10);
   const gate = config.auth.gate ? new Gate(config.auth.gate, opts.gateFetch ? { fetchText: opts.gateFetch } : {}) : null;
   const secHeaders = securityHeaders(config);
@@ -392,7 +431,8 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   await app.register(multipart, {
     limits: { fileSize: config.maxUploadBytes, files: 1, fields: 8, fieldSize: 16 * 1024, parts: 12, headerPairs: 200 },
   });
-  app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer', bodyLimit: config.maxUploadBytes }, (_req, body, done) => done(null, body));
+  // The server's 1 MB default, as for JSON: only the routes that take a file (POST /v1/traces) carry a larger limit of their own.
+  app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
 
   app.addHook('onClose', async () => {
     // The sweeper stops (a running sweep ends first), then the cache, then the pool this app opened.
@@ -404,12 +444,14 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   });
   app.decorateRequest('clientRequestId', null);
   app.decorateRequest('principal', null);
+  app.decorateRequest('rate', null);
 
   // ── request pipeline: ids, host check, CORS, auth, rate limit ──
   app.addHook('onRequest', async (req, reply) => {
     reply.header('x-request-id', req.id);
     req.user = null;
     req.principal = null;
+    req.rate = null;
     req.via = 'public';
     const sent = req.headers['x-request-id'];
     req.clientRequestId = typeof sent === 'string' && REQ_ID_RE.test(sent) ? sent : null;
@@ -524,18 +566,39 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       reply.header('retry-after', '5');
       return refuse(503, 'audit_unavailable', 'The audit log cannot be written right now, so this action is refused. Try again shortly.');
     }
-    const cost = costFor(req.method, matched);
-    const rl = limiter.take(req.via === 'none' ? 'ip:' + ip : auth.keyId, cost);
+    const routeKey = `${req.method} ${matched}`;
+    const rawLength = req.headers['content-length'];
+    const length = typeof rawLength === 'string' && /^\d+$/.test(rawLength) ? Number(rawLength) : null;
+    // POST /mcp: the default cost now, or the heavy one for a large (or unannounced) body; the handler takes the rest of
+    // what its tool costs once the body says which tool it is (mcpToolCost).
+    const cost = routeKey === 'POST /mcp' ? (length !== null && length <= MCP_HEAVY_BYTES ? RATE_COST.default : RATE_COST.heavy) : costFor(req.method, matched);
+    const rateKey = req.via === 'none' ? 'ip:' + ip : auth.keyId;
+    const rl = limiter.take(rateKey, cost);
     if (!rl.ok) {
       reply.header('retry-after', String(rl.retryAfterS));
       return refuse(429, 'rate_limited', `Rate limit exceeded (${config.rateLimit.perMin} requests per minute). Retry after ${rl.retryAfterS} s.`);
     }
+    req.rate = { key: rateKey, paid: cost };
     // With a database: the principal's row, recorded on first sight (PEOPLE_MAX caps new people), and its status read on
     // every request, so an account an administrator turned off is refused at once, whatever token or key it carries.
     // After the rate limit, so a flood cannot turn into database reads. A database error answers 503 (the error handler).
     if (backbone) {
       const adm = await backbone.directory.admit(principal, seen);
       if (!adm.ok) return refuse(adm.status, adm.code, adm.message);
+    }
+    // The routes that take a file: the body is counted against what may be held at once, per key and in all, before any of
+    // it is read (its Content-Length, at most the route's limit; without one, the route's limit). Refused, the connection
+    // is closed so the rest of the body is not sent.
+    const bodyCap = BODY_ROUTES.get(routeKey);
+    if (bodyCap !== undefined) {
+      const held = bodies.take(rateKey, length === null ? bodyCap : Math.min(length, bodyCap));
+      if (!held.ok) {
+        reply.header('retry-after', '5').header('connection', 'close');
+        return held.why === 'key'
+          ? refuse(429, 'too_many_uploads', `This key is already sending as much as it may at once (${config.bodies.perKeyBytes / (1024 * 1024)} MB of uploads). Wait for its uploads to finish, then send this one.`)
+          : refuse(503, 'uploads_busy', 'The server is receiving as many uploads as it can hold right now. Retry in a few seconds.');
+      }
+      reply.raw.once('close', held.release);
     }
   });
 
@@ -588,7 +651,10 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     if (err.code === 'FST_PARTS_LIMIT' || err.code === 'FST_FIELDS_LIMIT') return reply.code(400).send(errBody('too_many_parts', 'Too many form fields in the upload.', req));
     if (err.code === 'FST_PROTO_VIOLATION' || err.code === 'FST_INVALID_MULTIPART_CONTENT_TYPE') return reply.code(400).send(errBody('bad_multipart', 'The multipart body is malformed.', req));
     if (status === 413 || err.code === 'FST_REQ_FILE_TOO_LARGE' || err.code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
-      return reply.code(413).send(errBody('payload_too_large', `The file is over the ${config.maxUploadMb} MB limit.`, req));
+      // A route that takes a file says the file's limit; any other says its own (the 1 MB default).
+      const limit = req.routeOptions?.bodyLimit ?? 1024 * 1024;
+      const words = err.code === 'FST_REQ_FILE_TOO_LARGE' || limit >= config.maxUploadBytes ? `The file is over the ${config.maxUploadMb} MB limit.` : `The request body is over the ${limit >= 1024 * 1024 ? `${Math.round(limit / (1024 * 1024))} MB` : `${Math.round(limit / 1024)} KB`} limit for this request.`;
+      return reply.code(413).send(errBody('payload_too_large', words, req));
     }
     if (status === 415) return reply.code(415).send(errBody('unsupported_media_type', 'Unsupported Content-Type.', req));
     if (status >= 400 && status < 500) {
@@ -701,7 +767,30 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     return n;
   }
 
-  app.post('/v1/traces', { bodyLimit: config.maxUploadBytes + 64 * 1024 }, async (req, reply) => {
+  /**
+   * The two routes that take a file read it from multipart/form-data (and POST /v1/traces also from application/octet-stream)
+   * up to MAX_UPLOAD_MB; any other body (JSON, text) is at most UPLOAD_JSON_MAX, refused with 413 from its Content-Length
+   * before it is read, or as soon as more arrives when it sends none.
+   */
+  const jsonCapped = (fileTypes: readonly string[]) => async (req: FastifyRequest, _reply: FastifyReply, payload: Readable): Promise<Readable> => {
+    const ct = String(req.headers['content-type'] ?? '').toLowerCase();
+    if (fileTypes.some((t) => ct.startsWith(t))) return payload;
+    const tooLarge = () => new ServiceError(413, 'payload_too_large', `A JSON body here is at most ${UPLOAD_JSON_MAX / 1024} KB. Send the .sor file as multipart/form-data${fileTypes.includes('application/octet-stream') ? ' or application/octet-stream' : ''}.`);
+    const raw = req.headers['content-length'];
+    if (typeof raw === 'string' && /^\d+$/.test(raw) && Number(raw) > UPLOAD_JSON_MAX) throw tooLarge();
+    let seen = 0;
+    const counted = new Transform({
+      transform(chunk: Buffer, _enc, cb) {
+        seen += chunk.length;
+        if (seen > UPLOAD_JSON_MAX) cb(tooLarge());
+        else cb(null, chunk);
+      },
+    });
+    payload.on('error', (e) => counted.destroy(e));
+    return payload.pipe(counted);
+  };
+
+  app.post('/v1/traces', { bodyLimit: uploadBodyLimit, preParsing: jsonCapped(['multipart/', 'application/octet-stream']) }, async (req, reply) => {
     const up = await readUpload(req, ['launch_m']);
     // A person's own upload may replace the analysis of a file they stored before, even when a label cannot be kept
     // (non-negotiable 7): what was dropped comes back in `carried`. /v1/ask and the MCP tools never pass this.
@@ -986,7 +1075,8 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     }
   }
 
-  app.post('/v1/ask', { bodyLimit: config.maxUploadBytes + 64 * 1024 }, async (req, reply) => {
+  // The file comes as multipart (which this limit does not cover: its own limits are the upload's); a JSON body is small.
+  app.post('/v1/ask', { bodyLimit: UPLOAD_JSON_MAX, preParsing: jsonCapped(['multipart/']) }, async (req, reply) => {
     const ctx = ctxFor(req);
     // The deterministic answer alone, in the caller's unit: no model call, so it does not count against the ask limits.
     if (!req.isMultipart() && (req.body as { deterministic_only?: unknown } | null)?.deterministic_only === true) {
@@ -1124,11 +1214,22 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   });
 
   // ── MCP (Streamable HTTP, stateless, JSON responses) ──
-  const mcpBodyLimit = Math.ceil((config.maxUploadBytes * 4) / 3) + 256 * 1024;
   const mcpHandler = async (req: FastifyRequest, reply: FastifyReply) => {
     if (Array.isArray(req.body)) {
-      // One rate-limit token per request: JSON-RPC batches would multiply tool calls per token.
+      // One message per request, so each tool call pays for itself: JSON-RPC batches would multiply tool calls per payment.
       return reply.code(400).send({ jsonrpc: '2.0', error: { code: -32600, message: 'Batch requests are not supported; send one JSON-RPC message per request.' }, id: null });
+    }
+    // A tool call costs what the HTTP route doing the same work costs (mcpToolCost): the rest of it is taken now, before
+    // anything runs, from the bucket the request already paid from.
+    const owed = mcpToolCost(req.body) - (req.rate?.paid ?? 0);
+    if (owed > 0 && req.rate) {
+      const rl = limiter.take(req.rate.key, owed);
+      if (!rl.ok) {
+        auditRefusal(req, 429, 'rate_limited');
+        reply.header('retry-after', String(rl.retryAfterS));
+        return reply.code(429).send(errBody('rate_limited', `Rate limit exceeded (${config.rateLimit.perMin} requests per minute; this tool costs ${mcpToolCost(req.body)}). Retry after ${rl.retryAfterS} s.`, req));
+      }
+      req.rate = { key: req.rate.key, paid: req.rate.paid + owed };
     }
     const server = createMcpServer(ctxFor(req));
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });

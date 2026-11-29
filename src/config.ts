@@ -112,6 +112,12 @@ export interface Config {
    */
   measure: { workers: number; timeoutMs: number; deadlineMs: number; queue: number; perKey: number | null; runningPerKey: number; fairBy: 'owner' | 'request'; work: { perMinUnits: number; burstUnits: number } | null };
   ask: { deadlineMs: number; maxConcurrent: number; maxPerKey: number };
+  /**
+   * Request bodies held at once (POST /v1/traces, /v1/ask, /mcp), in bytes, checked from Content-Length before a body is read
+   * (src/http/app.ts, BodyBudget): BODY_IN_FLIGHT x MAX_UPLOAD_MB in all (503 busy beyond) and BODY_IN_FLIGHT_PER_KEY x
+   * MAX_UPLOAD_MB per key (429 too_many_uploads beyond). A body without Content-Length counts at its route's limit.
+   */
+  bodies: { totalBytes: number; perKeyBytes: number };
   auditLog: string | null;
   /** SHUTDOWN_DEADLINE_MS, or the longest request plus 20 s when unset */
   shutdownDeadlineMs: number;
@@ -355,6 +361,9 @@ const EnvSchema = z.object({
   AGENT_DEADLINE_MS: intStr(90000, 5000, 900000),
   ASK_MAX_CONCURRENT: intStr(4, 1, 1000),
   ASK_MAX_PER_KEY: intStr(2, 1, 1000),
+  // Request bodies held at once, in uploads of MAX_UPLOAD_MB each: in all, and per key (src/http/app.ts, BodyBudget).
+  BODY_IN_FLIGHT: intStr(8, 1, 1000),
+  BODY_IN_FLIGHT_PER_KEY: intStr(2, 1, 1000),
   AUDIT_LOG: optStr,
   // After SIGTERM or SIGINT: how long running requests may finish before open asks and reviews are aborted and the process exits.
   // Unset or 0: the longest request (AGENT_DEADLINE_MS 90 s + analysis queue and time 90 s = 180 s by default) + 20 s = 200 s, which
@@ -755,6 +764,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       ? { workers: e.ANALYZE_WORKERS, timeoutMs: MEASURE_TIMEOUT_MS, deadlineMs: measureDeadlineMs, queue: measureQueue, perKey: null, runningPerKey: e.ANALYZE_WORKERS, fairBy: 'request', work: null }
       : { workers: e.ANALYZE_WORKERS, timeoutMs: MEASURE_TIMEOUT_MS, deadlineMs: measureDeadlineMs, queue: measureQueue, perKey: measurePerKey, runningPerKey: Math.max(1, e.ANALYZE_WORKERS - 1), fairBy: 'owner', work: { ...MEASURE_WORK } },
     ask: { deadlineMs: e.AGENT_DEADLINE_MS, maxConcurrent: e.ASK_MAX_CONCURRENT, maxPerKey: e.ASK_MAX_PER_KEY },
+    bodies: { totalBytes: e.BODY_IN_FLIGHT * e.MAX_UPLOAD_MB * 1024 * 1024, perKeyBytes: Math.min(e.BODY_IN_FLIGHT_PER_KEY, e.BODY_IN_FLIGHT) * e.MAX_UPLOAD_MB * 1024 * 1024 },
     auditLog,
     shutdownDeadlineMs: e.SHUTDOWN_DEADLINE_MS || Math.min(600000, longestCallMs + 20000),
     longestRequestMs: longestCallMs,

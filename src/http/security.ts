@@ -51,7 +51,49 @@ export class RateLimiter {
   }
 }
 
-export const JSON_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+/**
+ * Request bodies being received or held, in bytes, per key and in total. A request reserves its Content-Length (at most
+ * its route's limit), or the route's whole limit when it sends none (chunked), before its body is read, and gives it back
+ * when its response ends or its connection closes. A body is always let in when its key (or the whole server) holds no
+ * other, so a body at its route's limit is never refused only for being larger than a budget.
+ */
+export class BodyBudget {
+  private byKey = new Map<string, number>();
+  private total = 0;
+
+  constructor(private readonly o: { totalBytes: number; perKeyBytes: number }) {
+    if (!(o.totalBytes > 0 && o.perKeyBytes > 0)) throw new RangeError('body budget: totalBytes and perKeyBytes must be positive');
+  }
+
+  /** Reserve `bytes` for `key`: a release function (safe to call more than once), or which budget is spent. */
+  take(key: string, bytes: number): { ok: true; release: () => void } | { ok: false; why: 'key' | 'total' } {
+    const n = Math.max(0, Math.ceil(bytes));
+    const mine = this.byKey.get(key) ?? 0;
+    if (mine > 0 && mine + n > this.o.perKeyBytes) return { ok: false, why: 'key' };
+    if (this.total > 0 && this.total + n > this.o.totalBytes) return { ok: false, why: 'total' };
+    this.byKey.set(key, mine + n);
+    this.total += n;
+    let held = true;
+    return {
+      ok: true,
+      release: () => {
+        if (!held) return;
+        held = false;
+        this.total -= n;
+        const left = (this.byKey.get(key) ?? n) - n;
+        if (left <= 0) this.byKey.delete(key);
+        else this.byKey.set(key, left);
+      },
+    };
+  }
+
+  /** Bytes held now, for one key or in all (for tests and the memory notes). */
+  held(key?: string): number {
+    return key === undefined ? this.total : (this.byKey.get(key) ?? 0);
+  }
+}
+
+export const JSON_CSP ="default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
 export function securityHeaders(config: Config): Record<string, string> {
   const h: Record<string, string> = {

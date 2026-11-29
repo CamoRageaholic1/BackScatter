@@ -1,0 +1,230 @@
+// Request bodies: the 1 MB default for every route that takes no file, the in-flight body budget (per key and in all,
+// checked before a body is read), JSON capped on the two upload routes, and POST /mcp paying what its tool costs.
+import assert from 'node:assert/strict';
+import { connect, type Socket } from 'node:net';
+import { describe, it } from 'node:test';
+import type { FastifyInstance } from 'fastify';
+import { buildApp } from '../src/http/app.js';
+import { fakeDeps, fakeSor, KEY, KEY2, testConfig } from './service-doubles.js';
+
+const MB = 1024 * 1024;
+
+async function listen(env: Record<string, string> = {}): Promise<{ app: FastifyInstance; port: number }> {
+  const app = await buildApp({ config: testConfig({ RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000', ...env }), deps: fakeDeps(), logger: false });
+  await app.listen({ port: 0, host: '127.0.0.1' });
+  return { app, port: (app.server.address() as { port: number }).port };
+}
+
+/** A request whose body never finishes: the head, then `first` of the body, then silence. Collects what comes back. */
+function held(port: number, head: string, first = 'abc'): { socket: Socket; got: () => string } {
+  let got = '';
+  const socket = connect(port, '127.0.0.1');
+  socket.on('error', () => undefined);
+  socket.on('data', (d) => (got += d.toString('latin1')));
+  socket.write(head + first);
+  return { socket, got: () => got };
+}
+
+const octetHead = (path: string, key: string, length: number | null) =>
+  `POST ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${key}\r\nContent-Type: application/octet-stream\r\n${length === null ? 'Transfer-Encoding: chunked' : `Content-Length: ${length}`}\r\n\r\n`;
+
+/** Wait until the socket has a whole response head, or `ms` passes. */
+async function head(h: { got: () => string }, ms = 2000): Promise<string> {
+  const t0 = Date.now();
+  while (!h.got().includes('\r\n\r\n') && Date.now() - t0 < ms) await new Promise((r) => setTimeout(r, 20));
+  return h.got();
+}
+
+const quiet = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+describe('request bodies on routes that take no file', () => {
+  it('a 19 MB octet-stream body to POST /v1/terms/accept is refused with 413 at once, before it is sent', async () => {
+    const { app, port } = await listen({ MAX_UPLOAD_MB: '20' });
+    const h = held(port, octetHead('/v1/terms/accept', KEY, 19 * MB));
+    try {
+      const t0 = Date.now();
+      const got = await head(h);
+      assert.match(got, /^HTTP\/1\.1 413 /, got.slice(0, 200));
+      assert.ok(Date.now() - t0 < 1500, 'answered without waiting for the body');
+      assert.match(got, /connection: close/i);
+      assert.match(got, /payload_too_large/);
+      assert.match(got, /The request body is over the 1 MB limit for this request\./);
+    } finally {
+      h.socket.destroy();
+      await app.close();
+    }
+  });
+
+  it('a 2 MB octet-stream body to another route is refused at the 1 MB default; POST /v1/traces still takes the file limit', async () => {
+    const app = await buildApp({ config: testConfig({ MAX_UPLOAD_MB: '4' }), deps: fakeDeps(), logger: false });
+    try {
+      const big = Buffer.alloc(2 * MB, 1);
+      for (const [method, url] of [['POST', '/v1/compare'], ['PUT', '/v1/traces/0000000000000000/expected-length'], ['DELETE', '/v1/traces/0000000000000000']] as const) {
+        const r = await app.inject({ method, url, headers: { authorization: `Bearer ${KEY}`, 'content-type': 'application/octet-stream' }, payload: big });
+        assert.equal(r.statusCode, 413, `${method} ${url}: ${r.body}`);
+      }
+      const sor = Buffer.from(fakeSor({ pad: 2 * MB }));
+      const up = await app.inject({ method: 'POST', url: '/v1/traces', headers: { authorization: `Bearer ${KEY}`, 'content-type': 'application/octet-stream' }, payload: sor });
+      assert.equal(up.statusCode, 201, up.body);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe('JSON on the upload routes', () => {
+  it('is capped at 64 KB on POST /v1/traces and POST /v1/ask, with or without Content-Length', async () => {
+    const app = await buildApp({ config: testConfig(), deps: fakeDeps(), logger: false });
+    try {
+      const body = JSON.stringify({ trace_id: '0000000000000000', note: 'x'.repeat(100 * 1024) });
+      for (const url of ['/v1/traces', '/v1/ask']) {
+        const r = await app.inject({ method: 'POST', url, headers: { authorization: `Bearer ${KEY}`, 'content-type': 'application/json' }, payload: body });
+        assert.equal(r.statusCode, 413, `${url}: ${r.body}`);
+        assert.match(r.json().error.message, /A JSON body here is at most 64 KB/);
+      }
+      // a small JSON body is read as before (the ask finds no such trace)
+      const small = await app.inject({ method: 'POST', url: '/v1/ask', headers: { authorization: `Bearer ${KEY}`, 'content-type': 'application/json' }, payload: { trace_id: '0000000000000000', deterministic_only: true } });
+      assert.equal(small.statusCode, 404, small.body);
+    } finally {
+      await app.close();
+    }
+    // chunked: refused once more than 64 KB has arrived
+    const { app: a2, port } = await listen();
+    const h = held(port, `POST /v1/traces HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${KEY}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n`, `${(80 * 1024).toString(16)}\r\n${'{'.padEnd(80 * 1024, ' ')}\r\n`);
+    try {
+      const got = await head(h);
+      assert.match(got, /^HTTP\/1\.1 413 /, got.slice(0, 200));
+      assert.match(got, /A JSON body here is at most 64 KB/);
+    } finally {
+      h.socket.destroy();
+      await a2.close();
+    }
+  });
+});
+
+describe('the in-flight body budget', () => {
+  // MAX_UPLOAD_MB=1: a key may hold 2 MB of bodies at once (BODY_IN_FLIGHT_PER_KEY=2), the server 3 MB (BODY_IN_FLIGHT=3).
+  const env = { MAX_UPLOAD_MB: '1', BODY_IN_FLIGHT: '3', BODY_IN_FLIGHT_PER_KEY: '2' };
+
+  it('one key holding its share of stalled uploads is refused with 429 before its next body is read, and the connection is closed', async () => {
+    const { app, port } = await listen(env);
+    const open: Array<{ socket: Socket; got: () => string }> = [];
+    try {
+      open.push(held(port, octetHead('/v1/traces', KEY, MB)), held(port, octetHead('/v1/traces', KEY, MB)));
+      await quiet(300);
+      for (const h of open) assert.equal(h.got(), '', 'a held upload within the budget is waited for, not refused');
+      const third = held(port, octetHead('/v1/traces', KEY, MB));
+      open.push(third);
+      const got = await head(third);
+      assert.match(got, /^HTTP\/1\.1 429 /, got.slice(0, 200));
+      assert.match(got, /retry-after: 5/i);
+      assert.match(got, /connection: close/i);
+      assert.match(got, /too_many_uploads/);
+      // /v1/ask (multipart) and /mcp count against the same budget
+      const ask = held(port, `POST /v1/ask HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${KEY}\r\nContent-Type: multipart/form-data; boundary=b0123456789\r\nContent-Length: ${MB}\r\n\r\n`, '--b0123456789\r\n');
+      open.push(ask);
+      assert.match(await head(ask), /^HTTP\/1\.1 429 [\s\S]*too_many_uploads/);
+      const mcp = held(port, `POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${KEY}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: ${MB}\r\n\r\n`, '{"jsonrpc":"2.0",');
+      open.push(mcp);
+      assert.match(await head(mcp), /^HTTP\/1\.1 429 [\s\S]*too_many_uploads/);
+      // a request that takes no file is not counted
+      const status = await fetch(`http://127.0.0.1:${port}/v1/status`, { headers: { authorization: `Bearer ${KEY}` } });
+      assert.equal(status.status, 200);
+      // a held upload that goes away gives its share back
+      open[0].socket.destroy();
+      await quiet(200);
+      const up = await fetch(`http://127.0.0.1:${port}/v1/traces`, { method: 'POST', headers: { authorization: `Bearer ${KEY}`, 'content-type': 'application/octet-stream' }, body: Buffer.from(fakeSor()) });
+      assert.equal(up.status, 201, await up.text());
+    } finally {
+      for (const h of open) h.socket.destroy();
+      await app.close();
+    }
+  });
+
+  it('a body sent without Content-Length counts at the route limit', async () => {
+    const { app, port } = await listen(env);
+    const open: Array<{ socket: Socket; got: () => string }> = [];
+    try {
+      // 1 MB + 256 KB counted for the chunked one: with it, a second body of 1 MB is over the key's 2 MB
+      open.push(held(port, octetHead('/v1/traces', KEY, null), '3\r\nabc\r\n'));
+      await quiet(200);
+      const second = held(port, octetHead('/v1/traces', KEY, MB));
+      open.push(second);
+      assert.match(await head(second), /^HTTP\/1\.1 429 [\s\S]*too_many_uploads/);
+    } finally {
+      for (const h of open) h.socket.destroy();
+      await app.close();
+    }
+  });
+
+  it('past the total, every key is refused with 503 before its body is read', async () => {
+    const { app, port } = await listen(env);
+    const open: Array<{ socket: Socket; got: () => string }> = [];
+    try {
+      open.push(held(port, octetHead('/v1/traces', KEY, MB)), held(port, octetHead('/v1/traces', KEY, MB)), held(port, octetHead('/v1/traces', KEY2, MB)));
+      await quiet(300);
+      for (const h of open) assert.equal(h.got(), '');
+      const late = held(port, octetHead('/v1/traces', KEY2, 512 * 1024));
+      open.push(late);
+      const got = await head(late);
+      assert.match(got, /^HTTP\/1\.1 503 /, got.slice(0, 200));
+      assert.match(got, /retry-after: 5/i);
+      assert.match(got, /connection: close/i);
+      assert.match(got, /uploads_busy/);
+    } finally {
+      for (const h of open) h.socket.destroy();
+      await app.close();
+    }
+  });
+});
+
+describe('POST /mcp pays what its tool costs', () => {
+  const rpc = (port: number, name: string, args: Record<string, unknown>) =>
+    fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${KEY}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+    });
+  const status = (port: number) => fetch(`http://127.0.0.1:${port}/v1/status`, { headers: { authorization: `Bearer ${KEY}` } });
+
+  it('a cable_summary call drains 4 tokens, the same as POST /v1/cable', async () => {
+    // a burst of 10 and next to no refill: two uploads (2 each) leave 6, the cable call 2
+    const { app, port } = await listen({ RATE_LIMIT_BURST: '10', RATE_LIMIT_PER_MIN: '1' });
+    try {
+      const ids: string[] = [];
+      for (const c of ['fiber 1', 'fiber 2']) {
+        const r = await fetch(`http://127.0.0.1:${port}/v1/traces`, { method: 'POST', headers: { authorization: `Bearer ${KEY}`, 'content-type': 'application/octet-stream' }, body: Buffer.from(fakeSor({ comment: c })) });
+        const text = await r.text();
+        assert.equal(r.status, 201, text);
+        ids.push((JSON.parse(text) as { id: string }).id);
+      }
+      const c = await rpc(port, 'cable_summary', { trace_ids: ids });
+      const out = await c.text();
+      assert.equal(c.status, 200, out);
+      assert.doesNotMatch(out, /"isError":true/, out.slice(0, 300));
+      assert.equal((await status(port)).status, 200);
+      assert.equal((await status(port)).status, 200);
+      const third = await status(port);
+      assert.equal(third.status, 429, 'the cable call took 4 tokens, so two cheap requests are all that is left');
+      assert.equal(((await third.json()) as { error: { code: string } }).error.code, 'rate_limited');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('a cheap tool still costs 1, and a tool the bucket cannot pay for is refused with 429 before it runs', async () => {
+    const { app, port } = await listen({ RATE_LIMIT_BURST: '6', RATE_LIMIT_PER_MIN: '1' });
+    try {
+      // 6 tokens: one find_fault (1) leaves 5; a cable call (4) leaves 1; a second cable call is refused
+      assert.equal((await rpc(port, 'find_fault', { trace_id: '0000000000000000' })).status, 200);
+      assert.equal((await rpc(port, 'cable_summary', { trace_ids: ['0000000000000000', '0000000000000001'] })).status, 200);
+      const refused = await rpc(port, 'cable_summary', { trace_ids: ['0000000000000000', '0000000000000001'] });
+      assert.equal(refused.status, 429);
+      assert.ok(refused.headers.get('retry-after'));
+      assert.equal(refused.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(((await refused.json()) as { error: { code: string } }).error.code, 'rate_limited');
+    } finally {
+      await app.close();
+    }
+  });
+});
