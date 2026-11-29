@@ -7,7 +7,10 @@ import { MAX_HEADER_TEXT_BYTES, parseSor } from '../src/sor/parse.js';
 import { writeSor } from '../src/sor/write.js';
 
 const y = new Float32Array(5000).map((_, i) => -20 - 0.0002 * i);
+// A fixed timestamp: by default writeSor stamps the current second, and writing a 9.9 MB comment can cross into the next
+// one, so the two files of a comparison would differ in their header time for no reason of the cap's.
 const input = (general: SorWriteInput['general'], comment = 'kept'): SorWriteInput => ({
+  timestamp: 1_795_970_582,
   wavelengthNm: 1550, pulseNs: 100, groupIndex: 1.4682, backscatterCoefDb: -81.7, spacingM: 1, samplesDb: y, general,
   events: [{ distanceM: 1000, spliceLossDb: 0.2, reflectanceDb: -50, slopeDbPerKm: 0.2, isEnd: false, comment }, { distanceM: 4000, spliceLossDb: 0, reflectanceDb: -14, slopeDbPerKm: 0.2, isEnd: true }],
 });
