@@ -741,7 +741,7 @@ describe(`the database driver (${tdb.kind})`, () => {
     assert.deepEqual(await invariants(k), { refMismatch: 0, rowWithoutFile: 0, fileWithoutRow: 0, traceWithoutBlob: 0 });
   });
 
-  it('traces with no last upload time (stored before migration 0003): the sweep fills it in from the configured retention and never moves an expiry later', async () => {
+  it('traces with no last upload time (stored before migration 0003): the sweep fills it in from the configured retention, inside the known bounds of the true time', async () => {
     const k = await open({ ttlMs: 365 * DAY });
     // Three stored traces, made into what an older service left: no last upload time, the expiry it gave them.
     const same = (await analyzeBytes(k.ctx, fakeSor({ comment: 'b-same' }), 'same.sor')).stored; // stored under 30 days, as now
@@ -762,9 +762,43 @@ describe(`the database driver (${tdb.kind})`, () => {
     assert.equal(rows.get(same.id)!.ex, T0 + 30 * DAY, 'and its expiry does not move');
     assert.equal(rows.get(longer.id)!.up, T0 + 3 * DAY, 'stored under a longer retention: its last use, the latest it can have been');
     assert.equal(rows.get(longer.id)!.ex, T0 + 33 * DAY, 'lowered to its last use plus 30 days, never below its last upload plus 30');
-    assert.equal(rows.get(shorter.id)!.ex, T0 + 10 * DAY, 'stored under a shorter retention: keeps the expiry it was given');
-    for (const [id, r] of rows) assert.ok(r.ex <= was.get(id)!, `${id}: no expiry moved later than the one the trace was given`);
+    // Stored under a shorter retention: its guess would fall before it was created, so it is its creation time, the
+    // earliest its last upload can have been, and it gets the configured retention from then.
+    assert.equal(rows.get(shorter.id)!.up, T0, 'never before the trace was created');
+    assert.equal(rows.get(shorter.id)!.ex, T0 + 30 * DAY);
+    for (const id of [same.id, longer.id]) assert.ok(rows.get(id)!.ex <= was.get(id)!, `${id}: stored under the same or a longer retention, its expiry did not move later`);
+    for (const [id, r] of rows) assert.ok(r.up >= T0 && r.up <= T0 + 3 * DAY, `${id}: between its creation and its last use`);
     assert.equal(Number((await k.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM traces WHERE last_upload_at IS NULL`)).rows[0].n), 0);
     assert.deepEqual((await sweeper.sweepExpired({ orgSlug: DEFAULT_ORG_ID })).retimed, 0, 'a rerun changes nothing');
+  });
+
+  it('a trace from before 0003 stored under a shorter retention, then the retention raised and lowered: every sweep runs (never 23514), and the expired trace beside it goes', async () => {
+    const k = await open({ ttlMs: 30 * DAY });
+    const bob = principalFor('k0000000bob', { kind: 'key' });
+    const short = (await analyzeBytes(k.ctx, fakeSor({ comment: 'r1-short' }), 'short.sor')).stored;
+    // What a service older than 0003 left: stored under 30 days, no last upload time.
+    await k.db.query(`UPDATE traces SET last_upload_at = NULL WHERE id = $1`, [short.id]);
+    k.clock.t = T0 + 4 * DAY;
+    assert.equal((await k.another({ ttlMs: 365 * DAY }).sweepExpired({ orgSlug: DEFAULT_ORG_ID })).swept, true, 'the sweep at 365 days runs');
+    // Another owner's trace, uploaded at day 4 and past 90 days by day 100.
+    const expired = (await analyzeBytes(k.ctxOf(k.repo, bob), fakeSor({ comment: 'r1-expired' }), 'expired.sor')).stored;
+    k.clock.t = T0 + 100 * DAY;
+    const r = await k.another({ ttlMs: 90 * DAY }).sweepExpired({ orgSlug: DEFAULT_ORG_ID });
+    assert.equal(r.swept, true, 'the sweep at 90 days runs');
+    assert.equal(await k.repo.get(bob, expired.id), null, 'the expired trace beside it is swept');
+    assert.equal(Number((await k.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM traces`)).rows[0].n), 0, 'both are past 90 days since their last upload (the first, at the latest from its creation)');
+    assert.deepEqual(await invariants(k), { refMismatch: 0, rowWithoutFile: 0, fileWithoutRow: 0, traceWithoutBlob: 0 });
+  });
+
+  it('a last upload time that would put the expiry before the trace was created (set by hand): the retention reset floors it, and the sweep goes on', async () => {
+    const k = await open({ ttlMs: 30 * DAY });
+    const t = (await analyzeBytes(k.ctx, fakeSor({ comment: 'r1-floor' }), 'floor.sor')).stored;
+    const live = (await analyzeBytes(k.ctx, fakeSor({ comment: 'r1-live' }), 'live.sor')).stored;
+    await k.db.query(`UPDATE traces SET last_upload_at = created_at - interval '400 days' WHERE id = $1`, [t.id]);
+    k.clock.t = T0 + DAY;
+    const r = await k.repo.sweepExpired({ orgSlug: DEFAULT_ORG_ID });
+    assert.deepEqual([r.swept, r.retimed, r.traces], [true, 1, 1], 'retimed to just past its creation, and so deleted by the same sweep');
+    assert.equal(await k.repo.get(me, t.id), null);
+    assert.ok(await k.repo.get(me, live.id), 'the trace with a true last upload is untouched');
   });
 });

@@ -55,9 +55,9 @@ describe('the SQL (src/db/sql.ts)', () => {
       }
       if (name === 'TRACE_BACKFILL') {
         // The sweep's backfill (no request runs it): one organization's rows ($1) with no last upload time, set from their
-        // own expiry and last use, never later than either. It returns nothing and finds no row by an id.
+        // own expiry and last use, never later than either and never before its creation. It returns nothing and finds no row by an id.
         assert.match(sql, /FROM traces WHERE traces\.org_id = \$1 AND traces\.last_upload_at IS NULL LIMIT \$3 FOR UPDATE OF traces SKIP LOCKED/, name);
-        assert.match(sql, /SET last_upload_at = least\(traces\.expires_at - \(\$2::bigint \* interval '1 millisecond'\), traces\.last_access_at\)/, name);
+        assert.match(sql, /SET last_upload_at = greatest\(least\(traces\.expires_at - \(\$2::bigint \* interval '1 millisecond'\), traces\.last_access_at\), traces\.created_at\)/, name);
         assert.doesNotMatch(sql, /RETURNING/, name);
         assert.doesNotMatch(sql, /\bid = \$/, name);
         continue;
@@ -66,7 +66,7 @@ describe('the SQL (src/db/sql.ts)', () => {
         // The sweep's retention reset (no request runs it): one organization's rows ($1) whose retention is not the
         // configured one ($2), set from their own last upload. It returns nothing and finds no row by an id.
         assert.match(sql, /FROM traces WHERE traces\.org_id = \$1 AND \(\(traces\.expires_at - traces\.last_upload_at\) < \$2::bigint \* interval '1 millisecond' OR \(traces\.expires_at - traces\.last_upload_at\) > \$2::bigint \* interval '1 millisecond'\) LIMIT \$3 FOR UPDATE OF traces SKIP LOCKED/, name);
-        assert.match(sql, /SET expires_at = traces\.last_upload_at \+ \(\$2::bigint \* interval '1 millisecond'\)/, name);
+        assert.match(sql, /SET expires_at = greatest\(traces\.last_upload_at \+ \(\$2::bigint \* interval '1 millisecond'\), traces\.created_at \+ interval '1 millisecond'\)/, name);
         assert.doesNotMatch(sql, /RETURNING/, name);
         assert.doesNotMatch(sql, /\bid = \$/, name);
         continue;

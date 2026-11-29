@@ -206,34 +206,41 @@ RETURNING sha256, (expires_at > c.t) AS live`;
 export const RETENTION_LOCK = `SELECT pg_try_advisory_xact_lock(hashtextextended('backscatter-api:retention:' || $1::text, 0)) AS got`;
 
 /**
- * The one statement on traces that is not one owner's, but it is one organization's ($3): the rows whose retention ended
- * ($1 the time, null for the database's now()), at most $2 of them, oldest expiry first, skipping a row another
- * transaction holds (an upload replacing it). Only this deployment's organization: another's files are in another
- * BLOB_DIR, which only its own sweep can remove. It returns no trace id and nothing a request could read: only which bytes
- * lost a reference. No request runs it; test/db-sql.test.ts holds it to this shape.
+ * The last upload time of this organization's ($1) traces stored before migrations/0003_traces_last_upload.sql, or by a
+ * service older than it: least(expires_at - N, last_access_at), N ($2, ms) the configured retention, and never before
+ * created_at. Exact when the trace was stored under N. Always inside the known bounds of the true time: an upload set both
+ * created_at (the first) and last_access_at (every one). The floor at created_at supersedes one sentence of that migration's
+ * comment (a migration file is never edited once applied): a trace stored under a shorter retention than N now gets
+ * created_at + N, a later expiry than it was given, instead of keeping it. Without the floor such a trace's guess could fall
+ * so far before created_at that a later, lower N put its expiry before created_at, and CHECK (expires_at > created_at) then
+ * failed the whole retention sweep, every time. At most $3 rows, skipping a locked one; no request runs it, it returns
+ * nothing, and it finds no row by an id.
  */
+export const TRACE_BACKFILL = `WITH todo AS (SELECT traces.org_id, traces.owner_id, traces.id FROM traces WHERE traces.org_id = $1 AND traces.last_upload_at IS NULL LIMIT $3 FOR UPDATE OF traces SKIP LOCKED)
+UPDATE traces SET last_upload_at = greatest(least(traces.expires_at - ($2::bigint * interval '1 millisecond'), traces.last_access_at), traces.created_at) FROM todo
+WHERE traces.org_id = todo.org_id AND traces.owner_id = todo.owner_id AND traces.id = todo.id`;
+
 /**
  * The retention a setting change asks for (TRACE_RETENTION_DAYS, $2 in ms), on the traces of this organization ($1) that
  * were given another: their expiry becomes their last upload plus it, in both directions, so the rule "deleted that many
  * days after it was last uploaded" holds for every stored trace and not only for later uploads. At most $3 rows, skipping
  * a row another transaction holds (an upload, which writes the new expiry itself). Found by the index on
  * (org_id, expires_at - last_upload_at) (migrations/0003_traces_last_upload.sql): a sweep with nothing to change reads
- * only the index. Like the sweep, no request runs it, it returns nothing, and it finds no row by an id.
+ * only the index. Never an expiry at or before created_at (CHECK (expires_at > created_at) would fail the whole sweep): a
+ * trace whose last upload plus the retention falls there gets created_at plus 1 ms, is past its retention, and the same
+ * sweep deletes it. Like the sweep, no request runs it, it returns nothing, and it finds no row by an id.
  */
-/**
- * The last upload time of this organization's ($1) traces stored before migrations/0003_traces_last_upload.sql, or by a
- * service older than it: least(expires_at - N, last_access_at), N ($2, ms) the configured retention. Its reasons are in that
- * migration: exact when the trace was stored under N, and never a time that would move the expiry past the one the trace
- * was given. At most $3 rows, skipping a locked one; no request runs it, it returns nothing, and it finds no row by an id.
- */
-export const TRACE_BACKFILL = `WITH todo AS (SELECT traces.org_id, traces.owner_id, traces.id FROM traces WHERE traces.org_id = $1 AND traces.last_upload_at IS NULL LIMIT $3 FOR UPDATE OF traces SKIP LOCKED)
-UPDATE traces SET last_upload_at = least(traces.expires_at - ($2::bigint * interval '1 millisecond'), traces.last_access_at) FROM todo
-WHERE traces.org_id = todo.org_id AND traces.owner_id = todo.owner_id AND traces.id = todo.id`;
-
 export const TRACE_RETIME = `WITH off AS (SELECT traces.org_id, traces.owner_id, traces.id FROM traces WHERE traces.org_id = $1 AND ((traces.expires_at - traces.last_upload_at) < $2::bigint * interval '1 millisecond' OR (traces.expires_at - traces.last_upload_at) > $2::bigint * interval '1 millisecond') LIMIT $3 FOR UPDATE OF traces SKIP LOCKED)
-UPDATE traces SET expires_at = traces.last_upload_at + ($2::bigint * interval '1 millisecond') FROM off
+UPDATE traces SET expires_at = greatest(traces.last_upload_at + ($2::bigint * interval '1 millisecond'), traces.created_at + interval '1 millisecond') FROM off
 WHERE traces.org_id = off.org_id AND traces.owner_id = off.owner_id AND traces.id = off.id`;
 
+/**
+ * The one statement on traces that is not one owner's, but it is one organization's ($3): the rows whose retention ended
+ * ($1 the time, null for the database's now()), at most $2 of them, oldest expiry first, skipping a row another
+ * transaction holds (an upload replacing it). Only this deployment's organization: another's files are in another
+ * BLOB_DIR, which only its own sweep can remove. It returns no trace id and nothing a request could read: only which bytes
+ * lost a reference. No request runs it; test/db-sql.test.ts holds it to this shape.
+ */
 export const TRACE_SWEEP_EXPIRED = `WITH c AS (SELECT date_trunc('milliseconds', coalesce($1::timestamptz, now())) AS t),
   gone AS (SELECT traces.org_id, traces.owner_id, traces.id FROM traces, c WHERE traces.org_id = $3 AND traces.expires_at <= c.t ORDER BY traces.expires_at LIMIT $2 FOR UPDATE OF traces SKIP LOCKED)
 DELETE FROM traces USING gone
