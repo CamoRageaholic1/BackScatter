@@ -502,3 +502,35 @@ describe('POST /v1/ask with the AI enabled', () => {
     }
   });
 });
+
+describe('an ask that reached the provider is audited on every path (tools recheck Low 2)', () => {
+  it('the store fails after the model was called: the ask fails (503 store_unavailable) and still writes its audit record', async () => {
+    const { DbError } = await import('../src/db/db.js');
+    const { MemoryTraceRepo } = await import('../src/trace-repo.js');
+    const { TraceStore } = await import('../src/store.js');
+    const { makeAnalyzer } = await import('../src/tools/service.js');
+    const lines: string[] = [];
+    const config = testConfig({ AI_PROVIDER: 'bedrock_mantle', BEDROCK_API_KEY: 'mock-key', BEDROCK_MANTLE_BASE_URL: mock.url, AGENT_ALLOW_NON_AWS: 'true', BEDROCK_MODEL: 'mock-good', AGENT_RETRIES: '0', RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000' });
+    const deps = fakeDeps();
+    const inner = new MemoryTraceRepo(new TraceStore({ ttlMs: 60_000, maxEntries: 10, maxBytes: 1 << 26, analyze: makeAnalyzer(deps), sweepIntervalMs: 0 }));
+    let n = Infinity;
+    // reads work until the provider has had a request, then the database is down
+    const repo = new Proxy(inner, { get: (t, k) => (k === 'get' ? async (...a: unknown[]) => { if (mock.requests.length > n) throw new DbError('57P01'); return (t.get as (...x: unknown[]) => unknown).apply(t, a); } : Reflect.get(t, k)) });
+    const app = await buildApp({ config, deps, repo, logger: false, auditStream: { write: (l: string) => void lines.push(l) } });
+    const auth = { authorization: `Bearer ${KEY}` };
+    try {
+      const up = await app.inject({ method: 'POST', url: '/v1/traces?name=a.sor', headers: { ...auth, 'content-type': 'application/octet-stream' }, payload: Buffer.from(fakeSor({ comment: 'low-2' })) });
+      const id = up.json().id as string;
+      n = mock.requests.length;
+      const r = await app.inject({ method: 'POST', url: '/v1/ask', headers: auth, payload: { trace_id: id, note: 'x' } });
+      assert.ok(mock.requests.length - n >= 1, 'the provider was called');
+      assert.equal(r.statusCode, 503, r.body.slice(0, 200));
+      const asks = lines.map((l) => JSON.parse(l) as Record<string, unknown>).filter((x) => x.action === 'ask');
+      assert.equal(asks.length, 1, 'one ask record');
+      assert.equal(asks[0].trace_id, id);
+      assert.equal(asks[0].status, 'store_unavailable');
+    } finally {
+      await app.close();
+    }
+  });
+});
