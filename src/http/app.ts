@@ -157,7 +157,8 @@ export function scopeFor(method: string, path: string): Scope {
 
 /**
  * The most rows GET /v1/traces returns with a database. TRACE_QUOTA_PER_PERSON cannot be set above it (src/config.ts), so
- * the list always holds every trace a person keeps, and each can be opened or deleted from the page.
+ * the list always holds every trace a person keeps, and each can be opened from the page or deleted with its row's Delete
+ * (DELETE /v1/traces/:id, the locate scope).
  */
 export const LIST_MAX_DB = 10000;
 

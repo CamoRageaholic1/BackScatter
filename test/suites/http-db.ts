@@ -758,6 +758,33 @@ export function httpDbSuite(tdb: TestDb): void {
       assert.doesNotMatch(allText(), /pushes out|oldest|minutes|drop your/);
     });
 
+    it('at the limit, the page deletes a trace from its row (asked in the row first), and then an upload fits', async () => {
+      const { app } = await rig({ TRACE_QUOTA_PER_PERSON: '2' });
+      for (const c of ['full-1', 'full-2']) assert.equal((await upload(app, fakeSor({ comment: c }), bearer(KEY), `${c}.sor`)).statusCode, 201);
+      const names = async () => (await app.inject({ method: 'GET', url: '/v1/traces', headers: bearer(KEY) })).json().traces.map((t: { file_name: string }) => t.file_name).sort();
+      const page = loadPage(app, KEY);
+      await page.settle();
+      assert.match(page.byId('status-panel').textContent, /At the limit: a new upload is refused until you delete one of your traces\./);
+      // (the stand-in DOM's selectors split on spaces: match the label by hand)
+      const press = (label: string) => {
+        const b = page.byId('session-list').all().find((e) => e.getAttribute('aria-label') === label);
+        assert.ok(b, 'no button ' + label);
+        b.click();
+      };
+      press('Delete full-1.sor from the server');
+      await page.settle();
+      assert.deepEqual(await names(), ['full-1.sor', 'full-2.sor'], 'the first press only asks');
+      press('Delete full-1.sor now');
+      await page.settle();
+      assert.deepEqual(await names(), ['full-2.sor'], 'deleted on the server');
+      assert.doesNotMatch(page.byId('session-list').textContent, /full-1\.sor/);
+      assert.match(page.byId('drop-sub').textContent, /1 of 2 traces held\./, 'the count is read again');
+      page.upload('new.sor', fakeSor({ comment: 'new' }));
+      await page.settle();
+      assert.deepEqual(await names(), ['full-2.sor', 'new.sor'], 'the upload fits now');
+      assert.equal(page.byId('trace-file').textContent, 'new.sor');
+    });
+
     it("a label set while an upload's analysis runs: /v1/ask answers 409 labels_would_be_lost and nothing changes (ISC-55)", async () => {
       // With launch_m=300 the engine's eng-1 event is gone, so a label on it cannot be kept (test/label-loss-http.test.ts).
       const base = fakeDeps();
