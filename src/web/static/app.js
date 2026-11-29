@@ -808,8 +808,9 @@
     });
   }
   // The ids, out of `ids`, that share the most common non-empty cable ID (all of them when none is named twice, none when fewer than two).
+  // (The cable ID is text from the file: the map has no prototype, so an ID such as "constructor" or "__proto__" is a plain key.)
   function cableGroup(ids) {
-    var by = {};
+    var by = Object.create(null);
     ids.forEach(function (id) {
       var e = sessionEntry(id);
       var k = e ? norm(e.cableId) : '';
