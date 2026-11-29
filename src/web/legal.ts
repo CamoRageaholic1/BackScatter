@@ -142,7 +142,7 @@ function access(f: LegalFacts): string {
   switch (f.auth) {
     case 'apikey':
       return (
-        `<li><b>Who can get in.</b> ${shell} needs an access key. The server checks a key against a one-way fingerprint (a hash) of each key it was given, never logs or shows a key, and slows down repeated wrong keys; the keys themselves stay in the settings its operator gave it. ` +
+        `<li><b>Who can get in.</b> ${shell} needs an access key. The server checks a key against a one-way fingerprint (a hash) of each key it was given, never logs or shows a key, and slows down repeated wrong keys (after about 10 quick wrong keys from one address, further wrong keys from it are refused for a while, and a right key still works); the keys themselves stay in the settings its operator gave it. ` +
         'Each trace belongs to the key that uploaded it, and no other key can see it. The page keeps your key only in the open tab and does not save it in your browser (your browser\'s password manager may offer to, which is your choice).</li>'
       );
     case 'proxy':
