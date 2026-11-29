@@ -16,24 +16,54 @@ export function presentedKey(headers: Record<string, string | string[] | undefin
   return null;
 }
 
-/** Simple in-memory token bucket keyed by API key id (or client address when auth is off). */
+/**
+ * The key a client address is limited by: an IPv4 address as it is (an IPv4-mapped IPv6 address as its IPv4 address), an
+ * IPv6 address by its /64, the block one subscriber or host is usually given, so one client cannot take a new bucket per
+ * address of its block. Anything else as it is.
+ */
+export function addressKey(addr: string): string {
+  let a = addr.trim().toLowerCase();
+  const zone = a.indexOf('%');
+  if (zone >= 0) a = a.slice(0, zone);
+  if (!a.includes(':')) return a;
+  const v4 = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(a);
+  if (v4) return v4[1];
+  const halves = a.split('::');
+  if (halves.length > 2) return a;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  if ([...left, ...right].some((g) => g === '')) return a;
+  const groups = halves.length === 2 ? [...left, ...Array<string>(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right] : left;
+  const head = groups.slice(0, 4);
+  if (head.length < 4 || head.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return a;
+  return head.map((g) => g.replace(/^0+(?=.)/, '')).join(':') + '::/64';
+}
+
+/** Most buckets a limiter keeps: past it, the one used longest ago is dropped (it starts full again if it comes back). */
+export const RATE_LIMITER_MAX_KEYS = 50_000;
+
+/** Simple in-memory token bucket keyed by API key id (or client address when auth is off), at most `maxKeys` buckets. */
 export class RateLimiter {
+  /** in least recently used order: a bucket moves to the end when it is used */
   private buckets = new Map<string, { tokens: number; at: number }>();
   private lastSweep = 0;
   constructor(
     private perMin: number,
     private burst: number,
     private now: () => number = () => Date.now(),
+    private maxKeys = RATE_LIMITER_MAX_KEYS,
   ) {}
 
   take(key: string, cost = 1): { ok: boolean; retryAfterS: number; remaining: number } {
     const t = this.now();
     const rate = this.perMin / 60000; // tokens per ms
     let b = this.buckets.get(key);
-    if (!b) {
+    if (b) this.buckets.delete(key);
+    else {
       b = { tokens: this.burst, at: t };
-      this.buckets.set(key, b);
+      while (this.buckets.size >= this.maxKeys) this.buckets.delete(this.buckets.keys().next().value as string);
     }
+    this.buckets.set(key, b);
     b.tokens = Math.min(this.burst, b.tokens + (t - b.at) * rate);
     b.at = t;
     if (t - this.lastSweep > 60000) this.sweep(t);
@@ -43,6 +73,11 @@ export class RateLimiter {
     }
     const need = cost - b.tokens;
     return { ok: false, retryAfterS: Math.max(1, Math.ceil(need / rate / 1000)), remaining: 0 };
+  }
+
+  /** How many buckets are kept (for tests). */
+  size(): number {
+    return this.buckets.size;
   }
 
   /** Whether `cost` tokens are there for `key` now, without taking them (a key never seen has a full bucket). */
