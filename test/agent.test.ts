@@ -380,10 +380,17 @@ describe('agent resilience', () => {
     const ctx = aiCtx({ AGENT_RETRIES: '1' });
     const id = await upload(ctx);
     mock.failNext(5, 503, 0);
-    const r = await runAgent(ctx, { traceId: id, note: 'x' }, { model: 'mock-good', api: 'chat' });
+    const events: Array<{ type: string; detail?: string }> = [];
+    const r = await runAgent(ctx, { traceId: id, note: 'x' }, { model: 'mock-good', api: 'chat', onEvent: (e) => events.push(e) });
     mock.failNext(0);
     assert.equal(r.fallback, true);
     assert.match(r.fallbackReason ?? '', /HTTP 503/);
+    // the status only: the provider's own error text never reaches the caller (whole-branch audit, tools finding 7)
+    assert.equal(r.fallbackReason, 'model call failed (HTTP 503)');
+    const logged = events.filter((e) => e.type === 'model_error').map((e) => e.detail ?? '');
+    assert.equal(logged.length, 1, 'the kind goes to the log');
+    assert.match(logged[0], /status 503/);
+    assert.doesNotMatch(logged.join(' '), /scripted/, 'never the provider message');
     assert.ok(r.finding);
   });
 

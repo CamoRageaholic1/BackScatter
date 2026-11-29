@@ -35,6 +35,7 @@ import { currentUnits, fmtDist, withDefaultUnits } from '../units.js';
 import { createAnthropicClient } from './anthropic.js';
 import { withRetry } from './client.js';
 import { TruncatedError, withBudget } from './driver.js';
+import { providerErrorKind } from './loop.js';
 import { buildReviewText, REPAIR_MESSAGE, REVIEW_CONFIDENCES, REVIEW_KINDS, REVIEW_SCHEMA, REVIEW_SEVERITIES, REVIEW_SYSTEM_PROMPT } from './review-prompt.js';
 import type { ReviewImage, ReviewObservation, ReviewResult } from './types.js';
 
@@ -511,8 +512,11 @@ async function reviewIn(ctx: ServiceCtx, input: ReviewInput, opts: ReviewOptions
   const fail = (err: unknown): never => {
     if (deadline.aborted) throw new ServiceError(504, 'review_timeout', `The AI second opinion took longer than ${Math.round(deadlineMs / 1000)} s.`);
     if (opts.signal?.aborted) throw new ServiceError(499, 'client_closed', 'The client went away.');
+    // the status only: the provider's own error text is not passed on; the log gets its kind (providerErrorKind)
     const status = (err as { status?: number }).status;
-    throw new ServiceError(502, 'review_failed', `The AI second opinion failed${status ? ` (HTTP ${status})` : ''}: ${cleanText((err as Error)?.message, 160)}`);
+    const e = new ServiceError(502, 'review_failed', `The AI second opinion failed${status ? ` (HTTP ${status})` : ''}.`);
+    e.logFields = { provider_error: providerErrorKind(err) };
+    throw e;
   };
 
   const result = (status: ReviewResult['status'], observations: ReviewObservation[], dropped: ReviewResult['dropped']): ReviewResult => {

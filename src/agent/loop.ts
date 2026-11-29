@@ -34,7 +34,7 @@ import { brief, cleanList, cleanText } from '../tools/sanitize.js';
 import { getStored, sameStoredTrace, ServiceError } from '../tools/service.js';
 import type { ServiceCtx } from '../tools/types.js';
 import { fmtDist, withDefaultUnits } from '../units.js';
-import { AnthropicDriver, createAnthropicClient } from './anthropic.js';
+import { AnthropicDriver, createAnthropicClient, ModelStopError } from './anthropic.js';
 import { createModelClient, withRetry } from './client.js';
 import { askFindingOf, deterministicAsk, positionOnly } from './deterministic.js';
 import { TruncatedError, withBudget, type Driver, type DriverOpts, type ModelCall, type ModelTurn, type ToolSpec } from './driver.js';
@@ -82,6 +82,17 @@ const ERR_CODE_RE = /^[a-z][a-z0-9_]{0,39}$/;
 const traceErrorCode = (code: string): string => (ERR_CODE_RE.test(code) ? code : 'tool_error');
 const MAX_REJECTED_REPORTS = 2;
 const FINDING_TOOLS = new Set(['find_fault', 'describe_event']);
+
+/**
+ * What a provider error was, for the service log: its class name, HTTP status and the provider's error type or code, each
+ * only when it has the plain shape of a name or a code. Never its message, which can quote what was sent.
+ */
+export function providerErrorKind(err: unknown): string {
+  const e = (err ?? {}) as { name?: unknown; status?: unknown; type?: unknown; code?: unknown; error?: { type?: unknown; error?: { type?: unknown } } };
+  const word = (v: unknown) => (typeof v === 'string' && /^[A-Za-z][A-Za-z0-9_.-]{0,59}$/.test(v) ? v : null);
+  const parts = [word(e.name), typeof e.status === 'number' ? `status ${e.status}` : null, word(e.error?.error?.type) ?? word(e.error?.type) ?? word(e.type), word(e.code)];
+  return parts.filter(Boolean).join(' ') || 'unknown';
+}
 /** A trace_id that is not the ask's trace (ids are lowercase hex; any spelling of the same id is the same trace). */
 const otherTrace = (args: Record<string, unknown>, traceId: string): boolean => typeof args.trace_id === 'string' && args.trace_id.trim().toLowerCase() !== traceId.toLowerCase();
 
@@ -304,9 +315,13 @@ async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: strin
     } catch (err) {
       if (signal.aborted) fallbackReason = abortReason();
       else if (err instanceof TruncatedError) fallbackReason = err.message;
+      // the code's own words (a refusal, the context window), as before
+      else if (err instanceof ModelStopError) fallbackReason = `model call failed: ${err.message}`;
       else {
+        // the status only: the provider's own error text is not passed on (its kind goes to the log through onEvent)
         const status = (err as { status?: number }).status;
-        fallbackReason = `model call failed${status ? ` (HTTP ${status})` : ''}: ${cleanText((err as Error).message, 160)}`;
+        fallbackReason = `model call failed${status ? ` (HTTP ${status})` : ''}`;
+        opts.onEvent?.({ type: 'model_error', step: steps, detail: providerErrorKind(err) });
       }
       break;
     }
