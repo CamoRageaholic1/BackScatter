@@ -96,6 +96,7 @@ describe('page: delete a trace from its row', () => {
       assert.equal(page.byId('expected').value, '');
       assert.equal(page.byId('screen').getAttribute('aria-label'), 'OTDR trace plot. Load a .sor file to see it.');
       assert.equal(page.byId('ev-hint').textContent, 'Select a row to zoom to that event');
+      assert.equal(page.byId('lg-trace').textContent, 'Trace', "no legend for a trace that is gone (it said '1550 nm')");
     });
   });
 
@@ -255,6 +256,56 @@ describe('page: delete a trace from its row', () => {
       assert.equal(page.byId('trace-file').textContent, 'one.sor', 'the open trace stays');
       assert.equal(page.byId('cmp-out').textContent, '', 'the comparison with the deleted trace is gone');
       assert.equal(page.byId('restore-msg').textContent, '', 'so is its Restored callout');
+    });
+  });
+
+  it('a successful comparison with the deleted trace is cleared, and its overlay (web recheck of 1dfc106, g)', async () => {
+    await withApp({}, async (a) => {
+      const page = loadPage(a, KEY);
+      await page.settle();
+      // two wavelengths of one fiber: the bend check compares them
+      page.upload('a1310.sor', simShot(LINK, { lambda: 1310, seed: 11 }, { cableId: 'NF-TEST', fiberId: '1' }).bytes);
+      await page.settle();
+      page.upload('a1550.sor', simShot(LINK, { lambda: 1550, seed: 12 }, { cableId: 'NF-TEST', fiberId: '1' }).bytes);
+      await page.settle();
+      const rows = (await a.inject({ method: 'GET', url: '/v1/traces', headers: auth(KEY) })).json().traces as Array<{ id: string; file_name: string }>;
+      page.openRow('a1550.sor');
+      await page.settle();
+      page.byId('cmp-with').value = rows.find((t) => t.file_name === 'a1310.sor')!.id;
+      page.byId('cmp-form').dispatch('submit');
+      await page.settle();
+      const shown = page.byId('cmp-out').textContent;
+      assert.notEqual(shown, '');
+      assert.doesNotMatch(shown, /The test link|failed|not the same fiber/i, `a successful comparison: ${shown.slice(0, 200)}`);
+      press(page, 'Delete a1310.sor from the server');
+      await page.settle();
+      press(page, 'Delete a1310.sor now');
+      await page.settle();
+      assert.equal(page.byId('trace-file').textContent, 'a1550.sor');
+      assert.equal(page.byId('cmp-out').textContent, '', 'the comparison with the deleted trace is gone');
+      assert.equal(page.byId('lg-ovl').hidden, true, 'and its overlay on the plot');
+    });
+  });
+
+  it('a Restored callout for the deleted trace is cleared, its Undo with it (web recheck of 1dfc106, g)', async () => {
+    await withApp({}, async (a) => {
+      const page = loadPage(a, KEY);
+      await page.settle();
+      const two = shot('2', 12);
+      page.upload('one.sor', shot('1', 11));
+      await page.settle();
+      page.upload('two.sor', two);
+      await page.settle();
+      const idTwo = ((await a.inject({ method: 'GET', url: '/v1/traces', headers: auth(KEY) })).json().traces as Array<{ id: string; file_name: string }>).find((t) => t.file_name === 'two.sor')!.id;
+      assert.equal((await a.inject({ method: 'POST', url: `/v1/traces/${idTwo}/events`, headers: auth(KEY), payload: { x_m: 1200 } })).statusCode, 201);
+      page.upload('two.sor', two);
+      await page.settle();
+      assert.match(page.byId('restore-msg').textContent, /Undo/, 'the Restored callout, with Undo');
+      press(page, 'Delete two.sor from the server');
+      await page.settle();
+      press(page, 'Delete two.sor now');
+      await page.settle();
+      assert.equal(page.byId('restore-msg').textContent, '', 'cleared with the trace');
     });
   });
 });
