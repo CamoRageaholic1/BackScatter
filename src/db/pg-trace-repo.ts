@@ -405,12 +405,16 @@ export class PgTraceRepo implements TraceRepo {
         }).catch((err: unknown): typeof RETRY | typeof STALE => {
           if (err instanceof Retry) return RETRY;
           // The remembered principal id names no row (PRINCIPAL_LOCK found none, or the insert's foreign key refused it).
-          if (err instanceof StaleOwner || (err instanceof DbError && err.code === SQLSTATE.foreignKeyViolation)) return STALE;
+          if (err instanceof StaleOwner || (err instanceof DbError && err.code === SQLSTATE.foreignKeyViolation)) {
+            // A second time is not a stale id: the row keeps going away, or the key names something else (a blob row).
+            // The store cannot take the upload now: a DbError, so the caller answers 503 store_unavailable, not 500.
+            if (relooked) throw err instanceof DbError ? err : new DbError(SQLSTATE.foreignKeyViolation);
+            return STALE;
+          }
           throw err;
         });
         if (r === STALE) {
-          // Look the principal up again, once: a second miss is not a stale id but a row that keeps going away.
-          if (relooked) throw new Error('trace store: this principal\'s row went away twice during one upload');
+          // Look the principal up again, once (a second miss is thrown above).
           relooked = true;
           this.forgetOwner(w.org, p);
           w = (await this.who(p, true))!;
