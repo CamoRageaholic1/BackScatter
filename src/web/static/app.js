@@ -470,7 +470,7 @@
     function waiting() { return items.filter(function (it) { return it.state === 'queued'; }).length; }
     function notify() { if (opts.onChange) opts.onChange(items); }
     function retriable(err) {
-      return !!err && (err.status === 429 || (err.status === 503 && (err.code === 'analyzer_busy' || err.code === 'busy')));
+      return !!err && (err.status === 429 || (err.status === 503 && (err.code === 'analyzer_busy' || err.code === 'busy' || err.code === 'uploads_busy')));
     }
     // Pause the whole line until the server's Retry-After has passed; a shorter pause never cuts a longer one short.
     function pause(ms) {
