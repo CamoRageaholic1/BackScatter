@@ -566,6 +566,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       return reply.code(503).send(errBody('store_unavailable', 'The trace store cannot be reached right now. Try again shortly.', req));
     }
     if (err instanceof ServiceError) {
+      if (err.logFields) req.log.warn({ code: err.code, ...err.logFields }, 'request failed');
       // Every 429 and 503 says when to come back (the page and scripts pause for it): the error's own wait when it has one
       // (the measurement work budget, src/tools/measure-pool.ts), else 5 s.
       const wait = (err as ServiceError & { retryAfterS?: unknown }).retryAfterS;

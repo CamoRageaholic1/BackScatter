@@ -31,6 +31,14 @@ interface Reply {
   trace?: unknown;
 }
 
+/** The name and code of what stopped a worker, for the service log only, when they have the plain shape of a name or a code. */
+function withWorkerLog(e: ServiceError, err: { message?: unknown; name?: unknown; code?: unknown } | null): ServiceError {
+  const name = err && typeof err.name === 'string' && /^[A-Za-z]{1,40}$/.test(err.name) ? err.name : null;
+  const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,60}$/.test(err.code) ? err.code : null;
+  e.logFields = { worker_stop: err ? 'error' : 'exit', ...(name ? { worker_error: name } : {}), ...(code ? { worker_code: code } : {}) };
+  return e;
+}
+
 export class AnalyzerPool {
   private pool: WorkerPool<Analysis>;
 
@@ -46,7 +54,8 @@ export class AnalyzerPool {
       workerFactory: o.workerFactory,
       errors: {
         timeout: (ms) => new ServiceError(422, 'analysis_timeout', `This file took longer than ${Math.round(ms / 1000)} s to analyze and was rejected.`),
-        stopped: (err) => new ServiceError(422, 'analysis_failed', err ? 'The analysis stopped on this file (' + cleanText(err.message, 120) + ').' : 'The analysis stopped on this file.'),
+        // a fixed message (SECURITY.md: no stack or internal text in the response); the log gets the error's name and code only
+        stopped: (err) => withWorkerLog(new ServiceError(422, 'analysis_failed', 'The analysis stopped on this file.'), err),
         tooMany: (mine, limit) => new ServiceError(429, 'too_many_analyses', `This key already has ${mine} file(s) being analyzed (limit ${limit}). Wait for them to finish.`),
         busy: () => new ServiceError(503, 'analyzer_busy', 'Too many files are being analyzed right now. Retry in a few seconds.'),
       },

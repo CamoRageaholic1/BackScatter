@@ -16,6 +16,11 @@ import { hiddenShortfall, lightEndOf, proofShortfall, seenToM, unresolvedShortfa
 export class ServiceError extends Error {
   readonly status: number;
   readonly code: string;
+  /**
+   * What the service log records about this error beside its code (src/http/app.ts, the error handler), never sent to
+   * the client: fixed field names with values of a fixed shape (an error's name or code), never a message or file text.
+   */
+  logFields?: Record<string, string>;
   constructor(status: number, code: string, message: string) {
     super(message);
     this.name = 'ServiceError';

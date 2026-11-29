@@ -691,6 +691,25 @@ describe('review fixes', () => {
     }
   });
 
+  it("analysis pool: a worker that dies answers a fixed 422, never the worker's own error text (whole-branch audit, web finding 14)", async () => {
+    const { Worker } = await import('node:worker_threads');
+    const { AnalyzerPool } = await import('../src/tools/analyze-pool.js');
+    const code = `const { parentPort } = require('node:worker_threads');
+      parentPort.on('message', () => { throw new TypeError('internal detail at /srv/app/src/x.ts line 12'); });`;
+    const pool = new AnalyzerPool({ size: 1, timeoutMs: 5000, queue: 1, workerFactory: () => new Worker(code, { eval: true }) });
+    try {
+      await assert.rejects(pool.run(new Uint8Array(8), { fileName: 'a.sor', sha256: 's1' }), (e: Error & { code?: string; status?: number; logFields?: Record<string, string> }) => {
+        assert.equal(e.status, 422);
+        assert.equal(e.code, 'analysis_failed');
+        assert.equal(e.message, 'The analysis stopped on this file.');
+        assert.deepEqual(e.logFields, { worker_stop: 'error', worker_error: 'TypeError' }, 'the log gets the name only');
+        return true;
+      });
+    } finally {
+      await pool.close();
+    }
+  });
+
   it('analysis pool is fair across keys: per-key cap (429 for that key only) and round-robin', async () => {
     const { Worker } = await import('node:worker_threads');
     const { AnalyzerPool } = await import('../src/tools/analyze-pool.js');
