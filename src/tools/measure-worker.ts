@@ -13,7 +13,7 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import type { MeasureSor } from '../measure/measure.js';
 import { isUnits, withUnits } from '../units.js';
-import { MEASURE_CACHE, runSampleJob, SampleCache, sorFingerprint, type SampleJob } from './measure-job.js';
+import { MEASURE_CACHE, runSampleJob, SampleCache, sorFingerprint, type AnyJob } from './measure-job.js';
 
 interface JobMsg {
   id: number;
@@ -21,7 +21,7 @@ interface JobMsg {
   sha256: string;
   fp: string;
   units: string;
-  job: SampleJob;
+  job: AnyJob;
 }
 
 const limits = (workerData as { cache?: { maxBytes?: number; maxEntries?: number } } | null)?.cache;

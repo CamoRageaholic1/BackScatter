@@ -20,16 +20,17 @@
  * one of these results; the answer text is built from them, never from model text.
  */
 import type { AnalyzedTrace, FaultPick, TraceEvent } from '../contract.js';
-import { isGainerReading, spliceLoss } from '../measure/measure.js';
+import { isGainerReading } from '../measure/measure.js';
 import type { StoredTrace } from '../store.js';
 import { labelsNote } from '../trace/labels.js';
 import { cleanList, cleanText, round } from './sanitize.js';
 import { allEvents, findEvent, getStored, launchOf, refinePick, resolutionM, ServiceError, undetectedLaunchCandidate } from './service.js';
 import type { ServiceCtx } from './types.js';
-import { fmtDist, reunitText } from '../units.js';
+import { currentUnits, fmtDist, reunitText } from '../units.js';
 import { continuityOf, continuityOfEnd, endAllowance, endInterval, latestEndM, reachesByReflectionAlone, splitterBeforeEnd, endUnconfirmed, hiddenShortfall, proofShortfall, lightEndOf, notSeenOnTrace, seenToM, traceEndOf, unresolvedShortfall, type Continuity } from '../trace/continuity.js';
 import { gradeTrace, traceQuality } from './workbench.js';
 import { DIG_SAFE_LINE } from '../report/text.js';
+import { runSampleJob, type GainerReading, type GainersJob } from './measure-job.js';
 
 export interface FindingPoint {
   event: TraceEvent;
@@ -414,10 +415,24 @@ export const GAINER_STEP = 'Shoot from the other end and use the two-way average
  * gain and the splices past such a change read low or high, so the pick may be the wrong splice. Only
  * loss picks are flagged: a break or the far end is found by where the light stops, not by a loss
  * reading. A pick a person marked as the fault is never second-guessed.
+ *
+ * The readings run as one gainers job on the stored samples (measure-job.ts): in a measure worker when the service has
+ * the pool (deps.sampleJob: the hard timeout, the key's work budget, nothing heavy on the main thread), else in process.
+ * `unread` counts the candidates the job did not read (its ceiling was reached, or it was stopped in its worker): the
+ * answer then says the check is incomplete. A refusal of the pool (busy, the key's caps or work budget) fails the answer.
  */
-export function possibleGainers(stored: StoredTrace, pick: TraceEvent): Array<{ event: TraceEvent; lossDb: number }> {
+export interface GainerCheck {
+  gainers: Array<{ event: TraceEvent; lossDb: number }>;
+  /** candidates not read */
+  unread: number;
+  /** candidates in all */
+  of: number;
+}
+
+export async function possibleGainers(ctx: ServiceCtx, stored: StoredTrace, pick: TraceEvent): Promise<GainerCheck> {
   const t = stored.trace;
-  if (pick.role === 'fault' || pick.type === 'end' || pick.type === 'front') return [];
+  const none: GainerCheck = { gainers: [], unread: 0, of: 0 };
+  if (pick.role === 'fault' || pick.type === 'end' || pick.type === 'front') return none;
   const W = resolutionM(t) ?? 10;
   const tolX = Math.max(2 * W, 5, 2 * (t.meta.spacingM || 0));
   // the merged event list (the OTDR's events, engine-only ones flagged): one entry per position
@@ -433,18 +448,32 @@ export function possibleGainers(stored: StoredTrace, pick: TraceEvent): Array<{ 
       e.xM > 0 &&
       e.xM <= pick.xM + tolX,
   );
-  if (!candidates.length) return [];
+  if (!candidates.length) return none;
   const neighbors = t.events.filter((e) => e.type !== 'front').map((e) => e.xM);
-  const out: Array<{ event: TraceEvent; lossDb: number }> = [];
-  for (const e of candidates) {
-    try {
-      const m = spliceLoss(stored.sor, e.xM, { neighbors });
-      if (isGainerReading(m.lossDb, m.lossSeDb)) out.push({ event: e, lossDb: m.lossDb as number });
-    } catch {
-      // not measurable here (dead zone, edge of the record): not flagged
-    }
+  const job: GainersJob = { op: 'gainers', neighbors, xs: candidates.map((e) => e.xM) };
+  let readings: GainerReading[];
+  try {
+    const out = ctx.deps.sampleJob ? await ctx.deps.sampleJob(stored.sor, stored.sha256, job, { owner: ctx.principal.ownerKey, units: currentUnits(), signal: ctx.signal }) : runSampleJob(stored.sor, job);
+    readings = out.op === 'gainers' ? out.readings : [];
+  } catch (e) {
+    // stopped in its worker (the timeout, or the worker died): no reading is known
+    if (e instanceof ServiceError && (e.code === 'measure_timeout' || e.code === 'measure_failed')) return { gainers: [], unread: candidates.length, of: candidates.length };
+    throw e;
   }
-  return out;
+  if (readings.length !== candidates.length) throw new Error('gainers: the job returned a different number of readings');
+  const gainers: Array<{ event: TraceEvent; lossDb: number }> = [];
+  let unread = 0;
+  readings.forEach((m, i) => {
+    // not measurable here (dead zone, edge of the record): not flagged; not read: counted
+    if (!m.ok) unread += m.unread ? 1 : 0;
+    else if (isGainerReading(m.lossDb, m.lossSeDb)) gainers.push({ event: candidates[i], lossDb: m.lossDb as number });
+  });
+  return { gainers, unread, of: candidates.length };
+}
+
+/** Said when the gainer check did not read every candidate: the answer must not look safer than what was checked. */
+function unreadGainerWarning(g: GainerCheck): string {
+  return `The possible-gainer check read ${g.of - g.unread} of the ${g.of} events that read as a gain up to this pick and stopped at the measuring work limit for this trace: a gainer among the others would make this pick the wrong splice. Low confidence until the two-way average (Compare: The other end) confirms it.`;
 }
 
 function gainerWarning(t: AnalyzedTrace, g: Array<{ event: TraceEvent; lossDb: number }>): string {
@@ -527,16 +556,17 @@ export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<Faul
   const concern = concernOf(fault.event, around0.checks);
   const outcome = outcomeOf(t, fault.event, expectedEndM, concern);
   const grade = noPassWithoutReaching(t, expectedEndM, outcome, continuityGrade(t, fault.event, expectedEndM, around0.grade, point));
-  const gainers = possibleGainers(stored, fault.event);
+  const gc = await possibleGainers(ctx, stored, fault.event);
+  const gainers = gc.gainers;
   const lw = launchWarning(stored);
   const ghost = ghostThatWouldBePicked(ctx, t, expectedEndM, fault.event);
   const ww = widenedWarning(t, point);
   const ps = pastSplitterWarning(t, expectedEndM);
-  const warnings = cleanList([...(ps ? [ps] : []), ...(gainers.length ? [gainerWarning(t, gainers)] : []), ...endWarnings(t, fault.event, expectedEndM), ...(ww ? [ww] : []), ...(ghost ? [ghostWarning(t, ghost, true)] : []), ...pick.notes, ...(lw ? [lw] : [])], 8, 600);
+  const warnings = cleanList([...(ps ? [ps] : []), ...(gainers.length ? [gainerWarning(t, gainers)] : []), ...(gc.unread ? [unreadGainerWarning(gc)] : []), ...endWarnings(t, fault.event, expectedEndM), ...(ww ? [ww] : []), ...(ghost ? [ghostWarning(t, ghost, true)] : []), ...pick.notes, ...(lw ? [lw] : [])], 8, 600);
   let confidence: FaultFinding['confidence'] = 'high';
   // (the past-splitter warning leaves the confidence as it was)
   if (warnings.length - (ww ? 1 : 0) - (ps ? 1 : 0) > 0 || (expectedLengthM === null && fault.event.type === 'end' && fault.event.role !== 'fault')) confidence = 'medium';
-  if (pick.lowSignal || quality?.severity === 'fail' || gainers.length || unconfirmedShort(t, expectedEndM) || unresolvedShortfall(t, expectedEndM) || hiddenShortfall(t, expectedEndM) || proofShortfall(t, expectedEndM)) confidence = 'low';
+  if (pick.lowSignal || quality?.severity === 'fail' || gainers.length || gc.unread || unconfirmedShort(t, expectedEndM) || unresolvedShortfall(t, expectedEndM) || hiddenShortfall(t, expectedEndM) || proofShortfall(t, expectedEndM)) confidence = 'low';
   // the named place and the trace's end disagree by more than the shot's +/-: one step less sure
   if (ww) confidence = lower(confidence);
   // reaching shown by a reflection alone, past where the backscatter is lost: low, as a864fd0 gave such traces
@@ -583,12 +613,13 @@ export async function describeEvent(ctx: ServiceCtx, a: { traceId: string; event
   const lw = launchWarning(stored);
   // The same gainer rule as find_fault (possibleGainers: loss picks only, the 5-point loss window): an event
   // the caller names, such as the model's alternative after a disagreement, must not look safer than it is.
-  const gainers = possibleGainers(stored, event);
+  const gc = await possibleGainers(ctx, stored, event);
+  const gainers = gc.gainers;
   const ghostNamed = event.flags.includes('possible-ghost') && !event.flags.includes('ignored') && event.role !== 'ghost';
   const ww = widenedWarning(t, point);
   const ps = pastSplitterWarning(t, expectedEndM);
-  const warnings = cleanList([...(ps ? [ps] : []), ...(gainers.length ? [gainerWarning(t, gainers)] : []), ...endWarnings(t, event, expectedEndM), ...(ww ? [ww] : []), ...(ghostNamed ? [ghostWarning(t, event, false)] : []), ...(lw ? [lw] : [])], 8, 600);
-  let confidence: FaultFinding['confidence'] = gainers.length || unconfirmedShort(t, expectedEndM) || unresolvedShortfall(t, expectedEndM) || hiddenShortfall(t, expectedEndM) || proofShortfall(t, expectedEndM) ? 'low' : 'medium';
+  const warnings = cleanList([...(ps ? [ps] : []), ...(gainers.length ? [gainerWarning(t, gainers)] : []), ...(gc.unread ? [unreadGainerWarning(gc)] : []), ...endWarnings(t, event, expectedEndM), ...(ww ? [ww] : []), ...(ghostNamed ? [ghostWarning(t, event, false)] : []), ...(lw ? [lw] : [])], 8, 600);
+  let confidence: FaultFinding['confidence'] = gainers.length || gc.unread || unconfirmedShort(t, expectedEndM) || unresolvedShortfall(t, expectedEndM) || hiddenShortfall(t, expectedEndM) || proofShortfall(t, expectedEndM) ? 'low' : 'medium';
   if (ww) confidence = lower(confidence);
   const g0 = gainers.find((g) => g.event.id !== event.id);
   const alternatives = g0

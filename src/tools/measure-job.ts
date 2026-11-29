@@ -13,9 +13,12 @@
  *   measure   up to 8 cursor measurements (levelAt, twoPointLoss, sectionAttenuation, spliceLoss, reflectance, orl,
  *             measureEventAt), each under its own work budget (src/measure/measure.ts, MEASURE_LIMITS), each one's error
  *             kept as data so one failing measurement does not fail the others.
- * A later kind is one more member of the union, its runner in `runSampleJob`, and its output in `SampleJobOut`: for
- * example the possible-gainer check (`{ op: 'gainers', neighbors, xs }` -> one 5-point reading per position, for
- * finding.ts), which needs the same samples and the same cache.
+ *   gainers   the possible-gainer check of a fault answer (finding.ts, possibleGainers): the 5-point splice loss at each
+ *             event that reads as a gain, in order, each under the splice tool's own work budget (so every reading is the
+ *             one the main thread used to make), and the whole job under one ceiling (GAINER_JOB_UNITS): a reading is not
+ *             started when the job's counted work and a whole splice budget would pass it, and the positions from there on
+ *             come back unread, so a file with many gain events cannot make one answer run for minutes.
+ * A later kind is one more member of the union, its runner in `runSampleJob`, and its output in `SampleJobOut`.
  */
 import { levelAt, MEASURE_LIMITS, measureEventAt, measureWork, orl, reflectance, sectionAttenuation, spliceLoss, twoPointLoss, type MeasureSor } from '../measure/measure.js';
 
@@ -39,7 +42,12 @@ export type CheckedMeasure =
   | { tool: 'two_point' | 'orl'; a_m: number; b_m: number }
   | { tool: 'section'; a_m: number; b_m: number; allow_events: boolean };
 
+/** A measure job: checked cursor measurements on the samples. */
 export type SampleJob = { op: 'measure'; neighbors: number[]; calls: CheckedMeasure[] };
+/** A gainers job: the 5-point splice loss at each position `xs`, in order (finding.ts, possibleGainers). */
+export type GainersJob = { op: 'gainers'; neighbors: number[]; xs: number[] };
+/** Any job a measure worker runs. */
+export type AnyJob = SampleJob | GainersJob;
 
 /** What a call threw, as plain data (a worker's error cannot cross the thread as itself). */
 export interface ThrownError {
@@ -53,7 +61,27 @@ export interface ThrownError {
 /** One call's result or error, and the work it counted (`measureWork.units` after it: for tests and logs, never in an answer). */
 export type CallOutcome = { ok: true; value: Record<string, unknown>; units: number } | { ok: false; error: ThrownError; units: number };
 
+/**
+ * One position of a gainers job: the splice loss and its standard error (the main thread applies isGainerReading), or not
+ * measurable there (`ok: false`, the splice threw: a dead zone, the edge of the record), or not read at all (`unread`: the
+ * job's ceiling was reached before it). `units`: the work this position counted.
+ */
+export type GainerReading = { ok: true; lossDb: number | null; lossSeDb: number | null; units: number } | { ok: false; unread: boolean; units: number };
+
 export type SampleJobOut = { op: 'measure'; outcomes: CallOutcome[] };
+export type GainersOut = { op: 'gainers'; readings: GainerReading[] };
+export type AnyJobOut = SampleJobOut | GainersOut;
+
+/** The output of a job of kind J. */
+export type JobOutOf<J extends AnyJob> = Extract<AnyJobOut, { op: J['op'] }>;
+
+/**
+ * The most work one gainers job may count: four whole splice budgets (about 5.6 s on the machine the budgets were measured
+ * on, under the 7 s timeout of a measure job). The worst splice reading on the real instruments' files needs 326 M units
+ * (src/measure/measure.ts, SIZING), so an honest trace reads at least 13 gain events at that worst before the ceiling,
+ * and the vendor files read every one of theirs.
+ */
+export const GAINER_JOB_UNITS = 4 * MEASURE_LIMITS.toolBudget.splice;
 
 export function thrownOf(e: unknown): ThrownError {
   const o = (e ?? {}) as { name?: unknown; message?: unknown; status?: unknown; code?: unknown };
@@ -97,7 +125,34 @@ export function measureCall(sor: MeasureSor, a: CheckedMeasure, neighbors: numbe
   return out as Record<string, unknown>;
 }
 
-export function runSampleJob(sor: MeasureSor, job: SampleJob): SampleJobOut {
+/** The gainers job: each position's splice loss in order, under the job's ceiling (GAINER_JOB_UNITS). */
+function gainerReadings(sor: MeasureSor, neighbors: number[], xs: number[]): GainerReading[] {
+  let spent = 0;
+  let stopped = false;
+  return xs.map((x): GainerReading => {
+    // (a position is started only while a whole splice budget still fits: a started reading can spend all of it)
+    if (stopped || spent + MEASURE_LIMITS.toolBudget.splice > GAINER_JOB_UNITS) {
+      stopped = true;
+      return { ok: false, unread: true, units: 0 };
+    }
+    let r: GainerReading;
+    try {
+      const m = spliceLoss(sor, x, { neighbors: neighbors.slice() });
+      r = { ok: true, lossDb: typeof m.lossDb === 'number' ? m.lossDb : null, lossSeDb: typeof m.lossSeDb === 'number' ? m.lossSeDb : null, units: measureWork.units };
+    } catch {
+      r = { ok: false, unread: false, units: measureWork.units };
+    }
+    spent += r.units;
+    return r;
+  });
+}
+
+export function runSampleJob<J extends AnyJob>(sor: MeasureSor, job: J): JobOutOf<J> {
+  return runJob(sor, job) as JobOutOf<J>;
+}
+
+function runJob(sor: MeasureSor, job: AnyJob): AnyJobOut {
+  if (job.op === 'gainers') return { op: 'gainers', readings: gainerReadings(sor, job.neighbors, job.xs) };
   if (job.op === 'measure') {
     const outcomes = job.calls.map((c): CallOutcome => {
       try {
@@ -139,12 +194,14 @@ export function samplesOf(sor: MeasureSor): MeasureSor {
  * The most work a job may count: each call's tool budget (MEASURE_LIMITS), with the 15 % a walk may run over its budget on
  * the position it had already started. What a tool stopped in its worker (its work unknown) costs the per-key work budget (measure-pool.ts).
  */
-export function jobMaxUnits(job: SampleJob): number {
+export function jobMaxUnits(job: AnyJob): number {
+  if (job.op === 'gainers') return Math.ceil(GAINER_JOB_UNITS * 1.15);
   return job.calls.reduce((s, c) => s + Math.ceil(MEASURE_LIMITS.toolBudget[c.tool] * 1.15), 0);
 }
 
-/** The work a finished job counted (the sum of its calls' units). */
-export function jobUnits(out: SampleJobOut): number {
+/** The work a finished job counted (the sum of its calls' or its positions' units). */
+export function jobUnits(out: AnyJobOut): number {
+  if (out.op === 'gainers') return out.readings.reduce((s, o) => s + o.units, 0);
   return out.outcomes.reduce((s, o) => s + o.units, 0);
 }
 
