@@ -36,14 +36,13 @@ describe('operational guards', () => {
     assert.equal(startupNotices(testConfig()).filter((n) => /TRUST_PROXY/.test(n.msg)).length, 0, 'apikey mode says nothing');
   });
 
-  it('/v1/status over HTTP no longer offers mcp.file_root (file_path is a stdio-only tool argument)', async () => {
+  it('/v1/status over HTTP says mcp.file_root false even with MCP_FILE_ROOT set (file_path is a stdio-only tool argument)', async () => {
     const app = await buildApp({ config: testConfig({ MCP_FILE_ROOT: '/tmp' }), deps: fakeDeps(), logger: false });
     try {
       await app.inject({ method: 'POST', url: '/v1/traces', headers: { authorization: `Bearer ${KEY}`, 'content-type': 'application/octet-stream' }, payload: Buffer.from(fakeSor()) });
       const s = await app.inject({ method: 'GET', url: '/v1/status', headers: { authorization: `Bearer ${KEY}` } });
       assert.equal(s.statusCode, 200);
-      assert.deepEqual(s.json().mcp, { http: '/mcp' });
-      assert.ok(!/file_root/i.test(s.body));
+      assert.deepEqual(s.json().mcp, { http: '/mcp', file_root: false });
     } finally {
       await app.close();
     }

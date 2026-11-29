@@ -739,8 +739,9 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       store: { entries: s.entries, held, persist: backbone ? 'database' : s.persist ? 'disk' : 'memory', ttl_min: Math.round(s.ttlMs / 60000) },
       // With a database only: the byte quota (TRACE_BYTES_PER_PERSON), or null when it is off. Without one the field is absent.
       limits: { max_upload_mb: config.maxUploadMb, trace_max_per_key: config.traceMaxPerKey, rate_limit_per_min: config.rateLimit.perMin, ...(backbone && config.database ? { trace_bytes_per_person: config.database.bytesPerPerson || null } : {}) },
-      // (MCP_FILE_ROOT is offered only over stdio, never over HTTP, so it is not said here)
-      mcp: { http: '/mcp' },
+      // file_root: whether MCP analyze_trace offers file_path on this transport. It is offered only over stdio (with
+      // MCP_FILE_ROOT), never over HTTP, so here it is always false, whatever MCP_FILE_ROOT says.
+      mcp: { http: '/mcp', file_root: false },
       config: redactedConfig(config),
     };
   });
