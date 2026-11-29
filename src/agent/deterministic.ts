@@ -105,7 +105,7 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
   // words the range uses)
   const provenTo = cannot && typeof d.proven_only_to_past_launch_m === 'number' ? d.proven_only_to_past_launch_m : null;
   const proofKind = d.proof_end_reflective === true ? 'reflection' : 'end';
-  const proofText = (where: string) => `the light is proven only to ${dist(provenTo!, true)}${lc}: the ${proofKind} ${where} is not proof that the fiber under it is whole, so this trace cannot show whether the fiber goes on to its expected length (${dist(exp, true)}) or breaks there.`;
+  const proofText = (where: string) => `the light is proven only to ${dist(provenTo!, true)}${lc}: the ${proofKind} ${where} is not proof that the fiber under it is whole, so this trace cannot show whether the fiber goes on to its expected length (${dist(exp, true)}) or breaks before it.`;
   const reflAt = typeof d.reached_by_reflection_past_launch_m === 'number' ? d.reached_by_reflection_past_launch_m : null;
   const bsTo = typeof d.backscatter_seen_to_past_launch_m === 'number' ? d.backscatter_seen_to_past_launch_m : null;
   const reflRecords = reflAt !== null && typeof d.short_of_expected_m === 'number' && typeof d.records_allowance_m === 'number'

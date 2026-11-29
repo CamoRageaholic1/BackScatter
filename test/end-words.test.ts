@@ -25,7 +25,7 @@ describe('the end the table names apart from the light', () => {
     const a: any = await deterministicAsk(ctx, { traceId: st.id, expectedLengthM: 3137.8 });
     const text: string = a.answer;
     assert.match(text, /^The light ends at a reflection at 3,0\d\d\.\d m \(\+\/- 30\.6 m\) \(the event table's end is at 3,137\.8 m\)/, text);
-    assert.match(text, /cannot show whether the fiber goes on to its expected length \(3,137\.8 m\) or breaks there/);
+    assert.match(text, /cannot show whether the fiber goes on to its expected length \(3,137\.8 m\) or breaks before it/);
     assert.doesNotMatch(text, /No break found/);
   });
 });
