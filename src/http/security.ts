@@ -45,6 +45,16 @@ export class RateLimiter {
     return { ok: false, retryAfterS: Math.max(1, Math.ceil(need / rate / 1000)), remaining: 0 };
   }
 
+  /** Whether `cost` tokens are there for `key` now, without taking them (a key never seen has a full bucket). */
+  peek(key: string, cost = 1): { ok: boolean; retryAfterS: number } {
+    const b = this.buckets.get(key);
+    if (!b) return { ok: true, retryAfterS: 0 };
+    const rate = this.perMin / 60000;
+    const tokens = Math.min(this.burst, b.tokens + (this.now() - b.at) * rate);
+    if (tokens >= cost) return { ok: true, retryAfterS: 0 };
+    return { ok: false, retryAfterS: Math.max(1, Math.ceil((cost - tokens) / rate / 1000)) };
+  }
+
   private sweep(t: number): void {
     this.lastSweep = t;
     for (const [k, b] of this.buckets) if (t - b.at > 10 * 60000) this.buckets.delete(k);

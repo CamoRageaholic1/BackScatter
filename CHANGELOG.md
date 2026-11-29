@@ -8,6 +8,7 @@ Entries are written by hand: nothing generates them from `git log` or the tag me
 
 ### Security
 
+- The failed sign-in throttle now refuses before it checks: an address that has used up its failures gets `429` for any credential until a failure comes back, so the right key after 30 wrong ones is no longer answered `200` (the throttle used to change only the answers to wrong ones).
 - `POST /v1/ask` with a file attached needs the `locate` scope as well as `ask`: it stores the file as an upload does. An ask-only key could store traces it could not delete. **Upgrade note:** a key or account scoped `read+ask` can still ask about stored traces, but not attach a file (`403 forbidden`); the page asks with JSON only.
 - `deploy/eks/deploy.sh` refuses a `secrets.env` that sets a pinned name (`AUTH_ALB_ARN`, `AUTH_ALB_ISSUER`, `AUTH_ALB_CLIENT_ID`, `AUTH_MODE`, `TRUST_PROXY`, `ENVIRONMENT`, `PERSIST_DIR` and the test-only switches), as it did `config.env`: `secrets.env` is the last `envFrom` source, so it could override the gate's checks. The `oidc.env` client ID check also works with the BSD grep on a Mac (it refused every ID with "maximum repetition exceeds 255").
 - The parser keeps at most 4 KiB of each header text field (cable and fiber ids, locations, operator, comment, the supplier fields), cut at a character boundary with a warning: a 20 MB file with a 9.9 M character comment used to keep all of it in the store, outside its byte count. Samples, events and event comments are read as before.
