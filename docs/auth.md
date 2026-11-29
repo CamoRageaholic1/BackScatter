@@ -163,7 +163,7 @@ these hold:
   CLI on the network, which send neither, are fine.
 
 It cannot be combined with `TRUST_PROXY` in any form (`true`, a hop count or a list of ranges), and `CORS_ORIGINS` may only name localhost or `LAN_HOSTS`
-(https in production). Rate limits count per device address. **Anyone on the network can use it, including the
+(https in production). Rate limits count per device address: an IPv4 address as it is, an IPv6 address by its /64, so the devices of one IPv6 home network (which usually share one /64) share one bucket and one upload budget. **Anyone on the network can use it, including the
 AI features on your provider account**: never publish its port to the internet, put it behind a tunnel, or run
 it on a network guests share unless that is what you want.
 

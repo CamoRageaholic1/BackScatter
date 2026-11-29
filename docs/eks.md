@@ -181,7 +181,7 @@ The pod has a 2.5 GiB (2560 MB) limit and a 1 GiB request. The worst case adds u
 | Trace store in memory | 256 | `TRACE_MAX_MB` in `config.env` |
 | 2 analysis workers x (512 + 64) | 1152 | `ANALYZE_WORKERS=2`, `analyze-pool.ts` |
 | 2 measure workers x (64 + 16 heap, 32 sample cache, 4 for one trace's samples on their way in, 69 for the working arrays of the one tool it runs) | 370 | as many as `ANALYZE_WORKERS`, `MEASURE_WORKER_HEAP` in `measure-pool.ts`, `MEASURE_CACHE` in `measure-job.ts`; the 69 is measured (below) |
-| Request bodies being received: `BODY_IN_FLIGHT` (8) x `MAX_UPLOAD_MB` (20) | 160 | checked from `Content-Length` before a body is read (`src/http/app.ts`, `BodyBudget`); beyond it `503 uploads_busy` |
+| Request bodies being received: `BODY_IN_FLIGHT` (8) x `MAX_UPLOAD_MB` (20) | 160 | checked from `Content-Length` before a body is read, on every route (`src/http/app.ts`, `BodyBudget`); beyond it `503 uploads_busy`. Bodies of at most 64 KB pass a spent total but count against their key: each key holds at most `BODY_IN_FLIGHT_PER_KEY` (2) x 20 = 40 MB of bodies on every route together, so small bodies add at most 40 MB per key sending them (a few MB in practice: the rate limit's 60 requests of 64 KB are under 4 MB), and a counted body that sends nothing for `BODY_STALL_MS` (30 s) is dropped |
 | Main process: heap, response buffers, the page, a body while it is parsed, and the analysis objects that the store's byte count leaves out | 256 | an allowance, not measured |
 | **Counted total** | **2194** | |
 | Limit | 2560 | `resources.limits.memory` |
