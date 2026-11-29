@@ -120,14 +120,16 @@ describe('PERSIST_DIR reload through the analysis pool', () => {
     const deps = defaultDeps(config);
     const app = await buildApp({ config, deps, logger: false });
     const auth = { authorization: `Bearer ${KEY}` };
-    // A file slow to analyze (about 1 s here): 250 saturated -20 dB key events over a 10 us pulse and a flat top
-    // (the shape of the parse review's H2 file, with more events).
-    const n = 40000, y = new Float32Array(n);
-    for (let i = 0; i < n; i++) y[i] = i < 20000 ? -15 - 1.5 * (i / 1000) : i < 21100 ? -8 : -60 + 0.25 * Math.sin(i * 0.7);
+    // A file slow to analyze (about 1.3 s here): 1,048,576 samples (the most the parser accepts) at 0.05 m and a 20 us
+    // pulse, with 250 saturated -20 dB key events and a flat top. Its cost is the vendored engine's own event fit, which
+    // the analysis' work meter does not bound. (The parse review's H2 shape this test used first, 40,000 samples at 1 m
+    // and 10 us, is no longer slow: the meter and the exact speedups in src/trace/analyze.ts read it in about 0.2 s.)
+    const n = 1_048_576, dx = 0.05, half = n / 2, endM = half * dx, y = new Float32Array(n);
+    for (let i = 0; i < n; i++) y[i] = i < half ? -15 - 1.5 * ((i * dx) / 1000) : i < half + 1100 ? -8 : -60 + 0.25 * Math.sin(i * 0.7);
     const events: Array<{ distanceM: number; spliceLossDb: number; reflectanceDb: number; slopeDbPerKm: number; isEnd: boolean; kind: 'saturated' | 'reflective' }> =
-      Array.from({ length: 250 }, (_, j) => ({ distanceM: 500 + (j * 14000) / 249, spliceLossDb: 0.01, reflectanceDb: -20, slopeDbPerKm: 1.5, isEnd: false, kind: 'saturated' }));
-    events.push({ distanceM: 20000, spliceLossDb: 0, reflectanceDb: -20, slopeDbPerKm: 1.5, isEnd: true, kind: 'reflective' });
-    const slow = writeSor({ wavelengthNm: 1550, pulseNs: 10000, groupIndex: 1.4682, backscatterCoefDb: -81.7, spacingM: 1, samplesDb: y, events });
+      Array.from({ length: 250 }, (_, j) => ({ distanceM: 500 + (j * endM * 0.7) / 249, spliceLossDb: 0.01, reflectanceDb: -20, slopeDbPerKm: 1.5, isEnd: false, kind: 'saturated' }));
+    events.push({ distanceM: endM, spliceLossDb: 0, reflectanceDb: -20, slopeDbPerKm: 1.5, isEnd: true, kind: 'reflective' });
+    const slow = writeSor({ wavelengthNm: 1550, pulseNs: 20000, groupIndex: 1.4682, backscatterCoefDb: -81.7, spacingM: dx, samplesDb: y, events });
     try {
       const up = async (bytes: Uint8Array) => {
         const r = await app.inject({ method: 'POST', url: '/v1/traces', headers: { ...auth, 'content-type': 'application/octet-stream' }, payload: Buffer.from(bytes) });
