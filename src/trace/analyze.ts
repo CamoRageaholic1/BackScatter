@@ -846,7 +846,15 @@ function reflectionProof(res: SorEngineResult, xs: number[], noiseFromM: number,
     }
     // (the half-height point lags where the light arrives by half the pulse and by part of the receiver's rise)
     const lag = 0.5 * W + RISE_LAG_TAU * res.rx.tauRecM;
-    rises.push(Math.min(x, edge - lag, edge2 - lag));
+    // (a reflection can rise out of the falling side of a reflection before it: then its dip is where the two pulses
+    // cross, not where its light arrives, and its edge read from there is late. The dip is on a fall when the level a
+    // pulse width before it stands over the level at it by more than three of their standard errors (levelAndError, so
+    // the noise sets the test); the rise is then read no later than the dip less the lag. Round fifteen: a -42.5 dB
+    // break 2 W after a -35 dB connector at 1 us graded PASS 105 m short)
+    const idd = res.trace[id2] < res.trace[id] ? id2 : id, xd = res.x0M + idd * dx, Lw = Math.max(0.5 * W, 6 * dx);
+    const pre = levelAndError(res, xd - W - Lw / 2, xd - W + Lw / 2), atDip = levelAndError(res, xd - Lw / 2, xd + Lw / 2);
+    const onFall = !!pre && !!atDip && pre.level - atDip.level > 3 * Math.hypot(pre.se, atDip.se);
+    rises.push(Math.min(x, edge - lag, edge2 - lag, onFall ? xd - lag : Infinity));
   }
   return [...new Set(rises)].sort((p, q) => p - q);
 }

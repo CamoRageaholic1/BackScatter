@@ -549,13 +549,39 @@ export function* lossBeforeBreak(): Generator<FamilyCase> {
   }
 }
 
+/**
+ * Round fourteen's review (its e12) and round fifteen: a break whose reflection rises out of the falling side of a
+ * connector's pulse (five connectors, -20 to -55 dB) 1.25 to 3 pulse widths before it in quarter pulse widths, at 1, 3
+ * and 10 us, a non-reflective break or one of -55 to -30 dB in 2.5 dB steps, and the table's end and the expected
+ * length just past the allowance. The dip that rise climbs from is where the two pulses
+ * cross, not the rise's foot, so the reflection proof must not read the rise late: never reaches past the allowance,
+ * never PASS.
+ */
+export function* riseOutOfAFall(): Generator<FamilyCase> {
+  const family = "a reflection rising out of a connector's fall";
+  for (const pulseNs of [1000, 3000, 10000]) {
+    const W = wOf(pulseNs), B = pulseNs < 3000 ? 3000 : pulseNs < 10000 ? 9000 : 25000, range = pulseNs < 3000 ? 20000 : pulseNs < 10000 ? 40000 : 100000;
+    for (const [cl, cr] of [[0.3, -20], [3, -30], [0.3, -35], [3, -45], [1, -55]]) for (const gW of [1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3]) for (const refl of [null, -55, -52.5, -50, -47.5, -45, -42.5, -40, -37.5, -35, -32.5, -30] as Array<number | null>) {
+      const { res, d } = shot([{ t: 'fiber', len: B - gW * W }, { t: 'connector', loss: cl, refl: cr }, { t: 'fiber', len: gW * W }, { t: 'break', refl }], pulseNs, range);
+      const bd = d(B);
+      for (const dW of [0.03, 0.1, 0.2, 0.45]) {
+        let exp = bd + 60;
+        for (let i = 0; i < 4; i++) exp = bd + Math.max(0.02 * exp, 50, W) + Math.max(3, dW * W);
+        for (const mrefl of refl === null ? [null] : [null, refl]) {
+          yield { family, name: `${pulseNs} ns, ${cl} dB ${cr} dB connector ${gW} W before a ${refl ?? 'non-reflective'} dB break at ${B} m, table end ${mrefl === null ? '(no reflectance)' : mrefl + ' dB'} and expected ${(exp - bd).toFixed(1)} m past it`, bytes: () => sorOf(res, [FRONT, { xM: exp, type: 'end', reflDb: mrefl }]), expectedEndM: exp, breakM: bd, W };
+        }
+      }
+    }
+  }
+}
+
 export const FAMILIES: Record<string, () => Generator<FamilyCase>> = {
   'probe A': probeA, 'probe B': probeB, 'connector before the break': connectorBeforeBreak, 'two or three events before the break': eventsBeforeBreak,
   '10 and 30 ns, 3, 10 and 20 us': pulseEnds, unbroken, 'echo on the expected end': echoOnExpected, noise: noiseExpected, 'proof conditions': proofConditions,
   'a loss before a weak break': lossBeforeWeakBreak, 'a lossy connector, then a loss before the break': connectorThenLoss,
   'echoes the proof must read': echoesTheProofReads, 'the edge of the allowance': allowanceEdge, 'written bumps': writtenBumps,
   ...Object.fromEntries(Object.entries(EDGE_SCENARIOS).map(([f, o]) => [f, () => allowanceEdgeOf(f, o)])),
-  'a reflective loss before a non-reflective break': lossBeforeBreak,
+  'a reflective loss before a non-reflective break': lossBeforeBreak, "a reflection rising out of a connector's fall": riseOutOfAFall,
 };
 
 /**
@@ -602,6 +628,9 @@ export const FAMILY_GATES: Array<{ term: string; family: string; name: string }>
   // an echo whose last reflection lies more than half the tolerance before it is an echo (echoTable's find, round
   // fifteen): the connector and break's double bounce rises out of the break's tail 1.45 W past the break's top
   { term: 'echo past its last reflection', family: 'the edge of the allowance, the break further out', name: '3000 ns, 0.3 dB -20 dB connector 2 W before a -30 dB break at 22500 m, table end -30 dB and expected 584.2 m past it, break 2.5 times further out' },
+  // a reflection rising out of a connector's fall is read at its rise no later than the dip less the lag when the dip
+  // is on that fall (reflectionProof's onFall, round fifteen): without it this run grades PASS 105 m short
+  { term: 'rise out of a fall', family: "a reflection rising out of a connector's fall", name: '1000 ns, 0.3 dB -35 dB connector 2 W before a -42.5 dB break at 3000 m, table end -42.5 dB and expected 105.2 m past it' },
   // a lone reflection past a strong reflective end, with only noise between them, never proves light past the end:
   // cannot tell, the range from the end to the reflection (analyze.ts loneAfterStrongEnd): the review's case 2c
   { term: 'lone reflection past a strong end', family: 'echoes the proof must read', name: '10000 ns, a 1 dB -45 dB connector 8 W before a -14.7 dB break at 33168 m, not listed, table end on its echo, expected far' },
