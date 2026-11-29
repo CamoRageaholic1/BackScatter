@@ -119,7 +119,7 @@ export function httpDbSuite(tdb: TestDb): void {
   describe(`the HTTP service wired to the database (${tdb.kind})`, () => {
     it('DB_MIGRATE=check refuses to start on a schema with a pending migration and names the command; auto applies it', async () => {
       const db = await tdb.scratch();
-      await assert.rejects(rig({ DB_MIGRATE: 'check' }, { db }), (e: unknown) => e instanceof MigrationError && /missing \d+ migrations: 1 \(0001_init\.sql\), 2 \(0002_traces_org_sha\.sql\)[^.]*\. Run "bsx db migrate" first/.test(e.message));
+      await assert.rejects(rig({ DB_MIGRATE: 'check' }, { db }), (e: unknown) => e instanceof MigrationError && /missing \d+ migrations: 1 \(0001_init\.sql\), 2 \(0002_traces_org_sha\.sql\), 3 \(0003_traces_last_upload\.sql\)\. Run "bsx db migrate" first/.test(e.message));
       const { rows } = await db.query<{ present: boolean }>(SQL.MIGRATIONS_TABLE_EXISTS);
       assert.equal(rows[0].present, false, 'check wrote nothing');
       const { app, root } = await rig({}, { db });
@@ -505,9 +505,11 @@ export function httpDbSuite(tdb: TestDb): void {
       const b1 = (await upload(app, shared, bearer(KEY2))).json().id;
       assert.equal(a1, b1);
       assert.equal(blobFiles(root).length, 2);
-      assert.deepEqual(await app.lifecycle.sweepRetention(), { swept: true, traces: 0, blobs: 0 }, 'nothing expired yet');
-      await db.query(`UPDATE traces SET expires_at = created_at + interval '1 millisecond' WHERE owner_id = (SELECT id FROM principals WHERE owner_key = $1)`, [keyId(KEY)]);
-      assert.deepEqual(await app.lifecycle.sweepRetention(), { swept: true, traces: 2, blobs: 1 });
+      assert.deepEqual(await app.lifecycle.sweepRetention(), { swept: true, traces: 0, blobs: 0, retimed: 0 }, 'nothing expired yet');
+      // Expired the way the rule makes a trace expire: its last upload is 366 days ago (the retention is 365), so the
+      // sweep's retention reset leaves its expiry where it is. Setting expires_at alone would be undone by that reset.
+      await db.query(`UPDATE traces SET created_at = created_at - interval '31622400 seconds', last_access_at = last_access_at - interval '31622400 seconds', last_upload_at = last_upload_at - interval '31622400 seconds', expires_at = expires_at - interval '31622400 seconds' WHERE owner_id = (SELECT id FROM principals WHERE owner_key = $1)`, [keyId(KEY)]);
+      assert.deepEqual(await app.lifecycle.sweepRetention(), { swept: true, traces: 2, blobs: 1, retimed: 0 });
       const { rows } = await db.query<{ id: string; owner_key: string }>(`SELECT t.id, p.owner_key FROM traces t JOIN principals p ON p.id = t.owner_id`);
       assert.deepEqual(rows, [{ id: b1, owner_key: keyId(KEY2) }]);
       const files = blobFiles(root);
@@ -525,12 +527,12 @@ export function httpDbSuite(tdb: TestDb): void {
       const b = await rig({ ORG_SLUG: 'org-b' }, { db: shared });
       assert.equal((await upload(a.app, fakeSor({ comment: 'org-a' }), bearer(KEY))).statusCode, 201);
       assert.equal((await upload(b.app, fakeSor({ comment: 'org-b' }), bearer(KEY))).statusCode, 201);
-      await shared.query(`UPDATE traces SET expires_at = created_at + interval '1 millisecond'`);
-      assert.deepEqual(await a.app.lifecycle.sweepRetention(), { swept: true, traces: 1, blobs: 1 }, "A's sweep: A's trace and A's file only");
+      await shared.query(`UPDATE traces SET created_at = created_at - interval '31622400 seconds', last_access_at = last_access_at - interval '31622400 seconds', last_upload_at = last_upload_at - interval '31622400 seconds', expires_at = expires_at - interval '31622400 seconds'`);
+      assert.deepEqual(await a.app.lifecycle.sweepRetention(), { swept: true, traces: 1, blobs: 1, retimed: 0 }, "A's sweep: A's trace and A's file only");
       const left = await shared.query<{ slug: string }>(`SELECT o.slug FROM traces t JOIN orgs o ON o.id = t.org_id`);
       assert.deepEqual(left.rows, [{ slug: 'org-b' }], "B's row is B's to sweep");
       assert.deepEqual([blobFiles(a.root).length, blobFiles(b.root).length], [0, 1]);
-      assert.deepEqual(await b.app.lifecycle.sweepRetention(), { swept: true, traces: 1, blobs: 1 });
+      assert.deepEqual(await b.app.lifecycle.sweepRetention(), { swept: true, traces: 1, blobs: 1, retimed: 0 });
       assert.equal(blobFiles(b.root).length, 0, "B's file is gone after B's sweep");
       assert.equal((await shared.query<{ n: number }>(`SELECT count(*)::integer AS n FROM blobs`)).rows[0].n, 0);
       // One organization's sweep lock does not hold another's back: the lock is keyed by the organization.
@@ -544,23 +546,23 @@ export function httpDbSuite(tdb: TestDb): void {
       const live = (await upload(app, shared, bearer(KEY2))).json().id;
       assert.equal((await upload(app, fakeSor({ comment: 'other' }), bearer(KEY), 'o.sor')).statusCode, 201);
       await db.query(`UPDATE blobs SET refs = 1 WHERE sha256 = $1`, [sha256Of(shared)]);
-      await db.query(`UPDATE traces SET expires_at = created_at + interval '1 millisecond' WHERE owner_id = (SELECT id FROM principals WHERE owner_key = $1)`, [keyId(KEY)]);
-      assert.deepEqual(await app.lifecycle.sweepRetention(), { swept: true, traces: 2, blobs: 1 }, 'the other expired trace and its file are swept too');
+      await db.query(`UPDATE traces SET created_at = created_at - interval '31622400 seconds', last_access_at = last_access_at - interval '31622400 seconds', last_upload_at = last_upload_at - interval '31622400 seconds', expires_at = expires_at - interval '31622400 seconds' WHERE owner_id = (SELECT id FROM principals WHERE owner_key = $1)`, [keyId(KEY)]);
+      assert.deepEqual(await app.lifecycle.sweepRetention(), { swept: true, traces: 2, blobs: 1, retimed: 0 }, 'the other expired trace and its file are swept too');
       const { rows } = await db.query<{ refs: number }>(`SELECT refs FROM blobs WHERE sha256 = $1`, [sha256Of(shared)]);
       assert.deepEqual(rows, [{ refs: 1 }], 'the count is the one trace that uses it');
       assert.equal(blobFiles(root).length, 1);
       assert.equal((await app.inject({ method: 'GET', url: `/v1/traces/${live}`, headers: bearer(KEY2) })).statusCode, 200, 'the live trace keeps its file');
-      assert.deepEqual(await app.lifecycle.sweepRetention(), { swept: true, traces: 0, blobs: 0 }, 'and the next sweep runs clean');
+      assert.deepEqual(await app.lifecycle.sweepRetention(), { swept: true, traces: 0, blobs: 0, retimed: 0 }, 'and the next sweep runs clean');
     });
 
     it('a sweep counts only the files it removed: none when the file was already gone', async () => {
       const { app, db, root } = await rig();
       const bytes = fakeSor({ comment: 'back' });
       assert.equal((await upload(app, bytes, bearer(KEY))).statusCode, 201);
-      await db.query(`UPDATE traces SET expires_at = created_at + interval '1 millisecond'`);
+      await db.query(`UPDATE traces SET created_at = created_at - interval '31622400 seconds', last_access_at = last_access_at - interval '31622400 seconds', last_upload_at = last_upload_at - interval '31622400 seconds', expires_at = expires_at - interval '31622400 seconds'`);
       // The file is already gone from the folder (removed by hand): the row and the count go, no file is counted.
       for (const f of blobFiles(root)) rmSync(join(root, f));
-      assert.deepEqual(await app.lifecycle.sweepRetention(), { swept: true, traces: 1, blobs: 0 });
+      assert.deepEqual(await app.lifecycle.sweepRetention(), { swept: true, traces: 1, blobs: 0, retimed: 0 });
     });
 
     it('a display name or email with characters outside the basic plane is written once, not on every request', async () => {
@@ -594,13 +596,13 @@ export function httpDbSuite(tdb: TestDb): void {
       const db = switchable(inner);
       const { app, root } = await rig({}, { db });
       await upload(app, fakeSor({ comment: 'lock' }), bearer(KEY));
-      await inner.query(`UPDATE traces SET expires_at = created_at + interval '1 millisecond'`);
+      await inner.query(`UPDATE traces SET created_at = created_at - interval '31622400 seconds', last_access_at = last_access_at - interval '31622400 seconds', last_upload_at = last_upload_at - interval '31622400 seconds', expires_at = expires_at - interval '31622400 seconds'`);
       db.answer.set(SQL.RETENTION_LOCK, { rows: [{ got: false }], rowCount: 1 });
-      assert.deepEqual(await app.lifecycle.sweepRetention(), { swept: false, traces: 0, blobs: 0 });
+      assert.deepEqual(await app.lifecycle.sweepRetention(), { swept: false, traces: 0, blobs: 0, retimed: 0 });
       assert.equal((await inner.query<{ n: number }>(`SELECT count(*)::integer AS n FROM traces`)).rows[0].n, 1, 'still there');
       assert.equal(blobFiles(root).length, 1);
       db.answer.delete(SQL.RETENTION_LOCK);
-      assert.deepEqual(await app.lifecycle.sweepRetention(), { swept: true, traces: 1, blobs: 1 });
+      assert.deepEqual(await app.lifecycle.sweepRetention(), { swept: true, traces: 1, blobs: 1, retimed: 0 });
     });
 
     it('a database error answers 503 store_unavailable with Retry-After, never a fallback; the sweep logs it and lives on', async () => {

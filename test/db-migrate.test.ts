@@ -23,7 +23,7 @@ after(() => {
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
 });
 /** The migrations this build ships, in order (migrations/). */
-const SHIPPED = ['0001_init.sql', '0002_traces_org_sha.sql'];
+const SHIPPED = ['0001_init.sql', '0002_traces_org_sha.sql', '0003_traces_last_upload.sql'];
 /** A migrations folder of our own: 0001 copied from the real one, plus any extra files. */
 function folder(extra: Record<string, string> = {}): string {
   const d = mkdtempSync(join(tmpdir(), 'bsx-mig-'));
@@ -139,15 +139,31 @@ describe('the migration runner', () => {
     await db.query(`INSERT INTO orgs (id, slug) VALUES ('00000000-0000-4000-8000-000000000001', 'acme')`);
     await db.query(`INSERT INTO principals (id, org_id, kind, owner_key) VALUES ('00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-000000000001', 'key', 'k0000000001')`);
     await db.query(`INSERT INTO blobs (org_id, sha256, size, refs) VALUES ('00000000-0000-4000-8000-000000000001', $1, 10, 1)`, ['ab'.repeat(32)]);
-    await db.query(
-      `INSERT INTO traces (org_id, owner_id, id, sha256, file_name, size, header, version, gen, created_at, last_access_at, expires_at)
-       VALUES ('00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000a1', $1, $2, 'a.sor', 10, '{}', 1, 1, '2026-11-01T00:00:00Z', '2026-11-02T00:00:00Z', '2027-11-01T00:00:00Z')`,
-      ['ab'.repeat(8), 'ab'.repeat(32)],
-    );
+    await db.query(`INSERT INTO blobs (org_id, sha256, size, refs) VALUES ('00000000-0000-4000-8000-000000000001', $1, 10, 1), ('00000000-0000-4000-8000-000000000001', $2, 10, 1)`, ['cd'.repeat(32), 'ef'.repeat(32)]);
+    // Three traces stored before 0003: one uploaded once under the default 365 days, one uploaded again ten days later
+    // (the same file: only its expiry and last use moved), and one stored under 30 days.
+    const old = [
+      { sha: 'ab', created: '2026-11-01T00:00:00Z', access: '2026-11-02T00:00:00Z', expires: '2027-11-01T00:00:00Z', upload: '2026-11-01T00:00:00.000Z' },
+      { sha: 'cd', created: '2026-11-01T00:00:00Z', access: '2026-11-20T00:00:00Z', expires: '2027-11-11T00:00:00Z', upload: '2026-11-11T00:00:00.000Z' },
+      { sha: 'ef', created: '2026-11-01T00:00:00Z', access: '2026-11-05T00:00:00Z', expires: '2026-12-01T00:00:00Z', upload: '2026-11-01T00:00:00.000Z' },
+    ];
+    for (const t of old) {
+      await db.query(
+        `INSERT INTO traces (org_id, owner_id, id, sha256, file_name, size, header, version, gen, created_at, last_access_at, expires_at)
+         VALUES ('00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000a1', $1, $2, 'a.sor', 10, '{}', 1, 1, $3, $4, $5)`,
+        [t.sha.repeat(8), t.sha.repeat(32), t.created, t.access, t.expires],
+      );
+    }
     const later = SHIPPED.slice(1).map((_, i) => i + 2);
     assert.deepEqual(await migrate(db), { applied: later, current: SHIPPED.length });
     assert.deepEqual(await pendingMigrations(db), []);
-    assert.equal(Number((await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM traces`)).rows[0].n), 1, 'the row is still there');
+    const { rows } = await db.query<{ sha256: string; up: Date | string }>(`SELECT sha256, last_upload_at AS up FROM traces ORDER BY sha256`);
+    // The backfill: expires_at minus 365 days, held between created_at and last_access_at.
+    assert.deepEqual(
+      rows.map((r) => new Date(r.up).toISOString()),
+      old.map((t) => t.upload),
+      'each trace has its last upload time: exact under the default retention, the nearest known bound under another',
+    );
   });
 });
 
@@ -166,7 +182,7 @@ describe('the first schema', () => {
     await db.query(`INSERT INTO blobs (org_id, sha256, size, refs) VALUES ($1, $2, 10, 1), ($3, $2, 10, 1)`, [ORG, SHA, ORG2]);
   });
   const trace = (over: Record<string, unknown> = {}) => {
-    const r: Record<string, unknown> = { org_id: ORG, owner_id: P1, id: SHA.slice(0, 16), sha256: SHA, file_name: 'a.sor', size: 10, header: '{}', version: 1, gen: 1, created_at: '2026-11-28T00:00:00Z', last_access_at: '2026-11-28T00:00:00Z', expires_at: '2026-11-29T00:00:00Z', ...over };
+    const r: Record<string, unknown> = { org_id: ORG, owner_id: P1, id: SHA.slice(0, 16), sha256: SHA, file_name: 'a.sor', size: 10, header: '{}', version: 1, gen: 1, created_at: '2026-11-28T00:00:00Z', last_access_at: '2026-11-28T00:00:00Z', last_upload_at: '2026-11-28T00:00:00Z', expires_at: '2026-11-29T00:00:00Z', ...over };
     const cols = Object.keys(r);
     return db.query(`INSERT INTO traces (${cols.join(', ')}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(', ')})`, Object.values(r));
   };
@@ -230,6 +246,13 @@ describe('the first schema', () => {
     const { rows } = await db.query<{ def: string }>(`SELECT indexdef AS def FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'traces_org_sha'`);
     assert.equal(rows.length, 1, 'traces_org_sha is there');
     assert.match(rows[0].def, /ON \S*traces USING btree \(org_id, sha256\)$/);
+  });
+
+  it('every trace has its last upload time, and the retention it was given is indexed by organization', async () => {
+    await assert.rejects(trace({ last_upload_at: null }), refusedWith('23502'), 'last_upload_at is required');
+    const { rows } = await db.query<{ def: string }>(`SELECT indexdef AS def FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'traces_org_retention'`);
+    assert.equal(rows.length, 1, 'traces_org_retention is there');
+    assert.match(rows[0].def, /USING btree \(org_id, \(\(?expires_at - last_upload_at\)?\)\)$/);
   });
 
   it('a database error carries its SQLSTATE and nothing of the statement or the row', async () => {
