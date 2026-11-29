@@ -278,6 +278,48 @@ describe('the in-flight body budget', () => {
     }
   });
 
+  it('a chunked POST /mcp reserves the JSON cap first and more as it arrives, and is cut off when its key has no more', async () => {
+    const { app, port } = await listen(env);
+    const open: Array<{ socket: Socket; got: () => string }> = [];
+    const mcpHead = `POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${KEY}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n`;
+    const chunk = (n: number) => `${n.toString(16)}\r\n${'x'.repeat(n)}\r\n`;
+    try {
+      open.push(held(port, octetHead('/v1/traces', KEY, MB)));
+      await quiet(200);
+      // 1 MB + 64 KB fits the key's 2 MB (at the route's whole limit, about 1.6 MB, it would not)
+      const mcp = held(port, mcpHead, chunk(1000));
+      open.push(mcp);
+      await quiet(300);
+      assert.equal(mcp.got(), '', 'waited for');
+      assert.equal(app.lifecycle.bodiesHeld(), MB + 64 * 1024);
+      // past the 64 KB it reserves more: here past what the key may hold beside its upload, so it is cut off
+      mcp.socket.write(chunk(200 * 1024));
+      const got = await head(mcp);
+      assert.match(got, /^HTTP\/1\.1 429 [\s\S]*too_many_uploads/, got.slice(0, 200));
+      assert.match(got, /connection: close/i);
+      await quiet(200);
+      assert.equal(app.lifecycle.bodiesHeld(), MB, 'its share is given back');
+    } finally {
+      for (const h of open) h.socket.destroy();
+      await app.close();
+    }
+  });
+
+  it('a chunked POST /mcp alone grows as far as it needs and is answered', async () => {
+    const { app, port } = await listen(env);
+    try {
+      const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'find_fault', arguments: { trace_id: '0123456789abcdef', note: 'y'.repeat(300 * 1024) } } });
+      // a stream body: fetch sends it chunked, with no Content-Length
+      const stream = new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(body)); c.close(); } });
+      const r = await fetch(`http://127.0.0.1:${port}/mcp`, { method: 'POST', headers: { authorization: `Bearer ${KEY}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: stream, duplex: 'half' } as RequestInit);
+      assert.equal(r.status, 200, await r.text());
+      await quiet(100);
+      assert.equal(app.lifecycle.bodiesHeld(), 0);
+    } finally {
+      await app.close();
+    }
+  });
+
   it('past the total, every key is refused with 503 before its body is read', async () => {
     const { app, port } = await listen(env);
     const open: Array<{ socket: Socket; got: () => string }> = [];
