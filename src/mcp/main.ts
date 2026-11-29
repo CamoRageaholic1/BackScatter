@@ -33,6 +33,7 @@ export async function runStdio(): Promise<void> {
       maxBytes: config.traceMaxBytes,
       persistDir: config.persistDir,
       analyze: makeAnalyzer(deps),
+      analyzeAsync: deps.analyzeAsync ? (bytes, info) => deps.analyzeAsync!(bytes, info) : null,
     }),
   );
   const server = createMcpServer({ config, repo, deps, principal: principalFor('local'), fileAccess: !!config.mcpFileRoot });

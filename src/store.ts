@@ -31,6 +31,10 @@ export interface PutOptions {
 }
 
 export type AnalyzeFn = (bytes: Uint8Array, info: { fileName: string; sha256: string; id: string; launchM?: number }) => Analysis;
+/** Analysis off the calling thread (the service's worker pool), for reloading a persisted trace. `owner` is the store owner. */
+export type AnalyzeAsyncFn = (bytes: Uint8Array, info: { fileName: string; sha256: string; launchM?: number; owner: string }) => Promise<Analysis>;
+/** The analysis errors that mean the persisted file itself cannot be analyzed: the trace then reads as absent, as before. */
+const UNREADABLE_CODES = new Set(['unreadable_sor', 'analysis_failed']);
 
 export interface StoredTrace {
   id: string;
@@ -174,6 +178,12 @@ export interface StoreOptions {
   maxPerOwner?: number;
   persistDir?: string | null;
   analyze: AnalyzeFn;
+  /**
+   * With PERSIST_DIR: how a trace that is on disk and not in memory is analyzed again. Given, the reload runs through it (off
+   * the calling thread) and only through `load()`: the synchronous get() never analyzes, so callers (MemoryTraceRepo) load
+   * first. Without it, get() reloads in process with `analyze`, as it always did.
+   */
+  analyzeAsync?: AnalyzeAsyncFn | null;
   now?: () => number;
   sweepIntervalMs?: number;
 }
@@ -259,7 +269,9 @@ export function isTraceId(v: unknown): v is string {
 
 export class TraceStore {
   private readonly map = new Map<string, StoredTrace>(); // insertion order = LRU order
-  private readonly opts: Required<Omit<StoreOptions, 'persistDir' | 'maxPerOwner'>> & { persistDir: string | null; maxPerOwner: number };
+  private readonly opts: Required<Omit<StoreOptions, 'persistDir' | 'maxPerOwner' | 'analyzeAsync'>> & { persistDir: string | null; maxPerOwner: number; analyzeAsync: AnalyzeAsyncFn | null };
+  /** Reloads in flight (load), by owner:id: two reads of one evicted trace share one analysis. */
+  private readonly loading = new Map<string, Promise<StoredTrace | null>>();
   private timer: NodeJS.Timeout | null = null;
   private bytesInUse = 0;
   /** The last entry version handed out (StoredTrace.rev). */
@@ -274,6 +286,7 @@ export class TraceStore {
       ...opts,
       persistDir: opts.persistDir ?? null,
       maxPerOwner: opts.maxPerOwner ?? Number.MAX_SAFE_INTEGER,
+      analyzeAsync: opts.analyzeAsync ?? null,
     };
     if (this.opts.persistDir) {
       mkdirSync(this.opts.persistDir, { recursive: true, mode: 0o700 });
@@ -366,6 +379,7 @@ export class TraceStore {
   private previousEntry(owner: string, id: string, wantsCarry: boolean): StoredTrace | null {
     if (this.map.has(this.key(owner, id))) return this.get(owner, id);
     if (!this.opts.persistDir) return null;
+    // With analyzeAsync a copy on disk only is read back by load() first (needsLoadToCarry); get() below does not analyze.
     const metaPath = this.filePath(owner, id, 'json');
     if (!existsSync(metaPath)) return null;
     let meta: any = null;
@@ -385,6 +399,56 @@ export class TraceStore {
     if (!wantsCarry || meta.expiresAt <= this.opts.now()) return null;
     if (!Object.keys(cleanLabels(meta.labels)).length && !cleanManual(meta.added).length) return null;
     return this.get(owner, id);
+  }
+
+  /**
+   * True when putAnalyzed of these bytes with `inherit` would read this owner's copy on disk back to carry its labels or
+   * hand-added events: it is not in memory, and its metadata (still valid, beside its .sor) has some. The caller then
+   * load()s it first, so the reload runs off the calling thread. Reads the metadata only.
+   */
+  needsLoadToCarry(owner: string, id: string): boolean {
+    if (!OWNER_RE.test(owner) || !isTraceId(id) || this.map.has(this.key(owner, id)) || !this.opts.persistDir) return false;
+    try {
+      const meta = JSON.parse(readFileSync(this.filePath(owner, id, 'json'), 'utf8'));
+      if (!meta || typeof meta !== 'object' || typeof meta.expiresAt !== 'number' || meta.expiresAt <= this.opts.now()) return false;
+      if (!existsSync(this.filePath(owner, id, 'sor'))) return false;
+      return Object.keys(cleanLabels(meta.labels)).length > 0 || cleanManual(meta.added).length > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * The entry, read back from PERSIST_DIR when it is on disk and not in memory, analyzed with analyzeAsync (off the calling
+   * thread) when the store has it, else in process. Concurrent loads of one trace share one analysis. A trace deleted or
+   * replaced while it was being analyzed is not brought back. A file that cannot be analyzed reads as absent (null), as a
+   * synchronous reload always did; a refusal from the pool (busy, a key's cap, the timeout) is thrown to the caller.
+   */
+  async load(owner: string, id: string): Promise<StoredTrace | null> {
+    const hit = this.get(owner, id);
+    if (hit || !this.opts.persistDir || !this.opts.analyzeAsync) return hit;
+    const k = this.key(owner, id);
+    const running = this.loading.get(k);
+    if (running) return running;
+    const p = this.reload(owner, id).finally(() => this.loading.delete(k));
+    this.loading.set(k, p);
+    return p;
+  }
+
+  /**
+   * After an await: the entry `e` (from load) as the store holds it now, back in memory if the store let it go meanwhile (an
+   * eviction under the memory caps keeps the files). Null when it was deleted or has expired since. Synchronous, so the
+   * caller's next store call in the same turn finds it.
+   */
+  hold(e: StoredTrace): StoredTrace | null {
+    const k = this.key(e.owner, e.id);
+    const cur = this.map.get(k);
+    if (cur) return this.get(e.owner, e.id);
+    // Not in memory: in a memory-only store it is gone; on disk it is there while both its files are (a delete removes them).
+    if (!this.opts.persistDir || e.expiresAt <= this.opts.now()) return null;
+    if (!(existsSync(this.filePath(e.owner, e.id, 'sor')) && existsSync(this.filePath(e.owner, e.id, 'json')))) return null;
+    this.insert(e);
+    return this.get(e.owner, e.id);
   }
 
   private insert(entry: StoredTrace): void {
@@ -465,7 +529,8 @@ export class TraceStore {
       this.remove(owner, id);
       e = null;
     }
-    if (!e && this.opts.persistDir) e = this.loadPersisted(owner, id);
+    // With analyzeAsync the reload is load()'s alone: nothing here analyzes on the calling thread.
+    if (!e && this.opts.persistDir && !this.opts.analyzeAsync) e = this.loadPersisted(owner, id);
     if (!e) return null;
     e.lastAccess = now;
     // refresh LRU position
@@ -825,63 +890,123 @@ export class TraceStore {
   }
 
   private loadPersisted(owner: string, id: string): StoredTrace | null {
-    const sorPath = this.filePath(owner, id, 'sor');
-    const metaPath = this.filePath(owner, id, 'json');
     try {
-      if (!existsSync(sorPath) || !existsSync(metaPath)) return null;
-      let meta: any;
-      try {
-        meta = JSON.parse(readFileSync(metaPath, 'utf8'));
-      } catch {
-        this.unreadableMeta(owner, id, metaPath);
-        return null;
-      }
-      const now = this.opts.now();
-      if (!meta || typeof meta !== 'object' || typeof meta.expiresAt !== 'number' || !Number.isFinite(meta.expiresAt)) {
-        this.unreadableMeta(owner, id, metaPath);
-        return null;
-      }
-      if (meta.expiresAt <= now) {
-        this.remove(owner, id);
-        return null;
-      }
-      if (statSync(sorPath).size > 512 * 1024 * 1024) return null;
-      const bytes = new Uint8Array(readFileSync(sorPath));
-      const sha256 = createHash('sha256').update(bytes).digest('hex');
-      if (sha256 !== meta.sha256 || traceIdOf(sha256) !== id) {
-        this.remove(owner, id);
-        return null;
-      }
-      const fileName = typeof meta.fileName === 'string' ? meta.fileName : 'upload.sor';
-      const launchM = typeof meta.launchM === 'number' ? meta.launchM : undefined;
-      const { trace, sor } = this.opts.analyze(bytes, { fileName, sha256, id, launchM });
-      trace.id = id;
-      trace.sha256 = sha256;
-      const e: StoredTrace = {
-        id,
-        owner,
-        fileName,
-        sha256,
-        size: bytes.byteLength,
-        launchM,
-        trace,
-        sor,
-        bytes,
-        createdAt: typeof meta.createdAt === 'number' ? meta.createdAt : now,
-        lastAccess: now,
-        expiresAt: meta.expiresAt,
-        rev: ++this.revs,
-      };
-      const labels = cleanLabels(meta.labels);
-      if (Object.keys(labels).length) e.labels = labels;
-      const added = cleanManual(meta.added);
-      if (added.length) e.added = added;
-      const expectedM = cleanExpected(meta.expectedM);
-      if (expectedM !== undefined) e.expectedM = expectedM;
+      const f = this.readPersisted(owner, id);
+      if (!f) return null;
+      const analysis = this.opts.analyze(f.bytes, { fileName: f.fileName, sha256: f.sha256, id, launchM: f.launchM });
+      const e = this.entryFromDisk(owner, id, f, analysis);
       this.insert(e);
       return e;
     } catch {
       return null;
     }
   }
+
+  /** load() for a trace on disk and not in memory: the files read here, the analysis in analyzeAsync, the entry stored after. */
+  private async reload(owner: string, id: string): Promise<StoredTrace | null> {
+    let f: PersistedFile | null;
+    try {
+      f = this.readPersisted(owner, id);
+    } catch {
+      return null;
+    }
+    if (!f) return null;
+    let analysis: Analysis;
+    try {
+      analysis = await this.opts.analyzeAsync!(f.bytes, { fileName: f.fileName, sha256: f.sha256, launchM: f.launchM, owner });
+    } catch (err) {
+      if (UNREADABLE_CODES.has(String((err as { code?: unknown })?.code))) return null;
+      throw err;
+    }
+    // Meanwhile the trace may have been stored again (that copy wins), deleted, or replaced on disk by other bytes.
+    if (this.map.has(this.key(owner, id))) return this.get(owner, id);
+    try {
+      const meta = JSON.parse(readFileSync(this.filePath(owner, id, 'json'), 'utf8'));
+      if (!meta || meta.sha256 !== f.sha256 || !existsSync(this.filePath(owner, id, 'sor'))) return null;
+      f = { ...f, meta };
+    } catch {
+      return null;
+    }
+    try {
+      const e = this.entryFromDisk(owner, id, f, analysis);
+      if (e.expiresAt <= this.opts.now()) return null;
+      this.insert(e);
+      return this.get(owner, id);
+    } catch {
+      return null;
+    }
+  }
+
+  /** A persisted trace's files, checked (expiry, size, sha256), or null when there is nothing valid to load. */
+  private readPersisted(owner: string, id: string): PersistedFile | null {
+    const sorPath = this.filePath(owner, id, 'sor');
+    const metaPath = this.filePath(owner, id, 'json');
+    if (!existsSync(sorPath) || !existsSync(metaPath)) return null;
+    let meta: any;
+    try {
+      meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+    } catch {
+      this.unreadableMeta(owner, id, metaPath);
+      return null;
+    }
+    const now = this.opts.now();
+    if (!meta || typeof meta !== 'object' || typeof meta.expiresAt !== 'number' || !Number.isFinite(meta.expiresAt)) {
+      this.unreadableMeta(owner, id, metaPath);
+      return null;
+    }
+    if (meta.expiresAt <= now) {
+      this.remove(owner, id);
+      return null;
+    }
+    if (statSync(sorPath).size > 512 * 1024 * 1024) return null;
+    const bytes = new Uint8Array(readFileSync(sorPath));
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    if (sha256 !== meta.sha256 || traceIdOf(sha256) !== id) {
+      this.remove(owner, id);
+      return null;
+    }
+    const fileName = typeof meta.fileName === 'string' ? meta.fileName : 'upload.sor';
+    const launchM = typeof meta.launchM === 'number' ? meta.launchM : undefined;
+    return { bytes, sha256, fileName, launchM, meta };
+  }
+
+  /** The entry for a persisted trace and its analysis: the metadata's labels, hand-added events and expected length kept. */
+  private entryFromDisk(owner: string, id: string, f: PersistedFile, analysis: Analysis): StoredTrace {
+    const { bytes, sha256, fileName, launchM, meta } = f;
+    const now = this.opts.now();
+    const { sor } = analysis;
+    // A copy with the id (an analysis from the pool is the worker's copy; one from analyze may be shared): never written to.
+    const trace: AnalyzedTrace = { ...analysis.trace, id, sha256 };
+    const e: StoredTrace = {
+      id,
+      owner,
+      fileName,
+      sha256,
+      size: bytes.byteLength,
+      launchM,
+      trace,
+      sor,
+      bytes,
+      createdAt: typeof meta.createdAt === 'number' ? meta.createdAt : now,
+      lastAccess: now,
+      expiresAt: meta.expiresAt,
+      rev: ++this.revs,
+    };
+    const labels = cleanLabels(meta.labels);
+    if (Object.keys(labels).length) e.labels = labels;
+    const added = cleanManual(meta.added);
+    if (added.length) e.added = added;
+    const expectedM = cleanExpected(meta.expectedM);
+    if (expectedM !== undefined) e.expectedM = expectedM;
+    return e;
+  }
+}
+
+/** A persisted trace's files as read and checked (readPersisted). */
+interface PersistedFile {
+  bytes: Uint8Array;
+  sha256: string;
+  fileName: string;
+  launchM: number | undefined;
+  meta: Record<string, unknown> & { expiresAt: number; createdAt?: unknown; labels?: unknown; added?: unknown; expectedM?: unknown };
 }
