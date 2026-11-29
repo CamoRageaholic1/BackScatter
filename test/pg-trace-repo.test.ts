@@ -12,7 +12,7 @@ import { existsSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSyn
 import { join, relative } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { sha256Of } from '../src/blob-store.js';
-import { DbError, type Db, type Queryable } from '../src/db/db.js';
+import { DbError, SQLSTATE, type Db, type Queryable } from '../src/db/db.js';
 import { ensureOrg, PgTraceRepo, quotaApplies } from '../src/db/pg-trace-repo.js';
 import * as SQL from '../src/db/sql.js';
 import { DEFAULT_ORG_ID, principalFor, type Principal } from '../src/principal.js';
@@ -832,5 +832,16 @@ describe(`the database driver (${tdb.kind})`, () => {
     assert.equal(k.blobs.writes, writes, 'refused before the file was written');
     const same = k.another({ maxBytesPerOwner: 2 * size, db: answer((own) => own) });
     assert.ok((await analyzeBytes(k.ctxOf(same), files[1], 'h2.sor')).stored, 'the same bytes under a held id pass');
+  });
+
+  it('a foreign key refusal that a fresh look at the principal does not cure answers as the store being unavailable (a DbError, 503), not an internal error', async () => {
+    const k = await open();
+    await analyzeBytes(k.ctx, fakeSor({ comment: 'fk-first' }), 'a.sor');
+    const fk: Db = (() => {
+      const wrap = (q: Queryable): Queryable => ({ exec: (x) => q.exec(x), query: async (x, p) => (x === SQL.TRACE_INSERT ? Promise.reject(new DbError(SQLSTATE.foreignKeyViolation)) : q.query(x, p)) });
+      return { ...wrap(k.db), transaction: (fn) => k.db.transaction((tx) => fn(wrap(tx))), close: async () => undefined };
+    })();
+    await assert.rejects(analyzeBytes(k.ctxOf(k.another({ db: fk })), fakeSor({ comment: 'fk-second' }), 'b.sor'), (e: unknown) => e instanceof DbError && e.code === SQLSTATE.foreignKeyViolation);
+    assert.equal(await k.repo.heldBy(me), 1, 'nothing stored');
   });
 });
