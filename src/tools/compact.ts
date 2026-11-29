@@ -7,7 +7,7 @@ import type { StoredTrace } from '../store.js';
 import { farRangeWords, pointRange, type FaultFinding } from './finding.js';
 import { fmtDist, reunitText } from '../units.js';
 import { cleanList, cleanText, round, untrustedBlock } from './sanitize.js';
-import { endAllowance, hiddenShortfall, lightEndOf, notSeenOnTrace, seenToM, unresolvedShortfall, reachesByReflectionAlone } from '../trace/continuity.js';
+import { endAllowance, hiddenShortfall, lightEndOf, notSeenOnTrace, proofShortfall, seenToM, unresolvedShortfall, reachesByReflectionAlone } from '../trace/continuity.js';
 
 export const MAX_EVENTS = 24;
 
@@ -142,6 +142,12 @@ export function compactFinding(f: FaultFinding): { summary: string; data: Record
   // cannot tell because the shortfall is inside what the pulse cannot resolve: the numbers for the words
   const band = f.continuity === 'cannot_tell' && f.expectedLengthM !== null ? unresolvedShortfall(t, f.point.launchM + f.expectedLengthM) : null;
   const hidden = f.continuity === 'cannot_tell' && f.expectedLengthM !== null ? hiddenShortfall(t, f.point.launchM + f.expectedLengthM) : null;
+  // cannot tell because the samples prove light only short of an end that is itself at the expected length
+  const proofShort = f.continuity === 'cannot_tell' && f.expectedLengthM !== null ? proofShortfall(t, f.point.launchM + f.expectedLengthM) : null;
+  if (proofShort) {
+    data.proven_only_to_past_launch_m = round(proofShort.provenToM - f.point.launchM, 1);
+    data.proof_end_reflective = proofShort.reflective;
+  }
   if (hidden) {
     data.hidden_from_past_launch_m = round(hidden.fromM - f.point.launchM, 1);
     data.hidden_length_m = round(hidden.toM - hidden.fromM, 1);

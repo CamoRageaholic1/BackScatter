@@ -11,7 +11,7 @@ import { cleanFileName, cleanList, cleanText } from './sanitize.js';
 import type { AuditEvent, Deps, ServiceCtx } from './types.js';
 import { fmtDist, reunitText, withUnits } from '../units.js';
 import { applyLabels, EVENT_ID_RE, EVENT_ROLES, isRole, ROLE_LABEL, validateLabels, type Labels } from '../trace/labels.js';
-import { hiddenShortfall, lightEndOf, seenToM, unresolvedShortfall } from '../trace/continuity.js';
+import { hiddenShortfall, lightEndOf, proofShortfall, seenToM, unresolvedShortfall } from '../trace/continuity.js';
 
 export class ServiceError extends Error {
   readonly status: number;
@@ -453,7 +453,17 @@ export function refinePick(deps: Pick<Deps, 'pickFaultEvent'>, t: AnalyzedTrace,
   // numbers; an end pick becomes that end, and a loss pick keeps its loss but not a "reaches" claim.
   const band = unresolvedShortfall(t, expectedEndM);
   const hidden = hiddenShortfall(t, expectedEndM);
-  const bandEnd = band || hidden ? lightEndOf(t) : null;
+  // (or the samples prove light only short of an end that is itself at the expected length)
+  const proofShort = band || hidden ? null : proofShortfall(t, expectedEndM);
+  const bandEnd = band || hidden || proofShort ? lightEndOf(t) : null;
+  if (proofShort && bandEnd) {
+    notes.push(`The light is proven only to ${pastLaunchText(t, proofShort.provenToM)}: the ${proofShort.reflective ? 'reflection' : 'end'} at the expected far end (about ${pastLaunchText(t, expectedEndM)}) is not proof that the fiber under it is whole, and this is not proof of a break either.`);
+    const why = fault.why.replace(/^The fiber reaches its expected end \([^)]*\), so the fault is a loss, not a break\. /, '');
+    if (fault.event.type !== 'end') return { fault: { ...fault, why }, notes, lowSignal: false };
+    const alts = fault.event !== bandEnd ? [{ event: fault.event, why }, ...(fault.alternatives ?? [])] : fault.alternatives ?? [];
+    const whyEnd = `The light ends at ${pastLaunchText(t, proofShort.endM)}, but it is proven only to ${pastLaunchText(t, proofShort.provenToM)}, so the far end is not confirmed.`;
+    return { fault: { event: bandEnd, why: whyEnd, alternatives: alts.slice(0, 4) }, notes, lowSignal: false };
+  }
   if ((band || hidden) && bandEnd) {
     const pulse = t.meta.pulseNs >= 1000 ? `${+(t.meta.pulseNs / 1000).toFixed(1)} us` : `${t.meta.pulseNs} ns`;
     notes.push(hidden

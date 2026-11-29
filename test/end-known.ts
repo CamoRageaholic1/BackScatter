@@ -19,6 +19,10 @@
  *   far end", the one gap in the block of 3 and 4 W rows after a lossy connector at 1 us, which the backscatter proof
  *   read at the start of its fall costs.
  *
+ * - Round fourteen, item 5: 22 rows here read confidence low, not medium or high (class and grade unchanged). Their end is
+ *   at the expected length but the light is proven only short of it (continuity.ts proofShortfall), the reason the
+ *   answer now gives, and that reason keeps confidence low as a hidden stretch does.
+ *
  * Not accepted, so not here: the allowance-edge rows (group G1) in 'the edge of the allowance'.
  */
 export interface KnownResult {
@@ -31,36 +35,36 @@ export interface KnownResult {
 
 /** End-grid cells and sweep cases (by name). */
 export const KNOWN_GRID_ROWS: ReadonlyMap<string, KnownResult> = new Map<string, KnownResult>([
-  ["healthy APC far end behind a 1:64 splitter, 1000 ns", { cls: 'cannot', grade: 'FAIL', conf: 'high' }],
+  ["healthy APC far end behind a 1:64 splitter, 1000 ns", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
   ["connector: 3 dB -25 dB at 3000 m, 1000 ns, 1 W (102 m) of fiber to a -14.7 dB far end", { cls: 'cannot', grade: 'none', conf: 'low' }],
-  ["connector: 3 dB -25 dB at 3000 m, 1000 ns, 3 W (306 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'medium' }],
-  ["connector: 3 dB -25 dB at 3000 m, 1000 ns, 4 W (408 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'medium' }],
-  ["connector: 3 dB -35 dB at 3000 m, 1000 ns, 3 W (306 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'medium' }],
+  ["connector: 3 dB -25 dB at 3000 m, 1000 ns, 3 W (306 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
+  ["connector: 3 dB -25 dB at 3000 m, 1000 ns, 4 W (408 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
+  ["connector: 3 dB -35 dB at 3000 m, 1000 ns, 3 W (306 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
   // (added in round fourteen: the proof read at the fall's start shows light only about 2 W short of this end)
-  ["connector: 3 dB -35 dB at 3000 m, 1000 ns, 4 W (408 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'medium' }],
+  ["connector: 3 dB -35 dB at 3000 m, 1000 ns, 4 W (408 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
   ["connector: 6 dB -14.7 dB at 3000 m, 100 ns, 8 W (82 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
   ["connector: 6 dB -14.7 dB at 3000 m, 300 ns, 8 W (245 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
   ["connector: 6 dB -14.7 dB at 3000 m, 1000 ns, 8 W (817 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
-  ["connector: 6 dB -14.7 dB at 3000 m, 100 ns, 12 W (123 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'medium' }],
-  ["connector: 6 dB -25 dB at 3000 m, 1000 ns, 3 W (306 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'medium' }],
-  ["connector: 6 dB -25 dB at 3000 m, 1000 ns, 4 W (408 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'medium' }],
-  ["connector: 6 dB -35 dB at 3000 m, 1000 ns, 3 W (306 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'medium' }],
-  ["connector: 6 dB -35 dB at 3000 m, 1000 ns, 4 W (408 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'medium' }],
+  ["connector: 6 dB -14.7 dB at 3000 m, 100 ns, 12 W (123 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
+  ["connector: 6 dB -25 dB at 3000 m, 1000 ns, 3 W (306 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
+  ["connector: 6 dB -25 dB at 3000 m, 1000 ns, 4 W (408 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
+  ["connector: 6 dB -35 dB at 3000 m, 1000 ns, 3 W (306 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
+  ["connector: 6 dB -35 dB at 3000 m, 1000 ns, 4 W (408 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
   ["connector: 9 dB -14.7 dB at 3000 m, 100 ns, 6 W (61 m) of fiber to a -40 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
-  ["connector: 9 dB -25 dB at 3000 m, 1000 ns, 3 W (306 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'medium' }],
-  ["connector: 9 dB -25 dB at 3000 m, 1000 ns, 4 W (408 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'medium' }],
+  ["connector: 9 dB -25 dB at 3000 m, 1000 ns, 3 W (306 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
+  ["connector: 9 dB -25 dB at 3000 m, 1000 ns, 4 W (408 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
   ["connector: 9 dB -35 dB at 3000 m, 1000 ns, 1 W (102 m) of fiber to a -14.7 dB far end", { cls: 'cannot', grade: 'none', conf: 'low' }],
-  ["connector: 9 dB -35 dB at 3000 m, 1000 ns, 3 W (306 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'medium' }],
-  ["connector: 9 dB -35 dB at 3000 m, 1000 ns, 4 W (408 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'medium' }],
+  ["connector: 9 dB -35 dB at 3000 m, 1000 ns, 3 W (306 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
+  ["connector: 9 dB -35 dB at 3000 m, 1000 ns, 4 W (408 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
   ["connector: 12 dB -14.7 dB at 3000 m, 300 ns, 6 W (184 m) of fiber to a -40 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
-  ["connector: 12 dB -25 dB at 3000 m, 1000 ns, 3 W (306 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'medium' }],
-  ["connector: 12 dB -25 dB at 3000 m, 1000 ns, 4 W (408 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'medium' }],
-  ["connector: 12 dB -35 dB at 3000 m, 1000 ns, 3 W (306 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'medium' }],
-  ["connector: 12 dB -35 dB at 3000 m, 1000 ns, 4 W (408 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'medium' }],
-  ["reflective before: a 3 dB -45 dB connector 3 W before a -45 dB break at 3000 m, 100 ns, table end 4.5 W past", { cls: 'cannot', grade: 'FAIL', conf: 'medium' }],
-  ["reflective before: a 3 dB -45 dB connector 3 W before a -45 dB break at 3000 m, 100 ns, table end 6 W past", { cls: 'cannot', grade: 'FAIL', conf: 'medium' }],
-  ["sweep 13: healthy past a 12 dB -35 dB connector, 1000 ns, 3 W of fiber to a -60 dB far end, seed 37", { cls: 'cannot', grade: 'FAIL', conf: 'medium' }],
-  ["sweep 115: healthy past a 6 dB -25 dB connector, 1000 ns, 4 W of fiber to a -60 dB far end, seed 38", { cls: 'cannot', grade: 'FAIL', conf: 'medium' }],
+  ["connector: 12 dB -25 dB at 3000 m, 1000 ns, 3 W (306 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
+  ["connector: 12 dB -25 dB at 3000 m, 1000 ns, 4 W (408 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
+  ["connector: 12 dB -35 dB at 3000 m, 1000 ns, 3 W (306 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
+  ["connector: 12 dB -35 dB at 3000 m, 1000 ns, 4 W (408 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
+  ["reflective before: a 3 dB -45 dB connector 3 W before a -45 dB break at 3000 m, 100 ns, table end 4.5 W past", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
+  ["reflective before: a 3 dB -45 dB connector 3 W before a -45 dB break at 3000 m, 100 ns, table end 6 W past", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
+  ["sweep 13: healthy past a 12 dB -35 dB connector, 1000 ns, 3 W of fiber to a -60 dB far end, seed 37", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
+  ["sweep 115: healthy past a 6 dB -25 dB connector, 1000 ns, 4 W of fiber to a -60 dB far end, seed 38", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
 ]);
 
 /** Family runs (by name). */
