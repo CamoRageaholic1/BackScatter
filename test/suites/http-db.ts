@@ -119,7 +119,7 @@ export function httpDbSuite(tdb: TestDb): void {
   describe(`the HTTP service wired to the database (${tdb.kind})`, () => {
     it('DB_MIGRATE=check refuses to start on a schema with a pending migration and names the command; auto applies it', async () => {
       const db = await tdb.scratch();
-      await assert.rejects(rig({ DB_MIGRATE: 'check' }, { db }), (e: unknown) => e instanceof MigrationError && /missing \d+ migrations: 1 \(0001_init\.sql\), 2 \(0002_traces_org_sha\.sql\), 3 \(0003_traces_last_upload\.sql\)\. Run "bsx db migrate" first/.test(e.message));
+      await assert.rejects(rig({ DB_MIGRATE: 'check' }, { db }), (e: unknown) => e instanceof MigrationError && /missing \d+ migrations: 1 \(0001_init\.sql\), 2 \(0002_traces_org_sha\.sql\), 3 \(0003_traces_last_upload\.sql\), 4 \(0004_terms_version_plus\.sql\)\. Run "bsx db migrate" first/.test(e.message));
       const { rows } = await db.query<{ present: boolean }>(SQL.MIGRATIONS_TABLE_EXISTS);
       assert.equal(rows[0].present, false, 'check wrote nothing');
       const { app, root } = await rig({}, { db });

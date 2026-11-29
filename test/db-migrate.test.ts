@@ -26,7 +26,7 @@ after(() => {
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
 });
 /** The migrations this build ships, in order (migrations/). */
-const SHIPPED = ['0001_init.sql', '0002_traces_org_sha.sql', '0003_traces_last_upload.sql'];
+const SHIPPED = ['0001_init.sql', '0002_traces_org_sha.sql', '0003_traces_last_upload.sql', '0004_terms_version_plus.sql'];
 /** A migrations folder of our own: 0001 copied from the real one, plus any extra files. */
 function folder(extra: Record<string, string> = {}): string {
   const d = mkdtempSync(join(tmpdir(), 'bsx-mig-'));
@@ -170,6 +170,26 @@ describe('the migration runner', () => {
       }
     },
   );
+
+  it('0004 applies on a database that already has 0001 to 0003 and a person who agreed to the terms: the version may hold + and 48 characters', async () => {
+    const db = await tdb.scratch();
+    const first3 = loadMigrations().slice(0, 3);
+    assert.deepEqual(await migrate(db, first3), { applied: [1, 2, 3], current: 3 });
+    const ORG = '00000000-0000-4000-8000-000000000001';
+    await db.query(`INSERT INTO orgs (id, slug) VALUES ($1, 'acme')`, [ORG]);
+    const person = (owner: string, version: string) =>
+      db.query(`INSERT INTO principals (org_id, kind, owner_key, issuer, subject, terms_version, terms_accepted_at) VALUES ($1, 'person', $2, 'https://login.example/t', $2, $3, now())`, [ORG, owner, version]);
+    await person('u0000000001', '2026-11-27');
+    await assert.rejects(person('u0000000002', '2026-11-27+a1b2c3d4'), (e: unknown) => e instanceof DbError && e.code === SQLSTATE.checkViolation, 'refused before 0004');
+    assert.deepEqual(await migrate(db), { applied: [4], current: SHIPPED.length });
+    await person('u0000000002', '2026-11-27+a1b2c3d4');
+    await person('u0000000003', 'v'.repeat(48));
+    for (const bad of ['v'.repeat(49), '2026-11-27 a1b2', '2026/11/27', '']) {
+      await assert.rejects(person('u0000000009', bad), (e: unknown) => e instanceof DbError && e.code === SQLSTATE.checkViolation, JSON.stringify(bad));
+    }
+    const { rows } = await db.query<{ v: string }>(`SELECT terms_version AS v FROM principals ORDER BY owner_key`);
+    assert.deepEqual(rows.map((r) => r.v), ['2026-11-27', '2026-11-27+a1b2c3d4', 'v'.repeat(48)], 'the row from before 0004 is kept as it was');
+  });
 
   it('refuses badly named and out-of-sequence files before touching the database', () => {
     assert.throws(() => loadMigrations(folder({ '0002_Bad-Name.sql': 'SELECT 1;' })), (e: unknown) => e instanceof MigrationError && /not named NNNN_name\.sql/.test(e.message));
