@@ -22,6 +22,8 @@ const dirs: string[] = [];
 after(() => {
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
 });
+/** The migrations this build ships, in order (migrations/). */
+const SHIPPED = ['0001_init.sql', '0002_traces_org_sha.sql'];
 /** A migrations folder of our own: 0001 copied from the real one, plus any extra files. */
 function folder(extra: Record<string, string> = {}): string {
   const d = mkdtempSync(join(tmpdir(), 'bsx-mig-'));
@@ -35,14 +37,14 @@ const tables = async (db: Db) =>
 const recorded = async (db: Db) => (await db.query<{ version: number; name: string; checksum: string }>(`SELECT version, name, checksum FROM schema_migrations ORDER BY version`)).rows.map((r) => ({ ...r, version: Number(r.version) }));
 
 describe('the migration runner', () => {
-  it('applies 0001 on an empty database, and a rerun applies nothing and changes nothing', async () => {
+  it('applies every migration on an empty database, and a rerun applies nothing and changes nothing', async () => {
     const db = await tdb.scratch();
     const first = await migrate(db);
-    assert.deepEqual(first, { applied: [1], current: 1 });
+    assert.deepEqual(first, { applied: SHIPPED.map((_, i) => i + 1), current: SHIPPED.length });
     assert.deepEqual(await tables(db), ['blobs', 'orgs', 'principals', 'schema_migrations', 'traces', 'usage_daily', 'usage_events']);
     const rec = await recorded(db);
-    assert.deepEqual(rec, [{ version: 1, name: '0001_init.sql', checksum: checksumOf(readFileSync(join(migrationsDir(), '0001_init.sql'), 'utf8')) }]);
-    for (let i = 0; i < 3; i++) assert.deepEqual(await migrate(db), { applied: [], current: 1 });
+    assert.deepEqual(rec, SHIPPED.map((name, i) => ({ version: i + 1, name, checksum: checksumOf(readFileSync(join(migrationsDir(), name), 'utf8')) })));
+    for (let i = 0; i < 3; i++) assert.deepEqual(await migrate(db), { applied: [], current: SHIPPED.length });
     assert.deepEqual(await recorded(db), rec);
     assert.deepEqual(await pendingMigrations(db), []);
   });
@@ -109,7 +111,7 @@ describe('the migration runner', () => {
 
   it('a file that ends its transaction anyway (past the text check) stops the run, names the file and is not recorded', async () => {
     const db = await tdb.scratch();
-    const files = loadMigrations();
+    const files = loadMigrations(folder());
     const sql = 'CREATE TABLE half_one (a int);\nCOMMIT;\nCREATE TABLE half_two (a int);\n';
     // Built by hand, so the text check in loadMigrations is not in the way: this is the runner's own check.
     const bad = { version: 2, name: '0002_half.sql', sql, checksum: checksumOf(sql) };
@@ -128,7 +130,24 @@ describe('the migration runner', () => {
   it('refuses badly named and out-of-sequence files before touching the database', () => {
     assert.throws(() => loadMigrations(folder({ '0002_Bad-Name.sql': 'SELECT 1;' })), (e: unknown) => e instanceof MigrationError && /not named NNNN_name\.sql/.test(e.message));
     assert.throws(() => loadMigrations(folder({ '0003_gap.sql': 'SELECT 1;' })), (e: unknown) => e instanceof MigrationError && /out of sequence: expected number 2/.test(e.message));
-    assert.deepEqual(loadMigrations().map((m) => m.name), ['0001_init.sql']);
+    assert.deepEqual(loadMigrations().map((m) => m.name), SHIPPED);
+  });
+
+  it('applies the later migrations cleanly on a database that already has 0001 (with rows in it)', async () => {
+    const db = await tdb.scratch();
+    assert.deepEqual(await migrate(db, loadMigrations(folder())), { applied: [1], current: 1 });
+    await db.query(`INSERT INTO orgs (id, slug) VALUES ('00000000-0000-4000-8000-000000000001', 'acme')`);
+    await db.query(`INSERT INTO principals (id, org_id, kind, owner_key) VALUES ('00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-000000000001', 'key', 'k0000000001')`);
+    await db.query(`INSERT INTO blobs (org_id, sha256, size, refs) VALUES ('00000000-0000-4000-8000-000000000001', $1, 10, 1)`, ['ab'.repeat(32)]);
+    await db.query(
+      `INSERT INTO traces (org_id, owner_id, id, sha256, file_name, size, header, version, gen, created_at, last_access_at, expires_at)
+       VALUES ('00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000a1', $1, $2, 'a.sor', 10, '{}', 1, 1, '2026-11-01T00:00:00Z', '2026-11-02T00:00:00Z', '2027-11-01T00:00:00Z')`,
+      ['ab'.repeat(8), 'ab'.repeat(32)],
+    );
+    const later = SHIPPED.slice(1).map((_, i) => i + 2);
+    assert.deepEqual(await migrate(db), { applied: later, current: SHIPPED.length });
+    assert.deepEqual(await pendingMigrations(db), []);
+    assert.equal(Number((await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM traces`)).rows[0].n), 1, 'the row is still there');
   });
 });
 
@@ -205,6 +224,12 @@ describe('the first schema', () => {
     await db.query(`INSERT INTO usage_events (org_id, principal_id, action, ok) VALUES ($1, $2, 'upload', true), ($1, NULL, 'ask', true)`, [ORG, P1]);
     await assert.rejects(db.query(`INSERT INTO usage_events (org_id, principal_id, action, ok) VALUES ($1, $2, 'upload', true)`, [ORG, P2]), refusedWith(SQLSTATE.foreignKeyViolation));
     await assert.rejects(db.query(`INSERT INTO usage_daily (org_id, principal_id, day, action, ok, n, ok_n, ms_sum) VALUES ($1, $2, '2026-11-28', 'ask', true, 1, 1, 5)`, [ORG, P2]), refusedWith(SQLSTATE.foreignKeyViolation));
+  });
+
+  it("the traces that use one organization's bytes are found by an index (every blob row removal looks for them)", async () => {
+    const { rows } = await db.query<{ def: string }>(`SELECT indexdef AS def FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'traces_org_sha'`);
+    assert.equal(rows.length, 1, 'traces_org_sha is there');
+    assert.match(rows[0].def, /ON \S*traces USING btree \(org_id, sha256\)$/);
   });
 
   it('a database error carries its SQLSTATE and nothing of the statement or the row', async () => {
