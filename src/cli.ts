@@ -9,6 +9,7 @@
  *   bsx mcp
  *   bsx eval make|run|baseline|mock [models...] [--api chat|responses] [--provider anthropic] [--limit n] [--filter text]
  *   bsx eval review mock|run [models...] [--limit n]
+ *   bsx db migrate|status
  */
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -56,6 +57,9 @@ const USAGE = `bsx: OTDR .sor in, the fault along the fiber out.
   bsx eval review mock                             the AI second opinion against scripted adversarial models
   bsx eval review run [model ...] [--limit n]      the AI second opinion on seeded and clean traces, real models
                                                    on the Anthropic API (default claude-sonnet-5-5 claude-opus-5-5)
+  bsx db migrate                                   apply the pending database migrations (DATABASE_URL, with the
+                                                   role that owns the schema); run once per release, as its own job
+  bsx db status                                    list the pending migrations; exits 1 while one is pending
 `;
 
 interface Args {
@@ -226,6 +230,42 @@ async function cmdReview(a: Args) {
   });
 }
 
+/** `bsx db migrate|status`: only the connection is read (DATABASE_URL or DATABASE_URL_FILE and the DB_* settings). */
+async function cmdDb(a: Args): Promise<void> {
+  const sub = a.pos[1];
+  if (sub !== 'migrate' && sub !== 'status') die('usage: bsx db migrate|status', 2);
+  let config: Config;
+  try {
+    config = loadConfig(process.env, { local: true });
+  } catch (err) {
+    if (err instanceof ConfigError) die(err.message, 2);
+    throw err;
+  }
+  if (!config.database) die('bsx db needs DATABASE_URL (or DATABASE_URL_FILE): the database to migrate.', 2);
+  const { DbError, openPgDb } = await import('./db/db.js');
+  const { migrate, MigrationError, pendingMigrations } = await import('./db/migrate.js');
+  const db = openPgDb(config.database, (m) => process.stderr.write(m + '\n'));
+  try {
+    if (sub === 'migrate') {
+      const r = await migrate(db);
+      out(r.applied.length ? `Applied migration${r.applied.length === 1 ? '' : 's'} ${r.applied.join(', ')}; the schema is at ${r.current}.` : `Nothing to apply; the schema is at ${r.current}.`);
+    } else {
+      const pending = await pendingMigrations(db);
+      if (!pending.length) out('The schema is up to date.');
+      else {
+        out(`${pending.length} pending: ${pending.map((m) => `${m.version} (${m.name})`).join(', ')}. Run "bsx db migrate".`);
+        process.exitCode = 1;
+      }
+    }
+  } catch (err) {
+    // Never the connection string: a database error carries only its SQLSTATE (src/db/db.ts).
+    if (err instanceof DbError || err instanceof MigrationError) die(err.message);
+    throw err;
+  } finally {
+    await db.close();
+  }
+}
+
 async function cmdEval(a: Args) {
   const sub = a.pos[1];
   if (sub === 'review') {
@@ -296,6 +336,8 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       }
       case 'eval':
         return await cmdEval(a);
+      case 'db':
+        return await cmdDb(a);
       case undefined:
       case 'help':
         out(USAGE);

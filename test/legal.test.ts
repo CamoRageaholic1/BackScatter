@@ -220,7 +220,7 @@ describe('Legal dialog', () => {
   });
 
   it('reads the facts from the configuration', () => {
-    assert.deepEqual(legalFacts(testConfig()), { ttlMin: 60, onDisk: false, ai: 'off', review: false, auth: 'apikey', gate: null, idp: [] });
+    assert.deepEqual(legalFacts(testConfig()), { ttlMin: 60, onDisk: false, db: false, quota: null, ai: 'off', review: false, auth: 'apikey', gate: null, idp: [] });
     assert.equal(legalFacts(testConfig(GATE)).gate, 'cloudflare');
     assert.equal(legalFacts(testConfig({ AUTH_MODE: 'local' })).auth, 'local');
     assert.equal(legalFacts(testConfig(ANTHROPIC)).ai, 'anthropic');
@@ -240,7 +240,7 @@ describe('Legal dialog', () => {
   });
 
   it('refuses a template that lost a slot', () => {
-    const f: LegalFacts = { ttlMin: 60, onDisk: false, ai: 'off', review: false, auth: 'apikey', gate: null, idp: [] };
+    const f: LegalFacts = { ttlMin: 60, onDisk: false, db: false, quota: null, ai: 'off', review: false, auth: 'apikey', gate: null, idp: [] };
     assert.throws(() => fillLegal('<!--legal:retention-->', f), /missing <!--legal:ai-->/);
     assert.throws(() => fillLegal('<!--legal:ai-->', f), /missing <!--legal:retention-->/);
     assert.throws(() => fillLegal('<!--legal:retention--><!--legal:ai-->', f), /missing <!--legal:access-->/);

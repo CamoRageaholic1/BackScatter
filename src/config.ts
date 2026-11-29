@@ -81,10 +81,22 @@ export interface Config {
   persistDir: string | null;
   /**
    * DATABASE_URL (or DATABASE_URL_FILE) and the DB_* settings, or null when no database is configured: then the service
-   * keeps its traces as it always has (memory, or PERSIST_DIR). Read here for the database driver (src/db/); the running
-   * service does not use a database yet (the backbone plan, step I7).
+   * keeps its traces as it always has (memory, or PERSIST_DIR). With one, the HTTP service keeps people, keys and traces
+   * in PostgreSQL and the files under BLOB_DIR (src/db/backbone.ts). The local entry points (the CLI, MCP over stdio, the
+   * eval) keep their traces in memory either way; `bsx db` uses only the connection.
    */
   database: DatabaseSettings | null;
+  /**
+   * Where this process keeps its traces: the database (the HTTP service with DATABASE_URL), disk (PERSIST_DIR) or memory.
+   * The local entry points (the CLI, MCP over stdio, the eval) never use the database.
+   */
+  traceStore: 'memory' | 'disk' | 'database';
+  /**
+   * Trace store settings that do nothing in this setup, named in a startup warning: without a database, the database-only
+   * ones (ORG_SLUG, DB_MIGRATE, BLOB_DIR, TRACE_RETENTION_DAYS, TRACE_QUOTA_PER_PERSON, PEOPLE_MAX); with one, TRACE_MAX,
+   * the memory store's own cap.
+   */
+  ignoredStoreSettings: string[];
   /** PUBLIC_URL: the https origin people open (no path), or null. Used for the Canonical line of /.well-known/security.txt. */
   publicUrl: string | null;
   analyze: { workers: number; timeoutMs: number; queue: number; perKey: number };
@@ -159,6 +171,21 @@ export interface DatabaseSettings {
   local: boolean;
   /** DB_SSL_CA_FILE: the certificate authority to check the server against (the RDS bundle), as PEM text; null for Node's own list. */
   sslCa: string | null;
+  /** ORG_SLUG: the organization this deployment's people, keys and traces belong to (default `default`). */
+  orgSlug: string;
+  /**
+   * DB_MIGRATE: check (the default: refuse to start while a migration is pending; run `bsx db migrate` as its own job) or
+   * auto (apply pending migrations at startup, under the migration lock: one instance, Compose).
+   */
+  migrate: 'check' | 'auto';
+  /** BLOB_DIR: the folder the trace files are kept in (absolute). Null only for the local entry points, which keep no files. */
+  blobDir: string | null;
+  /** TRACE_RETENTION_DAYS: a stored trace is deleted this many days after its last upload (default 365). */
+  retentionDays: number;
+  /** TRACE_QUOTA_PER_PERSON: the most traces one person or key keeps; one more upload is refused, nothing is dropped (default 2000). */
+  quotaPerPerson: number;
+  /** PEOPLE_MAX: the most people the organization records; a new person past it is refused at sign-in (default 10000). */
+  peopleMax: number;
 }
 
 export class ConfigError extends Error {
@@ -306,6 +333,12 @@ const EnvSchema = z.object({
   DB_SSL: z.enum(['verify-full', 'require', 'off']).optional(),
   DB_SSL_CA_FILE: optStr,
   DB_ALLOW_INSECURE_TLS: boolStr(false),
+  ORG_SLUG: optStr,
+  DB_MIGRATE: z.enum(['check', 'auto']).optional(),
+  BLOB_DIR: optStr,
+  TRACE_RETENTION_DAYS: intStr(365, 1, 3650),
+  TRACE_QUOTA_PER_PERSON: intStr(2000, 1, 1000000),
+  PEOPLE_MAX: intStr(10000, 1, 10000000),
   ANALYZE_WORKERS: intStr(2, 1, 32),
   ANALYZE_TIMEOUT_MS: intStr(10000, 500, 120000),
   ANALYZE_QUEUE: intStr(16, 1, 1000),
@@ -626,7 +659,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   // Paths
   const absOrNull = (p: string | null) => (p ? (isAbsolute(p) ? p : resolve(process.cwd(), p)) : null);
   const persistDir = absOrNull(e.PERSIST_DIR);
-  const database = databaseSettings(e, issues, prod, !!persistDir);
+  const database = databaseSettings(e, issues, prod, !!persistDir, { local: !!opts.local, present });
+  // The HTTP service keeps its traces in the database when one is configured; the local entry points never do.
+  const dbStore = !!database && !opts.local;
+  const ignoredStoreSettings = dbStore ? MEMORY_ONLY_SETTINGS.filter((k) => k in present) : database || opts.local ? [] : DATABASE_ONLY_SETTINGS.filter((k) => k in present);
   const mcpFileRoot = absOrNull(e.MCP_FILE_ROOT);
   if (mcpFileRoot && (mcpFileRoot === '/' || mcpFileRoot === resolve('/'))) issues.push('MCP_FILE_ROOT must not be the filesystem root');
 
@@ -691,12 +727,16 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     maxUploadMb: e.MAX_UPLOAD_MB,
     maxUploadBytes: e.MAX_UPLOAD_MB * 1024 * 1024,
     http: { requestTimeoutMs: e.REQUEST_TIMEOUT_MS, connectionTimeoutMs },
-    traceTtlMs: e.TRACE_TTL_MIN * 60_000,
+    // With a database, a trace is kept TRACE_RETENTION_DAYS and one person keeps at most TRACE_QUOTA_PER_PERSON; the memory
+    // store's TRACE_TTL_MIN and TRACE_MAX_PER_KEY are refused there (databaseSettings).
+    traceTtlMs: dbStore ? database!.retentionDays * 86_400_000 : e.TRACE_TTL_MIN * 60_000,
     traceMax: e.TRACE_MAX,
     traceMaxBytes: e.TRACE_MAX_MB * 1024 * 1024,
-    traceMaxPerKey: e.TRACE_MAX_PER_KEY,
+    traceMaxPerKey: dbStore ? database!.quotaPerPerson : e.TRACE_MAX_PER_KEY,
     persistDir,
     database,
+    traceStore: dbStore ? 'database' : persistDir ? 'disk' : 'memory',
+    ignoredStoreSettings,
     publicUrl,
     analyze: { workers: e.ANALYZE_WORKERS, timeoutMs: e.ANALYZE_TIMEOUT_MS, queue: e.ANALYZE_QUEUE, perKey: e.ANALYZE_PER_KEY },
     measure: sharedOwner
@@ -765,7 +805,7 @@ function secretFromFile(setting: string, file: string, issues: string[]): string
  * settings. Null when neither is set: nothing else about a database is read then, and nothing changes. Every issue names
  * the setting and never repeats the value, the path or the file's contents.
  */
-function databaseSettings(e: z.infer<typeof EnvSchema>, issues: string[], prod: boolean, persist: boolean): DatabaseSettings | null {
+function databaseSettings(e: z.infer<typeof EnvSchema>, issues: string[], prod: boolean, persist: boolean, at: { local: boolean; present: Record<string, string> }): DatabaseSettings | null {
   let url = e.DATABASE_URL;
   if (!url && e.DATABASE_URL_FILE) url = secretFromFile('DATABASE_URL_FILE', e.DATABASE_URL_FILE, issues);
   if (!url) return null;
@@ -817,6 +857,29 @@ function databaseSettings(e: z.infer<typeof EnvSchema>, issues: string[], prod: 
       ok = false;
     }
   }
+  // The trace store settings. The local entry points keep no traces in the database, so only the connection matters there.
+  const orgSlug = e.ORG_SLUG ?? 'default';
+  if (!ORG_SLUG_RE.test(orgSlug)) {
+    issues.push('ORG_SLUG must be 1 to 40 lower-case letters, digits, - and _, starting with a letter or digit');
+    ok = false;
+  }
+  let blobDir: string | null = null;
+  if (!at.local) {
+    if (!e.BLOB_DIR) {
+      issues.push(`${name} needs BLOB_DIR: the folder the trace files are kept in (the database holds the rows, not the files). Use a persistent volume`);
+      ok = false;
+    } else blobDir = isAbsolute(e.BLOB_DIR) ? resolve(e.BLOB_DIR) : resolve(process.cwd(), e.BLOB_DIR);
+    // The memory store's limits would read as the database's and do not apply to it: refused, so nobody keeps traces a
+    // year while believing TRACE_TTL_MIN, or expects the oldest trace to be dropped at TRACE_MAX_PER_KEY.
+    if ('TRACE_TTL_MIN' in at.present) {
+      issues.push(`TRACE_TTL_MIN does not apply with ${name}: traces are kept TRACE_RETENTION_DAYS (default 365) after their last upload. Unset TRACE_TTL_MIN`);
+      ok = false;
+    }
+    if ('TRACE_MAX_PER_KEY' in at.present) {
+      issues.push(`TRACE_MAX_PER_KEY does not apply with ${name}: one person or key keeps at most TRACE_QUOTA_PER_PERSON traces (default 2000), and an upload past it is refused, nothing is dropped. Unset TRACE_MAX_PER_KEY`);
+      ok = false;
+    }
+  }
   if (!ok) return null;
   // TLS follows where the database is, not ENVIRONMENT: verify-full for any host off this machine, off for loopback or a
   // socket. Anything weaker to a remote host is refused in production unless DB_ALLOW_INSECURE_TLS=true says it is meant
@@ -835,8 +898,21 @@ function databaseSettings(e: z.infer<typeof EnvSchema>, issues: string[], prod: 
     ssl,
     sslCa,
     local,
+    orgSlug,
+    migrate: e.DB_MIGRATE ?? 'check',
+    blobDir,
+    retentionDays: e.TRACE_RETENTION_DAYS,
+    quotaPerPerson: e.TRACE_QUOTA_PER_PERSON,
+    peopleMax: e.PEOPLE_MAX,
   };
 }
+
+/** An organization's name (ORG_SLUG): the orgs.slug check in migrations/0001_init.sql. */
+const ORG_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+/** Settings read only with a database; without one they change nothing (named in a startup warning). */
+const DATABASE_ONLY_SETTINGS = ['ORG_SLUG', 'DB_MIGRATE', 'BLOB_DIR', 'TRACE_RETENTION_DAYS', 'TRACE_QUOTA_PER_PERSON', 'PEOPLE_MAX'];
+/** The memory store's cap on entries: with a database there is no such store (the analysis cache is held to TRACE_MAX_MB). */
+const MEMORY_ONLY_SETTINGS = ['TRACE_MAX'];
 
 /** s without the slashes at its end. */
 function withoutTrailingSlashes(s: string): string {
@@ -1203,7 +1279,7 @@ export function redactedConfig(c: Config): Record<string, unknown> {
     traceTtlMin: Math.round(c.traceTtlMs / 60000),
     persist: c.persistDir ? 'disk' : 'memory',
     // Only whether one is configured, and only when it is (so a service without one prints exactly what it printed before).
-    ...(c.database ? { database: 'configured' } : {}),
+    ...(c.database ? { database: 'configured', store: { org: c.database.orgSlug, migrate: c.database.migrate, retentionDays: c.database.retentionDays, quotaPerPerson: c.database.quotaPerPerson, peopleMax: c.database.peopleMax } } : {}),
     publicUrl: c.publicUrl,
     ai: { provider: c.ai.provider, model: c.ai.model, api: agentApi(c), maxSteps: c.ai.maxSteps, keySet: !!c.ai.apiKey },
     mcpFileRoot: c.mcpFileRoot ? 'set' : 'unset',

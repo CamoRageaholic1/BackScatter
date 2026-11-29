@@ -16,6 +16,10 @@ export interface LegalFacts {
   ttlMin: number;
   /** PERSIST_DIR is set: traces are also written to disk. */
   onDisk: boolean;
+  /** A database keeps the traces (DATABASE_URL): then ttlMin is TRACE_RETENTION_DAYS and quota TRACE_QUOTA_PER_PERSON. */
+  db: boolean;
+  /** With a database: the most traces one person or key keeps. */
+  quota: number | null;
   /** The AI service that receives data, or 'off' when none is set up (no provider, or no key). */
   ai: 'anthropic' | 'bedrock_mantle' | 'off';
   /** The AI second opinion is available (Anthropic only). */
@@ -33,6 +37,8 @@ export function legalFacts(config: Config): LegalFacts {
   return {
     ttlMin: Math.round(config.traceTtlMs / 60_000),
     onDisk: !!config.persistDir,
+    db: config.traceStore === 'database',
+    quota: config.traceStore === 'database' ? config.traceMaxPerKey : null,
     ai,
     review: reviewAvailable(config).available,
     auth: config.auth.mode,
@@ -67,6 +73,16 @@ const ext = (href: string, text: string) => `<a href="${href}" target="_blank" r
 
 function retention(f: LegalFacts): string {
   const ttl = ttlText(f.ttlMin);
+  if (f.db) {
+    // The rest of what the database holds about a person (and how to delete it) is the plan's step I12; this states only
+    // where the traces are and for how long, which the memory text below would get wrong.
+    return (
+      `<p>Trace files you upload are kept so they can be analyzed and opened again: in this server's database and its file storage, which only the server can read. ` +
+      `Each one is deleted ${ttl} after it was last uploaded (uploading the same file again restarts the clock), or when you delete it. ` +
+      `One person keeps at most ${f.quota} traces: past that, a new upload is refused, and nothing is deleted to make room. ` +
+      `Labels and events you add, and the expected length you give for a trace, are deleted with the trace.</p>`
+    );
+  }
   if (f.onDisk) {
     return (
       `<p>Trace files you upload are kept so they can be analyzed: in the server's memory, and on its disk in files only the server can read. ` +

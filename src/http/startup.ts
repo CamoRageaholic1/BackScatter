@@ -63,15 +63,19 @@ export function startupNotices(config: Config): StartupNotice[] {
     const how = mode === 'proxy' ? 'Name one in AUTH_ADMINS or AUTH_ADMIN_ROLE, or give an API key :admin in API_KEYS' : 'Give an API key :admin in API_KEYS';
     out.push({ level: 'info', msg: `No admin is configured: nobody can use /v1/admin. ${how} (docs/auth.md, Roles)` });
   }
+  for (const name of config.ignoredStoreSettings) {
+    out.push({ level: 'warn', msg: config.traceStore === 'database' ? `${name} is ignored with a database: it is a limit of the memory store (the analysis cache is held to TRACE_MAX_MB)` : `${name} is ignored without DATABASE_URL: it applies only to traces kept in a database` });
+  }
   for (const name of config.auth.ignoredRoleSettings) {
     out.push({ level: 'warn', msg: `${name} is ignored with AUTH_MODE=${mode}: roles apply only to people signed in through a gate (AUTH_MODE=proxy). An API key gets the admin scope with :admin in API_KEYS` });
   }
 
   if (config.database) {
-    // Read and checked, not used: the service is wired to a database in a later step of the backbone plan (I7). Said on
-    // every start, so nobody takes the memory store for the database. Never the connection string. (A database with
-    // PERSIST_DIR is refused by the configuration, so here the traces are in memory.)
-    out.push({ level: 'warn', msg: 'A database is configured, but this build does not use one yet: traces are kept in memory, as without it' });
+    // Where the traces are, for how long and how many, said on every start. Never the connection string or the host.
+    const d = config.database;
+    if (config.traceStore === 'database') {
+      out.push({ level: 'info', msg: `Traces are kept in the database (organization ${d.orgSlug}) with their files under BLOB_DIR, for ${d.retentionDays} day${d.retentionDays === 1 ? '' : 's'} after their last upload, at most ${d.quotaPerPerson} per person or key (a new upload past it is refused), at most ${d.peopleMax} people; migrations: ${d.migrate === 'auto' ? 'applied at startup (DB_MIGRATE=auto)' : 'checked, applied by "bsx db migrate" (DB_MIGRATE=check)'}` });
+    }
     // In any environment, for a database off this machine (production refuses it without DB_ALLOW_INSECURE_TLS=true).
     if (!config.database.local && config.database.ssl !== 'verify-full') {
       out.push(off(`DB_SSL=${config.database.ssl}: the connection to a database off this machine ${config.database.ssl === 'off' ? 'is not encrypted' : 'does not check the server\'s certificate'}`));

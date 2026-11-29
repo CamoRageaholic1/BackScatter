@@ -17,8 +17,12 @@ import { reviewTrace } from '../agent/review.js';
 import type { Config, Scope } from '../config.js';
 import { agentApi, describeTrustProxy, RATE_COST, redactedConfig, reviewAvailable, verifyApiKey } from '../config.js';
 import { createMcpServer } from '../mcp/server.js';
-import { personIdentity, personPrincipal, principalFor, type Principal } from '../principal.js';
-import { ADMIN_SCOPE, roleOf, scopesForRole } from '../roles.js';
+import { DEFAULT_ORG_ID, personIdentity, personPrincipal, principalFor, type Principal } from '../principal.js';
+import { ADMIN_SCOPE, roleAndSource, scopesForRole } from '../roles.js';
+import type { BlobStore } from '../blob-store.js';
+import { openBackbone, type Backbone, type SweepResult } from '../db/backbone.js';
+import { DbError, type Db } from '../db/db.js';
+import type { AdmitInfo } from '../db/principals.js';
 import { TraceStore, type StoredTrace } from '../store.js';
 import { MemoryTraceRepo, type TraceRepo } from '../trace-repo.js';
 import { cleanFileName, cleanText } from '../tools/sanitize.js';
@@ -57,8 +61,15 @@ import { Gate, looksLikeJwt, type FetchText } from './gate.js';
 export interface AppOptions {
   config: Config;
   deps: Deps;
-  /** The stored traces (default: MemoryTraceRepo over a TraceStore built from the configuration). */
+  /**
+   * The stored traces (default: from the configuration: the database driver with DATABASE_URL, else MemoryTraceRepo over
+   * a TraceStore). Given, it is used as it is, with no database admission of principals.
+   */
   repo?: TraceRepo;
+  /** Test hook: with DATABASE_URL set, use this database instead of opening a pool on it (the caller closes it). */
+  db?: Db;
+  /** Test hook: with DATABASE_URL set, use this blob store instead of the BLOB_DIR folder. */
+  blobs?: BlobStore;
   /** Fastify logger option; default: JSON logs at LOG_LEVEL with auth headers redacted. */
   logger?: boolean | Record<string, unknown>;
   /** Test hook: use this client for the agent (OpenAI-compatible for Bedrock Mantle, or Anthropic). */
@@ -110,6 +121,8 @@ export interface Lifecycle {
   /** Reopen the audit file (SIGHUP after a rename-based rotation). False when there is no file or it could not be opened. */
   reopenAudit(): boolean;
   auditStats(): ReturnType<AuditSink['stats']>;
+  /** Run the retention sweep now (the timer runs it every 10 minutes). Null without a database, or when it failed (logged). */
+  sweepRetention(): Promise<SweepResult | null>;
 }
 
 /** The reason an open ask or review is aborted with at shutdown, so its handler can tell it from a client that left. */
@@ -140,6 +153,11 @@ export function scopeFor(method: string, path: string): Scope {
   if (method === 'POST' && (path === '/v1/traces/:id/labels' || path === '/v1/traces/:id/events')) return 'locate';
   if (method === 'POST' && path === '/v1/traces') return 'locate';
   return 'read';
+}
+
+/** What the database records for an API key: an admin only with an explicit :admin (from API_KEYS: config). */
+function keySeen(scopes: readonly Scope[]): AdmitInfo {
+  return { email: null, name: null, role: scopes.includes(ADMIN_SCOPE) ? 'admin' : 'member', roleSource: 'config' };
 }
 
 /** The rate-limit cost of a route, from the matched route pattern (see scopeFor). */
@@ -179,18 +197,6 @@ function parse<T extends z.ZodTypeAny>(schema: T, v: unknown): z.infer<T> {
 
 export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   const { config, deps } = opts;
-  const repo: TraceRepo =
-    opts.repo ??
-    new MemoryTraceRepo(
-      new TraceStore({
-        ttlMs: config.traceTtlMs,
-        maxEntries: config.traceMax,
-        maxBytes: config.traceMaxBytes,
-        maxPerOwner: config.traceMaxPerKey,
-        persistDir: config.persistDir,
-        analyze: makeAnalyzer(deps),
-      }),
-    );
   const page = loadPage();
   // The Legal dialog's privacy text states this server's own settings (retention, disk, AI service).
   const pageHtml = fillLegal(page.html, legalFacts(config));
@@ -238,6 +244,32 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     // Shutdown has its own refusal (the onRequest hook below: JSON error, and GET /healthz keeps answering as before).
     return503OnClosing: false,
   });
+
+  // The stored traces. With a database (DATABASE_URL, the HTTP service): PostgreSQL and BLOB_DIR, the principals admitted
+  // on every request, and the retention sweep (src/db/backbone.ts). Otherwise the memory store, as before.
+  const backbone: Backbone | null =
+    !opts.repo && config.traceStore === 'database'
+      ? await openBackbone(config, deps, {
+          ...(opts.db ? { db: opts.db } : {}),
+          ...(opts.blobs ? { blobs: opts.blobs } : {}),
+          log: { info: (m) => app.log.info(m), warn: (m) => app.log.warn(m), error: (m) => app.log.error(m) },
+        })
+      : null;
+  const repo: TraceRepo =
+    opts.repo ??
+    backbone?.repo ??
+    new MemoryTraceRepo(
+      new TraceStore({
+        ttlMs: config.traceTtlMs,
+        maxEntries: config.traceMax,
+        maxBytes: config.traceMaxBytes,
+        maxPerOwner: config.traceMaxPerKey,
+        persistDir: config.persistDir,
+        analyze: makeAnalyzer(deps),
+      }),
+    );
+  /** The organization every principal of this deployment belongs to: ORG_SLUG with a database, else the one there is. */
+  const orgId = backbone?.orgSlug ?? DEFAULT_ORG_ID;
 
   app.log.info({ trust_proxy: describeTrustProxy(config.trustProxy) }, 'client address from X-Forwarded-For: ' + describeTrustProxy(config.trustProxy));
   // true trusts every hop, so the client address is whatever the client puts left-most in X-Forwarded-For.
@@ -338,6 +370,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     activeRequests: () => active,
     reopenAudit: () => audit.reopen(),
     auditStats: () => audit.stats(),
+    sweepRetention: () => (backbone ? backbone.sweeper.runOnce() : Promise.resolve(null)),
   } satisfies Lifecycle);
   /** Whose traces a request reaches: its key's, its signed-in account's, or the no-key modes' one owner. */
   const principalOf = (req: FastifyRequest): Principal => {
@@ -353,7 +386,9 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer', bodyLimit: config.maxUploadBytes }, (_req, body, done) => done(null, body));
 
   app.addHook('onClose', async () => {
-    await repo.close();
+    // The sweeper stops (a running sweep ends first), then the cache, then the pool this app opened.
+    if (backbone) await backbone.close();
+    else await repo.close();
     if (summaryTimer) clearTimeout(summaryTimer);
     writeSummary(true);
     audit.close();
@@ -423,6 +458,8 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     };
     let auth: { keyId: string; scopes: Scope[] };
     let principal: Principal;
+    /** What the database records about the principal (display only; nothing is decided from it). */
+    let seen: AdmitInfo;
     if (mode === 'proxy') {
       // An API key (scripts, MCP clients) if one is presented; otherwise the gate's signed token.
       const k = presentedKey(req.headers);
@@ -431,7 +468,8 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
         if (!a.ok) return fail(401, 'unauthorized', 'Invalid API key.');
         auth = a;
         req.via = 'key';
-        principal = principalFor(a.keyId, { kind: 'key' });
+        principal = principalFor(a.keyId, { kind: 'key', orgId });
+        seen = keySeen(a.scopes);
       } else {
         const g = await gate!.verify(req.headers, ip);
         if (!g.ok) {
@@ -442,19 +480,21 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
         }
         // The role is worked out on every request from the signed token (src/roles.ts): a member by default, an admin
         // only when AUTH_ADMINS or AUTH_ADMIN_ROLE names them.
-        const role = roleOf(personIdentity(g.user), config.auth.gate!.roles);
+        const { role, source } = roleAndSource(personIdentity(g.user), config.auth.gate!.roles);
         auth = { keyId: g.user.id, scopes: scopesForRole(role, config.auth.gate!.scopes) };
         req.user = { email: g.user.email, name: g.user.name };
         req.via = 'gate';
         // Keyed by the signed issuer and subject, never by the email (src/principal.ts).
-        principal = personPrincipal(g.user, { role });
+        principal = personPrincipal(g.user, { role, orgId });
+        seen = { email: g.user.email, name: g.user.name, role, roleSource: source };
       }
     } else {
       const a = verifyApiKey(config, presentedKey(req.headers));
       if (!a.ok) return fail(401, 'unauthorized', 'Missing or invalid API key. Send Authorization: Bearer <key> or X-API-Key.');
       auth = a;
       req.via = mode === 'apikey' ? 'key' : 'none';
-      principal = principalFor(a.keyId, { kind: req.via === 'key' ? 'key' : 'local' });
+      principal = principalFor(a.keyId, { kind: req.via === 'key' ? 'key' : 'local', orgId });
+      seen = req.via === 'key' ? keySeen(a.scopes) : { email: null, name: null, role: 'member', roleSource: 'default' };
     }
     // The browser sends these credentials by itself (no key, or the gate's cookie): refuse other sites' pages.
     if ((req.via === 'gate' || req.via === 'none') && crossSiteWrite(config, req.method, req.headers)) {
@@ -481,6 +521,13 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       reply.header('retry-after', String(rl.retryAfterS));
       return refuse(429, 'rate_limited', `Rate limit exceeded (${config.rateLimit.perMin} requests per minute). Retry after ${rl.retryAfterS} s.`);
     }
+    // With a database: the principal's row, recorded on first sight (PEOPLE_MAX caps new people), and its status read on
+    // every request, so an account an administrator turned off is refused at once, whatever token or key it carries.
+    // After the rate limit, so a flood cannot turn into database reads. A database error answers 503 (the error handler).
+    if (backbone) {
+      const adm = await backbone.directory.admit(principal, seen);
+      if (!adm.ok) return refuse(adm.status, adm.code, adm.message);
+    }
   });
 
   // Feet or meters for the words and files the server writes: ?units=ft|m, or "units" in a JSON body, else
@@ -503,6 +550,12 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
 
   // ── errors ──
   app.setErrorHandler((err: Error & { statusCode?: number; code?: string; validation?: unknown }, req, reply) => {
+    // The database cannot answer (down, a timeout, a lock wait ended): never a fallback to memory. Logged by SQLSTATE only.
+    if (err instanceof DbError) {
+      req.log.error({ sqlstate: err.code }, 'database error');
+      reply.header('retry-after', '5');
+      return reply.code(503).send(errBody('store_unavailable', 'The trace store cannot be reached right now. Try again shortly.', req));
+    }
     if (err instanceof ServiceError) {
       // Every 429 and 503 says when to come back (the page and scripts pause for it): the error's own wait when it has one
       // (the measurement work budget, src/tools/measure-pool.ts), else 5 s.
@@ -565,7 +618,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       environment: config.environment,
       auth: { mode: config.auth.mode, via: req.via, key_id: req.keyId, scopes: req.scopes, user: req.user?.email ?? null, name: req.user?.name ?? null, gate: config.auth.gate?.preset ?? null },
       ai: { provider: config.ai.provider, model: config.ai.provider === 'off' ? null : config.ai.model, api: agentApi(config), max_steps: config.ai.maxSteps, review: reviewStatus },
-      store: { entries: s.entries, held, persist: s.persist ? 'disk' : 'memory', ttl_min: Math.round(s.ttlMs / 60000) },
+      store: { entries: s.entries, held, persist: backbone ? 'database' : s.persist ? 'disk' : 'memory', ttl_min: Math.round(s.ttlMs / 60000) },
       limits: { max_upload_mb: config.maxUploadMb, trace_max_per_key: config.traceMaxPerKey, rate_limit_per_min: config.rateLimit.perMin },
       mcp: { http: '/mcp', file_root: !!config.mcpFileRoot },
       config: redactedConfig(config),

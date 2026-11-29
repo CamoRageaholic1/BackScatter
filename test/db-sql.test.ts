@@ -42,8 +42,17 @@ describe('the SQL (src/db/sql.ts)', () => {
 
   it('every statement on traces names the organization and the owner (the 404 rule)', () => {
     const onTraces = statements.filter(([, sql]) => /\btraces\b/.test(sql));
+    assert.deepEqual(statements.filter(([, sql]) => /\btraces\b/.test(sql) && !/WHERE org_id = \$2 AND owner_id = \$3\b/.test(sql) && !/^\s*INSERT INTO traces\b/m.test(sql)).map((e) => e[0]), ['TRACE_SWEEP_EXPIRED'], 'the sweep is the only statement on traces that is not one owner\'s');
     assert.ok(onTraces.length >= 14, onTraces.map((s) => s[0]).join(', '));
     for (const [name, sql] of onTraces) {
+      if (name === 'TRACE_SWEEP_EXPIRED') {
+        // The one exception, the retention sweep (no request runs it): it deletes rows by their expiry only, returns no
+        // trace id and nothing a request could read, and finds no row by an id.
+        assert.match(sql, /WHERE traces\.expires_at <= c\.t ORDER BY traces\.expires_at LIMIT \$2 FOR UPDATE OF traces SKIP LOCKED/, name);
+        assert.match(sql, /RETURNING traces\.org_id, traces\.sha256$/, name);
+        assert.doesNotMatch(sql, /\bid = \$|\$3/, name);
+        continue;
+      }
       if (/^\s*INSERT INTO traces\b/m.test(sql)) {
         // An insert names them as its first values.
         assert.match(sql, /INSERT INTO traces \(org_id, owner_id, id,/, name);

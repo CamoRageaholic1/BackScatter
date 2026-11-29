@@ -51,6 +51,38 @@ export const PRINCIPAL_INSERT = `INSERT INTO principals (org_id, kind, issuer, s
  */
 export const PRINCIPAL_LOCK = `SELECT id FROM principals WHERE id = $1 FOR NO KEY UPDATE`;
 
+// ── admission: who a request is, recorded on first sight (src/db/principals.ts) ──
+// The day is the database's UTC date, so every instance agrees on it. Display fields (email, name) and the role are
+// written only when they changed or on a person's first request of the day; status is never written here.
+
+/** A person in this organization ($1) by the token's issuer ($2) and subject ($3), with what admission compares. */
+export const ADMIT_PERSON = `SELECT id, kind, status, email, display_name, role, role_source, (last_seen_day IS NOT DISTINCT FROM (now() AT TIME ZONE 'UTC')::date) AS seen_today
+FROM principals WHERE org_id = $1 AND issuer = $2 AND subject = $3`;
+
+/** A key or the no-key modes' principal in this organization ($1) by its owner id ($2), with what admission compares. */
+export const ADMIT_OWNER_KEY = `SELECT id, kind, status, email, display_name, role, role_source, (last_seen_day IS NOT DISTINCT FROM (now() AT TIME ZONE 'UTC')::date) AS seen_today
+FROM principals WHERE org_id = $1 AND owner_key = $2`;
+
+/** One creation of a person at a time in this organization ($1), until the end of the transaction: the PEOPLE_MAX count holds. */
+export const PEOPLE_LOCK = `SELECT pg_advisory_xact_lock(hashtextextended('backscatter-api:people:' || $1::text, 0))`;
+
+/** How many people this organization ($1) has recorded, whatever their status (an erased person still counts as a row). */
+export const PEOPLE_COUNT = `SELECT count(*)::integer AS n FROM principals WHERE org_id = $1 AND kind = 'person'`;
+
+/**
+ * A principal seen for the first time. $1 org, $2 kind, $3 issuer, $4 subject, $5 owner id, $6 email, $7 display name,
+ * $8 role, $9 role source. Nothing when either unique key is taken (another instance recorded it first, or the owner id
+ * belongs to a principal of another kind): the caller reads again.
+ */
+export const PRINCIPAL_CREATE = `INSERT INTO principals (org_id, kind, issuer, subject, owner_key, email, display_name, role, role_source, last_seen_day)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, (now() AT TIME ZONE 'UTC')::date)
+ON CONFLICT DO NOTHING
+RETURNING id`;
+
+/** The display fields, the role and today's date, for an active principal ($1 org, $2 id). Never an erased or disabled one. */
+export const PRINCIPAL_SEEN = `UPDATE principals SET email = $3, display_name = $4, role = $5, role_source = $6, last_seen_day = (now() AT TIME ZONE 'UTC')::date
+WHERE org_id = $1 AND id = $2 AND status = 'active'`;
+
 // ── traces (src/db/pg-trace-repo.ts) ──
 // Every statement on traces names the organization and the owner ($2, $3): "absent" and "another owner's" are the same
 // empty result (the 404 rule; test/db-sql.test.ts checks it). $1 is the time: null for the database's own clock (now()),
@@ -149,6 +181,26 @@ DELETE FROM traces USING c
 WHERE org_id = $2 AND owner_id = $3 AND id = $4
 RETURNING sha256, (expires_at > c.t) AS live`;
 
+// ── retention (src/db/pg-trace-repo.ts, sweepExpired) ──
+
+/**
+ * The retention sweep's lock: one sweeping transaction at a time across every instance. A try, held to the end of the
+ * transaction: an instance that does not get it sweeps nothing this time, and one that dies mid-sweep lets go of it.
+ */
+export const RETENTION_LOCK = `SELECT pg_try_advisory_xact_lock(hashtextextended('backscatter-api:retention', 0)) AS got`;
+
+/**
+ * The one statement on traces that is not one owner's: the rows whose retention ended ($1 the time, null for the database's
+ * now()), at most $2 of them, oldest expiry first, skipping a row another transaction holds (an upload replacing it).
+ * It returns no trace id and nothing a request could read: only which organization's bytes lost a reference. No request
+ * runs it; test/db-sql.test.ts holds it to this shape.
+ */
+export const TRACE_SWEEP_EXPIRED = `WITH c AS (SELECT date_trunc('milliseconds', coalesce($1::timestamptz, now())) AS t),
+  gone AS (SELECT traces.org_id, traces.owner_id, traces.id FROM traces, c WHERE traces.expires_at <= c.t ORDER BY traces.expires_at LIMIT $2 FOR UPDATE OF traces SKIP LOCKED)
+DELETE FROM traces USING gone
+WHERE traces.org_id = gone.org_id AND traces.owner_id = gone.owner_id AND traces.id = gone.id
+RETURNING traces.org_id, traces.sha256`;
+
 // ── blobs (src/db/pg-trace-repo.ts; the bytes themselves are in src/blob-store.ts) ──
 
 /** One more trace uses these bytes. $3 size. */
@@ -156,6 +208,9 @@ export const BLOB_REF = `INSERT INTO blobs (org_id, sha256, size, refs) VALUES (
 ON CONFLICT (org_id, sha256) DO UPDATE SET refs = blobs.refs + 1`;
 
 export const BLOB_UNREF = `UPDATE blobs SET refs = refs - 1 WHERE org_id = $1 AND sha256 = $2 RETURNING refs`;
+
+/** $3 traces fewer use these bytes (the retention sweep). Never below zero: a count that drifted must not stop the sweep. */
+export const BLOB_UNREF_BY = `UPDATE blobs SET refs = greatest(refs - $3::integer, 0) WHERE org_id = $1 AND sha256 = $2 RETURNING refs`;
 
 export const BLOB_DROP = `DELETE FROM blobs WHERE org_id = $1 AND sha256 = $2 AND refs = 0`;
 

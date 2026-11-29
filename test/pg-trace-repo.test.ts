@@ -4,7 +4,8 @@
  * the check-then-write races, the HTTP races under jittered latency, and the ask and review pin tests; then what only a
  * database driver has to show: one version per row across two instances, the stored-trace identity, isolation between
  * owners and organizations, the blob references, the quota, the analysis cache, last use, and no analysis inside a
- * transaction. Fake SOR doubles (test/service-doubles.ts) only.
+ * transaction; and the HTTP service wired to it (test/suites/http-db.ts). Fake SOR doubles (test/service-doubles.ts) and
+ * simulated plant only.
  */
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -25,6 +26,7 @@ import { askLengthPinSuite } from './suites/ask-length-pin.js';
 import { askPinDeleteSuite } from './suites/ask-pin-delete.js';
 import { contractSuite, raceSuite } from './suites/repo-contract.js';
 import { latencySuite } from './suites/repo-latency.js';
+import { httpDbSuite } from './suites/http-db.js';
 
 const tdb: TestDb = await sharedTestDb();
 after(async () => tdb.close());
@@ -35,6 +37,8 @@ raceSuite(kit);
 latencySuite(kit);
 askLengthPinSuite(kit);
 askPinDeleteSuite(kit);
+// The HTTP service wired to the database (backbone step I7), on the same test database (one PGlite per file).
+httpDbSuite(tdb);
 
 // ── what only the database driver has to show ──
 

@@ -27,7 +27,7 @@ export async function serve(): Promise<void> {
   await app.listen({ port: config.port, host: config.host });
   logStartupNotices(app.log, config);
   app.log.info(
-    { version: config.version, environment: config.environment, auth: config.auth.mode, ai: config.ai.provider, persist: config.persistDir ? 'disk' : 'memory' },
+    { version: config.version, environment: config.environment, auth: config.auth.mode, ai: config.ai.provider, persist: config.traceStore },
     'backscatter-api listening',
   );
 }
