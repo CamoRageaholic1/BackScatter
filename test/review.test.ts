@@ -436,3 +436,43 @@ describe('AI second opinion: the mock eval', () => {
     assert.equal(rep.rows.length, 24); // 12 scripts x 2 traces
   });
 });
+
+describe('AI second opinion: a refusal of the measure pool after the provider answered (tools recheck F-A)', () => {
+  const auth = (k = KEY) => ({ authorization: `Bearer ${k}` });
+  it('answers 200 with the observations unmeasured and a code-written warning, and writes one review audit record', async () => {
+    const { REVIEW_UNMEASURED } = await import('../src/agent/review.js');
+    const lines: string[] = [];
+    const busy = { ...fakeDeps(), sampleJob: async () => { throw new ServiceError(503, 'measure_busy', 'Too many measurements are running right now. Retry in a few seconds.'); } };
+    const app = await buildApp({ config: testConfig({ ...reviewEnv({ ANTHROPIC_REVIEW_MODEL: 'review-good' }), RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000' }), deps: busy, logger: false, auditStream: { write: (l: string) => void lines.push(l) } });
+    try {
+      const up = await app.inject({ method: 'POST', url: '/v1/traces', headers: { ...auth(), 'content-type': 'application/octet-stream' }, payload: Buffer.from(fakeSor()) });
+      const r = await app.inject({ method: 'POST', url: `/v1/traces/${up.json().id}/review`, headers: auth(), payload: {} });
+      assert.equal(r.statusCode, 200, r.body);
+      const body = r.json() as { observations: Array<{ measured?: { method: string } }>; warnings?: string[] };
+      assert.ok(body.observations.length >= 1);
+      assert.ok(!body.observations.some((o) => o.measured?.method === '5-point LSA'), 'no splice reading was made');
+      assert.ok((body.warnings ?? []).includes(REVIEW_UNMEASURED), JSON.stringify(body.warnings));
+      const reviews = lines.map((l) => JSON.parse(l) as Record<string, unknown>).filter((x) => x.action === 'review');
+      assert.equal(reviews.length, 1, 'one audit record');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('a review that fails after the provider was called is audited too (502 review_failed)', async () => {
+    const lines: string[] = [];
+    const app = await buildApp({ config: testConfig({ ...reviewEnv({ ANTHROPIC_REVIEW_MODEL: 'review-good' }), RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000' }), deps: fakeDeps(), logger: false, auditStream: { write: (l: string) => void lines.push(l) } });
+    try {
+      const up = await app.inject({ method: 'POST', url: '/v1/traces', headers: { ...auth(), 'content-type': 'application/octet-stream' }, payload: Buffer.from(fakeSor()) });
+      mock.failNext(50, 500);
+      const r = await app.inject({ method: 'POST', url: `/v1/traces/${up.json().id}/review`, headers: auth(), payload: {} });
+      mock.failNext(0);
+      assert.equal(r.statusCode, 502, r.body);
+      const reviews = lines.map((l) => JSON.parse(l) as Record<string, unknown>).filter((x) => x.action === 'review');
+      assert.deepEqual(reviews.map((x) => x.status), ['review_failed']);
+    } finally {
+      mock.failNext(0);
+      await app.close();
+    }
+  });
+});

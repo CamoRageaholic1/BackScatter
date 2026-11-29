@@ -57,6 +57,8 @@ export interface ReviewOptions {
   model?: string;
   /** aborts the run (the HTTP client went away) */
   signal?: AbortSignal;
+  /** told just before each call to the provider (the route audits a review that reached the provider on every path) */
+  onProviderCall?: () => void;
   /** total time budget; default REVIEW_DEADLINE_MS */
   deadlineMs?: number;
   /**
@@ -356,11 +358,19 @@ export function checkObservations(list: ObsIn[], sn: Snapper, fileGrams: Set<str
  * (a dead zone, the edge of the record, or its tool stopped in its worker) has no measurement; a refusal of the pool
  * (busy, the key's caps or work budget) fails the review.
  */
-async function measureAll(ctx: ServiceCtx, stored: StoredTrace, kept: CheckedObservation[], sn: Snapper): Promise<Array<ReviewObservation['measured']>> {
+async function measureAll(ctx: ServiceCtx, stored: StoredTrace, kept: CheckedObservation[], sn: Snapper): Promise<{ measured: Array<ReviewObservation['measured']>; refused: boolean }> {
   const spots = kept.filter((o) => !o.event);
-  const outcomes = spots.length ? await measureCalls(ctx, stored, spots.map((o) => ({ tool: 'splice' as const, x_m: o.x_m })), sn.events.map((e) => e.xM)) : [];
+  let outcomes: Awaited<ReturnType<typeof measureCalls>> = [];
+  let refused = false;
+  try {
+    outcomes = spots.length ? await measureCalls(ctx, stored, spots.map((o) => ({ tool: 'splice' as const, x_m: o.x_m })), sn.events.map((e) => e.xM)) : [];
+  } catch (e) {
+    // the provider has answered already: a busy or rate-limited pool leaves those spots unmeasured, it does not fail the review
+    if (!(e instanceof ServiceError && (e.status === 429 || e.status === 503))) throw e;
+    refused = true;
+  }
   let next = 0;
-  return kept.map((o): ReviewObservation['measured'] => {
+  const measured = kept.map((o): ReviewObservation['measured'] => {
     if (o.event) {
       const l = o.event.lossDb;
       return typeof l === 'number' && Number.isFinite(l) ? { loss_db: round(l, 2)!, method: 'event table' } : undefined;
@@ -369,7 +379,11 @@ async function measureAll(ctx: ServiceCtx, stored: StoredTrace, kept: CheckedObs
     const loss = r && r.ok ? r.value.lossDb : undefined;
     return typeof loss === 'number' && Number.isFinite(loss) ? { loss_db: round(loss, 2)!, method: '5-point LSA' } : undefined;
   });
+  return { measured, refused };
 }
+
+/** Said when the pool refused the review's own loss readings (code's words). */
+export const REVIEW_UNMEASURED = "The code's own loss readings at these spots could not be made right now (the measuring service was busy or this key's share of it was used), so the observations are shown without them.";
 
 function displayOf(o: CheckedObservation): string {
   const wide = o.to_m - o.from_m > 2.5 * o.tol;
@@ -531,6 +545,7 @@ async function reviewIn(ctx: ServiceCtx, input: ReviewInput, opts: ReviewOptions
     if (!sameStoredTrace(stored, await ctx.repo.get(ctx.principal, stored.id))) throw traceNotFound(ctx, stored.id);
     let msg: Anthropic.Message;
     try {
+      opts.onProviderCall?.();
       msg = await call();
     } catch (err) {
       if (err instanceof TruncatedError) return result('invalid_output', [], { count: 0, reasons: {} });
@@ -562,9 +577,9 @@ async function reviewIn(ctx: ServiceCtx, input: ReviewInput, opts: ReviewOptions
   const m = stored.trace.meta;
   const fileGrams = fileTextGrams([stored.fileName, m.cableId, m.fiberId, m.locationA, m.locationB, m.operator, m.comment, ...(stored.sor.events ?? []).map((e) => e.comment)]);
   const { kept, dropped } = checkObservations(parsed.observations, sn, fileGrams);
-  const measuredAll = await measureAll(ctx, stored, kept, sn);
+  const meas = await measureAll(ctx, stored, kept, sn);
   const observations: ReviewObservation[] = kept.map((o, i) => {
-    const measured = measuredAll[i];
+    const measured = meas.measured[i];
     return {
       id: `ai-${i + 1}`,
       kind: o.kind,
@@ -580,5 +595,6 @@ async function reviewIn(ctx: ServiceCtx, input: ReviewInput, opts: ReviewOptions
       ...(measured ? { measured } : {}),
     };
   });
-  return result(observations.length ? 'ok' : 'nothing_found', observations, dropped);
+  const out = result(observations.length ? 'ok' : 'nothing_found', observations, dropped);
+  return meas.refused ? { ...out, warnings: [...(out.warnings ?? []), REVIEW_UNMEASURED] } : out;
 }
