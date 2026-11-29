@@ -2,7 +2,8 @@
  * The worker pool for .sor parse + analysis (analyze-worker.ts), on the shared mechanics in worker-pool.ts: at most `size`
  * jobs at once, at most `queue` waiting, a hard per-job timeout (the worker is terminated and replaced), and a heap cap
  * per worker. Fair across keys: each owner has at most `perOwner` jobs in flight (running + waiting; beyond it 429 for
- * that owner only), and waiting jobs are served round-robin by owner.
+ * that owner only), waiting jobs are served round-robin by owner, and one owner runs at most `runningPerOwner` at once
+ * (default size - 1, at least 1), so with two or more workers one key cannot hold them all while another waits.
  * Two kinds of job: one file's parse + analysis (run), and the cable batch's work on traces already analyzed (cable:
  * workbench.ts cableWork), which needs whole analyses and parsed files, as an analysis gives back.
  * Failures come back as ServiceErrors: 422 for a bad or too-slow file or batch, 429 / 503 when busy.
@@ -21,6 +22,8 @@ export interface PoolOptions {
   queue: number;
   /** most jobs one owner (API key) may have running or waiting */
   perOwner?: number;
+  /** most jobs one owner may have running at once (default: size - 1, at least 1, so one key cannot hold every worker) */
+  runningPerOwner?: number;
   /** heap cap per worker, MB */
   maxHeapMb?: number;
   /** test hook: build a worker (default: analyze-worker next to this module) */
@@ -57,6 +60,7 @@ export class AnalyzerPool {
       timeoutMs: o.timeoutMs,
       queue: o.queue,
       perOwner: o.perOwner,
+      runningPerOwner: o.runningPerOwner ?? Math.max(1, o.size - 1),
       maxHeapMb: o.maxHeapMb ?? 512,
       maxYoungMb: 64,
       worker: 'analyze-worker',
