@@ -243,7 +243,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   let asksTotal = 0;
   const limiter = new RateLimiter(config.rateLimit.perMin, config.rateLimit.burst);
   // Request bodies being received at once (BODY_IN_FLIGHT, BODY_IN_FLIGHT_PER_KEY), checked before a body is read.
-  const bodies = new BodyBudget(config.bodies);
+  const bodies = new BodyBudget({ ...config.bodies, smallBytes: UPLOAD_JSON_MAX });
   const uploadBodyLimit = config.maxUploadBytes + 64 * 1024;
   // base64 of the largest file, plus room for the JSON-RPC envelope
   const mcpBodyLimit = Math.ceil((config.maxUploadBytes * 4) / 3) + 256 * 1024;
@@ -619,8 +619,13 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     // The routes that take a file: the body is counted against what may be held at once, per key and in all, before any of
     // it is read (its Content-Length, at most the route's limit; without one, the route's limit). Refused, the connection
     // is closed so the rest of the body is not sent.
-    const bodyCap = BODY_ROUTES.get(routeKey);
-    if (bodyCap !== undefined) {
+    const routeCap = BODY_ROUTES.get(routeKey);
+    if (routeCap !== undefined) {
+      // On the two upload routes only a file (multipart, or octet-stream to POST /v1/traces) may be large; anything else
+      // there is capped at UPLOAD_JSON_MAX (jsonCapped), so that is all it counts for, with or without Content-Length.
+      const ct = String(req.headers['content-type'] ?? '').toLowerCase();
+      const file = routeKey === 'POST /mcp' || ct.startsWith('multipart/') || (routeKey === 'POST /v1/traces' && ct.startsWith('application/octet-stream'));
+      const bodyCap = file ? routeCap : UPLOAD_JSON_MAX;
       const held = bodies.take(rateKey, length === null ? bodyCap : Math.min(length, bodyCap));
       if (!held.ok) {
         reply.header('retry-after', '5').header('connection', 'close');

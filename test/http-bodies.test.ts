@@ -182,6 +182,44 @@ describe('the in-flight body budget', () => {
     }
   });
 
+  it('a JSON body without Content-Length on an upload route counts at the 64 KB JSON cap, not the file limit', async () => {
+    const { app, port } = await listen(env);
+    const open: Array<{ socket: Socket; got: () => string }> = [];
+    try {
+      open.push(held(port, octetHead('/v1/traces', KEY, MB)));
+      await quiet(200);
+      // a chunked JSON ask: 1 MB + 64 KB is within the key's 2 MB (at the route's 1.25 MB it would not be)
+      const ask = held(port, `POST /v1/ask HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${KEY}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n`, '2\r\n{"\r\n');
+      open.push(ask);
+      await quiet(300);
+      assert.equal(ask.got(), '', 'the ask is waited for, not refused');
+      assert.equal(app.lifecycle.bodiesHeld(), MB + 64 * 1024);
+    } finally {
+      for (const h of open) h.socket.destroy();
+      await app.close();
+    }
+  });
+
+  it('a small body (at most 64 KB) is let in when the total is spent: slow uploads cannot hold back JSON asks and MCP calls', async () => {
+    const { app, port } = await listen(env);
+    const open: Array<{ socket: Socket; got: () => string }> = [];
+    try {
+      open.push(held(port, octetHead('/v1/traces', KEY, MB)), held(port, octetHead('/v1/traces', KEY, MB)), held(port, octetHead('/v1/traces', KEY2, MB)));
+      await quiet(300);
+      const ask = await fetch(`http://127.0.0.1:${port}/v1/ask`, { method: 'POST', headers: { authorization: `Bearer ${KEY2}`, 'content-type': 'application/json' }, body: JSON.stringify({ trace_id: '0123456789abcdef', deterministic_only: true }) });
+      assert.equal(ask.status, 404, await ask.text());
+      const mcp = await fetch(`http://127.0.0.1:${port}/mcp`, { method: 'POST', headers: { authorization: `Bearer ${KEY2}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });
+      assert.equal(mcp.status, 200, await mcp.text());
+      // a large one still waits its turn
+      const big = held(port, octetHead('/v1/traces', KEY2, 512 * 1024));
+      open.push(big);
+      assert.match(await head(big), /^HTTP\/1\.1 503 [\s\S]*uploads_busy/);
+    } finally {
+      for (const h of open) h.socket.destroy();
+      await app.close();
+    }
+  });
+
   it('past the total, every key is refused with 503 before its body is read', async () => {
     const { app, port } = await listen(env);
     const open: Array<{ socket: Socket; got: () => string }> = [];
