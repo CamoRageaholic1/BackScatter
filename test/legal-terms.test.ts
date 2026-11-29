@@ -28,7 +28,9 @@ const PINNED_TERMS: Record<string, string> = {
   // re-pinned before any release (whole-branch audit, web finding 8): the Privacy section now says that the trace pictures
   // stay cached after a delete and that a PDF behind a sign-in prints the account as the technician (nothing was released
   // under the earlier text, so the version stays)
-  '2026-11-27': '6988cc6c1e47520ba19ebad6ca00df7be043949610c33cd4b6e7adb4f3412f00',
+  // re-pinned before any release (wd-fixes follow-ups): the dialog's key help no longer says the key is never saved, and
+  // the Privacy section names the measuring threads' sample cache (nothing was released, so the version stays)
+  '2026-11-27': '1e09483604fb1fdd6ddd42e9ffe9eeb9ee2361aaf811730551a031ecc6d9d022',
 };
 
 /**
@@ -40,35 +42,39 @@ const PINNED_TERMS: Record<string, string> = {
 const PINNED_PRIVACY_SHOWN: Record<string, Record<string, string>> = {
   // re-pinned before any release, with the second-opinion disclosure now saying that the second opinion always sends the file
   // text it finds (nothing was released under the earlier text, so the version stays)
+  // re-pinned before any release (wd-fixes follow-ups): every reading names the measuring threads' sample cache, and the
+  // database readings each instance's analysis cache
   // re-pinned again before any release (whole-branch audit, web finding 8): every reading gained the sentences on cached
   // pictures and the PDF's technician, and the database readings what each trace and person record also holds
   '2026-11-27': {
-    'no AI, traces in memory': '72b3383e876780c2a92f11d22e8918d7133168cbbc9771ee69134174b6860852',
-    'no AI, traces on disk': '9e30f7c59f73b6366873718edffd09c6ed4b1086c9ae8f0f7ddf3b0166e8ce38',
-    'Anthropic, traces in memory': 'dc98fde5c5b85d8e5afc4a18bc60b076db654069ca23fc20885af087b1505da9',
-    'Anthropic, traces on disk': 'd4d695915e5fb2032163bfd1cd78e6c968279bb3b6ed327e3d3faf71fd71dd18',
-    'Anthropic with second opinion, traces in memory': '85692c4bcd1c673fc588bf98264a208562c43b7463c0c317ba2405ca03fb2153',
-    'Anthropic with second opinion, traces on disk': '06fd22841834d7a110ba9a9232108b54c5de758c4d54bcb29f25c4fb18c2b248',
-    'Bedrock, traces in memory': '3ae12c4b01d541c2cc86c05b7c2a1d7d875e0c284af7a6c8b9785869c92a9816',
-    'Bedrock, traces on disk': 'c05d4b336e477b485e2428ad226e0d5b04b59d40f494fe94a81c2e04ef329be9',
-    'Bedrock with second opinion, traces in memory': 'f281441d5d9bc420684d6c786b1109734e8194f44c816a4cb536c06f7f22db33',
-    'Bedrock with second opinion, traces on disk': '53d6cbb1821cbd7bc6b4bc167fbd20232818b34823c9c69d42a0a141308f0cd1',
+    'no AI, traces in memory': '0ba97e6c1b55c6444d9584b340e6c52c0493dec95f62ef8e16464654d53ba2b7',
+    'no AI, traces on disk': 'dc0efc55fc5f1d14f150bec53d95bdf9c9931dd0c344eb3792b636f42442b53b',
+    'Anthropic, traces in memory': '46585c3f5bd4d02d6a0d41d1ad44b7979b843703a1f09b6cd02b5d1d7ccd89ab',
+    'Anthropic, traces on disk': 'eaba76d0d82accea0ac2c0c208512287dbabb5572803853cf3ab80510b6a263f',
+    'Anthropic with second opinion, traces in memory': '3bcac8b5304c659bafa33ebfb8e2aaae2763be5a4197ce61f9116c3f7b6bbe30',
+    'Anthropic with second opinion, traces on disk': 'e9a8a48afad8f7123ba98a12c4b94cc931a4100287d30f9e5082d5d7a1047403',
+    'Bedrock, traces in memory': '85fb93d00b82d66602c6e1068cdd7a57d1af3c4185e6027d4e75e25c9cf3a15b',
+    'Bedrock, traces on disk': 'c744b432b3b8b63a1bcdc9f4077209da3fd46b02af52432851381ee9985f7195',
+    'Bedrock with second opinion, traces in memory': 'a21c00a521322215faf0d452481fdb7e737de838ef835fa8c4bc796c23dd22cb',
+    'Bedrock with second opinion, traces on disk': '8ef7171e950728eff15f5180f5220ace26b67c85191953f72eed830c18b154b6',
     // the database readings, added with backbone step I7 (the first build that keeps traces in a database) and re-pinned in
     // its fix round with what is kept about a person: no deployment showed them, and no tag holds this version, so nobody
     // agreed to another text under it; the readings above are unchanged
     // re-pinned again before any release: the quota sentence also names the per-person byte limit (TRACE_BYTES_PER_PERSON,
     // 2 GiB by default), and the readings with no byte limit (TRACE_BYTES_PER_PERSON=0) are added; nothing was released under
     // the earlier text, so the version stays, and the readings in memory and on disk are unchanged
-    'no AI, traces in the database': '40921123b56dee9acda181ae98b70446434b0a043a6918ed3cc234b40ccbf511',
-    'no AI, traces in the database with no byte limit': '19e85f51460718768a2426ad0c34c12835822dd3098c331558b28536ca6c4639',
-    'Anthropic, traces in the database': 'd321d06abf6f399edfd5b5c69a194f622741a22bcda77e65bc98810d0d891da2',
-    'Anthropic, traces in the database with no byte limit': '39fb16952ac1644c1d5e472d18bbe8c2acee6b7dabf58299dcea77d73f856637',
-    'Anthropic with second opinion, traces in the database': 'b7529a99a7cf5d2a8d9f7f8a3a35d55c71ecab3653328901684f6ba2b68185ef',
-    'Anthropic with second opinion, traces in the database with no byte limit': '6938bcc5b390ba649e82b6e18fafb0e869069eabbf62911544e02c06f89d0d86',
-    'Bedrock, traces in the database': '842c1d09246929c73d8bfa5ff0d327e31473eff58a6b63ba553c9f0cf48925f3',
-    'Bedrock, traces in the database with no byte limit': '18ba011a3f554645a3bbe5f08e6f2f1533a520bb577cf91c58b7c5ef3f8e2680',
-    'Bedrock with second opinion, traces in the database': '3328ec193f1c7bf9a3dd4a1f98d9c98c07b39f331e43de5df581138c9d32372b',
-    'Bedrock with second opinion, traces in the database with no byte limit': 'a304bf036baddc4f5aff5b3aad3782a961ded04d38d3cf8ba5a3c92458a484b7',
+    // re-pinned with the wd-fixes follow-ups: every database reading also names each instance's analysis cache and the
+    // measuring threads' sample cache (the same text as the readings above gained); nothing was released, so the version stays
+    'no AI, traces in the database': '70e291772cb98e4906a11303f22ef01c5611b04497c11f032b296ecab9d75b44',
+    'no AI, traces in the database with no byte limit': '9adf715454938a910be07cd6cb24e4c52b38200a9ed545447d2b8b373f614c42',
+    'Anthropic, traces in the database': '3bfa92b1f64f581bc318099a445d8744f06b767206756e41584d0d1660478378',
+    'Anthropic, traces in the database with no byte limit': '4c8eace83dc56f111c7f2ced7dd288518e3c8177acbf8a55147f3b29f1433842',
+    'Anthropic with second opinion, traces in the database': '9f53057dc308f9fe58d5cc46098fa5421915b97d20a65730f5bc1bfc8cc826ac',
+    'Anthropic with second opinion, traces in the database with no byte limit': 'f2b43eb89fb3732ef9c9c5e1d72025718df7fa5fc093341d85407da7c23a4a21',
+    'Bedrock, traces in the database': '3e804296ede895da2d9fd59f541b95f153dfc12f51deb07d742ad66c588f12b2',
+    'Bedrock, traces in the database with no byte limit': 'c9d2e94c3313b2bf99066f613b96f84a8769c7caa3bfcb43be5c84034089f81d',
+    'Bedrock with second opinion, traces in the database': '30d25688fcbef48f0cf193e9364941cc3f555bd348f794e0916b5d463fbfef18',
+    'Bedrock with second opinion, traces in the database with no byte limit': 'fce57ecd60bcab4b9b8e09513808e1c734c23b9aae0e987ef86d95295967c3c4',
   },
 };
 const AI_MODES: Array<[string, LegalFacts['ai'], boolean]> = [
