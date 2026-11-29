@@ -457,7 +457,7 @@ export function* allowanceEdge(): Generator<FamilyCase> {
  * at 10 us, 40 km at 20 us; ranges 20, 40, 100 and 160 km), as in the review; a run whose range cannot hold the break and
  * 12 pulse widths past it is left out. Each family's names end with its scenario.
  */
-interface EdgeScenario { pulses: number[]; lambda?: number; avgSec?: number; rangeX?: number; breakX?: number; tag?: string; pulseX?: number[] }
+interface EdgeScenario { pulses: number[]; lambda?: number; avgSec?: number; rangeX?: number; breakX?: number; tag?: string; pulseX?: number[]; seed?: number }
 const EDGE_SCENARIOS: Record<string, EdgeScenario> = {
   'the edge of the allowance, 50 ns to 5 us': { pulses: [50, 200, 500, 2000, 5000], tag: '50 ns to 5 us' },
   'the edge of the allowance, 10 and 20 us': { pulses: [10000, 20000], tag: '10 and 20 us' },
@@ -470,10 +470,13 @@ const EDGE_SCENARIOS: Record<string, EdgeScenario> = {
   // (round fourteen's review, follow-up 1: the shot's pulse 10 and 20 % longer than the file declares, its e13; the
   // simulator draws the trace with the receiver model the analysis assumes, so only a mismatch shows the model's margin)
   'the edge of the allowance, a pulse longer than declared': { pulses: [1000, 3000, 10000, 20000], pulseX: [1.1, 1.2], tag: 'a longer pulse than declared' },
+  // (round fourteen's review, follow-up 5: the same shapes drawn with two other noise seeds)
+  'the edge of the allowance, seed 4': { pulses: [30, 100, 300, 1000, 3000], seed: 4, tag: 'seed 4' },
+  'the edge of the allowance, seed 7': { pulses: [30, 100, 300, 1000, 3000], seed: 7, tag: 'seed 7' },
 };
 
 function* allowanceEdgeOf(family: string, o: EdgeScenario): Generator<FamilyCase> {
-  const lambda = o.lambda ?? 1550, nL = BSEngine.atLambda(BSEngine.FIBER_TYPES.G652D.n, lambda), extra = { lambda, avgSec: o.avgSec ?? 30 };
+  const lambda = o.lambda ?? 1550, nL = BSEngine.atLambda(BSEngine.FIBER_TYPES.G652D.n, lambda), extra = { lambda, avgSec: o.avgSec ?? 30, seed: o.seed ?? 11 };
   for (const pulseNs of o.pulses) for (const px of o.pulseX ?? [1]) {
     const W = BSEngine.pulseWidthM(pulseNs, nL);
     const B0 = o.tag === undefined ? (pulseNs >= 3000 ? 9000 : 3000) : pulseNs <= 60 ? 1500 : pulseNs < 3000 ? 3000 : pulseNs < 10000 ? 9000 : pulseNs < 20000 ? 25000 : 40000;
