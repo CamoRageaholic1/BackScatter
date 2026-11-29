@@ -239,6 +239,39 @@ test('possible gainers: on a file with 20 gain events, find_fault, describe_even
   }
 });
 
+test('hand-added events: POST /events on a 1,048,576-sample trace keeps the main thread free (longest gap between ticks under 100 ms)', async () => {
+  // The parse reviewer measured 0.95 to 1.19 s of main thread per add on such a trace, when the event was measured
+  // inside repo.mutate. It is measured in a measure worker now; the main thread only reads, checks and writes.
+  const KEY = 'limits-key-0123456789abcdef0123';
+  const config = loadConfig({ AUTH_MODE: 'apikey', API_KEYS: KEY, LOG_LEVEL: 'silent', RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000' });
+  const deps = defaultDeps(config);
+  const app = await buildApp({ config, deps, logger: false });
+  const auth = { authorization: `Bearer ${KEY}` };
+  try {
+    const [, o] = HARD[0];
+    const up = (await app.inject({ method: 'POST', url: '/v1/traces', headers: { ...auth, 'content-type': 'application/octet-stream' }, payload: Buffer.from(shot(o)) })).json();
+    assert.ok(up.id, JSON.stringify(up).slice(0, 300));
+    // the worker is started and holds the samples (a page's first click), so the gaps measured are the add's own
+    assert.equal((await app.inject({ method: 'POST', url: `/v1/traces/${up.id}/measure`, headers: auth, payload: { tool: 'level', x_m: 1 } })).statusCode, 200);
+    for (const [i, x] of [o.endM * 0.2, o.endM * 0.4, o.endM * 0.6].entries()) {
+      let last = Date.now(), worst = 0;
+      const tick = setInterval(() => { const t = Date.now(); worst = Math.max(worst, t - last); last = t; }, 5);
+      const t0 = Date.now();
+      const r = await app.inject({ method: 'POST', url: `/v1/traces/${up.id}/events`, headers: auth, payload: { x_m: x } });
+      const ms = Date.now() - t0;
+      await new Promise((res) => setTimeout(res, 20));
+      clearInterval(tick);
+      worst = Math.max(worst, Date.now() - last);
+      assert.equal(r.statusCode, 201, r.body.slice(0, 300));
+      assert.equal(r.json().event.id, `man-${i + 1}`);
+      assert.ok(worst < 100, `add ${i + 1}: the longest gap between 5 ms ticks was ${worst} ms during a ${ms} ms request`);
+    }
+  } finally {
+    await app.close();
+    await deps.close?.();
+  }
+});
+
 test('cursor tools: one measure call on 1,048,576 samples at 0.05 mm finishes in under 2 s through the pool, and counts no more than its budget', async () => {
   // The single-call cost (the 38 s case): it passes the clock only because the budget stops the search (about 0.9 s here),
   // so the counted work is asserted too, on the same call in process: on a slow machine the clock may fail, the count not.
