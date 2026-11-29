@@ -220,6 +220,28 @@ describe('the in-flight body budget', () => {
     }
   });
 
+  it('bodies to routes that take no file count against the key too: stalled 1 MB JSON bodies cannot pile up', async () => {
+    const { app, port } = await listen(env);
+    const open: Array<{ socket: Socket; got: () => string }> = [];
+    const jsonHead = (path: string, method = 'PUT') => `${method} ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${KEY}\r\nContent-Type: application/json\r\nContent-Length: ${MB}\r\n\r\n`;
+    try {
+      open.push(held(port, jsonHead('/v1/traces/0123456789abcdef/expected-length'), '{"expected'), held(port, jsonHead('/v1/compare', 'POST'), '{"kind'));
+      await quiet(300);
+      for (const h of open) assert.equal(h.got(), '', 'within the key budget: waited for');
+      assert.equal(app.lifecycle.bodiesHeld(), 2 * MB);
+      const third = held(port, jsonHead('/v1/terms/accept', 'POST'), '{"ver');
+      open.push(third);
+      const got = await head(third);
+      assert.match(got, /^HTTP\/1\.1 429 [\s\S]*too_many_uploads/, got.slice(0, 200));
+      assert.match(got, /connection: close/i);
+      // a request with no body is not counted, and the key's small JSON is held back only by its own budget
+      assert.equal((await fetch(`http://127.0.0.1:${port}/v1/status`, { headers: { authorization: `Bearer ${KEY}` } })).status, 200);
+    } finally {
+      for (const h of open) h.socket.destroy();
+      await app.close();
+    }
+  });
+
   it('past the total, every key is refused with 503 before its body is read', async () => {
     const { app, port } = await listen(env);
     const open: Array<{ socket: Socket; got: () => string }> = [];

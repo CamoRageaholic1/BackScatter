@@ -632,21 +632,24 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       const adm = await backbone.directory.admit(principal, seen);
       if (!adm.ok) return refuse(adm.status, adm.code, adm.message);
     }
-    // The routes that take a file: the body is counted against what may be held at once, per key and in all, before any of
-    // it is read (its Content-Length, at most the route's limit; without one, the route's limit). Refused, the connection
-    // is closed so the rest of the body is not sent.
-    const routeCap = BODY_ROUTES.get(routeKey);
-    if (routeCap !== undefined) {
+    // Every request with a body: the body is counted against what may be held at once, per key and in all, before any of
+    // it is read (its Content-Length, at most what its route takes; without one, what its route takes: a file route's limit,
+    // else the JSON cap or the 1 MB default). Refused, the connection is closed so the rest of the body is not sent. Bodies
+    // of at most UPLOAD_JSON_MAX pass a spent total, never their key's own budget, so one key holds at most
+    // BODY_IN_FLIGHT_PER_KEY uploads' worth of bodies on every route together.
+    const hasBody = (length !== null && length > 0) || req.headers['transfer-encoding'] !== undefined;
+    if (hasBody) {
+      const routeCap = BODY_ROUTES.get(routeKey);
       // On the two upload routes only a file (multipart, or octet-stream to POST /v1/traces) may be large; anything else
       // there is capped at UPLOAD_JSON_MAX (jsonCapped), so that is all it counts for, with or without Content-Length.
       const ct = String(req.headers['content-type'] ?? '').toLowerCase();
       const file = routeKey === 'POST /mcp' || ct.startsWith('multipart/') || (routeKey === 'POST /v1/traces' && ct.startsWith('application/octet-stream'));
-      const bodyCap = file ? routeCap : UPLOAD_JSON_MAX;
+      const bodyCap = routeCap === undefined ? (req.routeOptions?.bodyLimit ?? 1024 * 1024) : file ? routeCap : UPLOAD_JSON_MAX;
       const held = bodies.take(rateKey, length === null ? bodyCap : Math.min(length, bodyCap));
       if (!held.ok) {
         reply.header('retry-after', '5').header('connection', 'close');
         return held.why === 'key'
-          ? refuse(429, 'too_many_uploads', `This key is already sending as much as it may at once (${config.bodies.perKeyBytes / (1024 * 1024)} MB of uploads). Wait for its uploads to finish, then send this one.`)
+          ? refuse(429, 'too_many_uploads', `This key is already sending as much as it may at once (${config.bodies.perKeyBytes / (1024 * 1024)} MB of uploads and other request bodies). Wait for them to finish, then send this one.`)
           : refuse(503, 'uploads_busy', 'The server is receiving as many uploads as it can hold right now. Retry in a few seconds.');
       }
       // The hook awaited before this point (the gate's key fetch, the database admit): a client that closed meanwhile has
