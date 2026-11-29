@@ -1007,8 +1007,17 @@
     clear($('ai-out')).appendChild(h('p', { class: 'muted', text: 'Load a trace to see where the fault is along the fiber: the event, how far past the launch cable it is, the verdict and what to do next.' }));
     clear($('ev-msg'));
     clear($('dl-msg'));
+    // the boxes, the plot's spoken label and the table's hint as the page starts
+    $('note').value = '';
+    var ex = $('expected');
+    ex.value = '';
+    delete ex.dataset.m;
+    delete ex.dataset.shown;
+    $('screen').setAttribute('aria-label', 'OTDR trace plot. Load a .sor file to see it.');
+    $('ev-hint').textContent = 'Select a row to zoom to that event';
     setPlot('idle');
     draw();
+    renderDownloads();
     renderEvents();
     renderSession();
     renderGradeForm();

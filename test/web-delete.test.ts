@@ -77,6 +77,8 @@ describe('page: delete a trace from its row', () => {
       page.upload('only.sor', shot('1', 11));
       await page.settle();
       assert.equal(page.byId('trace-file').textContent, 'only.sor');
+      page.byId('note').value = 'tech note for the gone trace';
+      assert.equal(page.byId('dl-pdf').disabled, false);
       press(page, 'Delete only.sor from the server');
       await page.settle();
       press(page, 'Delete only.sor now');
@@ -87,6 +89,13 @@ describe('page: delete a trace from its row', () => {
       assert.equal(page.byId('ask').disabled, true);
       assert.equal(page.byId('result-h').textContent, 'No trace loaded');
       assert.match(page.byId('session-list').textContent, /No traces yet/);
+      // nothing of it is left behind (web recheck c)
+      assert.equal(page.byId('dl-pdf').disabled, true, 'no report of a trace that is gone');
+      assert.equal(page.byId('dl-csv').disabled, true);
+      assert.equal(page.byId('note').value, '');
+      assert.equal(page.byId('expected').value, '');
+      assert.equal(page.byId('screen').getAttribute('aria-label'), 'OTDR trace plot. Load a .sor file to see it.');
+      assert.equal(page.byId('ev-hint').textContent, 'Select a row to zoom to that event');
     });
   });
 
