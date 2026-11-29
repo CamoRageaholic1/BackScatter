@@ -134,8 +134,8 @@ describe('the migration runner', () => {
     const db = await tdb.scratch();
     const d = folder({ '0002_lock_wait.sql': "CREATE TABLE lock_wait AS SELECT current_setting('lock_timeout') AS v;" });
     await migrate(db, loadMigrations(d));
-    assert.equal((await db.query<{ v: string }>('SELECT v FROM lock_wait')).rows[0].v, '10s');
-    assert.equal(MIGRATE_LOCK_TIMEOUT_MS, 10_000);
+    assert.equal((await db.query<{ v: string }>('SELECT v FROM lock_wait')).rows[0].v, '3s');
+    assert.equal(MIGRATE_LOCK_TIMEOUT_MS, 3_000, 'below the default DB_STATEMENT_TIMEOUT_MS of 5 s');
   });
 
   it(

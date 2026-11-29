@@ -190,9 +190,10 @@ export async function pendingMigrations(db: Db, files: Migration[] = loadMigrati
  * How long a migration step waits for a lock on a table (lock_timeout, set in the step's transaction once the migration
  * lock is held, so a second runner still waits for the first). A DDL statement waiting on a lock makes every later query
  * on that table wait behind it, so the step fails (SQLSTATE 55P03) rather than stall the service; run it again when the
- * table is quieter.
+ * table is quieter. 3 s, below the default DB_STATEMENT_TIMEOUT_MS (5 s): a request queued behind the waiting step is let
+ * go before its own limit would answer it 503.
  */
-export const MIGRATE_LOCK_TIMEOUT_MS = 10_000;
+export const MIGRATE_LOCK_TIMEOUT_MS = 3_000;
 
 /**
  * Apply every pending migration, each in its own transaction. Returns the versions this call applied. Give it a pool
