@@ -1162,8 +1162,11 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
         // (or the end lies on the bump of a double bounce of the tops reached, which starts after the floor)
         || onEchoBump(xe, r.tops))));
     // (none when fiber-like backscatter is seen without a gap to the end: no tail before it covers it)
+    // (every reflection the samples or a table show is a candidate, a weak one too, from four pulse widths or two samples
+    // before the end: at 30 ns with coarse spacing a -45 dB connector 3 W before a break reads -45.04 dB, and the 50 m
+    // floor left the connector 8 W before an end in the noise out; a weak one is read as weak, round fifteen)
     const provenPast = provenTo !== null && provenTo >= xe - W;
-    const cands = provenPast ? [] : [...new Set([...eEv, ...merged0])].filter((e) => e !== engEnd && reflectiveEv(e) && e.xM < xe - Math.max(4 * W, 50) && e.xM >= xe - 200 * W).sort((p, q) => q.xM - p.xM);
+    const cands = provenPast ? [] : [...new Set([...eEv, ...merged0])].filter((e) => e !== engEnd && isRefl(e) && e.xM < xe - Math.max(4 * W, 2 * dx) && e.xM >= xe - 200 * W).sort((p, q) => q.xM - p.xM);
     let under: { ev: TraceEvent | null; read: TailRead } | null = null;
     // (an end in the noise past fiber-like light that falls into the noise first: the light ends where that
     // light does, a pulse width before the follow loses it, and there is no reflection there to read)
@@ -1173,7 +1176,7 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
     const endStrongerThan = (c: TraceEvent) => !isEcho(xe, xe) && (engEnd!.saturated || (engEnd!.reflDb !== null && (c.saturated ? Infinity : (c.reflDb ?? -Infinity)) <= engEnd!.reflDb));
     for (const c of cands) {
       if (endStrongerThan(c)) continue;
-      const r = readTail(c.xM, true);
+      const r = readTail(c.xM, reflectiveEv(c));
       if (r && covers(r)) under = { ev: c, read: r };
       else if (fellAt === null && r && r.lightToM !== null && r.lightToM < xe - W && !endIsReflection
         && (levelBetween(res, r.lightToM, xe - W, false) ?? -Infinity) <= res.floorDb + END_STEP_DB) fellAt = Math.max(r.tailEndM, r.lightToM - W);
@@ -1197,7 +1200,9 @@ export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedT
     }
     if (under) {
       const old = engEnd;
-      const top = !under.ev || under.ev.type === 'front' || under.ev.source !== 'engine' || under.read.topM > under.ev.xM + topSpan ? endEventAt(edgeOf(under.read.topM), 'end-at-reflection-top') : under.ev;
+      // (an engine event inside the end tolerance of the engine's end is not retyped as the end: the end is placed at the
+      // top's edge, as for a table event)
+      const top = !under.ev || under.ev.type === 'front' || under.ev.source !== 'engine' || under.read.topM > under.ev.xM + topSpan || under.ev.xM >= xe - Math.max(4 * W, 50) ? endEventAt(edgeOf(under.read.topM), 'end-at-reflection-top') : under.ev;
       top.type = 'end';
       if (old.type === 'end') old.type = old.reflDb !== null || old.saturated ? 'reflective' : 'unknown';
       addFlag(old, 'under-reflection-tail');

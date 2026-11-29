@@ -7,7 +7,9 @@
  *
  * - 25 full-grid cells and sweep 13 and 115: healthy fibers past a lossy connector (and an APC far end behind a 1:64
  *   splitter) that the shot cannot prove reaching, plus two broken cells (a 3 dB -45 dB connector 3 W before a -45 dB
- *   break at 100 ns) that read cannot tell; the 27 red rows of rounds eleven to thirteen.
+ *   break at 100 ns) that read cannot tell; the 27 red rows of rounds eleven to thirteen. Round fifteen (David,
+ *   2026-11-29): the cell with the table end 4.5 W past reads reaches with grade FAIL, 47.6 m short and inside the
+ *   allowance, since the walk-back reads the weak connector before the break.
  * - The full-grid healthy cell that judging reaching at the earliest the end can be costs (round thirteen): a 9 dB
  *   -35 dB connector at 3000 m, 1000 ns, 1 W of fiber to a -14.7 dB far end; the backscatter is proven only to
  *   2,973 m.
@@ -61,7 +63,8 @@ export const KNOWN_GRID_ROWS: ReadonlyMap<string, KnownResult> = new Map<string,
   ["connector: 12 dB -25 dB at 3000 m, 1000 ns, 4 W (408 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
   ["connector: 12 dB -35 dB at 3000 m, 1000 ns, 3 W (306 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
   ["connector: 12 dB -35 dB at 3000 m, 1000 ns, 4 W (408 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
-  ["reflective before: a 3 dB -45 dB connector 3 W before a -45 dB break at 3000 m, 100 ns, table end 4.5 W past", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
+  // (re-pinned from cannot / FAIL / low in round fifteen, approved by the owner: the walk-back reads the weak connector)
+  ["reflective before: a 3 dB -45 dB connector 3 W before a -45 dB break at 3000 m, 100 ns, table end 4.5 W past", { cls: 'reaches', grade: 'FAIL', conf: 'low' }],
   ["reflective before: a 3 dB -45 dB connector 3 W before a -45 dB break at 3000 m, 100 ns, table end 6 W past", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
   ["sweep 13: healthy past a 12 dB -35 dB connector, 1000 ns, 3 W of fiber to a -60 dB far end, seed 37", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
   ["sweep 115: healthy past a 6 dB -25 dB connector, 1000 ns, 4 W of fiber to a -60 dB far end, seed 38", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
