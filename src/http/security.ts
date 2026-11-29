@@ -100,13 +100,15 @@ export class RateLimiter {
  * Request bodies being received or held, in bytes, per key and in total. A request reserves its Content-Length (at most
  * its route's limit), or the route's whole limit when it sends none (chunked), before its body is read, and gives it back
  * when its response ends or its connection closes. A body is always let in when its key (or the whole server) holds no
- * other, so a body at its route's limit is never refused only for being larger than a budget.
+ * other, so a body at its route's limit is never refused only for being larger than a budget. A small body (at most
+ * `smallBytes`: a JSON ask, an MCP call without a file) is let in whatever the total says, so a few slow uploads cannot
+ * hold back everyone's small requests; it still counts, and its key's own budget still applies.
  */
 export class BodyBudget {
   private byKey = new Map<string, number>();
   private total = 0;
 
-  constructor(private readonly o: { totalBytes: number; perKeyBytes: number }) {
+  constructor(private readonly o: { totalBytes: number; perKeyBytes: number; smallBytes?: number }) {
     if (!(o.totalBytes > 0 && o.perKeyBytes > 0)) throw new RangeError('body budget: totalBytes and perKeyBytes must be positive');
   }
 
@@ -115,7 +117,7 @@ export class BodyBudget {
     const n = Math.max(0, Math.ceil(bytes));
     const mine = this.byKey.get(key) ?? 0;
     if (mine > 0 && mine + n > this.o.perKeyBytes) return { ok: false, why: 'key' };
-    if (this.total > 0 && this.total + n > this.o.totalBytes) return { ok: false, why: 'total' };
+    if (this.total > 0 && this.total + n > this.o.totalBytes && n > (this.o.smallBytes ?? 0)) return { ok: false, why: 'total' };
     this.byKey.set(key, mine + n);
     this.total += n;
     let held = true;
