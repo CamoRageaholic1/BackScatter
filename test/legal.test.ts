@@ -293,3 +293,25 @@ describe('open-source credits', () => {
     assert.equal(pkg.private, true);
   });
 });
+
+describe('the Privacy text names what else is kept (whole-branch audit, web finding 8)', () => {
+  const html = readFileSync(join(process.cwd(), 'src/web/static/index.html'), 'utf8');
+  const privacy = (f: LegalFacts) => {
+    const s = fillLegal(html, f);
+    const a = s.indexOf('<section aria-labelledby="legal-privacy">');
+    return s.slice(a, s.indexOf('</section>', a));
+  };
+  const base: LegalFacts = { ttlMin: 60, onDisk: false, db: false, quota: null, ai: 'off', review: false, auth: 'apikey', gate: null, idp: [] };
+  it('the cached pictures after a delete, and the account printed as the technician behind a sign-in', () => {
+    for (const f of [base, { ...base, onDisk: true }, { ...base, db: true, ttlMin: 365 * 1440, quota: 2000 }]) {
+      const p = privacy(f);
+      assert.match(p, /Pictures of a trace that the server draws for the page stay in its memory for a while after the trace is deleted/);
+      assert.match(p, /when you give none and you are signed in through a sign-in service, it prints the name or email of your account as the technician, and as the PDF's author\./);
+    }
+  });
+  it('with a database: when each trace was last opened, and the person record\'s role source, status and first-seen time', () => {
+    const p = privacy({ ...base, db: true, ttlMin: 365 * 1440, quota: 2000 });
+    assert.match(p, /Each trace's record also holds when it was last opened\./);
+    assert.match(p, /the role worked out from them and where that role came from, the account's status \(in use, or turned off by an administrator\), when it was first seen and the last day it was used\./);
+  });
+});
