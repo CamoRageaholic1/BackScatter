@@ -184,12 +184,11 @@ describe('the migration runner', () => {
     await db.query(`INSERT INTO principals (id, org_id, kind, owner_key) VALUES ('00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-000000000001', 'key', 'k0000000001')`);
     await db.query(`INSERT INTO blobs (org_id, sha256, size, refs) VALUES ('00000000-0000-4000-8000-000000000001', $1, 10, 1)`, ['ab'.repeat(32)]);
     await db.query(`INSERT INTO blobs (org_id, sha256, size, refs) VALUES ('00000000-0000-4000-8000-000000000001', $1, 10, 1), ('00000000-0000-4000-8000-000000000001', $2, 10, 1)`, ['cd'.repeat(32), 'ef'.repeat(32)]);
-    // Three traces stored before 0003: one uploaded once under the default 365 days, one uploaded again ten days later
-    // (the same file: only its expiry and last use moved), and one stored under 30 days.
+    // Three traces stored before 0003 (their last upload is filled in later, by the sweep: test/pg-trace-repo.test.ts).
     const old = [
-      { sha: 'ab', created: '2026-11-01T00:00:00Z', access: '2026-11-02T00:00:00Z', expires: '2027-11-01T00:00:00Z', upload: '2026-11-01T00:00:00.000Z' },
-      { sha: 'cd', created: '2026-11-01T00:00:00Z', access: '2026-11-20T00:00:00Z', expires: '2027-11-11T00:00:00Z', upload: '2026-11-11T00:00:00.000Z' },
-      { sha: 'ef', created: '2026-11-01T00:00:00Z', access: '2026-11-05T00:00:00Z', expires: '2026-12-01T00:00:00Z', upload: '2026-11-01T00:00:00.000Z' },
+      { sha: 'ab', created: '2026-11-01T00:00:00Z', access: '2026-11-02T00:00:00Z', expires: '2027-11-01T00:00:00Z' },
+      { sha: 'cd', created: '2026-11-01T00:00:00Z', access: '2026-11-20T00:00:00Z', expires: '2027-11-11T00:00:00Z' },
+      { sha: 'ef', created: '2026-11-01T00:00:00Z', access: '2026-11-05T00:00:00Z', expires: '2026-12-01T00:00:00Z' },
     ];
     for (const t of old) {
       await db.query(
@@ -201,13 +200,9 @@ describe('the migration runner', () => {
     const later = SHIPPED.slice(1).map((_, i) => i + 2);
     assert.deepEqual(await migrate(db), { applied: later, current: SHIPPED.length });
     assert.deepEqual(await pendingMigrations(db), []);
-    const { rows } = await db.query<{ sha256: string; up: Date | string }>(`SELECT sha256, last_upload_at AS up FROM traces ORDER BY sha256`);
-    // The backfill: expires_at minus 365 days, held between created_at and last_access_at.
-    assert.deepEqual(
-      rows.map((r) => new Date(r.up).toISOString()),
-      old.map((t) => t.upload),
-      'each trace has its last upload time: exact under the default retention, the nearest known bound under another',
-    );
+    const { rows } = await db.query<{ sha256: string; up: Date | string | null; ex: Date | string }>(`SELECT sha256, last_upload_at AS up, expires_at AS ex FROM traces ORDER BY sha256`);
+    assert.deepEqual(rows.map((r) => r.up), [null, null, null], 'no last upload time is guessed by the migration');
+    assert.deepEqual(rows.map((r) => new Date(r.ex).toISOString()), old.map((t) => new Date(t.expires).toISOString()), 'no expiry moved');
   });
 });
 
@@ -292,11 +287,14 @@ describe('the first schema', () => {
     assert.match(rows[0].def, /ON \S*traces USING btree \(org_id, sha256\)$/);
   });
 
-  it('every trace has its last upload time, and the retention it was given is indexed by organization', async () => {
-    await assert.rejects(trace({ last_upload_at: null }), refusedWith('23502'), 'last_upload_at is required');
-    const { rows } = await db.query<{ def: string }>(`SELECT indexdef AS def FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'traces_org_retention'`);
-    assert.equal(rows.length, 1, 'traces_org_retention is there');
-    assert.match(rows[0].def, /USING btree \(org_id, \(\(?expires_at - last_upload_at\)?\)\)$/);
+  it('a trace may have no last upload time (stored by an older service), and the retention and the backfill are indexed by organization', async () => {
+    await trace({ last_upload_at: null });
+    await db.query(`DELETE FROM traces`);
+    const def = async (name: string) => (await db.query<{ def: string }>(`SELECT indexdef AS def FROM pg_indexes WHERE schemaname = current_schema() AND indexname = $1`, [name])).rows.map((r) => r.def);
+    const [retention] = await def('traces_org_retention');
+    assert.match(retention, /USING btree \(org_id, \(\(?expires_at - last_upload_at\)?\)\)$/);
+    const [unknown] = await def('traces_org_upload_unknown');
+    assert.match(unknown, /USING btree \(org_id\) WHERE \(last_upload_at IS NULL\)$/);
   });
 
   it('a database error carries its SQLSTATE and nothing of the statement or the row', async () => {

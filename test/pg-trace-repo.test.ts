@@ -714,4 +714,57 @@ describe(`the database driver (${tdb.kind})`, () => {
     assert.ok(await k.repo.get(me, b.id), 'the same instance reads it');
     assert.equal(await k.repo.heldBy(me), 1);
   });
+
+  it('a lowered retention deletes, at the next sweep, the traces now past it and nothing else: not the newer ones, not another organization\'s', async () => {
+    const k = await open({ ttlMs: 365 * DAY });
+    const bob = principalFor('k0000000bob', { kind: 'key' });
+    await ensureOrg(k.db, 'acme');
+    const acme = principalFor('test', { orgId: 'acme' });
+    const up = async (p: Principal, c: string, at: number) => {
+      k.clock.t = at;
+      return (await analyzeBytes(k.ctxOf(k.repo, p), fakeSor({ comment: c }), `${c}.sor`)).stored;
+    };
+    const old = await up(me, 'l-old', T0);
+    const mid = await up(me, 'l-mid', T0 + 5 * DAY);
+    const recent = await up(me, 'l-recent', T0 + 25 * DAY);
+    const bobs = await up(bob, 'l-bob', T0);
+    const theirs = await up(acme, 'l-acme', T0);
+    k.clock.t = T0 + 40 * DAY;
+    const low = k.another({ ttlMs: 30 * DAY });
+    const r = await low.sweepExpired({ orgSlug: DEFAULT_ORG_ID });
+    assert.deepEqual(r, { swept: true, traces: 3, blobs: 3, retimed: 4, orphans: 0 });
+    const left = (await k.db.query<{ id: string; org: string }>(`SELECT t.id, o.slug AS org FROM traces t JOIN orgs o ON o.id = t.org_id ORDER BY o.slug, t.id`)).rows;
+    assert.deepEqual(left, [{ id: theirs.id, org: 'acme' }, { id: recent.id, org: DEFAULT_ORG_ID }].sort((a, b) => (a.org + a.id < b.org + b.id ? -1 : 1)), 'only the traces past 30 days since their last upload went');
+    for (const gone of [old, mid, bobs]) assert.equal(await low.get(gone === bobs ? bob : me, gone.id), null);
+    assert.equal((await low.get(me, recent.id))!.expiresAt, T0 + 25 * DAY + 30 * DAY);
+    assert.equal((await k.repo.get(acme, theirs.id))!.expiresAt, T0 + 365 * DAY, "another organization's trace keeps its own retention");
+    assert.deepEqual(await invariants(k), { refMismatch: 0, rowWithoutFile: 0, fileWithoutRow: 0, traceWithoutBlob: 0 });
+  });
+
+  it('traces with no last upload time (stored before migration 0003): the sweep fills it in from the configured retention and never moves an expiry later', async () => {
+    const k = await open({ ttlMs: 365 * DAY });
+    // Three stored traces, made into what an older service left: no last upload time, the expiry it gave them.
+    const same = (await analyzeBytes(k.ctx, fakeSor({ comment: 'b-same' }), 'same.sor')).stored; // stored under 30 days, as now
+    const longer = (await analyzeBytes(k.ctx, fakeSor({ comment: 'b-longer' }), 'longer.sor')).stored; // under 365, now 30
+    const shorter = (await analyzeBytes(k.ctx, fakeSor({ comment: 'b-shorter' }), 'shorter.sor')).stored; // under 10, now 30
+    const set = (id: string, expires: number, access: number) =>
+      k.db.query(`UPDATE traces SET last_upload_at = NULL, expires_at = $2, last_access_at = $3 WHERE id = $1`, [id, new Date(expires), new Date(access)]);
+    await set(same.id, T0 + 30 * DAY, T0 + 2 * DAY);
+    await set(longer.id, T0 + 365 * DAY, T0 + 3 * DAY);
+    await set(shorter.id, T0 + 10 * DAY, T0 + 1 * DAY);
+    const before = async () => new Map((await k.db.query<{ id: string; ex: Date | string }>(`SELECT id, expires_at AS ex FROM traces`)).rows.map((r) => [r.id, new Date(r.ex).getTime()]));
+    const was = await before();
+    k.clock.t = T0 + 4 * DAY;
+    const sweeper = k.another({ ttlMs: 30 * DAY });
+    await sweeper.sweepExpired({ orgSlug: DEFAULT_ORG_ID });
+    const rows = new Map((await k.db.query<{ id: string; up: Date | string; ex: Date | string }>(`SELECT id, last_upload_at AS up, expires_at AS ex FROM traces`)).rows.map((r) => [r.id, { up: new Date(r.up).getTime(), ex: new Date(r.ex).getTime() }]));
+    assert.equal(rows.get(same.id)!.up, T0, 'stored under the setting in force: exact');
+    assert.equal(rows.get(same.id)!.ex, T0 + 30 * DAY, 'and its expiry does not move');
+    assert.equal(rows.get(longer.id)!.up, T0 + 3 * DAY, 'stored under a longer retention: its last use, the latest it can have been');
+    assert.equal(rows.get(longer.id)!.ex, T0 + 33 * DAY, 'lowered to its last use plus 30 days, never below its last upload plus 30');
+    assert.equal(rows.get(shorter.id)!.ex, T0 + 10 * DAY, 'stored under a shorter retention: keeps the expiry it was given');
+    for (const [id, r] of rows) assert.ok(r.ex <= was.get(id)!, `${id}: no expiry moved later than the one the trace was given`);
+    assert.equal(Number((await k.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM traces WHERE last_upload_at IS NULL`)).rows[0].n), 0);
+    assert.deepEqual((await sweeper.sweepExpired({ orgSlug: DEFAULT_ORG_ID })).retimed, 0, 'a rerun changes nothing');
+  });
 });
