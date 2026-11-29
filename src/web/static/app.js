@@ -347,6 +347,9 @@
       var full = s.store.held >= s.limits.trace_max_per_key;
       rows.push({ label: 'Your traces', value: s.store.held + ' of ' + s.limits.trace_max_per_key, level: full ? 'warn' : '', why: full ? (inDatabase(s) ? 'At the limit: a new upload is refused until you delete one of your traces.' : 'At the limit: a new upload pushes out your oldest trace.') : '' });
     }
+    // With a database the server may also cap the bytes one person keeps (TRACE_BYTES_PER_PERSON; 0 or absent: no cap).
+    var capBytes = s.limits ? s.limits.trace_bytes_per_person : undefined;
+    if (typeof capBytes === 'number' && isFinite(capBytes) && capBytes > 0) rows.push({ label: 'Storage', value: 'up to ' + bytesText(capBytes), level: '', why: '' });
     return rows;
   }
   function renderStatus() {
@@ -638,6 +641,12 @@
   // </queue>
 
   var drop = $('drop');
+  // 2147483648 -> "2 GiB", 536870912 -> "512 MiB": whole or one decimal, in binary units as the setting is
+  function bytesText(n) {
+    var units = ['bytes', 'KiB', 'MiB', 'GiB', 'TiB'], i = 0;
+    while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+    return (Math.round(n * 10) / 10) + ' ' + units[i];
+  }
   function sizeText(n) { return n >= 1048576 ? fmt(n / 1048576, 1) + ' MB' : fmt(Math.max(1, n / 1024), 0) + ' KB'; }
   function maxMb() { return state.status && state.status.limits ? state.status.limits.max_upload_mb : 20; }
   function capInfo() {

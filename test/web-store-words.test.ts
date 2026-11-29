@@ -34,3 +34,26 @@ describe('page: where traces are kept', () => {
     }
   });
 });
+
+describe('page: the per-person byte cap (TRACE_BYTES_PER_PERSON, database mode)', () => {
+  it('a status with limits.trace_bytes_per_person shows a Storage row; without it, or at 0, none', async () => {
+    const app = await buildApp({ config: testConfig(), deps: fakeDeps(), logger: false });
+    try {
+      const real = (await app.inject({ method: 'GET', url: '/v1/status', headers: { authorization: `Bearer ${KEY}` } })).json();
+      assert.equal(real.limits.trace_bytes_per_person, undefined, 'this server has no byte cap');
+      const withCap = (bytes: number) => ({ ...real, limits: { ...real.limits, trace_bytes_per_person: bytes }, store: { ...real.store, persist: 'database' } });
+      for (const [bytes, want] of [[2 * 1024 ** 3, /Storage\s*up to 2 GiB/], [512 * 1024 ** 2, /Storage\s*up to 512 MiB/], [1.5 * 1024 ** 3, /Storage\s*up to 1\.5 GiB/]] as const) {
+        const page = loadPage(app, KEY, { link: (m, url) => (m === 'GET' && url.includes('/v1/status') ? { json: withCap(bytes) } : undefined) });
+        await page.settle();
+        assert.match(page.byId('status-panel').textContent, want);
+      }
+      for (const status of [real, withCap(0)]) {
+        const page = loadPage(app, KEY, { link: (m, url) => (m === 'GET' && url.includes('/v1/status') ? { json: status } : undefined) });
+        await page.settle();
+        assert.doesNotMatch(page.byId('status-panel').textContent, /Storage/);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+});
