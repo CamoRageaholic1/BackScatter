@@ -291,6 +291,7 @@
   // With a database (store.persist "database") traces are kept a number of days, and at the per-person limit a new upload
   // is refused (409 quota_exceeded), never made room for. Without one they expire after minutes and the oldest is dropped.
   function inDatabase(st) { return !!(st && st.store && st.store.persist === 'database'); }
+  function onDisk(st) { return !!(st && st.store && st.store.persist === 'disk'); }
   function keptDays(st) {
     var d = Math.round((st && st.store && st.store.ttl_min ? st.store.ttl_min : 525600) / 1440);
     return d + (d === 1 ? ' day' : ' days');
@@ -650,7 +651,7 @@
     if (pf && (act || wt)) { tickPause(); return 'Waiting ' + pf + ' s for the server\'s upload limit. ' + plural(wt + act, 'file') + ' left.'; }
     if (act || wt) return act + ' uploading or analyzing, ' + wt + ' waiting. ' + (q.pacing() ? 'Paced to stay under the server\'s upload limit.' : 'Two at a time.');
     var c = capInfo();
-    return 'or press to choose. Up to ' + maxMb() + ' MB each' + (c ? ', ' + c.held + ' of ' + c.cap + ' traces held' : '') + '. ' + (inDatabase(state.status) ? 'Traces are kept on the server for ' + keptDays(state.status) + '.' : 'Traces stay in memory on the server and expire.');
+    return 'or press to choose. Up to ' + maxMb() + ' MB each' + (c ? ', ' + c.held + ' of ' + c.cap + ' traces held' : '') + '. ' + (inDatabase(state.status) ? 'Traces are kept on the server for ' + keptDays(state.status) + '.' : onDisk(state.status) ? 'Traces are kept in memory and on the server\'s disk, and expire.' : 'Traces stay in memory on the server and expire.');
   }
   // While the line waits on the server's limit the seconds count down on the status line.
   var pauseTick = null;
