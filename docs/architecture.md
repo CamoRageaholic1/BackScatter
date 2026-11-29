@@ -5,7 +5,7 @@ BackScatteR is one Node.js process. It reads an OTDR `.sor` file, computes the f
 Three facts to hold on to:
 
 1. **The numbers are code.** Distances, losses, the verdict and the next steps are computed by the deterministic core. A model reads a note, calls the same tools, and explains.
-2. **State is in memory, in one process.** Traces, rate limits and running asks live in the process. There is no database and no shared store. Run one instance (see [State and the single-instance limit](#state-and-the-single-instance-limit)).
+2. **State is in memory, in one process.** Traces, rate limits and running asks live in the process, unless `DATABASE_URL` is set: then people, keys and traces are in PostgreSQL and the trace files under `BLOB_DIR`, while rate limits and running asks stay per process. Run one instance (see [State and the single-instance limit](#state-and-the-single-instance-limit)).
 3. **Nothing leaves the process unless you turn on an AI provider.** With `AI_PROVIDER=off` (the default) the only outbound calls are a sign-in gate's public key fetches, if you use a gate.
 
 Terms such as OTDR, launch cable and MCP are in the [glossary](glossary.md).
@@ -134,9 +134,9 @@ Boundaries, in the order a request meets them:
 | API key digests, gate signing-key cache | Process memory | Until restart (keys are read once at startup) |
 | Audit records | The file named by `AUDIT_LOG`, otherwise standard output as lines marked `"log":"audit"` (not through the log level) | Until you remove them; the service never prunes them |
 
-There is no database, no cache server and no shared volume. Everything above is per process.
+Without `DATABASE_URL` there is no database, no cache server and no shared volume, and everything above is per process. With it, traces, labels, hand-added events and the expected length are rows in PostgreSQL, kept `TRACE_RETENTION_DAYS` (default 365) after their last upload, the files are under `BLOB_DIR`, and each person and key is a row recorded on its first request ([configuration.md](configuration.md#uploads-traces-and-storage)); the analysis of a stored file is cached per process and worked out again when needed.
 
-**Run one instance.** A second instance would not see traces uploaded to the first, so a request for a trace id could answer `404 trace_not_found` depending on which instance a load balancer picked. Rate limits and ask limits would also be per instance. There is no multi-instance support today and no shared store to add one; sticky routing only hides the problem for as long as the instance stays up. The EKS template runs one replica for this reason.
+**Run one instance.** A second instance would not see traces uploaded to the first, so a request for a trace id could answer `404 trace_not_found` depending on which instance a load balancer picked. Rate limits and ask limits would also be per instance. There is no multi-instance support today; sticky routing only hides the problem for as long as the instance stays up. The EKS template runs one replica for this reason. With `DATABASE_URL` the traces are shared, but their files are in one `BLOB_DIR` folder and the rate and ask limits stay per process, so run one instance there too until a shared file store is added.
 
 Without `PERSIST_DIR`, a restart, a crash or a new version empties the store. The EKS template keeps traces on a persistent volume (`PERSIST_DIR=/data/traces`, [eks.md](eks.md#storage)), so a rollout or a restart does not; only the first rollout onto that volume starts empty. Technicians upload again after that one. With `PERSIST_DIR` on a local disk, bytes and labels survive a restart, and a persisted trace is analyzed again the first time it is read.
 

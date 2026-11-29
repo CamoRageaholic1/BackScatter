@@ -132,7 +132,7 @@ Outside `AUTH_MODE=proxy`, `AUTH_ADMINS`, `AUTH_ADMIN_ROLE` and `AUTH_DEFAULT_RO
 
 ## Troubleshooting
 
-`/v1/status` answers `401 signin_required` with the reason in the message (for example "token is for another Access application", "sign-in expired", "token was not signed by this load balancer"), and the service logs the same reason at warn level (never the token). `403 account_not_allowed`: signed in, but not in `AUTH_ALLOWED_DOMAINS` / `AUTH_ALLOWED_EMAILS` (for Google and IAP, by the `hd` claim). `503 auth_unavailable`: the vendor's key endpoint could not be reached and no key is cached yet. `403 cross_site`: a page on another site tried to post to the service.
+`/v1/status` answers `401 signin_required` with the reason in the message (for example "token is for another Access application", "sign-in expired", "token was not signed by this load balancer"), and the service logs the same reason at warn level (never the token). `403 account_not_allowed`: signed in, but not in `AUTH_ALLOWED_DOMAINS` / `AUTH_ALLOWED_EMAILS` (for Google and IAP, by the `hd` claim). `503 auth_unavailable`: the vendor's key endpoint could not be reached and no key is cached yet. `403 cross_site`: a page on another site tried to post to the service. With `DATABASE_URL`, each person is also recorded on their first request (by the token's issuer and subject; the same email at Entra and at Google is two people) and checked on every request: `403 account_disabled` once an administrator turned the account off, whatever the token; `403 people_limit_reached` for a new person past `PEOPLE_MAX`.
 
 ## On your computer (`AUTH_MODE=local`)
 

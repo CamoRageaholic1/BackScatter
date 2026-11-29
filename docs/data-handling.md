@@ -36,7 +36,7 @@ What that is, today, without a database:
 - **Not enforced by the server.** The server checks the version on the agreement call, but it does not refuse other requests from a caller that never agreed. A person who removes the dialog with the browser's developer tools can use the page without a record.
 - **API and MCP clients are not asked.** Scripts, integrations and AI tools that call the API or `/mcp` with a key never see the dialog: their organization's agreement for that access covers them.
 
-The database changes this once the service uses it. Its driver and schema are built but nothing uses them yet. When it is wired, the agreement becomes a row per person (per signed-in account or key) and version, and the server refuses requests from a person who has not agreed to the current version, instead of relying on the page.
+With `DATABASE_URL` the same holds today: the service records each person and key in the database, but not yet their agreement (the `principals` table has a column for it that nothing writes), and it does not refuse a person who has not agreed. Recording the agreement per person and version, and refusing requests until the current version is agreed, is planned with the database and not built.
 
 ## What a trace file can contain
 
@@ -150,7 +150,7 @@ One table of how long each kind of data is kept today, which setting controls it
 - **Anthropic** says it deletes API inputs and outputs within 30 days by default and does not train on them: <https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data> and <https://www.anthropic.com/legal/commercial-terms>.
 - **Amazon Bedrock** says it does not use inputs or outputs to train models: <https://aws.amazon.com/bedrock/faqs/>. This page states nothing about how long Bedrock keeps them.
 
-**Planned with the database (built, not yet used by the service).** The database driver and schema exist but the service does not use them yet. When it is wired, the plan is to state a number of days for how long traces and statistics are kept, and to delete a customer's data when the contract ends. Today there is no stated number of days apart from `TRACE_TTL_MIN`, and no contract-end deletion beyond deleting traces one by one.
+**With the database (`DATABASE_URL`).** A trace, its labels, hand-added events and expected length are kept `TRACE_RETENTION_DAYS` (default 365) after its last upload, then deleted with its file (unless another trace uses the same file) by a sweep every 10 minutes. One person or key keeps at most `TRACE_QUOTA_PER_PERSON` (default 2000): past it an upload is refused, and nothing is deleted to make room. For each person signed in through the gate the database keeps the token's issuer and subject (the account id), the email and name the token states, the role worked out from it, and the last day seen; for each API key its id. Not built yet: deleting all of one's own traces at once, an administrator's erase of a person, statistics, and deleting a customer's data when the contract ends (until then, deleting traces one by one). Database backups are the operator's; deleted data stays in them until they expire.
 
 ## Telecom customer network information
 
