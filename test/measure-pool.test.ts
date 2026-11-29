@@ -124,12 +124,13 @@ describe('measure pool: the same bytes as in process', () => {
 
 // ───────────────────────────── pool mechanics (scripted workers) ─────────────────────────────
 
-/** A scripted measure worker: `hang` (the sha256, or a call's `hang`) loops for ever, `die` exits, anything else answers after the call's `x_m` ms, counting its `spend` units and echoing its `tag`. */
+/** A scripted measure worker: `hang` (the sha256, or a call's `hang`) loops for ever, `die` exits, `throw` throws, anything else answers after the call's `x_m` ms, counting its `spend` units and echoing its `tag`. */
 const SCRIPT = `const { parentPort } = require('node:worker_threads');
 parentPort.on('message', (m) => {
   const c = (m.job && m.job.calls[0]) || {};
   if (m.sha256 === 'hang' || c.hang) { for (;;) {} }
   if (m.sha256 === 'die') process.exit(3);
+  if (m.sha256 === 'throw') throw new TypeError('internal detail at /srv/app/x.ts');
   const value = c.tag === undefined ? { who: m.sha256 } : { who: m.sha256, tag: c.tag };
   setTimeout(() => parentPort.postMessage({ id: m.id, ok: true, out: { op: 'measure', outcomes: [{ ok: true, value, units: c.spend || 0 }] } }), c.x_m || 0);
 });`;
@@ -163,6 +164,9 @@ describe('measure pool: limits', () => {
     const p = new MeasurePool({ size: 1, timeoutMs: 5000, queue: 4, workerFactory: scripted });
     try {
       assert.match(errOf(await p.run(TINY, 'die', jobOf(), { units: 'm' })), /^422 measure_failed: The measurement stopped on this trace/);
+      // a fixed text: never the worker's own error message (tools recheck F-E)
+      assert.equal(errOf(await p.run(TINY, 'die', jobOf(), { units: 'm' })), '422 measure_failed: The measurement stopped on this trace.');
+      assert.equal(errOf(await p.run(TINY, 'throw', jobOf(), { units: 'm' })), '422 measure_failed: The measurement stopped on this trace.', 'not the worker\'s own text');
       assert.equal(who(await p.run(TINY, 'after', jobOf(), { units: 'm' })), 'after');
     } finally {
       await p.close();

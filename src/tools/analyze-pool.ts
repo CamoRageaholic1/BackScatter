@@ -42,7 +42,7 @@ interface Reply {
 }
 
 /** The name and code of what stopped a worker, for the service log only, when they have the plain shape of a name or a code. */
-function withWorkerLog(e: ServiceError, err: { message?: unknown; name?: unknown; code?: unknown } | null): ServiceError {
+export function withWorkerLog(e: ServiceError, err: { message?: unknown; name?: unknown; code?: unknown } | null): ServiceError {
   const name = err && typeof err.name === 'string' && /^[A-Za-z]{1,40}$/.test(err.name) ? err.name : null;
   const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,60}$/.test(err.code) ? err.code : null;
   e.logFields = { worker_stop: err ? 'error' : 'exit', ...(name ? { worker_error: name } : {}), ...(code ? { worker_code: code } : {}) };

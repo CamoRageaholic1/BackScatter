@@ -35,6 +35,7 @@ import { jobMaxUnits, jobUnits, MEASURE_CACHE, samplesOf, sorFingerprint, thrown
 import { cleanText } from './sanitize.js';
 import { ServiceError } from './service.js';
 import { WorkerPool } from './worker-pool.js';
+import { withWorkerLog } from './analyze-pool.js';
 
 /**
  * Heap caps per measure worker, MB. Measured peak of the V8 heap in a measure worker (run from source, the tsx loader
@@ -174,7 +175,8 @@ export class MeasurePool {
       workerFactory: o.workerFactory,
       errors: {
         timeout: (ms) => new ServiceError(422, 'measure_timeout', `The measurement took longer than ${Math.round(ms / 1000)} s on this trace and was stopped. Place the windows by hand, or measure a coarser trace.`),
-        stopped: (err) => new ServiceError(422, 'measure_failed', err ? 'The measurement stopped on this trace (' + cleanText(err.message, 120) + ').' : 'The measurement stopped on this trace.'),
+        // a fixed message, as the analysis pool's (no internal text in a response); the error's name and code go to logFields
+        stopped: (err) => withWorkerLog(new ServiceError(422, 'measure_failed', 'The measurement stopped on this trace.'), err),
         tooMany: (mine, limit) => new ServiceError(429, 'too_many_measurements', `This key already has ${mine} measurement(s) running or waiting (limit ${limit}, one per tool). Wait for them to finish.`),
         busy: () => new ServiceError(503, 'measure_busy', 'Too many measurements are running right now. Retry in a few seconds.'),
       },
