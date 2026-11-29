@@ -36,12 +36,12 @@ Common error codes: `invalid_request`, `invalid_units`, `invalid_json`, `invalid
   "ai": { "provider": "anthropic", "model": "claude-sonnet-5-5", "api": "messages", "max_steps": 8, "review": { "available": true, "model": "claude-opus-5-5" } },
   "store": { "entries": 3, "held": 2, "persist": "memory", "ttl_min": 60 },
   "limits": { "max_upload_mb": 20, "trace_max_per_key": 200, "rate_limit_per_min": 120 },
-  "mcp": { "http": "/mcp" },
+  "mcp": { "http": "/mcp", "file_root": false },
   "config": { "...": "the settings, with every secret left out" }
 }
 ```
 
-`ai.review.available` is true only when the operator turned the AI second opinion on (`REVIEW_ENABLED=true`, `AI_PROVIDER=anthropic`, a key set); the page shows its button only then. `store.held` is how many traces the calling key holds now and `limits.trace_max_per_key` is `TRACE_MAX_PER_KEY` (default 200): past it, that key's oldest trace is dropped for each new one. `store.persist` is `memory`, `disk` (`PERSIST_DIR`) or `database` (`DATABASE_URL`); with `database`, `store.ttl_min` is `TRACE_RETENTION_DAYS` in minutes, `limits.trace_max_per_key` is `TRACE_QUOTA_PER_PERSON`, and past it a new upload is refused (`409 quota_exceeded`) instead of dropping the oldest. With `database` only, `limits.trace_bytes_per_person` is `TRACE_BYTES_PER_PERSON` in bytes (default 2147483648, 2 GiB; `null` when it is `0`, no byte limit): an upload that would take the caller's stored files past it is refused the same way. Without a database the field is not there. The page reads both to warn before a big upload. Nothing here carries a secret; the AI key shows only as set or not set.
+`mcp.file_root` says whether the MCP `analyze_trace` tool offers `file_path` on this transport: over HTTP it is always `false`, whatever `MCP_FILE_ROOT` is set to, because `file_path` is offered only over stdio. `ai.review.available` is true only when the operator turned the AI second opinion on (`REVIEW_ENABLED=true`, `AI_PROVIDER=anthropic`, a key set); the page shows its button only then. `store.held` is how many traces the calling key holds now and `limits.trace_max_per_key` is `TRACE_MAX_PER_KEY` (default 200): past it, that key's oldest trace is dropped for each new one. `store.persist` is `memory`, `disk` (`PERSIST_DIR`) or `database` (`DATABASE_URL`); with `database`, `store.ttl_min` is `TRACE_RETENTION_DAYS` in minutes, `limits.trace_max_per_key` is `TRACE_QUOTA_PER_PERSON`, and past it a new upload is refused (`409 quota_exceeded`) instead of dropping the oldest. With `database` only, `limits.trace_bytes_per_person` is `TRACE_BYTES_PER_PERSON` in bytes (default 2147483648, 2 GiB; `null` when it is `0`, no byte limit): an upload that would take the caller's stored files past it is refused the same way. Without a database the field is not there. The page reads both to warn before a big upload. Nothing here carries a secret; the AI key shows only as set or not set.
 
 ### POST /v1/terms/accept
 
