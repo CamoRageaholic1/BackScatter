@@ -372,13 +372,12 @@ export function cablePass(g: CableGrade | { error: string } | undefined): boolea
   return g && 'pass' in g && !g.notGraded ? g.pass : null;
 }
 
-/** Many fibers of one cable: a row per fiber (graded against the profile), clusters where several fibers break or lose light at the same place, and outliers. */
 /**
- * Many fibers of one cable. `read` holds entries the caller already read (labeled views, by id), such as the ones its own
- * expected length change returned: those are graded as read, the others are read here. Every fiber is graded on the one
- * entry the batch holds for it, so the grade it records rests on that entry's `rev`.
+ * The cable batch's own refusals, in the order cable() always gave them: the count of distinct ids (2 to 432), then the
+ * profile. Returns the distinct ids in order. A route checks these (and that every id is the caller's) before it changes
+ * anything, so a refused batch leaves every trace as it was.
  */
-export async function cable(ctx: ServiceCtx, a: CableArgs, read: ReadonlyMap<string, StoredTrace> = new Map()): Promise<{ summary: ReturnType<typeof cableSummary>; grades: Record<string, CableGrade | { error: string }>; stored: StoredTrace[]; rangeWords: Record<string, string> }> {
+export function checkCableArgs(a: Pick<CableArgs, 'trace_ids' | 'profile'>): string[] {
   const ids = [...new Set(a.trace_ids)];
   if (ids.length < 2) throw new ServiceError(400, 'invalid_request', 'Give at least two trace ids of the same cable.');
   if (ids.length > 432) throw new ServiceError(400, 'invalid_request', 'At most 432 traces at once.');
@@ -388,6 +387,37 @@ export async function cable(ctx: ServiceCtx, a: CableArgs, read: ReadonlyMap<str
     if (e instanceof ProfileError) throw new ServiceError(400, 'invalid_profile', cleanText(e.message, 400));
     throw e;
   }
+  return ids;
+}
+
+/**
+ * The grade's refusals that do not depend on the expected length, checked on the entry as read: the profile (400
+ * invalid_profile) and the span (422 span_invalid), with the words gradeStored gives them. The grade route runs it before it
+ * keeps a new length, so a refused grade leaves the trace as it was.
+ */
+export function checkGradeArgs(s: StoredTrace, a: GradeArgs): void {
+  try {
+    resolveProfile(a.profile ?? DEFAULT_PROFILE_ID);
+  } catch (e) {
+    if (e instanceof ProfileError) throw new ServiceError(400, 'invalid_profile', cleanText(e.message, 400));
+    throw e;
+  }
+  try {
+    defineSpan(s.trace, { launchEnd: a.launch_end, receiveStart: a.receive_start, receiveCableM: a.receive_cable_m, groupIndex: a.group_index !== undefined && a.group_index > 1 ? a.group_index : undefined, sor: s.sor });
+  } catch (e) {
+    if (e instanceof SpanError) throw new ServiceError(422, 'span_invalid', cleanText(e.message, 300));
+    throw e;
+  }
+}
+
+/** Many fibers of one cable: a row per fiber (graded against the profile), clusters where several fibers break or lose light at the same place, and outliers. */
+/**
+ * Many fibers of one cable. `read` holds entries the caller already read (labeled views, by id), such as the ones its own
+ * expected length change returned: those are graded as read, the others are read here. Every fiber is graded on the one
+ * entry the batch holds for it, so the grade it records rests on that entry's `rev`.
+ */
+export async function cable(ctx: ServiceCtx, a: CableArgs, read: ReadonlyMap<string, StoredTrace> = new Map()): Promise<{ summary: ReturnType<typeof cableSummary>; grades: Record<string, CableGrade | { error: string }>; stored: StoredTrace[]; rangeWords: Record<string, string> }> {
+  const ids = checkCableArgs(a);
   // One at a time, in order, as before: the first id that is not there stops the batch before the rest are read.
   const stored: StoredTrace[] = [];
   for (const id of ids) stored.push(read.get(id) ?? (await getStored(ctx, id)));
