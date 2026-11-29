@@ -917,6 +917,95 @@
     clear($('file-msg'));
     dropSession(id);
   }
+  // Delete a trace from the server (DELETE /v1/traces/:id, which needs the locate scope): the row's Delete asks first, in the
+  // row itself, and only "Delete it" sends the request. Then the row leaves the list, the count of traces kept is read again,
+  // and when it was the open trace the next one in the list opens (none left: nothing is open).
+  var delAsk = null;
+  function askDelete(id) { delAsk = id; renderSession(); }
+  function keepTrace() { delAsk = null; renderSession(); }
+  function deleteTrace(id) {
+    var ent = sessionEntry(id);
+    delAsk = null;
+    if (!ent || ent.deleting) { renderSession(); return Promise.resolve(); }
+    ent.deleting = true;
+    clear($('file-msg'));
+    renderSession();
+    return api('/v1/traces/' + id, { method: 'DELETE' }).then(function () { return deleted(id); }, function (err) {
+      ent.deleting = false;
+      // already gone from the server: the same end as a delete
+      if (err && err.code === 'trace_not_found') return deleted(id);
+      renderSession();
+      showFileError('Not deleted: ' + err.message, function () { deleteTrace(id); });
+    });
+  }
+  function deleted(id) {
+    var list = realSession(), at = -1;
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) at = i;
+    var wasOpen = state.traceId === id;
+    if (state.cable && state.cable.body && (state.cable.body.trace_ids || []).indexOf(id) >= 0) { state.cable = null; renderCable(); }
+    if (state.overlay && state.overlay.id === id) { state.overlay = null; draw(); }
+    delete state.forms[id];
+    delete state.expUnsent[id];
+    dropSession(id);
+    renderDrop();
+    api('/v1/status').then(function (s) { state.status = s; renderDrop(); }, function () { });
+    $('file-msg').appendChild(h('div', { class: 'callout', role: 'status' }, h('p', { text: 'Deleted ' + (sessionName(list, id) || 'the trace') + ' from the server.' })));
+    if (!wasOpen) return;
+    var rest = realSession();
+    var next = rest.length ? rest[Math.min(Math.max(at, 0), rest.length - 1)] : null;
+    if (next) return openTrace(next.id).then(function () { showDeleted(list, id); });
+    closeTrace();
+  }
+  function sessionName(list, id) {
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i].fileName;
+    return '';
+  }
+  // (opening the next trace clears the message box: say it again there)
+  function showDeleted(list, id) {
+    clear($('file-msg')).appendChild(h('div', { class: 'callout', role: 'status' }, h('p', { text: 'Deleted ' + (sessionName(list, id) || 'the trace') + ' from the server.' })));
+  }
+  // The open trace was deleted and no other is left: the page as it starts, with nothing open.
+  function closeTrace() {
+    state.traceId = null;
+    state.trace = null;
+    state.source = null;
+    state.selEvent = null;
+    state.finding = null;
+    state.findingStale = false;
+    state.gradeStale = false;
+    state.grade = null;
+    state.gradeErr = null;
+    state.quality = null;
+    state.qualityGet = null;
+    state.cur = { a: null, b: null, active: 'a' };
+    state.meas = {};
+    state.added = null;
+    state.overlay = null;
+    state.compare = null;
+    state.compareErr = null;
+    state.samples = null;
+    state.ask = null;
+    clearReview();
+    $('trace-file').textContent = '';
+    clear($('trace-meta'));
+    clear($('file-meta'));
+    $('file-details').hidden = true;
+    $('ask').disabled = true;
+    clear($('ai-out')).appendChild(h('p', { class: 'muted', text: 'Load a trace to see where the fault is along the fiber: the event, how far past the launch cable it is, the verdict and what to do next.' }));
+    clear($('ev-msg'));
+    clear($('dl-msg'));
+    setPlot('idle');
+    draw();
+    renderEvents();
+    renderSession();
+    renderGradeForm();
+    renderGrade();
+    renderCompareForm();
+    renderCompare();
+    renderCursors();
+    renderMeasure();
+    renderQuality();
+  }
   function refreshTrace() {
     var id = state.traceId;
     api('/v1/traces/' + id).then(function (r) {
@@ -1116,6 +1205,18 @@
         li.appendChild(h('div', { class: 'tlist-act btn-row' },
           h('button', { type: 'button', class: 'btn small', text: 'Upload it again', 'data-k': 'u' + x.id, 'aria-label': 'Upload ' + x.fileName + ' again', onclick: function () { uploadAgain(x.id); } }),
           h('button', { type: 'button', class: 'btn small', text: 'Remove from the list', 'data-k': 'g' + x.id, 'aria-label': 'Remove ' + x.fileName + ' from the list', onclick: function () { removeGone(x.id); } })));
+      }
+      // Delete, asked in the row: "Keep it" takes the focus (the Delete button's key), so a second Enter keeps the trace.
+      if (!pending && !x.gone) {
+        if (delAsk === x.id) {
+          li.appendChild(h('div', { class: 'tlist-act btn-row', role: 'group', 'aria-label': 'Delete ' + x.fileName + '?' },
+            h('span', { class: 'tsub t-bad', text: 'Delete it from the server, with its labels, events and length? This cannot be undone.' }),
+            h('button', { type: 'button', class: 'btn btn-primary small', text: 'Delete it', 'data-k': 'dy' + x.id, 'aria-label': 'Delete ' + x.fileName + ' now', onclick: function () { deleteTrace(x.id); } }),
+            h('button', { type: 'button', class: 'btn small', text: 'Keep it', 'data-k': 'd' + x.id, 'aria-label': 'Keep ' + x.fileName, onclick: keepTrace })));
+        } else {
+          li.appendChild(h('div', { class: 'tlist-act btn-row' },
+            h('button', { type: 'button', class: 'btn small', text: x.deleting ? 'Deleting' : 'Delete', disabled: !!x.deleting, 'data-k': 'd' + x.id, 'aria-label': 'Delete ' + x.fileName + ' from the server', onclick: function () { askDelete(x.id); } })));
+        }
       }
       if (pending) {
         li.appendChild(h('div', { class: 'tlist-act btn-row' },

@@ -110,7 +110,7 @@ Deleting does not remove:
 - **anything already sent** to an AI provider, or **exports** someone already downloaded;
 - **backups** or snapshots of a `PERSIST_DIR` volume. Deleted files are unlinked, not overwritten.
 
-To wipe everything held: restart the service (this clears memory, including the cached pictures); with `PERSIST_DIR`, also empty that directory. The web page has no delete button for a trace today. It can only remove a trace from its own list once the trace is already gone.
+To wipe everything held: restart the service (this clears memory, including the cached pictures); with `PERSIST_DIR`, also empty that directory. On the web page, each row of the trace list has a Delete action: it asks in the row first, then sends the same `DELETE` (the `locate` scope), and the list and the open trace follow.
 
 ## Settings that change this page
 

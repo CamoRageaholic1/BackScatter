@@ -1,0 +1,126 @@
+/**
+ * Deleting a trace from the page (whole-branch audit, web finding 2): each loaded row of the trace list has a Delete that
+ * asks in the row first (Delete it, or Keep it), then sends DELETE /v1/traces/:id (the locate scope); the row leaves the
+ * list, and when it was the open trace the next one opens, or nothing is open when none is left. The real app.js against
+ * the real server (test/page-dom.ts), simulated shots only. The database page test (at the quota, delete, then upload) is
+ * in test/suites/http-db.ts.
+ */
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { buildApp } from '../src/http/app.js';
+import { defaultDeps } from '../src/tools/deps.js';
+import { simShot } from '../src/multi/sim.js';
+import { loadPage, said, type Page } from './page-dom.js';
+import { KEY, testConfig } from './service-doubles.js';
+
+type App = Awaited<ReturnType<typeof buildApp>>;
+/* eslint-disable @typescript-eslint/no-explicit-any */
+const LINK = { elements: [{ t: 'fiber', len: 500 }, { t: 'connector', loss: 0.3, refl: -50 }, { t: 'fiber', len: 1500 }, { t: 'end', refl: -14.7 }] } as any;
+const shot = (fiberId: string, seed: number, cableId = 'NF-TEST') => simShot(LINK, { lambda: 1550, seed }, { cableId, fiberId }).bytes;
+const auth = (k: string) => ({ authorization: `Bearer ${k}` });
+
+async function withApp(env: Record<string, string>, run: (a: App) => Promise<void>) {
+  const config = testConfig({ RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000', ...env });
+  const a = await buildApp({ config, deps: defaultDeps(config), logger: false });
+  try { await run(a); } finally { await a.close(); }
+}
+const list = async (a: App, k = KEY): Promise<string[]> => (await a.inject({ method: 'GET', url: '/v1/traces', headers: auth(k) })).json().traces.map((t: { file_name: string }) => t.file_name).sort();
+const press = (page: Page, label: string) => {
+  // (the stand-in DOM's selectors split on spaces: match the label by hand)
+  const b = page.byId('session-list').all().find((e) => e.getAttribute('aria-label') === label);
+  if (!b) throw new Error('no button ' + label);
+  assert.equal(b.disabled, false, label);
+  b.click();
+};
+const deletes = (page: Page) => said(page.requests).filter((s) => s.startsWith('DELETE /v1/traces/'));
+
+describe('page: delete a trace from its row', () => {
+  it('asks in the row; Keep it keeps it; Delete it deletes it, the list follows, and the next trace opens', async () => {
+    await withApp({}, async (a) => {
+      const page = loadPage(a, KEY);
+      await page.settle();
+      for (const [f, s] of [['one.sor', 1], ['two.sor', 2], ['three.sor', 3]] as const) {
+        page.upload(f, shot(String(s), 10 + s));
+        await page.settle();
+      }
+      page.openRow('two.sor');
+      await page.settle();
+      assert.equal(page.byId('trace-file').textContent, 'two.sor');
+      // first press: a question in the row, nothing sent
+      press(page, 'Delete two.sor from the server');
+      await page.settle();
+      assert.match(page.byId('session-list').textContent, /Delete it from the server, with its labels, events and length\? This cannot be undone\./);
+      assert.deepEqual(deletes(page), []);
+      press(page, 'Keep two.sor');
+      await page.settle();
+      assert.doesNotMatch(page.byId('session-list').textContent, /cannot be undone/);
+      assert.deepEqual(deletes(page), [], 'Keep it sends nothing');
+      assert.deepEqual(await list(a), ['one.sor', 'three.sor', 'two.sor']);
+      // second time, through to Delete it
+      press(page, 'Delete two.sor from the server');
+      await page.settle();
+      press(page, 'Delete two.sor now');
+      await page.settle();
+      assert.equal(deletes(page).length, 1, 'one DELETE');
+      assert.deepEqual(await list(a), ['one.sor', 'three.sor'], 'gone from the server');
+      assert.doesNotMatch(page.byId('session-list').textContent, /two\.sor/, 'gone from the list');
+      assert.notEqual(page.byId('trace-file').textContent, 'two.sor', 'another trace is open');
+      assert.match(page.byId('trace-file').textContent, /^(one|three)\.sor$/);
+      assert.match(page.byId('file-msg').textContent, /Deleted two\.sor from the server\./);
+    });
+  });
+
+  it('deleting the last trace leaves nothing open', async () => {
+    await withApp({}, async (a) => {
+      const page = loadPage(a, KEY);
+      await page.settle();
+      page.upload('only.sor', shot('1', 11));
+      await page.settle();
+      assert.equal(page.byId('trace-file').textContent, 'only.sor');
+      press(page, 'Delete only.sor from the server');
+      await page.settle();
+      press(page, 'Delete only.sor now');
+      await page.settle();
+      assert.deepEqual(await list(a), []);
+      assert.equal(page.byId('trace-file').textContent, '');
+      assert.equal(page.byId('file-details').hidden, true);
+      assert.equal(page.byId('ask').disabled, true);
+      assert.equal(page.byId('result-h').textContent, 'No trace loaded');
+      assert.match(page.byId('session-list').textContent, /No traces yet/);
+    });
+  });
+
+  it('the trace with cable ID "constructor" (web finding 1) can be deleted from the page', async () => {
+    await withApp({}, async (a) => {
+      const page = loadPage(a, KEY);
+      await page.settle();
+      page.upload('poison.sor', shot('1', 11, 'constructor'));
+      await page.settle();
+      page.upload('fine.sor', shot('2', 12));
+      await page.settle();
+      press(page, 'Delete poison.sor from the server');
+      await page.settle();
+      press(page, 'Delete poison.sor now');
+      await page.settle();
+      assert.deepEqual(await list(a), ['fine.sor']);
+      assert.doesNotMatch(page.byId('session-list').textContent, /poison\.sor/);
+    });
+  });
+
+  it('a refused delete (403, as a key without the locate scope gets) says why, and the row and the trace stay', async () => {
+    await withApp({}, async (a) => {
+      const page = loadPage(a, KEY, { link: (m, url) => (m === 'DELETE' && url.includes('/v1/traces/') ? { status: 403 } : undefined) });
+      await page.settle();
+      page.upload('mine.sor', shot('1', 11));
+      await page.settle();
+      press(page, 'Delete mine.sor from the server');
+      await page.settle();
+      press(page, 'Delete mine.sor now');
+      await page.settle();
+      assert.match(page.byId('file-msg').textContent, /^Not deleted: /);
+      assert.match(page.byId('session-list').textContent, /mine\.sor/, 'the row stays');
+      assert.equal(page.byId('trace-file').textContent, 'mine.sor', 'still open');
+      assert.deepEqual(await list(a), ['mine.sor'], 'still on the server');
+    });
+  });
+});

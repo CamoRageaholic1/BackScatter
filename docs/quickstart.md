@@ -111,7 +111,7 @@ curl -s -H 'content-type: application/json' \
 
 Open <http://127.0.0.1:8080> in a browser on the same computer and drop `test/fixtures/sor/demo_ab.sor` on it. You get the trace plot, the event table, the fault and the verdict. Type `196850` in the "Expected fiber length" box (the box is in the unit shown beside it, feet by default) to get a break answer like the one above.
 
-The page and the API are the same service. The page cannot delete a trace today; use the API (below) or wait for the 60 minutes to pass.
+The page and the API are the same service. To delete a trace from the page, press Delete in its row of the trace list, then Delete it (the key needs the `locate` scope); or use the API (below), or wait for the 60 minutes to pass.
 
 ## 5. Clean up
 
