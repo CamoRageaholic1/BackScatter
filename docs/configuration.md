@@ -155,7 +155,7 @@ A token bucket per key (per signed-in account behind a gate, per client address 
 
 Every other route takes a body of at most 1 MB (`413 payload_too_large` at once when `Content-Length` says more), and a JSON body on the two upload routes at most 64 KB: the file goes as multipart (or `application/octet-stream` to `POST /v1/traces`).
 
-Failed sign-ins are throttled separately and the numbers are fixed in code: about 10 quick failures from one address, then `429 rate_limited`.
+Failed sign-ins are throttled separately and the numbers are fixed in code: about 10 quick failures from one address, then `429 rate_limited` for every request from it that needs a credential, checked before the credential (one failure comes back every 3 s).
 
 ## AI agent
 

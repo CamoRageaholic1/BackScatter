@@ -307,9 +307,10 @@ describe('refusals are audited, with the address, and the log cannot be flooded 
     const audit = sink();
     const app = await buildApp({ config: cfg({ RATE_LIMIT_BURST: '6', RATE_LIMIT_PER_MIN: '1' }), deps: fakeDeps(), auditStream: audit });
     try {
-      for (let i = 0; i < 12; i++) await app.inject({ method: 'GET', url: '/v1/status', headers: { authorization: 'Bearer wrong-key-' + i } });
+      // the read-only key first: after the wrong keys below this address is throttled, and every credential from it gets 429
       const ro = await app.inject({ method: 'POST', url: '/v1/traces', headers: { authorization: `Bearer ${RO}`, 'content-type': 'application/octet-stream' }, payload: Buffer.from(fakeSor()) });
       assert.equal(ro.statusCode, 403);
+      for (let i = 0; i < 12; i++) await app.inject({ method: 'GET', url: '/v1/status', headers: { authorization: 'Bearer wrong-key-' + i } });
       let limited = 0;
       for (let i = 0; i < 20; i++) if ((await app.inject({ method: 'GET', url: '/v1/status', headers: auth })).statusCode === 429) limited++;
       assert.ok(limited > 0);
