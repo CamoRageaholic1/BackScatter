@@ -28,7 +28,7 @@ import { allEvents, findEvent, getStored, launchOf, refinePick, resolutionM, Ser
 import type { ServiceCtx } from './types.js';
 import { currentUnits, fmtDist, reunitText } from '../units.js';
 import { continuityOf, continuityOfEnd, endAllowance, endInterval, latestEndM, reachesByReflectionAlone, splitterBeforeEnd, endUnconfirmed, hiddenShortfall, proofShortfall, lightEndOf, notSeenOnTrace, seenToM, traceEndOf, unresolvedShortfall, type Continuity } from '../trace/continuity.js';
-import { gradeTrace, traceQuality } from './workbench.js';
+import { gradeStored, qualityOf } from './workbench.js';
 import { DIG_SAFE_LINE } from '../report/text.js';
 import { runSampleJob, type GainerReading, type GainersJob } from './measure-job.js';
 
@@ -192,12 +192,16 @@ function checkExpected(v: number | undefined): number | null {
   return v;
 }
 
-/** The verdict, the worst quality finding and the warnings both views share. */
-async function around(ctx: ServiceCtx, stored: StoredTrace, expectedEndM: number | null) {
+/**
+ * The verdict, the worst quality finding and the warnings both views share. Graded on the entry the answer was picked
+ * from (`stored`), at the answer's own length (the caller's, else the kept one): never a second read, and never the kept
+ * length when the caller gave another.
+ */
+async function around(stored: StoredTrace, expectedLengthM: number | null, expectedEndM: number | null) {
   let grade: FaultFinding['grade'] = null;
   let checks: GradeCheck[] = [];
   try {
-    const g = await gradeTrace(ctx, stored.id, {});
+    const g = await gradeStored(stored, expectedLengthM !== null ? { expected_length_m: expectedLengthM } : {});
     // nothing graded: no verdict (null), as when the trace cannot be graded at all; the ends-short check still applies
     grade = g.grade.notGraded ? null : { pass: g.grade.pass, profile: g.grade.profile.name, summary: cleanText(g.grade.summary, 300) };
     checks = g.grade.events.flatMap((e) => e.checks.map((c) => ({ ...c, eventId: c.eventId ?? e.eventId })));
@@ -206,7 +210,7 @@ async function around(ctx: ServiceCtx, stored: StoredTrace, expectedEndM: number
   }
   let quality: FaultFinding['quality'] = null;
   try {
-    const q = await traceQuality(ctx, stored.id, expectedEndM !== null ? { expected_length_m: expectedEndM } : {});
+    const q = qualityOf(stored, expectedEndM !== null ? { expected_length_m: expectedEndM } : {});
     const worst = [...q.findings].sort((a, b) => (SEV[b.severity] ?? 0) - (SEV[a.severity] ?? 0))[0];
     if (worst && worst.severity !== 'info') quality = { code: worst.code, severity: worst.severity, message: cleanText(worst.message, 300), suggestion: cleanText(worst.suggestion, 300) };
   } catch {
@@ -551,7 +555,7 @@ export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<Faul
   if (!pick) throw new ServiceError(422, 'no_fault', 'No fault event could be picked from this trace (no events and no fiber end).');
   const fault = pick.fault;
   const point = pointOf(stored, fault.event, expectedEndM);
-  const around0 = await around(ctx, stored, expectedEndM);
+  const around0 = await around(stored, expectedLengthM, expectedEndM);
   const quality = around0.quality;
   const concern = concernOf(fault.event, around0.checks);
   const outcome = outcomeOf(t, fault.event, expectedEndM, concern);
@@ -605,7 +609,7 @@ export async function describeEvent(ctx: ServiceCtx, a: { traceId: string; event
   const expectedEndM = expectedLengthM !== null ? launchM + expectedLengthM : null;
   const fault: FaultPick = { event, why: 'The event the caller asked about.', alternatives: [] };
   const point = pointOf(stored, event, expectedEndM);
-  const around0 = await around(ctx, stored, expectedEndM);
+  const around0 = await around(stored, expectedLengthM, expectedEndM);
   const quality = around0.quality;
   const concern = concernOf(event, around0.checks);
   const outcome = outcomeOf(t, event, expectedEndM, concern);

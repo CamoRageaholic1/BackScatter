@@ -143,6 +143,44 @@ describe('R1: the server keeps the expected length per trace', () => {
     }
   });
 
+  it('find_fault and describe_event grade at the length the caller gives, not the kept one (kept 4,000 m, asked at 2,000 m)', async () => {
+    // cut-a ends at 2,000 m: at the kept 4,000 m it is a break, at 2,000 m it reaches. One answer must not say both.
+    const a = await appWith();
+    try {
+      const id = await upload(a, cutShot('A', 21));
+      assert.equal((await post(a, `/v1/traces/${id}/grade`, { expected_length_m: 4000 })).grade.pass, false, 'a break at the kept length');
+      await a.listen({ port: 0, host: '127.0.0.1' });
+      const url = new URL(`http://127.0.0.1:${(a.server.address() as AddressInfo).port}/mcp`);
+      const c = new Client({ name: 'test', version: '1.0.0' });
+      await c.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: auth } }));
+      try {
+        const at = async (name: string, args: Record<string, unknown>) => {
+          const r = await c.callTool({ name, arguments: { trace_id: id, ...args } });
+          assert.notEqual(r.isError, true, name);
+          return (r.structuredContent ?? JSON.parse((r.content as Array<{ text: string }>)[0].text)) as { outcome: string; continuity: string; grade: { pass: boolean; summary: string } | null };
+        };
+        for (const [name, args] of [['find_fault', { expected_length_m: 2000 }], ['describe_event', { event_id: 'end', expected_length_m: 2000 }]] as const) {
+          const f = await at(name, args);
+          assert.equal(f.continuity, 'reaches', `${name}: continuity at the caller's length`);
+          assert.ok(f.grade, `${name}: graded`);
+          assert.equal(f.grade.pass, true, `${name}: graded at 2,000 m, not at the kept 4,000 m: ${f.grade.summary}`);
+          assert.doesNotMatch(f.grade.summary, /break/, name);
+        }
+        // and with no length, both answer at the kept one
+        for (const [name, args] of [['find_fault', {}], ['describe_event', { event_id: 'end' }]] as const) {
+          const f = await at(name, args);
+          assert.equal(f.grade?.pass, false, `${name}: the kept length`);
+          assert.match(f.grade?.summary ?? '', /break/, name);
+        }
+      } finally {
+        await c.close();
+      }
+      assert.equal(await keptOf(a, id), 4000, 'still kept: no tool sets it');
+    } finally {
+      await a.close();
+    }
+  });
+
   it('with PERSIST_DIR it survives a restart, and the restarted server grades at it', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'bsx-explen-persist-'));
     try {
