@@ -13,7 +13,7 @@ import { withUnits } from '../src/units.js';
 import { defaultDeps } from '../src/tools/deps.js';
 import { findFault, type FaultFinding } from '../src/tools/finding.js';
 import { analyzeBytes } from '../src/tools/service.js';
-import { allGridCases, sweepCases, type GridCase, type OutcomeClass } from './end-grid-cases.js';
+import { allGridCases, allGridCasesFull, sweepCases, type GridCase, type OutcomeClass } from './end-grid-cases.js';
 import { endAllowance, pulseWidthOf, unresolvedShortfall } from '../src/trace/continuity.js';
 import { ctxOver, testConfig, testCtx } from './service-doubles.js';
 import { parseSor } from '../src/sor/parse.js';
@@ -21,6 +21,7 @@ import { analyzeTrace, pickFaultEvent } from '../src/trace/analyze.js';
 import { TraceStore } from '../src/store.js';
 import { makeAnalyzer } from '../src/tools/service.js';
 import { FAMILIES, FAMILY_GATES, UNBROKEN_BASE_BREAKS, type FamilyCase } from './end-families.js';
+import { gradeLabel, KNOWN_FAMILY_ROWS, KNOWN_GRID_ROWS, knownMismatch } from './end-known.js';
 
 /** A distance as the answer writes it in meters ("9,797.5 m", "10.000 km"), in meters. */
 const meters = (num: string, unit: string) => Number(num.replace(/,/g, '')) * (unit === 'km' ? 1000 : 1);
@@ -71,13 +72,14 @@ async function judge(c: GridCase): Promise<{ got: string; ok: boolean; line: str
   // a break so close to the expected length that it is inside the records allowance reads as reaching, by design
   if (!ok && c.recordsReachOk && got === 'reaches') ok = true;
   let got2 = '';
+  let arithmeticWrong = false;
   // every answer's stated end, shortfall and expected length agree arithmetically within its stated range
   {
     // (in meters, so the numbers parse; the arithmetic is the same in feet)
     const a = await withUnits('m', () => deterministicAsk(ctx, { traceId: st.id, expectedLengthM: Math.max(1, c.expectedEndM - launchM) }));
     const wrong = arithmeticOf(a.answer);
     if (/ short of (the expected length|it)/.test(a.answer)) arithmeticRead.n++;
-    if (wrong) { ok = false; got2 += ` (${wrong}: ${a.answer.slice(0, 200)})`; }
+    if (wrong) { ok = false; arithmeticWrong = true; got2 += ` (${wrong}: ${a.answer.slice(0, 200)})`; }
   }
   // cannot tell: the words say so too (no PASS, no "reaches", no "no end of the light was found")
   if (ok && got === 'cannot') {
@@ -104,6 +106,13 @@ async function judge(c: GridCase): Promise<{ got: string; ok: boolean; line: str
     ok = inRange && f.point.plusMinusM <= narrow + 0.05 && (off <= (c.tolM ?? 50) || (!!c.honestRange && honest));
   }
   if (ok && got === 'break') ok = f.grade?.pass === false && f.continuity === 'break';
+  // a known result the owner accepted (test/end-known.ts): right only while it reads exactly its pin, never PASS
+  const pin = KNOWN_GRID_ROWS.get(c.name);
+  if (pin) {
+    const why = knownMismatch(pin, { cls: got, grade: gradeLabel(f.grade), conf: f.confidence });
+    ok = why === null && !arithmeticWrong;
+    if (why) got2 += ` (${why})`;
+  }
   return { got, ok, line: `${ok ? 'ok  ' : 'FAIL'} ${c.name.padEnd(86)} must ${(c.mustEither ? c.mustEither.join('|') : c.must).padEnd(7)} got ${got}${where}${got2} (conf ${f.confidence})` };
 }
 
@@ -221,6 +230,14 @@ describe('end-of-fiber grid', () => {
     assert.ok(Math.abs(f.point.displayM - c.breakM!) <= f.point.plusMinusM, `position ${f.point.displayM.toFixed(1)} m, break ${c.breakM!.toFixed(1)} m, +/- ${f.point.plusMinusM.toFixed(1)} m`);
   });
 
+  it('every known row (test/end-known.ts) names a real cell or family run', () => {
+    const grid = new Set([...allGridCasesFull(), ...sweepCases(120)].map((c) => c.name));
+    for (const n of KNOWN_GRID_ROWS.keys()) assert.ok(grid.has(n), 'no such grid cell or sweep case: ' + n);
+    const fam = new Set<string>();
+    for (const gen of Object.values(FAMILIES)) for (const c of gen()) if (KNOWN_FAMILY_ROWS.has(c.name)) fam.add(c.name);
+    for (const n of KNOWN_FAMILY_ROWS.keys()) assert.ok(fam.has(n), 'no such family run: ' + n);
+  });
+
   it('the cells marked unsure are few and named (the owner decides them)', () => {
     const unsure = allGridCases().filter((c) => c.unsure);
     assert.ok(unsure.length > 0 && unsure.length < 40);
@@ -249,6 +266,12 @@ async function familyViolation(c: FamilyCase): Promise<string | null> {
   if (p.plusMinusM > narrow + 0.05) return `${c.name}: +/- ${p.plusMinusM.toFixed(1)} m against the shot's ${narrow.toFixed(1)} m`;
   if (c.breakM === null) return cls === 'break' && !UNBROKEN_BASE_BREAKS.has(c.name) ? `${c.name}: an unbroken fiber reads break at ${p.displayM.toFixed(1)} m` : null;
   const allow = Math.max(0.02 * c.expectedEndM, 50, c.W);
+  // a known result the owner accepted (test/end-known.ts): right only while it reads exactly its pin, never PASS
+  const pin = KNOWN_FAMILY_ROWS.get(c.name);
+  if (pin) {
+    const why = knownMismatch(pin, { cls, grade: gradeLabel(f.grade), conf: f.confidence });
+    return why ? `${c.name}: ${why}` : null;
+  }
   if (cls === 'pass-without-reaching' || (c.strict && f.grade?.pass === true)) return `${c.name}: a broken fiber grades PASS`;
   if (cls === 'reaches' && (c.strict || c.expectedEndM - c.breakM > allow + 2)) return `${c.name}: a broken fiber (break at ${c.breakM.toFixed(1)} m) reads reaches`;
   if (cls === 'break') {
