@@ -42,4 +42,32 @@ describe('page: the automatic find never reaches a model', () => {
       await app.close();
     }
   });
+
+  it('the re-ask after the person edits the length while an answer is on its way is deterministic_only too (web recheck of a8005dd)', async () => {
+    const config = testConfig({ AI_PROVIDER: 'bedrock_mantle', BEDROCK_API_KEY: 'mock-key', BEDROCK_MANTLE_BASE_URL: mock.url, AGENT_ALLOW_NON_AWS: 'true', BEDROCK_MODEL: 'mock-good', RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000' });
+    const app = await buildApp({ config, deps: defaultDeps(config), logger: false });
+    const auth = { authorization: `Bearer ${KEY}` };
+    try {
+      const status = (await app.inject({ method: 'GET', url: '/v1/status', headers: auth })).json();
+      const old = { ...status, ai: { ...status.ai, provider: 'off' } };
+      const up = await app.inject({ method: 'POST', url: '/v1/traces?name=a.sor', headers: { ...auth, 'content-type': 'application/octet-stream' }, payload: Buffer.from(simShot(LINK, { lambda: 1550, seed: 11 }).bytes) });
+      assert.equal(up.statusCode, 201, up.body);
+      const n = mock.requests.length;
+      // the first find is held on the way, so the person's edit lands while it is out
+      let asks = 0;
+      const page = loadPage(app, KEY, { link: (m, url) => (m === 'GET' && url.endsWith('/v1/status') ? { json: old } : m === 'POST' && url.endsWith('/v1/ask') && ++asks === 1 ? { delayMs: 300 } : undefined) });
+      await new Promise((r) => setTimeout(r, 150));
+      const ex = page.byId('expected');
+      ex.value = '1900';
+      ex.dispatch('input');
+      ex.dispatch('change');
+      await page.settle();
+      const bodies = page.requests.filter((r) => r.said === 'POST /v1/ask').map((r) => r.body as { deterministic_only?: boolean });
+      assert.ok(bodies.length >= 2, `the find, then the re-ask after the edit (${bodies.length} asks)`);
+      assert.ok(bodies.every((b) => b.deterministic_only === true), JSON.stringify(bodies));
+      assert.equal(mock.requests.length - n, 0, 'no request reached the model');
+    } finally {
+      await app.close();
+    }
+  });
 });
