@@ -1740,7 +1740,7 @@
       if (needKey(err)) return;
       if (quiet && err.status === 403) { clear(out).appendChild(h('p', { class: 'muted', text: 'This key cannot ask for the fault (it needs the "ask" scope).' })); return; }
       clear(out).appendChild(errBox(err.message, function () { runAsk(); }));
-    }).then(function () { state.busy = false; btn.disabled = false; btn.classList.remove('busy'); $('ai-hint').classList.remove('busy'); if (askSuperseded && id === state.traceId) { if (!aiOn()) runAsk(true); else markFindingStale(); } });
+    }).then(function () { state.busy = false; btn.disabled = false; btn.classList.remove('busy'); $('ai-hint').classList.remove('busy'); if (askSuperseded && id === state.traceId) { if (!aiOn()) runAsk(true, true); else markFindingStale(); } });
   }
   var TYPE_WORD = { end: 'End of the light', reflective: 'Reflective event', nonreflective: 'Loss (splice or bend)', launch: 'Launch-end connector', gain: 'Gain (gainer)', splitter: 'Splitter', front: 'OTDR port', unknown: 'Event' };
   var CONF_BADGE = { high: 'b-ok', medium: 'b-neutral', low: 'b-warn' };
