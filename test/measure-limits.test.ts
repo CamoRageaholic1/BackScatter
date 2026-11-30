@@ -247,15 +247,27 @@ test('possible gainers: a job with a time stops starting readings that would not
   const xs = t.events.filter((e) => e.type === 'gain').map((e) => e.xM);
   assert.equal(xs.length, 6);
   const neighbors = t.events.filter((e) => e.type !== 'front').map((e) => e.xM);
-  const timeMs = 2000;
+  // The time is set from this machine's own reading, not a fixed 2 s: a reading's work is fixed (its whole splice
+  // budget), but how long that takes depends on the machine and on the analysis code (about 1.4 s once, about 0.3 s since
+  // the quantiles are selected, not sorted). One warm-up reading, then the median of two more; 1.5 times it fits one
+  // reading for certain and never three, so the job must stop starting readings after one or two.
+  const one = () => {
+    const s0 = Date.now();
+    runSampleJob(sor, { op: 'gainers', neighbors, xs: [xs[0]] });
+    return Date.now() - s0;
+  };
+  one();
+  const [ra, rb] = [one(), one()];
+  const readingMs = (ra + rb) / 2;
+  const timeMs = Math.round(1.5 * readingMs);
   const t0 = Date.now();
   const out = runSampleJob(sor, { op: 'gainers', neighbors, xs, timeMs });
   const ms = Date.now() - t0;
   const read = out.readings.filter((r) => r.ok || !r.unread).length;
-  // each reading on this fall spends its whole splice budget (about 1.4 s here): one or two fit in 2 s, the rest are unread
-  assert.ok(read >= 1 && read <= 2, `read ${read}`);
+  // each reading on this fall spends its whole splice budget: one or two fit in timeMs, the rest are unread
+  assert.ok(read >= 1 && read <= 2, `read ${read} (one reading ${readingMs} ms, time ${timeMs} ms)`);
   assert.equal(out.readings.filter((r) => !r.ok && r.unread).length, 6 - read);
-  assert.ok(ms < timeMs + 1600, `the job took ${ms} ms against a time of ${timeMs} ms`);
+  assert.ok(ms < timeMs + readingMs, `the job took ${ms} ms against a time of ${timeMs} ms (one reading ${readingMs} ms)`);
 });
 
 test('hand-added events: POST /events on a 1,048,576-sample trace keeps the main thread free (longest gap between ticks under 100 ms)', async () => {
