@@ -248,7 +248,7 @@ Reports land in `eval/out/` (JSON and a markdown table). A case is a hit when bo
 
 ## Docker
 
-See [Quick start](#with-docker-recommended) above and [docs/docker.md](docs/docker.md). The runtime image is based on `node:22-alpine`, has no `npm`, `npx` or `yarn`, and runs as uid 10001.
+See [Quick start](#with-docker-recommended) above and [docs/docker.md](docs/docker.md). The runtime image is based on `node:26-alpine`, has no `npm`, `npx` or `yarn`, and runs as uid 10001.
 
 ## Configuration
 

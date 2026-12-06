@@ -6,7 +6,7 @@
 # Behind a TLS-inspecting proxy, pass its CA as a build secret (used for npm ci only, never stored in a layer):
 #   docker build --secret id=build_ca,src=/path/to/corp-ca.pem -t backscatter-api .
 
-FROM node:22-alpine AS build
+FROM node:26-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN --mount=type=secret,id=build_ca \
@@ -21,7 +21,7 @@ RUN npx tsc -p tsconfig.json \
  && npm prune --omit=dev --no-audit --no-fund \
  && node dist/scripts/third-party-notices.js --out /app/THIRD-PARTY-NOTICES.txt
 
-FROM node:22-alpine AS runtime
+FROM node:26-alpine AS runtime
 LABEL org.opencontainers.image.title="backscatter-api" \
       org.opencontainers.image.description="OTDR .sor in, the fault along the fiber out. Deterministic trace analysis with an optional AI agent (Bedrock Mantle or the Anthropic API)."
 ENV NODE_ENV=production \
