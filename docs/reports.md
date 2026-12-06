@@ -154,7 +154,7 @@ Every string printed in a PDF may come from a `.sor` file or from a person (the 
 - It is cleaned like CSV text: control and format characters removed, whitespace collapsed, length capped per field.
 - It is mapped onto WinAnsi (Windows-1252), the character set of the standard PDF fonts. Other scripts print as `?`, and dashes print as `-`.
 - The service's own line code lays it out: one fitted line per text call, long words split, paragraphs capped. Hostile text cannot overflow a cell or add pages without limit.
-- The PDF has no links, no scripts, and no embedded fonts or images. It is made with PDFKit 0.20.2 (MIT) and the standard Helvetica font, whose metrics ship as JavaScript modules.
+- The PDF has no links, no scripts, and no embedded fonts or images. It is made with PDFKit 0.21.0 (MIT) and the standard Helvetica font, whose metrics ship as JavaScript modules.
 
 Caps: 1000 events, 8 checks per event, 20 reasons, 30 notes, 1728 fibers. Malformed values print as `-`; the PDF and CSV builders do not throw on bad input.
 
