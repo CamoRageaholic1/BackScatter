@@ -29,6 +29,7 @@ All parameters are optional. The PDF and the CSV grade the fiber first (as `POST
 | Parameter | Meaning |
 |---|---|
 | `profile` | limit profile id (`GET /v1/profiles`), default `tia-568.3-e-osp`. An unknown id is `400 invalid_profile`. |
+| `expected_length_m` | the fiber's expected length past the launch cable (m). A fiber that ends short of it fails the `length past launch` check ([Event table](#event-table-csv)). |
 | `launch_end`, `receive_start` | span ends: an event id or a display distance in meters |
 | `receive_cable_m` | receive cable length (m) |
 | `connector_kind` | `upc`, `apc` or `multimode`, for the reflectance limits |

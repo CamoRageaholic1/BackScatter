@@ -1,12 +1,104 @@
-# backscatter-api
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/backscatter-horizontal-dark.svg">
+    <img src="docs/brand/backscatter-horizontal-light.svg" alt="BackScatteR" width="460">
+  </picture>
+</p>
 
-A tech uploads an OTDR `.sor` file. (An OTDR, optical time-domain reflectometer, is the test instrument that sends light down a fiber and records what comes back; a `.sor` file is the instrument's saved trace.) BackScatteR reads the file, finds the fault event, and says how far along the fiber it is: the distance on the instrument's display, the distance past the launch cable (the known-good cable between the instrument and the fiber under test), the plus or minus on that distance, the event's loss and reflectance, a pass / fail verdict and the next steps to take.
+<h3 align="center">Made for fiber splicers, by a fiber splicer.</h3>
 
-It has three front doors onto the same deterministic core (code that always gives the same answer for the same file):
+<p align="center">
+  Drop in the OTDR shot. Get the fault, how far past the launch cable it is, and what to do next.<br>
+  The math is code, not a model, and it gives the same answer every time.
+</p>
+
+<p align="center">
+  <a href="https://github.com/CamoRageaholic1/backscatter/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/CamoRageaholic1/backscatter/actions/workflows/ci.yml/badge.svg"></a>
+  <img alt="Node.js 22+" src="https://img.shields.io/badge/Node.js-22%2B-FF5A00?logo=nodedotjs&logoColor=white">
+  <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-strict-FF5A00?logo=typescript&logoColor=white">
+  <img alt="Reads Telcordia SR-4731 .sor files" src="https://img.shields.io/badge/reads-.sor%20(SR--4731)-FF5A00">
+  <img alt="REST, MCP and CLI" src="https://img.shields.io/badge/REST%20%C2%B7%20MCP%20%C2%B7%20CLI-one%20core-FF5A00">
+  <img alt="Docker image runs as non-root" src="https://img.shields.io/badge/Docker-non--root-FF5A00?logo=docker&logoColor=white">
+  <img alt="License: proprietary" src="https://img.shields.io/badge/license-proprietary-555">
+</p>
+
+<p align="center">
+  <a href="#a-look">A look</a> ·
+  <a href="#what-it-does">What it does</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#rest-api">REST API</a> ·
+  <a href="#mcp-setup">MCP</a> ·
+  <a href="#eval">Eval</a> ·
+  <a href="SECURITY.md">Security</a>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/fault-dark.png">
+    <img src="docs/screenshots/fault-light.png" alt="BackScatteR showing a break: the light ends at 20,957 ft past the launch cable, short of the expected length, with the trace, the events and a FAIL verdict" width="100%">
+  </picture>
+</p>
+
+## The problem it solves
+
+The OTDR says the event is at 24,238 ft. The crew needs to know where to dig.
+
+Between those two numbers is everything a splicer does in their head at the side of the road: take off the launch cable, check the IOR on the unit, decide whether that last event is a break or just the end of the fiber, and work out how far off the answer could be for the pulse width that was shot. Get one of them wrong and the truck rolls to the wrong pole.
+
+BackScatteR does that work the same way every time. A tech uploads the `.sor` file the instrument saved. BackScatteR reads it, finds the fault event, and says how far along the fiber it is: the distance on the instrument's display, the distance past the launch cable, the plus or minus on that distance, the event's loss and reflectance, a pass / fail verdict against a cited standard, and the next steps to take.
+
+It will not invent a break. It claims one only when you give it the expected fiber length and the light ends short of it. A healthy fiber gets "No break found".
+
+<sub>New to the terms? An OTDR (optical time-domain reflectometer) is the test instrument that sends light down a fiber and records what comes back. A `.sor` file is its saved trace. The launch cable is the known-good cable between the instrument and the fiber under test.</sub>
+
+## A look
+
+### The answer first, then the evidence
+
+The screen at the top of this page is the whole idea. The verdict and the distance come first. Under them: the trace with every event marked, cursors for your own measurements, the graded checks, shot-quality notes and the event table. Feet or meters, light or dark.
+
+### A whole cable at once
+
+Drop every fiber of a cable. BackScatteR grades each one and looks for the place where several fibers end or lose light together, because that is where the cable is damaged. Here three strands all take a hit at the same footage after an ice storm: no break, but one spot to send the crew to.
+
+<p align="center">
+  <img src="docs/screenshots/whole-cable.png" alt="The whole-cable view: three of three fibers lose light at about 41,192 ft from the fiber start, flagged as likely cable damage, with length, loss, worst event and result for each fiber" width="100%">
+</p>
+
+### In the truck, and in the closeout package
+
+<table>
+  <tr>
+    <td width="34%" valign="top"><img src="docs/screenshots/phone.png" alt="BackScatteR on a phone: FAIL, a break at 20,957 ft past the launch cable, and each graded check"></td>
+    <td width="66%" valign="top"><img src="docs/screenshots/report-pdf.png" alt="The PDF report for a restoration test: header, trace with the fault marked, the event table and a FAIL verdict against TIA-568.3-E"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>The same page on a phone</sub></td>
+    <td align="center"><sub>The fiber report as a PDF, with CSV and labeled <code>.sor</code> exports</sub></td>
+  </tr>
+</table>
+
+<sub>Every trace shown is simulated. The network, Northline Fiber, is fictional.</sub>
+
+## How it is put together
+
+Three front doors open onto one deterministic core (code that always gives the same answer for the same file):
 
 - a **REST API** and a small **web page** for people (drop one or many files, see the trace and the answer);
 - an **MCP server** (stdio and Streamable HTTP) for AI clients such as Claude Desktop, Claude Code and Open WebUI;
 - an optional **AI agent** on Amazon Bedrock Mantle (`openai.gpt-oss-20b` by default) or the Anthropic API (`claude-sonnet-5-5` by default) that reads the tech's note and drives the same tools.
+
+```mermaid
+flowchart LR
+    P["Web page"] --> R["REST API"]
+    C["CLI (bsx)"] --> K
+    M["MCP clients"] --> T["MCP server"]
+    R --> K
+    T --> K
+    G["Optional AI agent"] -->|calls tools only| K
+    K["Deterministic core<br/>parse, analyze, pick the fault,<br/>grade, measure, compare"] --> O["Answer, verdict,<br/>next steps, reports"]
+    G -.->|"its report is checked<br/>against the core answer"| O
+```
 
 **The math is code, not the model.** Parsing, event detection, distances, grading and comparisons are deterministic. The model only reads the note, calls tools, chooses between candidates the tools return, and explains the answer. Its final report must equal a tool result, and is then checked against the deterministic answer; if it does not match, disagrees, or the model does not finish, the service returns the deterministic answer first and says so (`fallback: true`, and `disagreement: true` with the model's pick as `alternative`). The answer text always comes from the tools; the model's own words are a separate, labelled `modelNote`.
 
@@ -33,7 +125,7 @@ All sample data in this repo is fictional (eight training scenarios on a made-up
 Needs Docker. This runs the hardened image on your own computer.
 
 ```sh
-git clone <this repository> && cd backscatter-api
+git clone https://github.com/CamoRageaholic1/backscatter.git && cd backscatter
 cp .env.example .env                  # optional: every setting has a default
 mkdir -p secrets                      # key files go here (never committed)
 docker compose up -d --build
