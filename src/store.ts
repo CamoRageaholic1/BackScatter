@@ -368,7 +368,8 @@ export class TraceStore {
         .filter((c): c is { f: string; mtime: number; size: number } => c !== null && c.size <= MAX_META_BYTES)
         .sort((a, b) => b.mtime - a.mtime || (a.f < b.f ? 1 : -1))
         .slice(0, Math.max(0, limit) + LIST_MARGIN);
-      for (const { f } of cands) {
+      // Oldest first: the sort below is stable, so uploads that share a createdAt millisecond stay in mtime order.
+      for (const { f } of cands.reverse()) {
         const id = f.slice(0, -5);
         try {
           const meta = this.readMeta(join(dir, f));
