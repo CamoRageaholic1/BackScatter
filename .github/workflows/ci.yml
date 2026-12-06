@@ -1,0 +1,72 @@
+name: CI
+
+# The checks of CLAUDE.md ("Checks before you hand off"), on every pull request
+# and on master.  No API key is used: the evals run the deterministic baseline
+# and the scripted models only.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # 22 is the minimum in package.json, 26 is the Docker image
+        node: ["22", "26"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Eval baseline
+        run: npx tsx src/cli.ts eval baseline
+      - name: Eval mock (Bedrock Mantle)
+        run: npx tsx src/cli.ts eval mock
+      - name: Eval mock (Anthropic)
+        run: npx tsx src/cli.ts eval mock --provider anthropic
+      - name: Eval review mock
+        run: npx tsx src/cli.ts eval review mock
+
+  docker:
+    name: Docker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build
+        run: docker build -t backscatter-api:ci .
+      - name: The command line tool runs in the image
+        run: docker run --rm --read-only --tmpfs /tmp backscatter-api:ci bsx help
+      - name: The service starts in the image and asks for a key
+        run: |
+          key="$(openssl rand -hex 24)"
+          docker run -d --name bsx --read-only --tmpfs /tmp -p 127.0.0.1:8080:8080 \
+            -e AUTH_MODE=apikey -e API_KEYS="$key" backscatter-api:ci
+          for _ in $(seq 1 30); do
+            curl -fsS -o /dev/null http://127.0.0.1:8080/healthz && break
+            sleep 1
+          done
+          curl -fsS -o /dev/null http://127.0.0.1:8080/healthz
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/v1/status)" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" http://127.0.0.1:8080/v1/status)" = 200
+          docker rm -f bsx
