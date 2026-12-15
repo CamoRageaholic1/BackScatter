@@ -33,7 +33,9 @@ const PINNED_TERMS: Record<string, string> = {
   // re-pinned before any release (owner, 2026-12-15): the party to the terms and the contact are the operator's LEGAL_NAME and
   // CONTACT_EMAIL slots, no person is named, and a paragraph says what the terms allow (use of this copy, no right to the
   // source). Nothing was released under the earlier text, so the version stays; it moves to the release date at release
-  '2026-11-27': '89ff2d1a813db94f3909f538e5b96b583e4667ec54886c75954be7cfd0ae75c9',
+  // re-pinned before any release (2026-12-15, lead): the Privacy section names one more refusal the audit log records with
+  // the address, a change sent from a page opened under older terms (409 terms_outdated)
+  '2026-11-27': 'dba00c06b8b58e7f9b7b91cd631adfa07c6065a33ca0281418158a7dcfb7f368',
 };
 
 /**
@@ -50,17 +52,18 @@ const PINNED_PRIVACY_SHOWN: Record<string, Record<string, string>> = {
   // database readings each instance's analysis cache
   // re-pinned again before any release (whole-branch audit, web finding 8): every reading gained the sentences on cached
   // pictures and the PDF's technician, and the database readings what each trace and person record also holds
+  // every reading re-pinned the same day (2026-12-15, lead): one more refusal named, 409 terms_outdated
   '2026-11-27': {
-    'no AI, traces in memory': '0ba97e6c1b55c6444d9584b340e6c52c0493dec95f62ef8e16464654d53ba2b7',
-    'no AI, traces on disk': 'dc0efc55fc5f1d14f150bec53d95bdf9c9931dd0c344eb3792b636f42442b53b',
-    'Anthropic, traces in memory': '46585c3f5bd4d02d6a0d41d1ad44b7979b843703a1f09b6cd02b5d1d7ccd89ab',
-    'Anthropic, traces on disk': 'eaba76d0d82accea0ac2c0c208512287dbabb5572803853cf3ab80510b6a263f',
-    'Anthropic with second opinion, traces in memory': '3bcac8b5304c659bafa33ebfb8e2aaae2763be5a4197ce61f9116c3f7b6bbe30',
-    'Anthropic with second opinion, traces on disk': 'e9a8a48afad8f7123ba98a12c4b94cc931a4100287d30f9e5082d5d7a1047403',
-    'Bedrock, traces in memory': '85fb93d00b82d66602c6e1068cdd7a57d1af3c4185e6027d4e75e25c9cf3a15b',
-    'Bedrock, traces on disk': 'c744b432b3b8b63a1bcdc9f4077209da3fd46b02af52432851381ee9985f7195',
-    'Bedrock with second opinion, traces in memory': 'a21c00a521322215faf0d452481fdb7e737de838ef835fa8c4bc796c23dd22cb',
-    'Bedrock with second opinion, traces on disk': '8ef7171e950728eff15f5180f5220ace26b67c85191953f72eed830c18b154b6',
+    'no AI, traces in memory': '8b76c23d2e4d3af2657ec0d25084fe25d323cbf8bce7bd45633f632b5bbe5cc6',
+    'no AI, traces on disk': 'b577ea3052bb449bb08210e0c8441b6a8df9cf7544c04fad3c04b4535a7cb17d',
+    'Anthropic, traces in memory': 'de2b7886b13bd9235d24ebd8f70f50fb9fc2d9d6b52a3e358d984d13128023f2',
+    'Anthropic, traces on disk': '873273c1ee4999c58c5bbb5dadd6a2efc3c31694e74cc38040e6fdb79edd1fae',
+    'Anthropic with second opinion, traces in memory': 'e0d87529661d9498f0429e134b4e6d0370e3626a92b8bb7f3b1f2f15ef426f8a',
+    'Anthropic with second opinion, traces on disk': '2530950138daa5cccada348ea5d4508a92eb630e8f6577ff0b6bf8691f0801f6',
+    'Bedrock, traces in memory': 'd9b31946f3f478ee9744e72715a288247eed4d0658f9f1a1f7fc9fee7c3c6271',
+    'Bedrock, traces on disk': '5a4a62b37fb29bd831b0833421bba84ffeb36589021c31ca5263738dbbee2f06',
+    'Bedrock with second opinion, traces in memory': '2e5aa5f9126bf1ec5167f8639d09a3495ed5791c17a0d9233f8522dd5f4c2e2b',
+    'Bedrock with second opinion, traces on disk': 'f5307f594a20dcee04c85a12965171897901ce59100d19bedad48586e151be49',
     // the database readings, added with backbone step I7 (the first build that keeps traces in a database) and re-pinned in
     // its fix round with what is kept about a person: no deployment showed them, and no tag holds this version, so nobody
     // agreed to another text under it; the readings above are unchanged
@@ -69,23 +72,23 @@ const PINNED_PRIVACY_SHOWN: Record<string, Record<string, string>> = {
     // the earlier text, so the version stays, and the readings in memory and on disk are unchanged
     // re-pinned with the wd-fixes follow-ups: every database reading also names each instance's analysis cache and the
     // measuring threads' sample cache (the same text as the readings above gained); nothing was released, so the version stays
-    'no AI, traces in the database': '70e291772cb98e4906a11303f22ef01c5611b04497c11f032b296ecab9d75b44',
-    'no AI, traces in the database with no byte limit': '9adf715454938a910be07cd6cb24e4c52b38200a9ed545447d2b8b373f614c42',
-    'Anthropic, traces in the database': '3bfa92b1f64f581bc318099a445d8744f06b767206756e41584d0d1660478378',
-    'Anthropic, traces in the database with no byte limit': '4c8eace83dc56f111c7f2ced7dd288518e3c8177acbf8a55147f3b29f1433842',
-    'Anthropic with second opinion, traces in the database': '9f53057dc308f9fe58d5cc46098fa5421915b97d20a65730f5bc1bfc8cc826ac',
-    'Anthropic with second opinion, traces in the database with no byte limit': 'f2b43eb89fb3732ef9c9c5e1d72025718df7fa5fc093341d85407da7c23a4a21',
-    'Bedrock, traces in the database': '3e804296ede895da2d9fd59f541b95f153dfc12f51deb07d742ad66c588f12b2',
-    'Bedrock, traces in the database with no byte limit': 'c9d2e94c3313b2bf99066f613b96f84a8769c7caa3bfcb43be5c84034089f81d',
-    'Bedrock with second opinion, traces in the database': '30d25688fcbef48f0cf193e9364941cc3f555bd348f794e0916b5d463fbfef18',
-    'Bedrock with second opinion, traces in the database with no byte limit': 'fce57ecd60bcab4b9b8e09513808e1c734c23b9aae0e987ef86d95295967c3c4',
+    'no AI, traces in the database': '12c3ebf8cbbfefbc09f02bc74684aeeb7f4da3142529b10a11181586db1716ac',
+    'no AI, traces in the database with no byte limit': 'eca880ce4d5930a0314a1bcac4efd5aa31b39cda0bed6a1838f3038a9ca7e046',
+    'Anthropic, traces in the database': '73864ecc30ac6fe20dc497ceb513635a5730154b85a7ca840ee67a4292f65ed8',
+    'Anthropic, traces in the database with no byte limit': '6c7c6f00fae78d6617c999d9ba9e893e480bec344711c50415f2660c26784d8c',
+    'Anthropic with second opinion, traces in the database': 'f2e61b451ad77aac31de0fb38d6282bbaa232731997a54c4563ad644775c138d',
+    'Anthropic with second opinion, traces in the database with no byte limit': 'd13780d0f9701453d531d0d27242eaf5750e64ad2848d9c8f5c56969d5af0e53',
+    'Bedrock, traces in the database': 'd4897f81960271f97aaf4e070a262d107da707f46dd569fad5352c63e4abdf74',
+    'Bedrock, traces in the database with no byte limit': '96e1a94408f72d808674a72b8ac592f415cfd143b527dc7afa727e76eb3f2b53',
+    'Bedrock with second opinion, traces in the database': '341fb231088fcbef0a327f2a056af146fb76effefda903d7f6cc43a55f3cb8d2',
+    'Bedrock with second opinion, traces in the database with no byte limit': '4c6f710ddbd91b23cca804d0df77d1a61592575ed7ca121ef96d6a43e8c6c8a9',
     // added 2026-12-15, before any release: with the AI endpoint on a host in between (a gateway named in AI_ALLOWED_HOSTS)
     // the Privacy section names that host; the readings above are unchanged, and nothing was released under this version
     // re-pinned the same day (lead, 2026-12-15): the sentence no longer prints the gateway's host, since the dialog is public
-    'Anthropic through a host in between, traces in memory': '2d08860c6de102dd2f5610daa9b459fc4c915e8ede3bb1da6478046cfcb904b6',
-    'Anthropic with second opinion through a host in between, traces in memory': '720102d582e0df84d1957ed9c09a0b6c3c09a61062ed6f02141ad689c7a9caa0',
-    'Bedrock through a host in between, traces in memory': '0d5908c1d4447318e565fc3debba05d1a6e2bd9f4c709058c77e739f592a46b6',
-    'Bedrock with second opinion through a host in between, traces in memory': '2b890cfff277bb20ba1b693d067c9899a9121ca4fe91536c2f96ef90e99b04e6',
+    'Anthropic through a host in between, traces in memory': '27d1aadb077834bdc673302ef03512c2c759042f899eb3b83e7699c824b6d466',
+    'Anthropic with second opinion through a host in between, traces in memory': '4920d0369c7a160da86a731b09e521f06e2c4c29d6791e83de698dd750f50dc5',
+    'Bedrock through a host in between, traces in memory': '305eb64c8cd4c7a6b42e6e3d87bea974ad7b9d2b6a5b38297ed561c665cf8f91',
+    'Bedrock with second opinion through a host in between, traces in memory': '538de3660d365ddcc75acc83f1343ae4cc4877bbeb232b00ba31d2a66c824d36',
   },
 };
 /** A gateway host as AI_ALLOWED_HOSTS names it (fictional). */
@@ -412,6 +415,31 @@ describe('terms of use: a click to accept', () => {
     }
   });
 
+  it('a write made under other terms is refused before it is done (409 terms_outdated); reads, the agreement and clients that do not say are not (web recheck of a8005dd, low 1)', async () => {
+    // a tab served under one Privacy text, the server now under another: the tab's first write must not reach the model,
+    // the store or the audit log under the old text
+    const cfg = testConfig({ TRACE_TTL_MIN: '120' });
+    const now = await buildApp({ config: cfg, deps: fakeDeps(), logger: false });
+    try {
+      const cur = served(cfg);
+      const h = (v?: string): Record<string, string> => ({ host: 'localhost', authorization: `Bearer ${KEY}`, ...(v === undefined ? {} : { 'x-terms-version': v }) });
+      const ask = (v?: string) => now.inject({ method: 'POST', url: '/v1/ask', headers: h(v), payload: { trace_id: '0123456789abcdef', deterministic_only: true } });
+      const old = await ask(SERVED);
+      assert.equal(old.statusCode, 409, old.body);
+      assert.equal((old.json() as { error: { code: string } }).error.code, 'terms_outdated');
+      assert.equal(old.headers['x-terms-version'], cur, 'the answer carries the current version, which makes the page ask again');
+      for (const v of [cur, undefined]) assert.notEqual((await ask(v)).statusCode, 409, `${v ?? 'no header'}: not refused for the terms`);
+      const up = await now.inject({ method: 'POST', url: '/v1/traces?name=a.sor', headers: { ...h(SERVED), 'content-type': 'application/octet-stream' }, payload: Buffer.from('x') });
+      assert.equal(up.statusCode, 409, 'an upload is refused too, before its body is read');
+      assert.equal((await now.inject({ method: 'GET', url: '/v1/traces', headers: h(SERVED) })).statusCode, 200, 'reads stay open');
+      const acc = await now.inject({ method: 'POST', url: '/v1/terms/accept', headers: h(SERVED), payload: { version: cur } });
+      assert.equal(acc.statusCode, 200, 'the agreement checks its own body, not the header');
+      assert.equal((await now.inject({ method: 'POST', url: '/v1/ask', headers: { host: 'localhost', authorization: 'Bearer wrong-key-000000000000', 'x-terms-version': SERVED }, payload: {} })).statusCode, 401, 'no credential, no terms answer: the check is after sign-in');
+    } finally {
+      await now.close();
+    }
+  });
+
   it('asks for the access key inside the dialog when the server needs one', async () => {
     const app = await buildApp({ config: testConfig(), deps: fakeDeps(), logger: false });
     try {
@@ -486,6 +514,9 @@ describe('nothing leaves the page before I agree', () => {
     assert.match(send, /if \(termsHold\(method, path\)\) return Promise\.reject\(termsError\(\)\);/);
     const post = between(js, '  function postFile(file, ctx) {', 'new XMLHttpRequest()');
     assert.match(post, /if \(termsHold\('POST', '\/v1\/traces'\)\) \{ reject\(termsError\(\)\); return; \}/);
+    // and both say which terms the page agreed to, so the server can refuse a write made under other ones
+    assert.match(send, /if \(termsVersion\(\)\) headers\['x-terms-version'\] = termsVersion\(\);/);
+    assert.match(between(js, 'new XMLHttpRequest()', 'xhr.upload.onprogress'), /if \(termsVersion\(\)\) xhr\.setRequestHeader\('x-terms-version', termsVersion\(\)\);/);
     const hold = between(js, '  function termsHold(method, path) {', '\n  }');
     assert.match(hold, /\{ 'GET \/v1\/status': 1, 'GET \/v1\/profiles': 1, 'POST \/v1\/terms\/accept': 1 \}/, 'before the agreement: the status, the profiles and the agreement, nothing else');
   });
