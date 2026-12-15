@@ -34,6 +34,11 @@ export interface LegalFacts {
   gate: GatePreset | null;
   /** The account services a person signs in with behind the gate, when the configuration says (AUTH_PROXY=oidc, iap). */
   idp: Array<'Microsoft' | 'Google'>;
+  /**
+   * With a database: the usage statistics (src/db/usage.ts): whether each count names the person or key (STATS_PER_PERSON),
+   * and how many days the record of each request (STATS_RAW_DAYS) and the daily totals (STATS_DAILY_DAYS) are kept.
+   */
+  stats: { perPerson: boolean; rawDays: number; dailyDays: number } | null;
 }
 
 export function legalFacts(config: Config): LegalFacts {
@@ -49,6 +54,7 @@ export function legalFacts(config: Config): LegalFacts {
     auth: config.auth.mode,
     gate: config.auth.mode === 'proxy' && config.auth.gate ? config.auth.gate.preset : null,
     idp: idpOf(config),
+    stats: config.traceStore === 'database' && config.database ? { perPerson: config.database.statsPerPerson, rawDays: config.database.statsRawDays, dailyDays: config.database.statsDailyDays } : null,
   };
 }
 
@@ -96,7 +102,8 @@ function retention(f: LegalFacts): string {
         ? `One person keeps at most ${f.quota} traces and ${bytesText(f.bytesQuota)} of trace files: past either, a new upload is refused, and nothing is deleted to make room. `
         : `One person keeps at most ${f.quota} traces, with no limit on their total size: past that, a new upload is refused, and nothing is deleted to make room. `) +
       `Labels and events you add, and the expected length you give for a trace, are deleted with the trace.</p>` +
-      `<p>Each trace's record also holds when it was last opened. Each server instance also keeps the analysis of a trace it opened in its memory for up to an hour: after a delete, the instance that deleted it drops it unless another trace uses the same file, and another instance can still hold it for that hour. For each person who signs in, the database also keeps the account id the sign-in service gives (its issuer and subject), the email and name it states, the role worked out from them and where that role came from, the account's status (in use, or turned off by an administrator), when it was first seen and the last day it was used. These records are not deleted yet, not even when your traces are.</p>`
+      `<p>Each trace's record also holds when it was last opened. Each server instance also keeps the analysis of a trace it opened in its memory for up to an hour: after a delete, the instance that deleted it drops it unless another trace uses the same file, and another instance can still hold it for that hour. For each person who signs in, the database also keeps the account id the sign-in service gives (its issuer and subject), the email and name it states, the role worked out from them and where that role came from, the account's status (in use, or turned off by an administrator), when it was first seen and the last day it was used. These records are not deleted yet, not even when your traces are.</p>` +
+      usageCounts(f)
     );
   }
   if (f.onDisk) {
@@ -110,6 +117,20 @@ function retention(f: LegalFacts): string {
     `<p>Trace files you upload are kept only in the server's memory so they can be analyzed, never on its disk. ` +
     `Each one is deleted ${ttl} after it was uploaded (uploading the same file again restarts the clock), or sooner when the server restarts or needs room. ` +
     `Labels and events you add, and the expected length you give for a trace, are deleted with the trace.</p>`
+  );
+}
+
+/** With a database: what the usage statistics hold, who sees them and how long they are kept (src/db/usage.ts). */
+function usageCounts(f: LegalFacts): string {
+  if (!f.stats) return '';
+  const days = (n: number) => `${n} day${n === 1 ? '' : 's'}`;
+  return (
+    `<p>The server also counts how it is used. For each upload, AI question, second opinion, deletion, label, added or removed event, expected length, export, comparison, cable batch, grade, AI tool call (MCP) and agreement to the terms, and for each refused request, it records what kind of request it was, when, whether it worked and its error code, whether the answer came from the code or the AI, the kind of answer (a break, the far end reached, cannot tell, pass, fail or not graded), the trace's wavelength and pulse width, the AI model's name and how long the request took. ` +
+    `These counts never hold file names or file text, cable or fiber IDs, locations, notes, trace IDs, distances, IP addresses or keys. ` +
+    (f.stats.perPerson
+      ? `On this server each count also names the account or key that made the request, and the server's administrators can see each person's counts. `
+      : `On this server the counts are for the whole organization and name no one; the server's administrators see only those totals. `) +
+    `The record of each request is deleted after ${days(f.stats.rawDays)}, and the daily totals after ${days(f.stats.dailyDays)}.</p>`
   );
 }
 

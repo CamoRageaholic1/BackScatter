@@ -169,9 +169,23 @@ describe('the trace store settings with a database (backbone step I7)', () => {
     assert.equal(c.traceStore, 'database');
     assert.equal(c.traceTtlMs, 365 * 86_400_000, 'a trace is kept the retention');
     assert.equal(c.traceMaxPerKey, 2000, 'the list and the limits show the quota');
-    assert.deepEqual(redactedConfig(c).store, { org: 'default', migrate: 'check', retentionDays: 365, quotaPerPerson: 2000, bytesPerPerson: 2 * 1024 ** 3, peopleMax: 10000 });
+    assert.deepEqual(redactedConfig(c).store, { org: 'default', migrate: 'check', retentionDays: 365, quotaPerPerson: 2000, bytesPerPerson: 2 * 1024 ** 3, peopleMax: 10000, statsPerPerson: false, statsRawDays: 90, statsDailyDays: 730 });
     const set = testConfig({ DATABASE_URL: URL_, ORG_SLUG: 'gwi-east', DB_MIGRATE: 'auto', TRACE_RETENTION_DAYS: '30', TRACE_QUOTA_PER_PERSON: '5', PEOPLE_MAX: '3' }).database!;
     assert.deepEqual([set.orgSlug, set.migrate, set.retentionDays, set.quotaPerPerson, set.peopleMax], ['gwi-east', 'auto', 30, 5, 3]);
+  });
+
+  it('the usage statistics (backbone step I8): for the organization only, raw events 90 days and daily counts 730 days by default; said at startup', () => {
+    const d = testConfig({ DATABASE_URL: URL_ }).database!;
+    assert.deepEqual([d.statsPerPerson, d.statsRawDays, d.statsDailyDays], [false, 90, 730]);
+    const set = testConfig({ DATABASE_URL: URL_, STATS_PER_PERSON: 'true', STATS_RAW_DAYS: '7', STATS_DAILY_DAYS: '365' }).database!;
+    assert.deepEqual([set.statsPerPerson, set.statsRawDays, set.statsDailyDays], [true, 7, 365]);
+    for (const [k, v] of [['STATS_RAW_DAYS', '0'], ['STATS_RAW_DAYS', '3651'], ['STATS_DAILY_DAYS', '0'], ['STATS_DAILY_DAYS', '1.5'], ['STATS_PER_PERSON', 'maybe']]) {
+      assert.ok(issuesOf({ DATABASE_URL: URL_, [k]: v }).length > 0, `${k}=${v}`);
+    }
+    const line = (env: Record<string, string>) => startupNotices(testConfig({ DATABASE_URL: URL_, ...env })).find((x) => x.level === 'info' && /^Usage statistics are counted/.test(x.msg))?.msg;
+    assert.equal(line({}), 'Usage statistics are counted for the organization only (STATS_PER_PERSON=false); raw events are kept 90 days (STATS_RAW_DAYS), daily counts 730 days (STATS_DAILY_DAYS)');
+    assert.match(line({ STATS_PER_PERSON: 'true', STATS_RAW_DAYS: '1' }) ?? '', /^Usage statistics are counted per person or key \(STATS_PER_PERSON=true: tell the people who use the service\); raw events are kept 1 day /);
+    assert.deepEqual(baseConfig({ STATS_PER_PERSON: 'true', STATS_RAW_DAYS: '7' }).ignoredStoreSettings, ['STATS_PER_PERSON', 'STATS_RAW_DAYS'], 'without a database they change nothing and are named');
   });
 
   it('TRACE_BYTES_PER_PERSON: 2 GiB by default, 0 for no byte limit, never below MAX_UPLOAD_MB, at most 1 TiB, an integer', () => {

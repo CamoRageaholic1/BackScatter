@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildApp } from '../src/http/app.js';
-import { bytesText, fillLegal, legalFacts, ttlText, type LegalFacts } from '../src/web/legal.js';
+import { bytesText, fillLegal, legalFacts, termsVersionOf, ttlText, type LegalFacts } from '../src/web/legal.js';
 import { runtimePackages } from '../scripts/third-party-notices.js';
 import { fakeDeps, fakeSor, KEY, testConfig } from './service-doubles.js';
 import { loadPage } from './page-dom.js';
@@ -70,8 +70,8 @@ describe('Legal dialog', () => {
 
   it('says what the browser stores, key by key, and the page stores exactly those', async () => {
     const d = dialogOf(await pageWith());
-    assert.match(d, /<b>No tracking, no ads, no analytics\.<\/b>/);
-    assert.match(d, /<b>No analytics, ads or third-party trackers\.<\/b>/);
+    assert.match(d, /<b>No tracking, no ads, no outside analytics\.<\/b>/);
+    assert.match(d, /<b>No outside analytics, ads or third-party trackers\.<\/b>/);
     // the page's own storage keys, so this text goes stale loudly if the page starts storing more
     const js = readFileSync(join(process.cwd(), 'src/web/static/app.js'), 'utf8');
     const keys = [...new Set([...js.matchAll(/store\('([^']+)'/g)].map((m) => m[1]))].sort();
@@ -223,7 +223,7 @@ describe('Legal dialog', () => {
   });
 
   it('reads the facts from the configuration', () => {
-    assert.deepEqual(legalFacts(testConfig()), { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null, ai: 'off', review: false, auth: 'apikey', gate: null, idp: [] });
+    assert.deepEqual(legalFacts(testConfig()), { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null, ai: 'off', review: false, auth: 'apikey', gate: null, idp: [], stats: null });
     assert.equal(legalFacts(testConfig(GATE)).gate, 'cloudflare');
     assert.equal(legalFacts(testConfig({ AUTH_MODE: 'local' })).auth, 'local');
     assert.equal(legalFacts(testConfig(ANTHROPIC)).ai, 'anthropic');
@@ -243,7 +243,7 @@ describe('Legal dialog', () => {
   });
 
   it('refuses a template that lost a slot', () => {
-    const f: LegalFacts = { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null, ai: 'off', review: false, auth: 'apikey', gate: null, idp: [] };
+    const f: LegalFacts = { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null, ai: 'off', review: false, auth: 'apikey', gate: null, idp: [], stats: null };
     assert.throws(() => fillLegal('<!--legal:retention-->', f), /missing <!--legal:ai-->/);
     assert.throws(() => fillLegal('<!--legal:ai-->', f), /missing <!--legal:retention-->/);
     assert.throws(() => fillLegal('<!--legal:retention--><!--legal:ai-->', f), /missing <!--legal:access-->/);
@@ -303,7 +303,8 @@ describe('the Privacy text names what else is kept (whole-branch audit, web find
     const a = s.indexOf('<section aria-labelledby="legal-privacy">');
     return s.slice(a, s.indexOf('</section>', a));
   };
-  const base: LegalFacts = { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null, ai: 'off', review: false, auth: 'apikey', gate: null, idp: [] };
+  const base: LegalFacts = { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null, ai: 'off', review: false, auth: 'apikey', gate: null, idp: [], stats: null };
+  const STATS = { perPerson: false, rawDays: 90, dailyDays: 730 };
   it('the cached pictures after a delete, and the account printed as the technician behind a sign-in', () => {
     for (const f of [base, { ...base, onDisk: true }, { ...base, db: true, ttlMin: 365 * 1440, quota: 2000, bytesQuota: 2 * 1024 ** 3 }]) {
       const p = privacy(f);
@@ -326,6 +327,31 @@ describe('the Privacy text names what else is kept (whole-branch audit, web find
     assert.match(off, /One person keeps at most 2000 traces, with no limit on their total size: past that, a new upload is refused, and nothing is deleted to make room\./);
     assert.doesNotMatch(off, /GiB|MiB|bytes of trace files/);
     for (const f of [base, { ...base, onDisk: true }]) assert.doesNotMatch(privacy(f), /One person keeps at most/);
+  });
+  it('with a database: what the usage counts hold and never hold, whether they name anyone, and how long they are kept (backbone step I8)', () => {
+    const db = { ...base, db: true, ttlMin: 365 * 1440, quota: 2000, bytesQuota: 2 * 1024 ** 3 };
+    const org = privacy({ ...db, stats: STATS });
+    assert.match(org, /The server also counts how it is used\./);
+    assert.match(org, /These counts never hold file names or file text, cable or fiber IDs, locations, notes, trace IDs, distances, IP addresses or keys\./);
+    assert.match(org, /On this server the counts are for the whole organization and name no one; the server's administrators see only those totals\./);
+    assert.match(org, /The record of each request is deleted after 90 days, and the daily totals after 730 days\./);
+    assert.doesNotMatch(org, /names the account or key/);
+    const each = privacy({ ...db, stats: { perPerson: true, rawDays: 1, dailyDays: 30 } });
+    assert.match(each, /On this server each count also names the account or key that made the request, and the server's administrators can see each person's counts\./);
+    assert.match(each, /deleted after 1 day, and the daily totals after 30 days\./);
+    for (const f of [base, { ...base, onDisk: true }]) assert.doesNotMatch(privacy(f), /counts how it is used/, 'nothing is counted without a database');
+  });
+  it('reads the statistics settings from the configuration, with a database only', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bsx-legal-stats-'));
+    try {
+      const env = { DATABASE_URL: 'postgres://bsx:pw@db.internal.example:5432/backscatter', BLOB_DIR: join(dir, 'blobs') };
+      assert.deepEqual(legalFacts(testConfig(env)).stats, STATS);
+      assert.deepEqual(legalFacts(testConfig({ ...env, STATS_PER_PERSON: 'true', STATS_RAW_DAYS: '7', STATS_DAILY_DAYS: '365' })).stats, { perPerson: true, rawDays: 7, dailyDays: 365 });
+      assert.notEqual(termsVersionOf(legalFacts(testConfig(env))), termsVersionOf(legalFacts(testConfig({ ...env, STATS_PER_PERSON: 'true' }))), 'counting per person is another text, so the page asks again');
+      assert.equal(legalFacts(testConfig({ STATS_PER_PERSON: 'true' })).stats, null, 'no database, nothing counted');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
   it('reads TRACE_BYTES_PER_PERSON from the configuration, the way the trace count is read', () => {
     const dir = mkdtempSync(join(tmpdir(), 'bsx-legal-db-'));

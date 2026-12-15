@@ -165,3 +165,24 @@ export const TermsAcceptBody = z
     version: z.string().max(32).regex(TERMS_VERSION_RE).describe('The terms version shown on the page, e.g. 2026-11-27+a1b2c3d4'),
   })
   .strict();
+
+// ── administrators (scope admin; with a database only) ──
+
+const StatsDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+
+export const UsageStatsQuery = z
+  .object({
+    from: StatsDay.optional().describe('First day (UTC), YYYY-MM-DD, inclusive. Default: 29 days before to'),
+    to: StatsDay.optional().describe('Last day (UTC), YYYY-MM-DD, inclusive. Default: today'),
+    group: z.enum(['day', 'week', 'month']).optional().default('day').describe('One row per day, per week (from Monday) or per month'),
+    by: z.enum(['org', 'person']).optional().default('org').describe('org: counts for the organization; person: per person or key as well (needs STATS_PER_PERSON=true, else 409 per_person_stats_off)'),
+  })
+  .strict();
+
+export const OutcomeStatsQuery = z
+  .object({
+    from: StatsDay.optional().describe('First day (UTC), YYYY-MM-DD, inclusive. Default: 29 days before to'),
+    to: StatsDay.optional().describe('Last day (UTC), YYYY-MM-DD, inclusive. Default: today'),
+    by: z.enum(['wavelength', 'pulse']).optional().default('wavelength').describe('One row per wavelength or per pulse width (snapped to the standard OTDR values)'),
+  })
+  .strict();

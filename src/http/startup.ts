@@ -59,12 +59,17 @@ export function startupNotices(config: Config): StartupNotice[] {
   if (adminKeys.length) out.push({ level: 'info', msg: `API keys with the admin scope: ${adminKeys.join(', ')}` });
   const roles = config.auth.gate?.roles;
   const adminPeople = !!roles && (roles.admins.length > 0 || !!roles.adminAppRole);
-  // An info line, not a warning, while no admin route exists: then nobody needs an admin, and a warning on every production
-  // start (the EKS default included) would be learned and ignored. Step I8 of the backbone plan, which adds the admin routes,
-  // turns it back into a warning.
+  // The admin routes (usage statistics, people, erase) work with a database only: there nobody being an admin is a warning,
+  // since nobody can see the statistics, turn an account off or erase one. Without a database the routes answer 409
+  // database_required, so the line stays information (a warning on every such production start, the EKS default included,
+  // would be learned and ignored).
   if (config.environment === 'production' && (mode === 'apikey' || mode === 'proxy') && !adminKeys.length && !adminPeople) {
     const how = mode === 'proxy' ? 'Name one in AUTH_ADMINS or AUTH_ADMIN_ROLE, or give an API key :admin in API_KEYS' : 'Give an API key :admin in API_KEYS';
-    out.push({ level: 'info', msg: `No admin is configured: nobody can use /v1/admin. ${how} (docs/auth.md, Roles)` });
+    out.push(
+      config.traceStore === 'database'
+        ? { level: 'warn', msg: `No admin is configured: nobody can see the usage statistics, list people, turn an account off or erase one (/v1/admin). ${how} (docs/auth.md, Roles)` }
+        : { level: 'info', msg: `No admin is configured: nobody can use /v1/admin. ${how} (docs/auth.md, Roles)` },
+    );
   }
   for (const name of config.ignoredStoreSettings) {
     out.push({ level: 'warn', msg: config.traceStore === 'database' ? `${name} is ignored with a database: it is a limit of the memory store (the analysis cache is held to TRACE_MAX_MB)` : `${name} is ignored without DATABASE_URL: it applies only to traces kept in a database` });
@@ -78,6 +83,8 @@ export function startupNotices(config: Config): StartupNotice[] {
     const d = config.database;
     if (config.traceStore === 'database') {
       out.push({ level: 'info', msg: `Traces are kept in the database (organization ${d.orgSlug}) with their files under BLOB_DIR, for ${d.retentionDays} day${d.retentionDays === 1 ? '' : 's'} after their last upload, at most ${d.quotaPerPerson} per person or key (a new upload past it is refused), at most ${d.peopleMax} people; migrations: ${d.migrate === 'auto' ? 'applied at startup (DB_MIGRATE=auto)' : 'checked, applied by "bsx db migrate" (DB_MIGRATE=check)'}` });
+      // What the usage statistics record (src/db/usage.ts): per person only when the operator switched it on.
+      out.push({ level: 'info', msg: `Usage statistics are counted ${d.statsPerPerson ? 'per person or key (STATS_PER_PERSON=true: tell the people who use the service)' : 'for the organization only (STATS_PER_PERSON=false)'}; raw events are kept ${d.statsRawDays} day${d.statsRawDays === 1 ? '' : 's'} (STATS_RAW_DAYS), daily counts ${d.statsDailyDays} day${d.statsDailyDays === 1 ? '' : 's'} (STATS_DAILY_DAYS)` });
     }
     // In any environment, for a database off this machine (production refuses it without DB_ALLOW_INSECURE_TLS=true).
     if (!config.database.local && config.database.ssl !== 'verify-full') {
