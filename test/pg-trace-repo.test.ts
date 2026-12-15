@@ -28,6 +28,7 @@ import { contractSuite, raceSuite } from './suites/repo-contract.js';
 import { latencySuite } from './suites/repo-latency.js';
 import { httpDbSuite } from './suites/http-db.js';
 import { httpStatsSuite } from './suites/http-stats.js';
+import { httpEraseSuite } from './suites/http-erase.js';
 
 const tdb: TestDb = await sharedTestDb();
 after(async () => tdb.close());
@@ -42,6 +43,8 @@ askPinDeleteSuite(kit);
 httpDbSuite(tdb);
 // Usage statistics over HTTP (backbone step I8).
 httpStatsSuite(tdb);
+// Deleting all of one's traces and erasing people (backbone step I9, ISC-56).
+httpEraseSuite(tdb);
 
 // ── what only the database driver has to show ──
 

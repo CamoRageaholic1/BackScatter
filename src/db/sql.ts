@@ -56,11 +56,12 @@ export const PRINCIPAL_BY_PERSON = `SELECT id, kind FROM principals WHERE org_id
 export const PRINCIPAL_INSERT = `INSERT INTO principals (org_id, kind, issuer, subject, owner_key) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`;
 
 /**
- * One principal's uploads one at a time (the quota count and the insert it allows). FOR NO KEY UPDATE, not FOR UPDATE: it
- * still makes a second upload by the same principal wait, but not an insert of a row that names the principal by a
- * foreign key (a statistics row, the terms update), which takes FOR KEY SHARE.
+ * One principal's uploads one at a time (the quota count and the insert it allows), and its deletions of all its traces.
+ * FOR NO KEY UPDATE, not FOR UPDATE: it still makes a second upload by the same principal wait, but not an insert of a row
+ * that names the principal by a foreign key (a statistics row, the terms update), which takes FOR KEY SHARE. The status
+ * comes back so an upload admitted just before an administrator turned the account off or erased it stores nothing.
  */
-export const PRINCIPAL_LOCK = `SELECT id FROM principals WHERE id = $1 FOR NO KEY UPDATE`;
+export const PRINCIPAL_LOCK = `SELECT id, status FROM principals WHERE id = $1 FOR NO KEY UPDATE`;
 
 // ── admission: who a request is, recorded on first sight (src/db/principals.ts) ──
 // The day is the database's UTC date, so every instance agrees on it. Display fields (email, name) and the role are
@@ -194,6 +195,15 @@ WHERE org_id = $2 AND owner_id = $3 AND expires_at > c.t`;
 export const TRACE_DELETE = `WITH c AS (SELECT date_trunc('milliseconds', coalesce($1::timestamptz, now())) AS t)
 DELETE FROM traces USING c
 WHERE org_id = $2 AND owner_id = $3 AND id = $4
+RETURNING sha256, (expires_at > c.t) AS live`;
+
+/**
+ * Delete at most $4 of one owner's traces, expired or not (DELETE /v1/me/traces, an administrator's erase), under the
+ * owner's lock (PRINCIPAL_LOCK). The bytes they used come back so their blob counts can go down.
+ */
+export const TRACE_DELETE_ALL = `WITH c AS (SELECT date_trunc('milliseconds', coalesce($1::timestamptz, now())) AS t)
+DELETE FROM traces USING c
+WHERE org_id = $2 AND owner_id = $3 AND id IN (SELECT id FROM traces WHERE org_id = $2 AND owner_id = $3 ORDER BY id LIMIT $4)
 RETURNING sha256, (expires_at > c.t) AS live`;
 
 // ── retention (src/db/pg-trace-repo.ts, sweepExpired) ──
@@ -362,3 +372,37 @@ export const USAGE_EVENTS_PRUNE = `DELETE FROM usage_events WHERE id IN (SELECT 
 
 /** STATS_DAILY_DAYS: at most $3 of the organization's ($1) daily rows for days more than $2 days before today (UTC). */
 export const USAGE_DAILY_PRUNE = `DELETE FROM usage_daily WHERE ctid IN (SELECT ctid FROM usage_daily WHERE org_id = $1 AND day < (now() AT TIME ZONE 'UTC')::date - $2::integer LIMIT $3)`;
+
+// ── the administrator's people list and account changes (src/db/people.ts) ──
+// One organization's rows ($1) only. No statement here reads a trace, a file or a statistics count.
+
+/** The organization's people and keys, newest first, at most $2; only those with status $3 when it is given. */
+export const PEOPLE_LIST = `SELECT id, kind, issuer, subject, owner_key, email, display_name, role, role_source, status, last_seen_day::text AS last_seen_day, created_at
+FROM principals
+WHERE org_id = $1 AND ($3::text IS NULL OR status = $3::text)
+ORDER BY created_at DESC, id DESC
+LIMIT $2`;
+
+/** How many people and keys the organization has, per status (the list's totals). */
+export const PEOPLE_TOTALS = `SELECT status, count(*)::integer AS n FROM principals WHERE org_id = $1 GROUP BY status`;
+
+/**
+ * One principal of the organization by id ($2), locked for an account change: the same lock an upload takes
+ * (PRINCIPAL_LOCK), so a change waits for an upload in progress and the next upload sees the new status.
+ */
+export const PERSON_LOCK = `SELECT id, kind, issuer, subject, owner_key, email, display_name, role, role_source, status, last_seen_day::text AS last_seen_day, created_at
+FROM principals WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE`;
+
+/** Turn an account on or off ($3: active or disabled). An erased account stays erased. */
+export const PERSON_STATUS = `UPDATE principals SET status = $3 WHERE org_id = $1 AND id = $2 AND status <> 'erased' AND $3::text IN ('active', 'disabled')`;
+
+/**
+ * Erase an account: refused from now on (status erased, which nothing turns back), and the email, name, last sign-in day
+ * and terms agreement from sign-in forgotten. The issuer and subject (or the key's id) stay, so the same sign-in is
+ * still refused and is not recorded again as a new person.
+ */
+export const PERSON_ERASE = `UPDATE principals SET status = 'erased', email = NULL, display_name = NULL, last_seen_day = NULL, terms_version = NULL, terms_accepted_at = NULL
+WHERE org_id = $1 AND id = $2`;
+
+/** An erased principal's raw usage events (STATS_PER_PERSON). The daily totals stay, under the principal's id alone. */
+export const USAGE_EVENTS_FORGET = `DELETE FROM usage_events WHERE org_id = $1 AND principal_id = $2`;

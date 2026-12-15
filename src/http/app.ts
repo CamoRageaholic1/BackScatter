@@ -24,6 +24,7 @@ import { isStorageFull, type BlobStore } from '../blob-store.js';
 import { openBackbone, type Backbone, type SweepResult } from '../db/backbone.js';
 import { DbError, type Db } from '../db/db.js';
 import type { AdmitInfo } from '../db/principals.js';
+import { erasePerson, listPeople, setPersonStatus } from '../db/people.js';
 import { outcomeCounts, usageCounts, usageWindow, type UsageAction, type UsageOutcome } from '../db/usage.js';
 import { TraceStore, type StoredTrace } from '../store.js';
 import { MemoryTraceRepo, type TraceRepo } from '../trace-repo.js';
@@ -55,7 +56,7 @@ import { fillLegal, legalFacts, termsVersionOf } from '../web/legal.js';
 import { SECURITY_TXT_EXPIRES, SECURITY_TXT_PATH, securityTxt, securityTxtNeedsRenewal } from '../web/security-txt.js';
 import { PUBLIC_ASSET_ROUTES, registerAssets } from '../web/assets.js';
 import { buildOpenApi } from './openapi.js';
-import { AskJsonBody, PlotQuery, ReviewBody, CableBody, CableReportBody, ExpectedLengthBody, CompareBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, OutcomeStatsQuery, QualityQuery, ReportQuery, SamplesQuery, TermsAcceptBody, TraceIdParam, UploadQuery, UsageStatsQuery } from './schemas.js';
+import { AskJsonBody, PlotQuery, ReviewBody, CableBody, CableReportBody, ExpectedLengthBody, CompareBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, OutcomeStatsQuery, PeopleQuery, PersonParam, PersonStatusBody, QualityQuery, ReportQuery, SamplesQuery, TermsAcceptBody, TraceIdParam, UploadQuery, UsageStatsQuery } from './schemas.js';
 import { addressKey, BodyBudget, corsHeaders, crossSiteWrite, hostAllowed, JSON_CSP, peerIsLocal, presentedKey, RateLimiter, securityHeaders } from './security.js';
 import { Gate, looksLikeJwt, type FetchText } from './gate.js';
 
@@ -162,6 +163,7 @@ const USAGE_ROUTES = new Map<string, UsageAction>([
   ['POST /v1/ask', 'ask'],
   ['POST /v1/traces/:id/review', 'review'],
   ['DELETE /v1/traces/:id', 'delete'],
+  ['DELETE /v1/me/traces', 'delete'],
   ['POST /v1/traces/:id/labels', 'label'],
   ['DELETE /v1/traces/:id/labels', 'label'],
   ['POST /v1/traces/:id/events', 'event_add'],
@@ -189,9 +191,9 @@ const failedAs = (err: unknown): string => (err instanceof ServiceError ? err.co
  * The requests that write an audit record: refused with 503 audit_unavailable while the audit file cannot be written. HEAD on
  * an export runs its GET handler (Fastify's HEAD routes), so it writes the record too.
  */
-export const AUDITED_ROUTE = /^(POST \/v1\/(traces|ask|compare|cable|cable\/report\.(pdf|csv)|traces\/:id\/(labels|events|review|grade)|terms\/accept)|PUT \/v1\/traces\/:id\/expected-length|DELETE \/v1\/traces\/:id(\/labels|\/events\/:eventId)?|(GET|HEAD) \/v1\/traces\/:id\/(report\.pdf|events\.csv|labeled\.sor|plot\.png)|POST \/mcp)$/;
-/** An upload, a deletion or a change to a trace: these records also carry the client's address. */
-const WRITE_ACTIONS = new Set<string>(['upload', 'delete', 'label', 'event_add', 'event_remove', 'expected_length']);
+export const AUDITED_ROUTE = /^(POST \/v1\/(traces|ask|compare|cable|cable\/report\.(pdf|csv)|traces\/:id\/(labels|events|review|grade)|terms\/accept|admin\/people\/:personId\/erase)|PUT \/v1\/traces\/:id\/expected-length|PATCH \/v1\/admin\/people\/:personId|DELETE \/v1\/(me\/traces|traces\/:id(\/labels|\/events\/:eventId)?)|(GET|HEAD) \/v1\/(traces\/:id\/(report\.pdf|events\.csv|labeled\.sor|plot\.png)|admin\/people)|POST \/mcp)$/;
+/** An upload, a deletion, a change to a trace or an administrator's account change: these records also carry the client's address. */
+const WRITE_ACTIONS = new Set<string>(['upload', 'delete', 'label', 'event_add', 'event_remove', 'expected_length', 'person_status', 'erase']);
 
 /**
  * The scope a route needs: read (status, own traces, measuring, grading, exports), locate (upload, labels,
@@ -930,9 +932,9 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   });
 
   // ── administrators: everything under /v1/admin needs the admin scope (scopeFor), and a database ──
-  /** The admin routes read the database: without one there are no statistics to show. */
+  /** The admin routes read the database: without one there are no statistics and no people to show. */
   const needDb = (): Backbone => {
-    if (!backbone || !config.database) throw new ServiceError(409, 'database_required', 'This needs a database (DATABASE_URL): without one the service keeps no usage statistics.');
+    if (!backbone || !config.database) throw new ServiceError(409, 'database_required', 'This needs a database (DATABASE_URL): without one the service keeps no usage statistics and no list of people.');
     return backbone;
   };
   // Counts per day, week or month from the daily rollup: fixed words and numbers only (src/db/usage.ts).
@@ -947,6 +949,53 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     const rows = await usageCounts(b.db, b.orgId, { ...w, group: q.group, by: q.by });
     return { from: w.from, to: w.to, group: q.group, by: q.by, rows };
   });
+  // The people list and account changes (src/db/people.ts). Each is audited, a refused change too, by the account's id.
+  const personIdOf = (req: FastifyRequest): string => {
+    const r = PersonParam.safeParse(req.params);
+    if (!r.success) throw new ServiceError(400, 'invalid_person_id', 'An account id is the lower-case UUID GET /v1/admin/people shows.');
+    return r.data.personId;
+  };
+  /** An administrator does not turn off or erase their own account here: another administrator can, so one always remains. */
+  const notSelf = (req: FastifyRequest, id: string) => {
+    if (req.principalId === id) throw new ServiceError(409, 'cannot_change_self', 'You cannot turn off or erase your own account. Another administrator can.');
+  };
+  app.get('/v1/admin/people', async (req) => {
+    const b = needDb();
+    const q = parse(PeopleQuery, req.query);
+    const r = await listPeople(b.db, b.orgId, { limit: q.limit, ...(q.status ? { status: q.status } : {}) });
+    auditFor(req)({ action: 'people_list', count: r.people.length });
+    return { people: r.people, count: r.people.length, totals: r.totals };
+  });
+  app.patch('/v1/admin/people/:personId', async (req) => {
+    const b = needDb();
+    const id = personIdOf(req);
+    const body = parse(PersonStatusBody, req.body);
+    try {
+      notSelf(req, id);
+      const r = await setPersonStatus(b.db, b.orgId, id, body.status);
+      if (!r.ok) throw new ServiceError(r.status, r.code, r.message);
+      auditFor(req)({ action: 'person_status', person_id: id, account: body.status, ok: true, ...(r.changed ? {} : { status: 'unchanged' }) });
+      return { person: r.person };
+    } catch (err) {
+      auditFor(req)({ action: 'person_status', person_id: id, account: body.status, ok: false, status: failedAs(err) });
+      throw err;
+    }
+  });
+  app.post('/v1/admin/people/:personId/erase', async (req) => {
+    const b = needDb();
+    const id = personIdOf(req);
+    try {
+      notSelf(req, id);
+      const r = await erasePerson(b.db, b.repo, { id: b.orgId, slug: b.orgSlug }, id);
+      if (!r.ok) throw new ServiceError(r.status, r.code, r.message);
+      auditFor(req)({ action: 'erase', person_id: id, account: 'erased', ok: true, count: r.deleted.traces });
+      return { person: r.person, deleted: r.deleted };
+    } catch (err) {
+      auditFor(req)({ action: 'erase', person_id: id, ok: false, status: failedAs(err) });
+      throw err;
+    }
+  });
+
   // The answers the service gave (break, reaches, cannot tell; pass, fail, not graded) per wavelength or pulse width.
   app.get('/v1/admin/stats/outcomes', async (req) => {
     const b = needDb();
@@ -1089,6 +1138,13 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     if (!(await repo.delete(principalOf(req), id))) throw new ServiceError(404, 'trace_not_found', `No trace ${id}.`);
     auditFor(req)({ action: 'delete', trace_id: id });
     return reply.code(204).send();
+  });
+  // Every trace this key or person keeps, expired or not, and (with a database) the stored files only they used; another
+  // key's or person's traces, and a file another still uses, stay. Audited as delete with the count (ISC-56).
+  app.delete('/v1/me/traces', async (req) => {
+    const n = await repo.deleteAll(principalOf(req));
+    auditFor(req)({ action: 'delete', count: n });
+    return { deleted: n };
   });
 
   // ── the OTDR workbench ──
