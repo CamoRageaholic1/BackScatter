@@ -1,15 +1,17 @@
 /**
  * The Legal dialog's facts about this server. The privacy and security text in index.html has slots that
  * are filled from the running configuration, so the notice says what this server actually does: how long
- * uploaded traces are kept and where, which AI service (if any) receives data, who can get in (access key,
+ * uploaded traces are kept and where, which AI service (if any) receives data and the host in between when the
+ * requests do not go to the provider's own address, who can get in (access key,
  * sign-in, this computer only, or no sign-in on a test server), which cookies are involved (none from this
  * server; a sign-in service sets its own), the same in one sentence for the storage notice bar, and the
  * terms version the page asks a person to agree to. Every slot text is fixed here; only whole numbers (the minutes, and
- * with a database the most traces and bytes one person keeps) come from the configuration, and nothing from a request or
- * a file reaches the page this way.
+ * with a database the most traces and bytes one person keeps), the operator's name and contact, and the AI endpoint's host
+ * come from the configuration (each checked at startup, and escaped), and nothing from a request or a file reaches the page
+ * this way.
  */
 import { createHash } from 'node:crypto';
-import { reviewAvailable, type Config } from '../config.js';
+import { ANTHROPIC_HOST, BEDROCK_MANTLE_URL_RE, reviewAvailable, type Config } from '../config.js';
 import type { GatePreset } from '../http/gate.js';
 import { TERMS_VERSION } from './terms.js';
 
@@ -26,6 +28,13 @@ export interface LegalFacts {
   bytesQuota: number | null;
   /** The AI service that receives data, or 'off' when none is set up (no provider, or no key). */
   ai: 'anthropic' | 'bedrock_mantle' | 'off';
+  /**
+   * The host the requests to the AI service go to when it is not the provider's own address (api.anthropic.com, or
+   * bedrock-mantle.<region>.api.aws), else null: in production a host named in AI_ALLOWED_HOSTS that the base URL points at
+   * (a gateway), outside production any host the base URL names. A host listed in AI_ALLOWED_HOSTS that the base URL does
+   * not use receives nothing, so it is not named. URL.host form (lower case, punycode, no default port).
+   */
+  aiVia: string | null;
   /** The AI second opinion is available (Anthropic only). */
   review: boolean;
   /** AUTH_MODE. */
@@ -49,6 +58,7 @@ export function legalFacts(config: Config): LegalFacts {
     quota: config.traceStore === 'database' ? config.traceMaxPerKey : null,
     bytesQuota: config.traceStore === 'database' && config.database ? config.database.bytesPerPerson : null,
     ai,
+    aiVia: aiViaOf(config, ai),
     review: reviewAvailable(config).available,
     auth: config.auth.mode,
     gate: config.auth.mode === 'proxy' && config.auth.gate ? config.auth.gate.preset : null,
@@ -56,6 +66,18 @@ export function legalFacts(config: Config): LegalFacts {
     vendor: config.legal.name,
     contact: config.legal.contact,
   };
+}
+
+function aiViaOf(config: Config, ai: LegalFacts['ai']): string | null {
+  if (ai === 'off') return null;
+  let u: URL;
+  try {
+    u = new URL(config.ai.baseUrl);
+  } catch {
+    return null;
+  }
+  const own = ai === 'anthropic' ? u.host === ANTHROPIC_HOST : BEDROCK_MANTLE_URL_RE.test(config.ai.baseUrl);
+  return own ? null : u.host;
 }
 
 function idpOf(config: Config): LegalFacts['idp'] {
@@ -138,6 +160,10 @@ function ai(f: LegalFacts): string {
         '<li><b>Get a second opinion</b> always sends the text it finds in the file (the file name, cable and fiber IDs, the A and B locations, the operator name, comments and the event comments stored in the file) and two pictures of the trace.</li>'
       : '<li>text stored in the file, which can include cable and fiber IDs, the A and B locations, the operator name, comments, the OTDR maker and the test date.</li>') +
     '</ul>' +
+    (f.aiVia
+      ? `<p>The server does not send this data to ${who.name}'s own address: it sends it to <code>${esc(f.aiVia)}</code>, a service this server's operator set up in between (such as a gateway that passes it on to ${who.name}). ` +
+        'That service receives the same data. Ask whoever runs this server who runs that service and what it keeps.</p>'
+      : '') +
     `<p>${who.name} handles that data under its own ${who.terms} and ${who.privacy}. ` +
     'Changing the distance unit, measuring, grading and the reports never call the AI.</p>'
   );
@@ -200,7 +226,7 @@ function notice(f: LegalFacts): string {
     : `${keep} No cookies, no tracking, no ads.`;
 }
 
-/** Text for the page: the configuration checks both settings, and this escapes them all the same. */
+/** Text for the page: the configuration checks these settings, and this escapes them all the same. */
 function esc(t: string): string {
   return t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
@@ -215,9 +241,10 @@ const FILLED: Record<string, (f: LegalFacts) => string> = { retention, ai, acces
 /**
  * The terms version this server asks a person to agree to: TERMS_VERSION (the fixed wording, pinned in
  * test/legal-terms.test.ts), then `+` and 8 hex of the sha256 of the texts its settings fill in (where traces are kept and
- * for how long, the AI service, who can get in, the cookies, the notice, who offers this copy and the contact). A setting
- * that changes what the terms or the Privacy section say (an AI service turned on, a database, another retention, another
- * LEGAL_NAME or CONTACT_EMAIL) is a new version, so the page asks again and the
+ * for how long, the AI service and the host in between, who can get in, the cookies, the notice, who offers this copy and
+ * the contact). A setting that changes what the terms or the Privacy section say (an AI service turned on, an AI endpoint
+ * on another host, a database, another retention, another LEGAL_NAME or CONTACT_EMAIL) is a new version, so the page asks
+ * again and the
  * terms_accept record names the text that was shown.
  */
 export function termsVersionOf(f: LegalFacts): string {
