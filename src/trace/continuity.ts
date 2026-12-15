@@ -5,12 +5,16 @@
  *
  *   reaches      the light is seen to the expected far end, within the allowance for records that are a
  *                little off (2 % of the expected distance, at least 50 m) or within the shot's own +/- (one
- *                pulse width, or the sample spacing); or the trace runs past the range
+ *                pulse width, or the sample spacing); or the trace runs past the range with no end found
+ *                (a trace that does not reach the noise floor gets an end at the end of the record instead)
  *   break        the light ends short of it by more than the end tolerance, cleanly: no continuity (FAIL)
  *   cannot_tell  not a break and not reaching, never a PASS: the light is seen short of the far end at an
  *                end that is not proof of a break (a fade, an OTDR end not seen on the trace, an end the
  *                analysis could not confirm), or the shortfall is past the allowance and the shot's +/-
- *                but inside what the pulse cannot resolve (4 pulse widths)
+ *                but inside what the pulse cannot resolve (4 pulse widths); or the record ends before the
+ *                trace comes down to the noise floor (the range set shorter than the fiber): the light is seen
+ *                to the end of the record (an end flagged end-of-record), which proves no break, and with no
+ *                floor on the record nothing proves the light reaching either, wherever the record ends
  *
  * The end tolerance is the same number the fault pick has always used: max(2 % of the expected distance,
  * 50 m, 4 pulse widths, 2 sample spacings). The analysis (src/trace/analyze.ts) sets the flags read here;
@@ -26,6 +30,21 @@ export const notSeenOnTrace = (e: TraceEvent): boolean => e.flags.includes('end-
 /** An end that is not proof of a break: a fade into the noise, an OTDR end not seen on the trace, or an end the analysis could not confirm. */
 export const endUnconfirmed = (e: TraceEvent): boolean =>
   e.flags.includes('in-noise') || e.flags.includes('near-noise') || e.flags.includes('end-unconfirmed') || notSeenOnTrace(e);
+
+/**
+ * An end at the end of the record: the trace never comes down to the noise floor, so the light is seen to the last
+ * sample and no further (src/trace/analyze.ts, "The end of the record"). The analysis flags it end-unconfirmed too.
+ */
+export const atEndOfRecord = (e: TraceEvent): boolean => e.flags.includes('end-of-record');
+
+/**
+ * The record ends before the trace comes down to the noise floor, and the light is last seen at its end: the floor the
+ * analysis has is the trace's own last samples, so nothing on the trace proves light against one (no reaching without
+ * a reflection that proves it) and no end at the edge of the record proves a break.
+ */
+export function recordEndsLit(t: AnalyzedTrace): boolean {
+  return (t.events ?? []).some((e) => e.type === 'end' && atEndOfRecord(e));
+}
 
 /**
  * The analysis ran out of its work bound and stopped reading (src/trace/analyze.ts ANALYSIS_WORK): it proves no light
@@ -218,7 +237,10 @@ export function continuityOfEnd(t: AnalyzedTrace, end: TraceEvent | null, expect
   const c = continuityOfEnd0(t, end, expectedEndM);
   // "Reaches" is a positive proof: fiber-like backscatter seen without a gap to within the allowance of the
   // expected end (AnalyzedTrace.lightProvenToM). Without it the answer is never reaches, only cannot tell.
-  if (c === 'reaches' && t.lightProvenToM !== undefined) {
+  // (a real analysis leaves lightProvenToM out when it found no proof; a record that ends before the trace reaches the
+  // noise floor has no floor to prove it against, so there the absence counts as no proof whatever the field says.
+  // Elsewhere the field's absence is still read as "not checked", which the hand-built traces in the tests rely on.)
+  if (c === 'reaches' && (t.lightProvenToM !== undefined || recordEndsLit(t))) {
     const a = endAllowance(t, expectedEndM);
     if (expectedEndM - proofOfLightM(t) > Math.max(a.recordsM, a.plusMinusM)) return 'cannot_tell';
   }
