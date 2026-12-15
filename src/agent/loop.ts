@@ -31,6 +31,7 @@ import { compactFinding } from '../tools/compact.js';
 import { callTool, getTool, jsonSchemaFor, ReportFindingSchema, toolResultText, toolsFor, type ReportFinding } from '../tools/defs.js';
 import { describeEvent } from '../tools/finding.js';
 import { brief, cleanList, cleanText } from '../tools/sanitize.js';
+import { cleanReviewText } from './model-text.js';
 import { getStored, sameStoredTrace, ServiceError } from '../tools/service.js';
 import type { ServiceCtx } from '../tools/types.js';
 import { fmtDist, withDefaultUnits } from '../units.js';
@@ -81,6 +82,8 @@ const TRACE_ERR = {
 const ERR_CODE_RE = /^[a-z][a-z0-9_]{0,39}$/;
 const traceErrorCode = (code: string): string => (ERR_CODE_RE.test(code) ? code : 'tool_error');
 const MAX_REJECTED_REPORTS = 2;
+/** The model's note when scrubbing left nothing readable: the numbers and verdict it held are the code's to give. */
+const NOTE_EMPTY = "The AI's note held only distances, numbers or verdict words, which the answer above gives from the code, so it is not shown.";
 const FINDING_TOOLS = new Set(['find_fault', 'describe_event']);
 
 /**
@@ -470,7 +473,9 @@ async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: strin
     // The model's own words are shown only when its pick was accepted cleanly: after a disagreement or a
     // rejected report they may carry injected text, so they are withheld.
     const WITHHELD = "The AI's own note was withheld because its pick disagreed with the deterministic finding or it reported a finding no tool produced.";
-    const modelNote = cleanText(report.explanation, 1200);
+    // The note is scrubbed like the second opinion (owner, 2026-12-15): no distance, loss, number or verdict word, which the
+    // answer beside it gives from the code; event ids (sor-3) and wavelengths stay. A note with nothing else left says so.
+    const modelNote = cleanReviewText(report.explanation, 1200, NOTE_EMPTY);
     const d = det?.finding ?? null;
     const agrees = !!d && d.trace_id === hit.args.trace_id && d.event_id.toLowerCase() === hit.args.event_id.toLowerCase();
 

@@ -30,13 +30,17 @@ const PINNED_TERMS: Record<string, string> = {
   // under the earlier text, so the version stays)
   // re-pinned before any release (wd-fixes follow-ups): the dialog's key help no longer says the key is never saved, and
   // the Privacy section names the measuring threads' sample cache (nothing was released, so the version stays)
-  '2026-11-27': '1e09483604fb1fdd6ddd42e9ffe9eeb9ee2361aaf811730551a031ecc6d9d022',
+  // re-pinned before any release (owner, 2026-12-15): the party to the terms and the contact are the operator's LEGAL_NAME and
+  // CONTACT_EMAIL slots, no person is named, and a paragraph says what the terms allow (use of this copy, no right to the
+  // source). Nothing was released under the earlier text, so the version stays; it moves to the release date at release
+  '2026-11-27': '89ff2d1a813db94f3909f538e5b96b583e4667ec54886c75954be7cfd0ae75c9',
 };
 
 /**
  * The Privacy section as a person reads it. Its two slots (where traces are kept, which AI service gets data and what it
  * gets) are filled from src/web/legal.ts, so the raw template above cannot pin them. One hash per way the slots read: the
- * AI service (none, Anthropic, Bedrock) with and without the second opinion, and traces in memory, on disk or in the database. A change to
+ * AI service (none, Anthropic, Bedrock) with and without the second opinion, and traces in memory, on disk or in the database,
+ * and each AI service through a host in between (the sentence that says so, without naming the host, reads the same with any retention). A change to
  * any of that text needs a new TERMS_VERSION and its own entry here, like the table above. Never edit a past entry.
  */
 const PINNED_PRIVACY_SHOWN: Record<string, Record<string, string>> = {
@@ -75,8 +79,17 @@ const PINNED_PRIVACY_SHOWN: Record<string, Record<string, string>> = {
     'Bedrock, traces in the database with no byte limit': 'c9d2e94c3313b2bf99066f613b96f84a8769c7caa3bfcb43be5c84034089f81d',
     'Bedrock with second opinion, traces in the database': '30d25688fcbef48f0cf193e9364941cc3f555bd348f794e0916b5d463fbfef18',
     'Bedrock with second opinion, traces in the database with no byte limit': 'fce57ecd60bcab4b9b8e09513808e1c734c23b9aae0e987ef86d95295967c3c4',
+    // added 2026-12-15, before any release: with the AI endpoint on a host in between (a gateway named in AI_ALLOWED_HOSTS)
+    // the Privacy section names that host; the readings above are unchanged, and nothing was released under this version
+    // re-pinned the same day (lead, 2026-12-15): the sentence no longer prints the gateway's host, since the dialog is public
+    'Anthropic through a host in between, traces in memory': '2d08860c6de102dd2f5610daa9b459fc4c915e8ede3bb1da6478046cfcb904b6',
+    'Anthropic with second opinion through a host in between, traces in memory': '720102d582e0df84d1957ed9c09a0b6c3c09a61062ed6f02141ad689c7a9caa0',
+    'Bedrock through a host in between, traces in memory': '0d5908c1d4447318e565fc3debba05d1a6e2bd9f4c709058c77e739f592a46b6',
+    'Bedrock with second opinion through a host in between, traces in memory': '2b890cfff277bb20ba1b693d067c9899a9121ca4fe91536c2f96ef90e99b04e6',
   },
 };
+/** A gateway host as AI_ALLOWED_HOSTS names it (fictional). */
+const VIA = 'ai-gw.northline.example:8443';
 const AI_MODES: Array<[string, LegalFacts['ai'], boolean]> = [
   ['no AI', 'off', false],
   ['Anthropic', 'anthropic', false],
@@ -98,7 +111,11 @@ const KEPT: Array<[string, Pick<LegalFacts, 'ttlMin' | 'onDisk' | 'db' | 'quota'
 function privacyCases(): Array<[string, LegalFacts]> {
   const out: Array<[string, LegalFacts]> = [];
   for (const [aiLabel, ai, review] of AI_MODES) {
-    for (const [keptLabel, kept] of KEPT) out.push([`${aiLabel}, traces ${keptLabel}`, { ...kept, ai, review, auth: 'apikey', gate: null, idp: [] }]);
+    for (const [keptLabel, kept] of KEPT) out.push([`${aiLabel}, traces ${keptLabel}`, { ...kept, ai, aiVia: null, review, auth: 'apikey', gate: null, idp: [], vendor: 'CamoZeroDay', contact: 'security@osisekfamily.com' }]);
+  }
+  // The AI endpoint on a host in between (a gateway named in AI_ALLOWED_HOSTS): one more sentence, the same with any retention.
+  for (const [aiLabel, ai, review] of AI_MODES.filter(([, x]) => x !== 'off')) {
+    out.push([`${aiLabel} through a host in between, traces in memory`, { ...KEPT[0]![1], ai, aiVia: VIA, review, auth: 'apikey', gate: null, idp: [], vendor: 'CamoZeroDay', contact: 'security@osisekfamily.com' }]);
   }
   return out;
 }
@@ -211,10 +228,10 @@ describe('terms of use: a click to accept', () => {
     assert.ok(w.startsWith('NO WARRANTY. To the extent the law allows, BackScatteR is provided "as is"'), 'claims no more than the law permits');
     for (const p of ['"as is" and "as available"', 'express or implied', 'All warranties are disclaimed', 'implied warranty of merchantability', 'implied warranty of fitness for a particular purpose', 'warranty of accuracy or of non-infringement']) assert.ok(w.includes(p), p);
     for (const p of [
-      'To the fullest extent the law allows, David Osisek is not liable', 'indirect, incidental, special, consequential or punitive damages',
+      'To the fullest extent the law allows, CamoZeroDay is not liable', 'indirect, incidental, special, consequential or punitive damages',
       'lost profits, lost data, repair or excavation costs, truck rolls or service outages', 'arising from your use of BackScatteR or your reliance on its results',
       'including for direct damages, it is limited in total to the amount you paid to use BackScatteR, if any', 'contract, warranty, strict liability or negligence',
-      'the negligence (carelessness) of David Osisek himself', 'Nothing in these terms limits or excludes any liability that the law does not allow to be limited or excluded', 'gross negligence',
+      'the negligence (carelessness) of CamoZeroDay', 'Nothing in these terms limits or excludes any liability that the law does not allow to be limited or excluded', 'gross negligence',
     ]) assert.ok(l.includes(p), p);
     const css = readFileSync(join(process.cwd(), 'src/web/static/app.css'), 'utf8');
     assert.match(css, /\.legal-body \.legal-conspicuous \{ font-size: var\(--fs-4\);[^}]*border: 2px solid/, 'larger type than the text around it, set off in a box');
@@ -508,7 +525,7 @@ describe('cookies and the storage notice, by auth mode', () => {
     assert.deepEqual(legalFacts(testConfig(GATE)).idp, []);
     assert.equal(legalFacts(testConfig(GATE)).gate, 'cloudflare');
     const f = { ...legalFacts(testConfig()), auth: 'proxy' as const, gate: 'oidc' as const, idp: ['Microsoft' as const] };
-    const all = '<!--legal:retention--><!--legal:ai--><!--legal:access--><!--legal:cookies--><!--legal:notice--><!--legal:version-->';
+    const all = '<!--legal:retention--><!--legal:ai--><!--legal:access--><!--legal:cookies--><!--legal:notice--><!--legal:vendor--><!--legal:contact--><!--legal:version-->';
     assert.match(fillLegal(all, f), /through a sign-in service, the sign-in proxy, which sets its own cookie[^.]*\. While you sign in, Microsoft sets its own cookies too\./);
     assert.match(fillLegal(all, { ...f, gate: 'iap', idp: ['Google'] }), /Google Identity-Aware Proxy, which sets its own cookie[^.]*\. While you sign in, Google sets its own cookies too\./);
   });

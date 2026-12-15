@@ -88,8 +88,9 @@ async function assertAgree(a: App, page: Page, id: string, unit: 'ft' | 'm', wan
     assert.ok(k !== null && Math.abs(k - want) < 0.1, `${why}: the server keeps about ${want} m (it keeps ${k})`);
     assert.ok(box !== null && Math.abs(box - k) < 1e-6, `${why}: the box shows the server's ${k} m (it shows ${page.byId('expected').value} ${unit})`);
   }
-  const word = want === null ? 'Pass' : 'Fail';
-  const tone = want === null ? /\bb-ok\b/ : /\bb-bad\b/;
+  // No length: Pass, said as not checked against a length (the honest verdict words).
+  const word = want === null ? 'Pass, length not checked' : 'Fail';
+  const tone = want === null ? /\bb-neutral\b/ : /\bb-bad\b/;
   assert.equal(page.cableBadge('A'), word, `${why}: the cable row`);
   assert.match(page.cableBadgeClass('A'), tone, `${why}: the cable row's colour`);
   assert.match(page.cableRowLabel('A'), new RegExp(`, ${word.toLowerCase()}\\. Press Enter`), `${why}: the cable row's spoken label`);
@@ -114,8 +115,9 @@ async function assertAgree(a: App, page: Page, id: string, unit: 'ft' | 'm', wan
   page.byId('res-grade').click();
   await page.settle();
   assert.equal(page.byId('res-word').textContent, word, `${why}: the bar`);
-  assert.match(page.byId('res-word').className, want === null ? /\bv-pass\b/ : /\bv-fail\b/, `${why}: the bar's word colour`);
-  assert.match(page.byId('result').className, want === null ? /\bis-pass\b/ : /\bis-fail\b/, `${why}: the bar's colour`);
+  assert.match(page.byId('res-word').className, want === null ? /\bv-none\b/ : /\bv-fail\b/, `${why}: the bar's word colour`);
+  if (want === null) assert.doesNotMatch(page.byId('result').className, /\bis-(pass|fail)\b/, `${why}: the bar is neither colour`);
+  else assert.match(page.byId('result').className, /\bis-fail\b/, `${why}: the bar's colour`);
   assert.equal(page.listBadge('cut-a.sor'), word, `${why}: the list badge after the grade`);
   assert.deepEqual((await a.inject({ method: 'GET', url: '/v1/traces', headers: auth })).json().traces.find((t: { id: string }) => t.id === id).graded, { pass: want === null }, `${why}: the recorded grade`);
 
@@ -222,8 +224,8 @@ describe('page: the length box and the server hold one length, and every surface
       const i = page.requests.findIndex((r) => r.said === `PUT /v1/traces/${id}/expected-length` && (r.body as { expected_length_m?: unknown })?.expected_length_m === null);
       const j = page.requests.findIndex((r) => r.url.startsWith('/v1/cable'));
       assert.ok(i >= 0 && j > i, 'the null went first, then the summary');
-      assert.equal(page.cableBadge('A'), 'Pass');
-      assert.equal(page.listBadge('cut-a.sor'), 'Pass');
+      assert.equal(page.cableBadge('A'), 'Pass, length not checked');
+      assert.equal(page.listBadge('cut-a.sor'), 'Pass, length not checked');
     });
   });
 

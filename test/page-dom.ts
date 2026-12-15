@@ -46,6 +46,8 @@ export class FakeEl {
   listeners: Record<string, Listener[]> = {};
   style: Record<string, string> = {};
   dataset: Record<string, string> = {};
+  /** The page this element belongs to, for focus (set by loadPage when it makes the element). */
+  doc: { focused: FakeEl | null } | null = null;
   hidden = false; disabled = false; checked = false; open = false; tabIndex = 0; scrollTop = 0; width = 0; height = 0;
   clientWidth = 0; clientHeight = 0; offsetTop = 0; offsetHeight = 0; max = ''; title = '';
   private _value = '';
@@ -86,7 +88,14 @@ export class FakeEl {
     for (const fn of this.listeners[type] ?? []) fn.call(this, ev);
   }
   click() { this.dispatch('click'); }
-  focus() {} blur() {} scrollIntoView() {} setPointerCapture() {} showModal() { this.open = true; } close() { this.open = false; }
+  // As a browser does: a disabled element, or one inside something hidden, does not take the focus.
+  focus() {
+    if (!this.doc || this.disabled || this.hasAttribute('disabled')) return;
+    for (let n: FakeEl | null = this; n; n = n.parentNode) if (n.hidden) return;
+    this.doc.focused = this;
+  }
+  blur() { if (this.doc && this.doc.focused === this) this.doc.focused = null; }
+  scrollIntoView() {} setPointerCapture() {} showModal() { this.open = true; } close() { this.open = false; }
   getBoundingClientRect() { return { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 }; }
   contains(x: unknown): boolean { let n = x as Node | null; while (n) { if (n === this) return true; n = n.parentNode; } return false; }
   closest(sel: string): FakeEl | null { let n: FakeEl | null = this; while (n) { if (matchSel(n, sel)) return n; n = n.parentNode; } return null; }
@@ -110,6 +119,14 @@ export interface Page {
   /** Fire an event at the document, as a drop or a key press that bubbled up would (the page listens there). */
   dispatchDoc: (type: string, extra?: Record<string, unknown>) => void;
   byId: (id: string) => FakeEl;
+  /**
+   * The element with the keyboard focus, as document.activeElement says: the element last focused while it is still in the
+   * page (an element the page drew is in the page while it hangs under one of the page's elements by id), else the body,
+   * as in a browser when the focused element is removed.
+   */
+  active: () => FakeEl;
+  /** True when the element is the page's body. */
+  isBody: (el: FakeEl | null) => boolean;
   /** Wait until the page has nothing on its way (a held-back request included, unless `held` is false). */
   settle: (opts?: { held?: boolean }) => Promise<void>;
   /** The text of the trace list row of a file: its badge. */
@@ -155,9 +172,9 @@ export interface PageOptions {
   units?: 'ft' | 'm';
   before?: (byId: (id: string) => FakeEl) => void;
   /**
-   * A slow or failing link, per request (fetch only): hold the request `delayMs` before it reaches the app, answer it with
-   * `status` (and an error body) without sending it, or answer it with `json` (status 200 unless given). Return undefined to
-   * send it as usual.
+   * A slow or failing link, per request: hold the request `delayMs` before it reaches the app (fetch only), answer it with
+   * `status` (and an error body) without sending it, or answer it with `json` (status 200 unless given; on an upload, the
+   * json is the body whatever the status). Return undefined to send it as usual.
    */
   link?: (method: string, url: string) => { delayMs?: number; status?: number; json?: unknown } | undefined;
 }
@@ -170,14 +187,16 @@ export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string,
   const js = readFileSync(process.env.PAGE_JS || join(process.cwd(), 'src/web/static/app.js'), 'utf8');
   const ids = new Map<string, FakeEl>();
   const docListeners: Record<string, Listener[]> = {};
+  const focusState: { focused: FakeEl | null } = { focused: null };
+  const make = (tag: string) => { const e = new FakeEl(tag); e.doc = focusState; return e; };
   const byId = (id: string) => {
     let e = ids.get(id);
     if (!e) {
       const tag = /^(gr-profile|gr-conn|gr-launch|gr-recv|cmp-with)$/.test(id) ? 'select' : /^(expected|apikey|file|cur-a|cur-b|gr-launch-m|gr-recv-m|t-sor|t-eng|t-ai|gr-ref)$/.test(id) ? 'input' : id === 'note' ? 'textarea' : 'div';
-      e = new FakeEl(tag);
+      e = make(tag);
       e.setAttribute('id', id);
       ids.set(id, e);
-      if (id === 'gr-launch-mw' || id === 'gr-recv-mw') e.appendChild(new FakeEl('label'));
+      if (id === 'gr-launch-mw' || id === 'gr-recv-mw') e.appendChild(make('label'));
     }
     return e;
   };
@@ -188,17 +207,23 @@ export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string,
     requests.push(r);
     return r;
   };
-  const root = new FakeEl('html');
-  const body = new FakeEl('body');
+  const root = make('html');
+  const body = make('body');
+  const inPage = (el: FakeEl): boolean => {
+    let n: FakeEl = el;
+    while (n.parentNode) n = n.parentNode;
+    return n === body || n === root || ids.get(n.getAttribute('id') ?? '') === n;
+  };
+  const activeElement = (): FakeEl => (focusState.focused && inPage(focusState.focused) ? focusState.focused : body);
   const document = {
     getElementById: byId,
-    createElement: (t: string) => new FakeEl(t),
+    createElement: (t: string) => make(t),
     createTextNode: (s: string) => new FakeText(s),
     querySelector: (sel: string) => [...ids.values()].flatMap((e) => [e, ...e.all()]).find((e) => matchSel(e, sel)) ?? null,
     querySelectorAll: (sel: string) => [...ids.values()].flatMap((e) => [e, ...e.all()]).filter((e) => matchSel(e, sel)),
     documentElement: root,
     body,
-    activeElement: null,
+    get activeElement() { return activeElement(); },
     addEventListener: (t: string, fn: Listener) => { (docListeners[t] ||= []).push(fn); },
   };
   let pending = 0;
@@ -279,8 +304,18 @@ export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string,
       pending++;
       const f = fd.file!;
       const url = this.url + (this.url.includes('?') ? '&' : '?') + 'name=' + encodeURIComponent(f.name);
+      // The test link answers an upload too (a status, with its json as the error body), without sending it.
+      const link = pageOpts.link?.(this.method, String(this.url).split('?')[0]);
       void (async () => {
         try {
+          if (link?.status || link?.json !== undefined) {
+            const status = link.status ?? 200;
+            const body = JSON.stringify(link.json ?? { error: { code: 'test_link', message: `The test link answered ${status}.` } });
+            rec.status = status; rec.raw = Buffer.from(body);
+            this.status = status; this.responseText = body; this.responseURL = 'http://localhost' + this.url; this.replyHdrs = {};
+            this.onload?.();
+            return;
+          }
           // A Blob has a bytes() method of its own: only the stand-in's own { name, bytes } carries the bytes as data.
           const bytes = f.bytes instanceof Uint8Array ? f.bytes : new Uint8Array(await f.arrayBuffer!());
           const r = await app.inject({ method: this.method, url, headers: { ...this.hdrs, authorization: `Bearer ${key}`, 'content-type': 'application/octet-stream' }, payload: Buffer.from(bytes) });
@@ -320,7 +355,7 @@ export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string,
     return td ? find(td, (e) => cls(e, 'badge')) : null;
   };
   return {
-    byId, settle, storage: store, requests,
+    byId, settle, storage: store, requests, active: activeElement, isBody: (el) => el === body,
     dispatchDoc: (type, extra = {}) => {
       const ev = { type, target: document.body, currentTarget: document, key: '', preventDefault() {}, stopPropagation() {}, ...extra };
       for (const fn of docListeners[type] ?? []) fn(ev);

@@ -116,7 +116,7 @@ describe('page: a second tab changes the length', () => {
     await tabA.settle();
     tabA.byId('res-grade').click();
     await tabA.settle();
-    assert.equal(tabA.byId('res-word').textContent, 'Pass', 'tab A: no length, a clean fiber');
+    assert.equal(tabA.byId('res-word').textContent, 'Pass, length not checked', 'tab A: no length, a clean fiber (the honest verdict words)');
     const tabB = loadPage(a, KEY);
     await tabB.settle();
     setBox(tabB, '4000');
@@ -146,7 +146,7 @@ describe('page: a second tab changes the length', () => {
       setBox(tabA, '');
       await tabA.settle();
       assert.equal(await kept(a, idA), null, 'an emptied box sends null');
-      assert.equal(tabA.byId('res-word').textContent, 'Pass');
+      assert.equal(tabA.byId('res-word').textContent, 'Pass, length not checked');
     });
   });
 
@@ -247,7 +247,7 @@ describe('page: what a length change makes again', () => {
       await page.settle();
       page.byId('tl-cable').click();
       await page.settle();
-      assert.equal(page.cableBadge('A'), 'Pass');
+      assert.equal(page.cableBadge('A'), 'Pass, length not checked');
       const n = page.requests.length;
       setBox(page, '4000');
       await page.settle();
@@ -333,7 +333,7 @@ describe('page: an edit the server has not accepted is never left out of a resul
       await page.settle();
       page.byId('tl-cable').click();
       await page.settle();
-      assert.equal(page.cableBadge('A'), 'Pass');
+      assert.equal(page.cableBadge('A'), 'Pass, length not checked');
       page.openRow('cut-a.sor');
       await page.settle();
       armed = true;
@@ -386,7 +386,7 @@ describe('page: a tab seen again reads the open trace', () => {
       await page.settle();
       page.byId('res-grade').click();
       await page.settle();
-      assert.equal(page.byId('res-word').textContent, 'Pass');
+      assert.equal(page.byId('res-word').textContent, 'Pass, length not checked');
       await keepOnServer(a, idA, 4000);
       const n = page.requests.length;
       page.dispatchDoc('visibilitychange');

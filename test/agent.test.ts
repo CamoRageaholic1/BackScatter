@@ -49,6 +49,11 @@ describe('agent loop (Chat Completions)', () => {
     assert.ok(r.nextSteps.length, 'next steps from the tool');
     assert.deepEqual((r.fault as { report_finding_args?: unknown })?.report_finding_args, { trace_id: id, event_id: 'sor-3' });
     assert.ok(r.modelNote, "the model's words are a separate note");
+    // Scrubbed like the second opinion (owner, 2026-12-15): the mock's "... event sor-3, 400 m past the launch cable." keeps
+    // the event id and loses the distance, which the answer gives from the code.
+    assert.match(r.modelNote ?? '', /\bsor-3\b/, 'event ids stay');
+    assert.match(r.modelNote ?? '', /\[distance removed\] past the launch cable/);
+    assert.doesNotMatch((r.modelNote ?? '').replace(/\bsor-\d+\b/g, ''), /\d/, 'no distance or number from the model');
     const req = since(n)[0];
     assert.equal(req.path, '/v1/chat/completions');
     assert.equal(req.auth, 'Bearer mock-key');
@@ -184,7 +189,9 @@ describe('agent loop (Chat Completions)', () => {
       assert.equal(r.answer, det.answer, 'the answer is the deterministic one');
       assert.deepEqual(r.nextSteps, det.nextSteps);
       assert.deepEqual(r.fault, det.fault);
-      assert.match(r.modelNote ?? '', /passes/, "the model's words stay a labelled note");
+      // The note stays a labelled note, scrubbed like the second opinion (owner, 2026-12-15): "Clean break, the fiber passes."
+      // loses its verdict word, which only the code may give.
+      assert.equal(r.modelNote, 'Clean break, the fiber.', "the model's words stay a labelled note, without a verdict");
       assert.ok(!r.answer.includes('passes'));
     });
   }
