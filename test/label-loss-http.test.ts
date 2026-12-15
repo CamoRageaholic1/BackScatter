@@ -215,7 +215,7 @@ describe('the page says what a stored-again file could not keep', () => {
     assert.ok(!/innerHTML/.test(js), 'no innerHTML anywhere in app.js');
     assert.ok(!js.includes('\u2014'), 'no em dash in app.js');
     const fn = /function noteDropped[\s\S]*?\n  }\n  function renderRestored[\s\S]*?\n  }\n  function undoRestored/.exec(js)?.[0] ?? '';
-    assert.ok(fn.includes("text: state.dropped[id]"), 'rendered as text');
+    assert.ok(/text: (idText\()?state\.dropped\[id\]/.test(fn), 'rendered as text (event ids shown as the page shows them everywhere, O3 for sor-3)');
     assert.ok(!/localStorage|sessionStorage/.test(fn));
   });
 });
