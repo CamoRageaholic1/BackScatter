@@ -876,10 +876,13 @@
   }
   // The ids, out of `ids`, that share the most common non-empty cable ID (all of them when none is named twice, none when fewer than two).
   // (The cable ID is text from the file: the map has no prototype, so an ID such as "constructor" or "__proto__" is a plain key.)
+  // The entries are looked up in one map built here, not with sessionEntry per id: the list is drawn again often and holds up
+  // to 200 traces (more with a database), and a search of the whole list per id made each draw cost the square of its rows.
   function cableGroup(ids) {
-    var by = Object.create(null);
+    var by = Object.create(null), ent = Object.create(null);
+    state.session.forEach(function (x) { if (x.id && !(x.id in ent)) ent[x.id] = x; });
     ids.forEach(function (id) {
-      var e = sessionEntry(id);
+      var e = ent[id];
       var k = e ? norm(e.cableId) : '';
       if (k !== '') (by[k] = by[k] || []).push(id);
     });
