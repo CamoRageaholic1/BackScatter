@@ -224,7 +224,7 @@ curl -s http://127.0.0.1:8080/v1/status | jq .version
 
 ## Before a release
 
-Run these in order from a clean checkout on Node 22. Each must pass; stop at the first that does not. The CI workflow (`.forgejo/workflows/ci.yml`) runs most of them on each change once Actions is switched on; until then this list is the check.
+Run these in order from a clean checkout on Node 26 (the version the image ships; CI also runs the checks on Node 22, the minimum). Each must pass; stop at the first that does not. The CI workflow (`.github/workflows/ci.yml`) runs most of them on each change, at the per-change thresholds; this list adds the release thresholds and the records kept with a release.
 
 1. `npm ci`, then `npm run typecheck` and `npm run lint`.
 2. `npm test` (or `npm run test:main` and then `npm run test:timing`: three files check wall-clock budgets, rerun them alone if one fails on a loaded machine).
@@ -232,12 +232,12 @@ Run these in order from a clean checkout on Node 22. Each must pass; stop at the
 4. `npm audit --omit=dev --audit-level=high`.
 5. `docker build -t backscatter-api:<version> .`, then record what it carries and keep the three files with the release:
    - `docker run --rm --entrypoint cat backscatter-api:<version> /app/sbom.cdx.json > sbom.cdx.json` (the npm packages);
-   - `docker run --rm --entrypoint apk backscatter-api:<version> info -v | sort > os-packages.txt` (the OS packages; three of them, OpenSSL and zlib, float to the newest on Alpine 3.24 at build time, so this is where a release says which ones it shipped);
+   - `docker run --rm --entrypoint apk backscatter-api:<version> info -v | sort > os-packages.txt` (the OS packages, all from the pinned base);
    - `docker run --rm --entrypoint node backscatter-api:<version> -p "process.versions.node + ' openssl ' + process.versions.openssl + ' zlib ' + process.versions.zlib" > node-bundled.txt` (the OpenSSL and zlib inside Node, which Trivy does not assess).
 6. `npm run scan -- --release backscatter-api:<version>`. It fails when Trivy is not installed and downloads its vulnerability database on first use. What it gates:
    - the repository: HIGH and CRITICAL vulnerabilities in the lockfile's packages, and any secret or misconfiguration at any severity;
    - the image: every vulnerability that has a published fix, at any severity (`--ignore-unfixed`), and any secret at any severity.
-   The per-change run (`npm run scan -- <image>`, and the optional CI image job, which is off unless `CI_IMAGE_JOB` is `true`) gates only HIGH and CRITICAL vulnerabilities in the image, so a medium finding in the base image stays out of unrelated commits and is cleared here.
+   The per-change run (`npm run scan -- <image>`, which the CI `docker` job runs) gates only HIGH and CRITICAL vulnerabilities in the image, so a medium finding in the base image stays out of unrelated commits and is cleared here.
 7. Move `SECURITY_TXT_EXPIRES` forward if it is under about two months away (see below), and read the [changelog](../CHANGELOG.md).
 
 ## Renewing `security.txt` every year
@@ -249,7 +249,7 @@ The service does not renew it. The reminders are:
 - the service logs a warning at startup when `Expires` is under 30 days away or past;
 - `npm test` fails (`test/security-txt.test.ts`) from 30 days before, and also fails if the date is more than a year away (RFC 9116 asks for less than a year).
 
-The CI workflow would run that test on each pull request and push to `master`, but only once Actions is switched on, and only while someone is pushing: a quiet repository gets no run. Put a yearly reminder in a calendar about a month before the date.
+The CI workflow runs that test on each pull request and push to `master` (Dependabot's daily pull requests count), but a repository with no pull requests or pushes gets no run. Put a yearly reminder in a calendar about a month before the date.
 
 To renew: edit `SECURITY_TXT_EXPIRES` to a date less than a year ahead, run `npm test`, then build and deploy the new version. If the contact address changes, change `SECURITY_CONTACT` in the same file and the matching text in the page's Legal dialog (`test/security-txt.test.ts` checks they agree).
 
