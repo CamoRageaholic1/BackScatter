@@ -155,9 +155,9 @@ export interface PageOptions {
   units?: 'ft' | 'm';
   before?: (byId: (id: string) => FakeEl) => void;
   /**
-   * A slow or failing link, per request (fetch only): hold the request `delayMs` before it reaches the app, answer it with
-   * `status` (and an error body) without sending it, or answer it with `json` (status 200 unless given). Return undefined to
-   * send it as usual.
+   * A slow or failing link, per request: hold the request `delayMs` before it reaches the app (fetch only), answer it with
+   * `status` (and an error body) without sending it, or answer it with `json` (status 200 unless given; on an upload, the
+   * json is the body whatever the status). Return undefined to send it as usual.
    */
   link?: (method: string, url: string) => { delayMs?: number; status?: number; json?: unknown } | undefined;
 }
@@ -279,8 +279,18 @@ export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string,
       pending++;
       const f = fd.file!;
       const url = this.url + (this.url.includes('?') ? '&' : '?') + 'name=' + encodeURIComponent(f.name);
+      // The test link answers an upload too (a status, with its json as the error body), without sending it.
+      const link = pageOpts.link?.(this.method, String(this.url).split('?')[0]);
       void (async () => {
         try {
+          if (link?.status || link?.json !== undefined) {
+            const status = link.status ?? 200;
+            const body = JSON.stringify(link.json ?? { error: { code: 'test_link', message: `The test link answered ${status}.` } });
+            rec.status = status; rec.raw = Buffer.from(body);
+            this.status = status; this.responseText = body; this.responseURL = 'http://localhost' + this.url; this.replyHdrs = {};
+            this.onload?.();
+            return;
+          }
           // A Blob has a bytes() method of its own: only the stand-in's own { name, bytes } carries the bytes as data.
           const bytes = f.bytes instanceof Uint8Array ? f.bytes : new Uint8Array(await f.arrayBuffer!());
           const r = await app.inject({ method: this.method, url, headers: { ...this.hdrs, authorization: `Bearer ${key}`, 'content-type': 'application/octet-stream' }, payload: Buffer.from(bytes) });
