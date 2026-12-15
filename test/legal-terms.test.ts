@@ -40,7 +40,7 @@ const PINNED_TERMS: Record<string, string> = {
  * The Privacy section as a person reads it. Its two slots (where traces are kept, which AI service gets data and what it
  * gets) are filled from src/web/legal.ts, so the raw template above cannot pin them. One hash per way the slots read: the
  * AI service (none, Anthropic, Bedrock) with and without the second opinion, and traces in memory, on disk or in the database,
- * and each AI service through a host in between (the sentence that names it reads the same with any retention). A change to
+ * and each AI service through a host in between (the sentence that says so, without naming the host, reads the same with any retention). A change to
  * any of that text needs a new TERMS_VERSION and its own entry here, like the table above. Never edit a past entry.
  */
 const PINNED_PRIVACY_SHOWN: Record<string, Record<string, string>> = {
@@ -81,10 +81,11 @@ const PINNED_PRIVACY_SHOWN: Record<string, Record<string, string>> = {
     'Bedrock with second opinion, traces in the database with no byte limit': 'fce57ecd60bcab4b9b8e09513808e1c734c23b9aae0e987ef86d95295967c3c4',
     // added 2026-12-15, before any release: with the AI endpoint on a host in between (a gateway named in AI_ALLOWED_HOSTS)
     // the Privacy section names that host; the readings above are unchanged, and nothing was released under this version
-    'Anthropic through a host in between, traces in memory': 'e00ad4be43303c4d7b7484bb282213b21528550ff5cb0e6e31f4a41f5c0e5049',
-    'Anthropic with second opinion through a host in between, traces in memory': 'c5b174825a12dcc467a083bf05109445234b70c338e52caa2ae9e2c969d9be59',
-    'Bedrock through a host in between, traces in memory': '219413a794abc0087eab48c2daa71ad2b2b4bb33f3a95128b734f45fddbffb40',
-    'Bedrock with second opinion through a host in between, traces in memory': '68a71ae5a4eed7e1fdadb15783d37fd0691f4e86ea2124a4ad2009709caf7e61',
+    // re-pinned the same day (lead, 2026-12-15): the sentence no longer prints the gateway's host, since the dialog is public
+    'Anthropic through a host in between, traces in memory': '2d08860c6de102dd2f5610daa9b459fc4c915e8ede3bb1da6478046cfcb904b6',
+    'Anthropic with second opinion through a host in between, traces in memory': '720102d582e0df84d1957ed9c09a0b6c3c09a61062ed6f02141ad689c7a9caa0',
+    'Bedrock through a host in between, traces in memory': '0d5908c1d4447318e565fc3debba05d1a6e2bd9f4c709058c77e739f592a46b6',
+    'Bedrock with second opinion through a host in between, traces in memory': '2b890cfff277bb20ba1b693d067c9899a9121ca4fe91536c2f96ef90e99b04e6',
   },
 };
 /** A gateway host as AI_ALLOWED_HOSTS names it (fictional). */

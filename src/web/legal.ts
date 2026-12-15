@@ -32,7 +32,8 @@ export interface LegalFacts {
    * The host the requests to the AI service go to when it is not the provider's own address (api.anthropic.com, or
    * bedrock-mantle.<region>.api.aws), else null: in production a host named in AI_ALLOWED_HOSTS that the base URL points at
    * (a gateway), outside production any host the base URL names. A host listed in AI_ALLOWED_HOSTS that the base URL does
-   * not use receives nothing, so it is not named. URL.host form (lower case, punycode, no default port).
+   * not use receives nothing and changes nothing. URL.host form (lower case, punycode, no default port). The Privacy text
+   * says only that a service sits in between, never this host: the Legal dialog is readable before sign-in.
    */
   aiVia: string | null;
   /** The AI second opinion is available (Anthropic only). */
@@ -161,7 +162,7 @@ function ai(f: LegalFacts): string {
       : '<li>text stored in the file, which can include cable and fiber IDs, the A and B locations, the operator name, comments, the OTDR maker and the test date.</li>') +
     '</ul>' +
     (f.aiVia
-      ? `<p>The server does not send this data to ${who.name}'s own address: it sends it to <code>${esc(f.aiVia)}</code>, a service this server's operator set up in between (such as a gateway that passes it on to ${who.name}). ` +
+      ? `<p>The server does not send this data to ${who.name}'s own address: it sends it to a service this server's operator set up in between (such as a gateway that passes it on to ${who.name}). ` +
         'That service receives the same data. Ask whoever runs this server who runs that service and what it keeps.</p>'
       : '') +
     `<p>${who.name} handles that data under its own ${who.terms} and ${who.privacy}. ` +

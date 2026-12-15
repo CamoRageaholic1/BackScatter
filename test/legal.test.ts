@@ -359,8 +359,10 @@ describe('the Privacy text names what else is kept (whole-branch audit, web find
 });
 
 // AI_ALLOWED_HOSTS: in production the model client may reach a host named there besides the provider's own. The Privacy
-// section names the host the requests really go to when it is not the provider's own, and says nothing more otherwise.
-describe('the Privacy text names the AI endpoint\'s host when it is not the provider\'s own', () => {
+// section says the requests go through a service in between when the address really used is not the provider's own, and
+// says nothing more otherwise. It does not print that host: the Legal dialog is readable before sign-in, and an internal
+// gateway's name is not for anyone who loads the page (lead, 2026-12-15).
+describe('the Privacy text says when the AI requests go through a gateway, without naming it', () => {
   const prod = { LOG_LEVEL: 'silent', ENVIRONMENT: 'production', AUTH_MODE: 'apikey', API_KEYS: KEY };
   const GW = 'ai-gw.northline.example:8443';
   const html = readFileSync(join(process.cwd(), 'src/web/static/index.html'), 'utf8');
@@ -382,22 +384,24 @@ describe('the Privacy text names the AI endpoint\'s host when it is not the prov
     assert.equal(legalFacts(testConfig({ ...ANTHROPIC, ANTHROPIC_BASE_URL: 'https://llm.northline.example' })).aiVia, 'llm.northline.example', 'outside production any https host the base URL names');
   });
 
-  it('names the host, escaped, in one more sentence; without one the text is as before', () => {
+  it('says so in one more sentence that names no host; without a gateway the text is as before', () => {
     const base: LegalFacts = { ...legalFacts(testConfig(ANTHROPIC)), aiVia: null };
     const plain = privacy(base);
     assert.doesNotMatch(plain, /own address|in between/);
     const p = privacy({ ...base, aiVia: GW });
-    assert.match(p, /<p>The server does not send this data to Anthropic's own address: it sends it to <code>ai-gw\.northline\.example:8443<\/code>, a service this server's operator set up in between \(such as a gateway that passes it on to Anthropic\)\. That service receives the same data\. Ask whoever runs this server who runs that service and what it keeps\.<\/p><p>Anthropic handles that data under its own/);
-    assert.match(privacy({ ...base, ai: 'bedrock_mantle', aiVia: GW }), /does not send this data to AWS's own address: it sends it to <code>ai-gw\.northline\.example:8443<\/code>/);
+    assert.match(p, /<p>The server does not send this data to Anthropic's own address: it sends it to a service this server's operator set up in between \(such as a gateway that passes it on to Anthropic\)\. That service receives the same data\. Ask whoever runs this server who runs that service and what it keeps\.<\/p><p>Anthropic handles that data under its own/);
+    assert.match(privacy({ ...base, ai: 'bedrock_mantle', aiVia: GW }), /does not send this data to AWS's own address: it sends it to a service this server's operator set up in between/);
+    assert.doesNotMatch(p, /ai-gw|northline|<code>/, 'the gateway is not named on the public page');
     assert.equal(p.replace(/<p>The server does not send this data[^]*?<\/p>/, ''), plain, 'the one sentence is all that changes');
-    assert.match(privacy({ ...base, aiVia: 'a<b>"&\'' }), /<code>a&lt;b&gt;&quot;&amp;&#39;<\/code>/, 'escaped, though the configuration lets no such host through');
+    assert.doesNotMatch(privacy({ ...base, aiVia: 'a<b>"&\'' }), /a<b>|a&lt;b/, 'nothing of the host reaches the page, whatever it is');
     assert.doesNotMatch(privacy({ ...base, ai: 'off', aiVia: GW }), /ai-gw/, 'no AI service, no host');
   });
 
   it('is in the page a server with a gateway serves, and is a new terms version, so the page asks again', async () => {
     const gw = { ...ANTHROPIC, ANTHROPIC_BASE_URL: `https://${GW}` };
     const d = dialogOf(await pageWith(gw));
-    assert.match(d, /it sends it to <code>ai-gw\.northline\.example:8443<\/code>/);
+    assert.match(d, /it sends it to a service this server's operator set up in between/);
+    assert.ok(!d.includes('ai-gw.northline.example'), 'the public page does not print the gateway host');
     assert.doesNotMatch(dialogOf(await pageWith(ANTHROPIC)), /own address/);
     assert.notEqual(termsVersionOf(legalFacts(testConfig(gw))), termsVersionOf(legalFacts(testConfig(ANTHROPIC))));
     assert.equal(termsVersionOf(legalFacts(testConfig({ ...ANTHROPIC, AI_ALLOWED_HOSTS: GW }))), termsVersionOf(legalFacts(testConfig(ANTHROPIC))), 'a list entry nothing uses changes nothing');
