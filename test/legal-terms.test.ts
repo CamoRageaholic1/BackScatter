@@ -40,7 +40,9 @@ const PINNED_TERMS: Record<string, string> = {
   // re-pinned before any release (2026-12-15, lead): the Privacy section names one more refusal the audit log records with
   // the address, a change sent from a page opened under older terms (409 terms_outdated)
   // re-pinned at the merge of the backbone steps with the release branch (2026-12-15, lead): both sides' changes above, together
-  '2026-11-27': '790a42f89a73f0b01aa5b863eecb2675eb27d0823c0cf3e0105dd6c76ddff87d',
+  // released in 2.4.0 (2026-12-15): the version moved from the unreleased 2026-11-27 to the release date, and the
+  // last-updated line with it
+  '2026-12-15': '790a42f89a73f0b01aa5b863eecb2675eb27d0823c0cf3e0105dd6c76ddff87d',
 };
 
 /**
@@ -69,7 +71,8 @@ const PINNED_PRIVACY_SHOWN: Record<string, Record<string, string>> = {
   // every reading re-pinned at the merge of the backbone steps with the release branch (2026-12-15, lead): both sides' changes
   // the database readings re-pinned the same day (2026-12-15, lead, release review): refused requests counted at most once per
   // address and reason a minute
-  '2026-11-27': {
+  // released in 2.4.0 (2026-12-15): moved from the unreleased 2026-11-27 to the release date
+  '2026-12-15': {
     'no AI, traces in memory': '94316fde63ae3e1e8f6127acfc913686d8a5c0e1a338952e7d4f63bc8fd8c4ce',
     'no AI, traces on disk': '6a984a186859ef6b8c2a46ded9a92faa71ae6291a789b703ce6a964393cb7df0',
     'Anthropic, traces in memory': 'faeea6d787b4bd1373249ef0462cb80e93476312b5ac22339436f6680c7d36d5',

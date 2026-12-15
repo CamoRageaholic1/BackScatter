@@ -170,7 +170,7 @@ export const ReportQuery = z.object({
 /** POST /v1/terms/accept: the terms version the page showed and the person agreed to (src/web/terms.ts). */
 export const TermsAcceptBody = z
   .object({
-    version: z.string().max(32).regex(TERMS_VERSION_RE).describe('The terms version shown on the page, e.g. 2026-11-27+a1b2c3d4'),
+    version: z.string().max(32).regex(TERMS_VERSION_RE).describe('The terms version shown on the page, e.g. 2026-12-15+a1b2c3d4'),
   })
   .strict();
 
