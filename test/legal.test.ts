@@ -4,9 +4,10 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildApp } from '../src/http/app.js';
-import { fillLegal, legalFacts, ttlText, type LegalFacts } from '../src/web/legal.js';
+import { bytesText, fillLegal, legalFacts, ttlText, type LegalFacts } from '../src/web/legal.js';
 import { runtimePackages } from '../scripts/third-party-notices.js';
-import { fakeDeps, testConfig } from './service-doubles.js';
+import { fakeDeps, fakeSor, KEY, testConfig } from './service-doubles.js';
+import { loadPage } from './page-dom.js';
 
 const ANTHROPIC = { AI_PROVIDER: 'anthropic', ANTHROPIC_API_KEY: 'test-anthropic-key' };
 const BEDROCK = { AI_PROVIDER: 'bedrock_mantle', BEDROCK_API_KEY: 'test-bedrock-key' };
@@ -29,33 +30,91 @@ const dialogOf = (html: string) => html.slice(html.indexOf('<dialog class="legal
 describe('Legal dialog', () => {
   it('is in the public page shell, closed, behind two footer links', async () => {
     const html = await pageWith();
-    assert.match(html, /<a href="#legal" id="legal-open">Legal<\/a> &middot; <a href="#security" id="security-open">Security<\/a><\/footer>/);
+    assert.match(html, /<footer class="foot"><p class="foot-line">[^\n]*<a href="#legal" id="legal-open">Legal<\/a> &middot; <a href="#security" id="security-open">Security<\/a><\/p>/);
     const d = dialogOf(html);
     assert.match(d, /^<dialog class="legal" id="legal" aria-labelledby="legal-h">/, 'closed: no open attribute');
     const heads = [...d.matchAll(/<h3 id="([^"]+)">([^<]+)<\/h3>/g)].map((m) => `${m[1]} ${m[2]}`);
-    assert.deepEqual(heads, ['legal-terms 1. Terms of use', 'legal-privacy 2. Privacy', 'legal-security 3. Security', 'legal-oss 4. Open-source software', 'legal-copy 5. Copyright']);
-    assert.match(d, /The open-source parts in section 4 keep their own licenses\./);
+    assert.deepEqual(heads, ['legal-terms 1. Terms of use', 'legal-privacy 2. Privacy', 'legal-storage 3. Cookies and browser storage', 'legal-security 4. Security', 'legal-oss 5. Open-source software', 'legal-copy 6. Copyright']);
+    assert.match(d, /The open-source parts in section 5 keep their own licenses\./);
     assert.ok(!html.includes('<!--legal:'), 'every slot is filled');
   });
 
   it('carries the disclaimer, the verify-first rule and the copyright', async () => {
     const d = dialogOf(await pageWith());
-    assert.match(d, /<strong>No warranty\. BackScatteR is provided "as is"/);
-    assert.match(d, /<strong>Limit of liability\./);
+    assert.match(d, /<p class="legal-conspicuous"><strong>NO WARRANTY\. To the extent the law allows, BackScatteR is provided "as is" and "as available", without warranties of any kind, express or implied\./);
+    assert.match(d, /<p class="legal-conspicuous"><strong>LIMIT OF LIABILITY\. To the fullest extent the law allows, David Osisek is not liable/);
     assert.match(d, /Verify before you dig, cut or dispatch\./);
     assert.match(d, /&copy; 2026 David Osisek\. All rights reserved\./);
     assert.match(d, /governed by the laws of the State of Maine/);
   });
 
-  it('says what the browser stores, and that there are no cookies', async () => {
+  it('ends the page with the product signature, drawn inline, and keeps the legal name in the dialog', async () => {
+    const html = await pageWith();
+    const foot = html.slice(html.indexOf('<footer class="foot">'), html.indexOf('</footer>') + 9);
+    // The four lines of the signature, in order, as the last thing in the footer: by-line, mark, name, line.
+    assert.match(
+      foot,
+      /<div class="sig-block"><span class="sig-by">Engineered by<\/span><svg class="sig" viewBox="0 0 340 85" aria-hidden="true" focusable="false">.*<\/svg><span class="sig-name">CamoZeroDay<\/span><span class="sig-tag">Engineered with intent\.<\/span><\/div><\/footer>$/,
+    );
+    assert.ok(!foot.includes('David Osisek'), 'the footer no longer prints the name');
+    assert.ok(!foot.includes('&copy;'), 'the copyright line lives in the Legal dialog, not beside the signature');
+    const sig = foot.slice(foot.indexOf('<svg'), foot.indexOf('</svg>') + 6);
+    // The policy allows only the hashed stylesheet: an inline style attribute or block would be dropped by the browser.
+    assert.ok(!/\sstyle=|<style|<script|href=|<image|<foreignObject|\son[a-z]+=/.test(sig), 'no inline style, script, link or embedded image');
+    assert.match(sig, /<g class="sig-letters" fill-rule="evenodd">/, 'the letters take their colour from the stylesheet');
+    // Inline, so no new public path: the allowlisted asset set is unchanged.
+    assert.ok(!/src="[^"]*[Ss]ignature/.test(html));
+    // The legal party stays a named person where the terms need one.
+    assert.match(dialogOf(html), /David Osisek is not liable/);
+  });
+
+  it('says what the browser stores, key by key, and the page stores exactly those', async () => {
     const d = dialogOf(await pageWith());
-    assert.match(d, /No cookies, no tracking, no ads, no analytics\./);
-    assert.match(d, /the distance unit \(feet or meters\) and the theme/);
+    assert.match(d, /<b>No tracking, no ads, no analytics\.<\/b>/);
+    assert.match(d, /<b>No analytics, ads or third-party trackers\.<\/b>/);
     // the page's own storage keys, so this text goes stale loudly if the page starts storing more
     const js = readFileSync(join(process.cwd(), 'src/web/static/app.js'), 'utf8');
-    const keys = [...js.matchAll(/store\('([^']+)'/g)].map((m) => m[1]).sort();
-    assert.deepEqual([...new Set(keys)], ['bs-theme', 'bs-units']);
+    const keys = [...new Set([...js.matchAll(/store\('([^']+)'/g)].map((m) => m[1]))].sort();
+    assert.deepEqual(keys, ['bs-notice', 'bs-terms', 'bs-theme', 'bs-units']);
+    const listed = [...d.matchAll(/<li><code>(bs-[a-z]+)<\/code>: /g)].map((m) => m[1]).sort();
+    assert.deepEqual(listed, keys, 'the Legal dialog lists every key the page stores, and nothing else');
+    assert.match(d, /The page keeps four items in your browser's local storage/);
     assert.ok(!/document\.cookie|sessionStorage|indexedDB/.test(js), 'no other browser storage');
+    // Reset clears the unit, theme and notice keys (never the agreement), and says so.
+    const forgot = [...js.matchAll(/forget\('([^']+)'\)/g)].map((m) => m[1]).sort();
+    assert.deepEqual(forgot, ['bs-notice', 'bs-theme', 'bs-units']);
+    assert.match(d, /<button type="button" class="btn" id="reset-choices">Reset saved choices<\/button>/);
+    assert.match(d, /Reset clears the saved unit, theme and notice, and the page goes back to its defaults at once/);
+    assert.match(d, /It keeps your agreement to the terms\./);
+  });
+
+  it('Reset saved choices clears the unit, theme and notice keys on the page and applies the defaults at once', async () => {
+    const app = await buildApp({ config: testConfig(), deps: fakeDeps(), logger: false });
+    try {
+      // A browser that agreed to the terms, chose meters and the dark theme, and closed the notice.
+      const page = loadPage(app, KEY, {
+        storage: { 'bs-terms': 'agreed-version', 'bs-units': 'm', 'bs-theme': 'dark', 'bs-notice': 'seen' },
+        before: (byId) => {
+          // what the page shell carries: the terms version, and the unit and theme buttons
+          byId('tg-ver').textContent = 'agreed-version';
+          for (const u of ['ft', 'm']) byId('u-' + u).setAttribute('data-unit', u);
+          for (const t of ['system', 'light', 'dark']) byId('t-' + t).setAttribute('data-theme-choice', t);
+        },
+      });
+      await page.settle();
+      assert.equal(page.byId('terms-gate').open, false, 'agreed: not asked again');
+      assert.equal(page.byId('store-note').hidden, true, 'the notice was closed before');
+      assert.equal(page.byId('u-m').getAttribute('aria-pressed'), 'true');
+      assert.equal(page.byId('t-dark').getAttribute('aria-pressed'), 'true');
+      page.byId('reset-choices').click();
+      assert.deepEqual(page.storage, { 'bs-terms': 'agreed-version' }, 'unit, theme and notice cleared; the agreement kept');
+      assert.equal(page.byId('u-ft').getAttribute('aria-pressed'), 'true', "the server's unit (feet by default)");
+      assert.equal(page.byId('t-system').getAttribute('aria-pressed'), 'true', 'the system theme');
+      assert.equal(page.byId('store-note').hidden, false, 'the notice is back at once');
+      assert.match(page.byId('reset-msg').textContent, /^Saved choices cleared\./);
+    } finally {
+      await app.close();
+    }
   });
 
   it('states this server\'s retention: memory only by default, disk with PERSIST_DIR', async () => {
@@ -68,6 +127,43 @@ describe('Legal dialog', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('says what the logs hold: the audit log records the address on writes and refusals, the request log never does', async () => {
+    const d = dialogOf(await pageWith());
+    assert.match(d, /The server's request log records each request's method, path, result code and a request ID \(and the ID your software sent, if any\), and no IP address\./);
+    assert.match(d, /The audit log also records your IP address when you upload a trace file with the page or the API's upload call, delete one, change a label or event or set a trace's expected length, and when the server refuses a request \(for example /);
+    assert.match(d, /so that misuse can be traced\. A flood of refusals is not written one by one: it is cut to one record per address and reason a minute, plus a summary that names the addresses left out, so the log cannot be used to fill the disk\. Uploads sent through the AI tools \(MCP\) or together with an AI question are recorded without an address\./);
+    assert.match(d, /The audit log is a file on the server or, when the server has no audit file, lines in the same output stream as the request log, so it is then kept as long as that stream is, addresses included\. While the audit file cannot be written, its records are copied to that stream too\. Neither log holds file names, file text, notes or keys\./);
+    assert.ok(!d.includes('Logs never contain IP addresses') && !d.includes("The server's log holds no IP addresses"), 'the old sentences are gone');
+    // Every refusal the request pipeline can make is one the text names (so a new refusal makes this test ask for a word).
+    const named: Record<string, RegExp> = {
+      unauthorized: /wrong or missing key or sign-in/, signin_required: /wrong or missing key or sign-in/, account_not_allowed: /missing permission/, forbidden: /missing permission/,
+      cross_site: /another site/, rate_limited: /too many requests/, not_local: /outside the allowed network/, not_lan: /outside the allowed network/, host_not_allowed: /unexpected host name/,
+      auth_unavailable: /cannot check sign-ins/, audit_unavailable: /write its audit log/,
+      // the upload budget (src/http/app.ts, BodyBudget): too many uploads at once, for the key or for the server
+      too_many_uploads: /too many requests/, uploads_busy: /too many requests/,
+    };
+    const src = readFileSync(join(process.cwd(), 'src/http/app.ts'), 'utf8');
+    const codes = new Set([...src.matchAll(/refuse\(\d{3}, '([a-z_]+)'/g), ...src.matchAll(/fail\(\d{3}, '([a-z_]+)'/g)].map((m) => m[1]));
+    for (const c of codes) assert.ok(named[c] && named[c].test(d), `the privacy text names the refusal ${c}`);
+    assert.ok(codes.size >= 8, [...codes].join(','));
+    // The same claims, checked against the running server: the address is in the audit lines (upload, refusal) and in no service log line.
+    const logs: string[] = [];
+    const audit: string[] = [];
+    const app = await buildApp({ config: testConfig({ LOG_LEVEL: 'info' }), deps: fakeDeps(), logStream: { write: (l) => void logs.push(l) }, auditStream: { write: (l) => void audit.push(l) } });
+    try {
+      const up = await app.inject({ method: 'POST', url: '/v1/traces', headers: { authorization: `Bearer ${KEY}`, 'content-type': 'application/octet-stream' }, payload: Buffer.from(fakeSor()), remoteAddress: '203.0.113.9' });
+      assert.equal(up.statusCode, 201);
+      const bad = await app.inject({ method: 'GET', url: '/v1/status', headers: { authorization: 'Bearer nope' }, remoteAddress: '203.0.113.10' });
+      assert.equal(bad.statusCode, 401);
+    } finally {
+      await app.close();
+    }
+    const recs = audit.map((l) => JSON.parse(l) as Record<string, unknown>);
+    assert.deepEqual(recs.map((r) => [r.action, r.ip]), [['upload', '203.0.113.9'], ['refused', '203.0.113.10']]);
+    assert.ok(logs.length > 0);
+    assert.ok(!logs.join('').includes('203.0.113'), 'no address in the request log');
   });
 
   it('names the AI service that receives data, and only that one', async () => {
@@ -86,6 +182,10 @@ describe('Legal dialog', () => {
     const review = dialogOf(await pageWith({ ...ANTHROPIC, REVIEW_ENABLED: 'true' }));
     assert.match(review, /<b>Find the fault<\/b> or <b>Get a second opinion<\/b>/);
     assert.match(review, /two pictures of the trace/);
+    // Find the fault can send file text; the second opinion always does, and the dialog says which is which.
+    assert.match(review, /with <b>Find the fault<\/b> this can include cable and fiber IDs, .*the OTDR maker and the test date;<\/li>/);
+    assert.match(review, /<b>Get a second opinion<\/b> always sends the text it finds in the file \(the file name, cable and fiber IDs, the A and B locations, the operator name, comments and the event comments stored in the file\)/);
+    assert.ok(!claude.includes('always sends'), 'the second-opinion bullet is only there when the second opinion is');
 
     const aws = dialogOf(await pageWith(BEDROCK));
     assert.match(aws, /Amazon Bedrock, a service of Amazon Web Services \(AWS\)/);
@@ -106,8 +206,9 @@ describe('Legal dialog', () => {
 
   it('says who can get in, for the sign-in mode this server runs', async () => {
     const key = dialogOf(await pageWith());
-    assert.match(key, /<li><b>Who can get in\.<\/b> Everything except this page itself, its logo and fonts, and a health check needs an access key\./);
-    assert.match(key, /The page keeps your key only in the open tab; it is never saved in your browser\./);
+    assert.match(key, /<li><b>Who can get in\.<\/b> Everything except this page itself, its logo, favicon and fonts, a health check and the security contact file needs an access key\./);
+    assert.match(key, /The page keeps your key only in the open tab and does not save it in your browser \(your browser's password manager may offer to, which is your choice\)\./);
+    assert.match(key, /the keys themselves stay in the settings its operator gave it\./);
     const gate = dialogOf(await pageWith(GATE));
     assert.match(gate, /needs you to sign in\. The server trusts only the sign-in service's signed token/);
     assert.ok(!/<li><b>Who can get in\.<\/b>[^<]*access key/.test(gate), 'no key talk behind a gate');
@@ -122,7 +223,8 @@ describe('Legal dialog', () => {
   });
 
   it('reads the facts from the configuration', () => {
-    assert.deepEqual(legalFacts(testConfig()), { ttlMin: 60, onDisk: false, ai: 'off', review: false, auth: 'apikey' });
+    assert.deepEqual(legalFacts(testConfig()), { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null, ai: 'off', review: false, auth: 'apikey', gate: null, idp: [] });
+    assert.equal(legalFacts(testConfig(GATE)).gate, 'cloudflare');
     assert.equal(legalFacts(testConfig({ AUTH_MODE: 'local' })).auth, 'local');
     assert.equal(legalFacts(testConfig(ANTHROPIC)).ai, 'anthropic');
     assert.equal(legalFacts(testConfig({ ...ANTHROPIC, REVIEW_ENABLED: 'true' })).review, true);
@@ -141,16 +243,19 @@ describe('Legal dialog', () => {
   });
 
   it('refuses a template that lost a slot', () => {
-    const f: LegalFacts = { ttlMin: 60, onDisk: false, ai: 'off', review: false, auth: 'apikey' };
+    const f: LegalFacts = { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null, ai: 'off', review: false, auth: 'apikey', gate: null, idp: [] };
     assert.throws(() => fillLegal('<!--legal:retention-->', f), /missing <!--legal:ai-->/);
     assert.throws(() => fillLegal('<!--legal:ai-->', f), /missing <!--legal:retention-->/);
     assert.throws(() => fillLegal('<!--legal:retention--><!--legal:ai-->', f), /missing <!--legal:access-->/);
+    assert.throws(() => fillLegal('<!--legal:retention--><!--legal:ai--><!--legal:access-->', f), /missing <!--legal:cookies-->/);
+    assert.throws(() => fillLegal('<!--legal:retention--><!--legal:ai--><!--legal:access--><!--legal:cookies--><!--legal:notice-->', f), /missing <!--legal:version-->/);
   });
 
   it('has no em dashes in any version of the text', async () => {
     const envs: Array<Record<string, string>> = [{}, ANTHROPIC, { ...ANTHROPIC, REVIEW_ENABLED: 'true' }, BEDROCK, GATE, { AUTH_MODE: 'local' }, { AUTH_MODE: 'lan', LAN_HOSTS: 'localhost' }, { AUTH_MODE: 'disabled' }];
     for (const env of envs) {
-      assert.ok(!dialogOf(await pageWith(env)).includes('—'), JSON.stringify(env));
+      // the whole page: the Legal dialog, the terms dialog, the storage notice and the 811 lines
+      assert.ok(!(await pageWith(env)).includes(String.fromCharCode(0x2014)), JSON.stringify(env));
     }
   });
 });
@@ -188,5 +293,61 @@ describe('open-source credits', () => {
     assert.match(lic, /See THIRD-PARTY-NOTICES\.txt\./);
     assert.equal(pkg.license, 'UNLICENSED');
     assert.equal(pkg.private, true);
+  });
+});
+
+describe('the Privacy text names what else is kept (whole-branch audit, web finding 8)', () => {
+  const html = readFileSync(join(process.cwd(), 'src/web/static/index.html'), 'utf8');
+  const privacy = (f: LegalFacts) => {
+    const s = fillLegal(html, f);
+    const a = s.indexOf('<section aria-labelledby="legal-privacy">');
+    return s.slice(a, s.indexOf('</section>', a));
+  };
+  const base: LegalFacts = { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null, ai: 'off', review: false, auth: 'apikey', gate: null, idp: [] };
+  it('the cached pictures after a delete, and the account printed as the technician behind a sign-in', () => {
+    for (const f of [base, { ...base, onDisk: true }, { ...base, db: true, ttlMin: 365 * 1440, quota: 2000, bytesQuota: 2 * 1024 ** 3 }]) {
+      const p = privacy(f);
+      assert.match(p, /Pictures of a trace that the server draws for the page stay in its memory for a while after the trace is deleted/);
+      assert.match(p, /when you give none and you are signed in through a sign-in service, it prints the name or email of your account as the technician, and as the PDF's author\./);
+      assert.match(p, /So do the samples of a trace that the server's measuring threads keep, as numbers only, for up to 32 traces in each thread\./);
+    }
+    assert.match(privacy({ ...base, db: true, ttlMin: 365 * 1440, quota: 2000 }), /Each server instance also keeps the analysis of a trace it opened in its memory for up to an hour: after a delete, the instance that deleted it drops it unless another trace uses the same file, and another instance can still hold it for that hour\./);
+    assert.doesNotMatch(html, /is never saved/, 'no key text says never saved');
+  });
+  it('with a database: when each trace was last opened, and the person record\'s role source, status and first-seen time', () => {
+    const p = privacy({ ...base, db: true, ttlMin: 365 * 1440, quota: 2000, bytesQuota: 2 * 1024 ** 3 });
+    assert.match(p, /Each trace's record also holds when it was last opened\./);
+    assert.match(p, /the role worked out from them and where that role came from, the account's status \(in use, or turned off by an administrator\), when it was first seen and the last day it was used\./);
+  });
+  it('with a database: the most traces and the most bytes one person keeps, and the reading with no byte limit', () => {
+    const db = { ...base, db: true, ttlMin: 365 * 1440, quota: 2000 };
+    assert.match(privacy({ ...db, bytesQuota: 2 * 1024 ** 3 }), /One person keeps at most 2000 traces and 2 GiB of trace files: past either, a new upload is refused, and nothing is deleted to make room\./);
+    const off = privacy({ ...db, bytesQuota: 0 });
+    assert.match(off, /One person keeps at most 2000 traces, with no limit on their total size: past that, a new upload is refused, and nothing is deleted to make room\./);
+    assert.doesNotMatch(off, /GiB|MiB|bytes of trace files/);
+    for (const f of [base, { ...base, onDisk: true }]) assert.doesNotMatch(privacy(f), /One person keeps at most/);
+  });
+  it('reads TRACE_BYTES_PER_PERSON from the configuration, the way the trace count is read', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bsx-legal-db-'));
+    try {
+      const env = { DATABASE_URL: 'postgres://bsx:pw@db.internal.example:5432/backscatter', BLOB_DIR: join(dir, 'blobs') };
+      const f = legalFacts(testConfig(env));
+      assert.equal(f.db, true);
+      assert.equal(f.quota, 2000);
+      assert.equal(f.bytesQuota, 2 * 1024 ** 3, '2 GiB by default');
+      assert.equal(legalFacts(testConfig({ ...env, TRACE_BYTES_PER_PERSON: '0' })).bytesQuota, 0, '0 is no byte limit');
+      assert.equal(legalFacts(testConfig({ ...env, TRACE_BYTES_PER_PERSON: String(500 * 1024 ** 2) })).bytesQuota, 500 * 1024 ** 2);
+      assert.equal(legalFacts(testConfig()).bytesQuota, null, 'no database, no byte limit to name');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it('writes a byte limit exactly, in the largest whole unit', () => {
+    assert.equal(bytesText(2 * 1024 ** 3), '2 GiB');
+    assert.equal(bytesText(1024 ** 4), '1024 GiB');
+    assert.equal(bytesText(500 * 1024 ** 2), '500 MiB');
+    assert.equal(bytesText(20 * 1024 ** 2), '20 MiB');
+    assert.equal(bytesText(1_500_000_000), '1,500,000,000 bytes');
+    assert.equal(bytesText(20_971_521), '20,971,521 bytes');
   });
 });

@@ -50,6 +50,11 @@ describe('report and CSV take the expected length', () => {
       assert.equal(ask.outcome, 'break');
       assert.equal(ask.grade.pass, false);
 
+      // The ask kept the expected length for the trace, so the report without one in its query knows about the break too.
+      const kept = pdfText((await a.inject({ method: 'GET', url: `/v1/traces/${up.id}/report.pdf`, headers: auth })).rawPayload);
+      assert.match(kept, /no continuity/, 'the kept length reaches the report');
+      // Cleared (an explicit null), the report cannot know about the break.
+      await a.inject({ method: 'POST', url: '/v1/ask', headers: auth, payload: { trace_id: up.id, expected_length_m: null, deterministic_only: true } });
       const plain = pdfText((await a.inject({ method: 'GET', url: `/v1/traces/${up.id}/report.pdf`, headers: auth })).rawPayload);
       assert.ok(!/no continuity/.test(plain), 'without the expected length the report cannot know about the break');
 
@@ -66,8 +71,9 @@ describe('report and CSV take the expected length', () => {
       const endRow = csv.find((l) => /,end,/.test(l));
       assert.ok(endRow, 'an end event row');
       assert.match(endRow, /length past launch/);
-      assert.match(endRow, /,fail,[^,]*$/, 'result fail, then the past-the-launch column');
-      assert.equal(head[head.length - 1], 'distance_past_launch_ft');
+      // (then the past-the-launch column and the break's stretch, appended so the columns before keep their places)
+      assert.match(endRow, /,fail,[^,]*,[^,]*,[^,]*$/, 'result fail, then the past-the-launch column and the range');
+      assert.deepEqual(head.slice(-3), ['distance_past_launch_ft', 'range_from_ft', 'range_to_ft']);
       const plainCsv = (await a.inject({ method: 'GET', url: `/v1/traces/${up.id}/events.csv`, headers: auth })).body;
       assert.ok(!/length past launch/.test(plainCsv));
     } finally {
@@ -98,8 +104,8 @@ describe('report and CSV take the expected length', () => {
       const withLaunch = await upload(a, fixture('example2-exfo-maxtester730c.sor'));
       const rows = (await a.inject({ method: 'GET', url: `/v1/traces/${withLaunch.id}/events.csv?units=m`, headers: auth })).body.trim().split('\r\n').map((l) => l.split(','));
       assert.deepEqual(rows[0].slice(0, 10), ['file', 'cable_id', 'fiber_id', 'wavelength_nm', 'event_id', 'source', 'type', 'role', 'marked_by_hand', 'distance_m']);
-      assert.equal(rows[0][rows[0].length - 1], 'distance_past_launch_m');
-      const dCol = rows[0].indexOf('distance_m'), pCol = rows[0].length - 1;
+      assert.deepEqual(rows[0].slice(-3), ['distance_past_launch_m', 'range_from_m', 'range_to_m']);
+      const dCol = rows[0].indexOf('distance_m'), pCol = rows[0].indexOf('distance_past_launch_m');
       const launch = (await a.inject({ method: 'GET', url: `/v1/traces/${withLaunch.id}`, headers: auth })).json().trace.launch.xM as number;
       assert.ok(launch > 100);
       const row = rows[1];
@@ -107,8 +113,9 @@ describe('report and CSV take the expected length', () => {
 
       const none = await upload(a, fixture('example5-exfo-rtu2ftbx735c-sm7r-ea-hrd.sor'));
       const r2 = (await a.inject({ method: 'GET', url: `/v1/traces/${none.id}/events.csv?units=m`, headers: auth })).body.trim().split('\r\n').map((l) => l.split(','));
-      assert.equal(r2[0][r2[0].length - 1], 'distance_past_launch_m');
-      for (const r of r2.slice(1)) assert.equal(r[r.length - 1], '', 'no launch cable: nothing to subtract');
+      assert.deepEqual(r2[0].slice(-3), ['distance_past_launch_m', 'range_from_m', 'range_to_m']);
+      const p2 = r2[0].indexOf('distance_past_launch_m');
+      for (const r of r2.slice(1)) assert.equal(r[p2], '', 'no launch cable: nothing to subtract');
     } finally {
       await a.close();
     }

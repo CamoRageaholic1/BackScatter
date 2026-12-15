@@ -10,7 +10,7 @@ import { BSEngine } from '../src/engine.js';
 import { loadConfig } from '../src/config.js';
 import { buildApp } from '../src/http/app.js';
 import {
-  atLambda, engineFiberParams, fiberClassOf, fiberTypeKey, FT_M, MISMATCH_PREFIX, MM_OTDR_BSC_DB, MULTIMODE_FIBER, pickGroupIndex, wavelengthClass,
+  atLambda, engineFiberParams, fiberClassOf, fiberTypeKey, FT_M, MM_OTDR_BSC_DB, MULTIMODE_FIBER, pickGroupIndex, wavelengthClass,
 } from '../src/trace/fiber.js';
 import { parseSor } from '../src/sor/parse.js';
 import { defaultDeps } from '../src/tools/deps.js';

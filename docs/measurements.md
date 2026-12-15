@@ -251,6 +251,56 @@ None of these comes from a standard; they are this module's choices, with the re
 | `maxLossSeDb` | 0.5 dB | a loss less certain than this is not reported |
 | `slopeDiffDbPerKm` | 0.1 dB/km | slopes before / after allowed to differ by 3 SE + this |
 
+### Work limits (`MEASURE_LIMITS`, the meter in `lsa.ts`)
+
+The defaults above are sized in metres and divided by the sample spacing, so a legal file with a very
+fine spacing (1,048,576 samples at 0.05 mm and a 1 ns pulse) made windows of a million samples refitted at
+thousands of positions: one cursor took 38 s on the main thread. A steep straight fall (5 dB/km, over the
+1.5 dB/km fiber gate) at 6.6 mm made every position of the search walk run the whole-window test: 49 s per
+cursor, and 389 s for the 8 measurements of one request. The bound is a meter, not a list of slow paths.
+
+- **The meter.** Every LSA primitive (`fitLine`, `fitLineRobust`, `findSpike`, `findStep`) and every loop in
+  `measure.ts` that scales with a window or a search length charges its cost to one counter before it runs.
+  A unit is about a nanosecond of main-thread time (520 M units took 0.5 s on the 1 M-sample file). The cost
+  of a sort (the median helpers) is charged as 12 m log2 m, which is what dominates a window scan.
+- **The budgets** (`MEASURE_LIMITS.toolBudget`): each measurement has its own, by tool. The search walks
+  (`settleFrom`, `noiseFrom`, `convergeRight`, `convergeLeft`) check, before each position, that its cost
+  fits in what the measurement has left. When it does not, the walk stops, the result says "the work limit for
+  this measurement was reached while searching", and what follows is what a walk that ran out of search room
+  reports (not settled, or no loss). A scan of a window the measurement can no longer afford is not started.
+- **Sized from the vendor files.** `test/measure-real-files.test.ts` runs every tool at every event and a spread
+  of cursors on the ten files in `test/fixtures/sor` (1,320 measurements) and fails on any limit warning,
+  stopped search, changed value, or a measurement that needs more than a quarter of its budget. The worst real
+  measurement needs (millions of units): level 0, two_point 0, section 17, splice 325, reflectance 325, event
+  328, orl 338, all on `example5-exfo-rtu2ftbx735c-sm7r-ea-hrd.sor` (8 cm spacing) except the section, whose
+  searches never settle. Budgets: level and two_point 100 M, section 1,000 M (linear in its length, so sized for
+  the longest the parser accepts: a whole 1,048,576-sample trace costs about 550 M), splice, reflectance, ORL
+  and event 1,400 M (4.1 times the worst real case). The result is identical to the code before the limits on
+  1,500 comparisons (outside the repo); batches of 8 give each measurement the same result as alone.
+- **The request ceiling.** One request holds at most 8 measurements (`measureMany`), so it can spend at most
+  8 x 1,400 M = 11,200 M units: about 11 s on the machine this was measured on (units are about a nanosecond
+  there). That is the worst case, reached by a file whose searches never settle on every one of 8 heavy tools
+  (the 389 s request now takes 11.7 s); one measurement is at most about 1.4 s. Those seconds are spent in a
+  measure worker thread (`src/tools/measure-pool.ts`), not on the server's main thread, so other requests do not
+  wait for them (the event loop is held about 20 ms for that request). Each tool of a request is a job of its own,
+  stopped at 7 s (`measure_timeout`: a batch answers that tool as an error entry and the others as usual). The
+  budget keeps an honest tool well under that; the timeout is the backstop for work the budget does not count.
+- **The window cap** (`maxWindowSamples`, 32,768 samples). An LSA window, default or given, is cut to this
+  (never below the 8 samples or one pulse width the tests need). The default window is max(4 W, 24 samples,
+  50 m), so the cap applies only when that is more than 32,768 samples: spacing finer than 1.5 mm, or more than
+  8,192 samples per pulse width. Precision cost: the lines are fitted over a shorter stretch of fiber (0.8 m
+  instead of 50 m at 0.05 mm), so the standard error grows with the shorter lever arm and a curved trace reads
+  differently. The result says so, only when a window was actually cut (reviewer: 20 us at 0.2 m, loss
+  equal, standard error 0.0000736 to 0.0000913 dB).
+
+What an ordinary trace costs: a measurement that settles at its first positions spends a few million units
+(about a millisecond for a splice on the 0.5 m, 100 ns test trace); the budgets are 100 times that or more. A shot that never settles
+(a steep fall, noise, a comb of reflections) is what they are for: 3 ns at 4 cm with 3 dB/km took 2.8 s per
+cursor and now takes 1.4 s at most, with the same "not settled" result. No test outside `test/measure-limits.test.ts`
+reaches a limit (checked by trapping the stops, the refusals and the window cut across the full suite).
+Not metered: the one-time per-file estimates in `ctxOf` (noise floor, saturation, cached per file, linear in
+the samples), and loops over the event table (at most 1,000 key events, the parser's cap).
+
 The typical backscatter coefficients used when the file's is implausible are the Backscatter engine's
 G.652.D table (-79.4 dB at 1310 nm, -81.7 dB at 1550 nm). They were not checked against a standard
 here; Yokogawa's AQ7280 presets for a 1 ns pulse (-80 dB at 1310 nm, -82 dB at 1550 nm) agree within

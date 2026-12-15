@@ -72,15 +72,16 @@ const passText = (p: unknown) => (p === true ? 'pass' : p === false ? 'fail' : '
 
 /**
  * The events CSV header; the distance column is named for the unit (distance_ft or distance_m). `distance_<unit>`
- * is the OTDR's own scale (from the OTDR port, launch cable included). The last column, appended so existing
- * columns keep their place, is the same distance past the end of the launch cable (empty when no launch cable
- * was detected: then the two would be the same number).
+ * is the OTDR's own scale (from the OTDR port, launch cable included). Appended so existing columns keep their
+ * place: the same distance past the end of the launch cable (empty when no launch cable was detected: then the two
+ * would be the same number), then the stretch of a break the trace cannot place closer (range_from_*, range_to_*, on
+ * the OTDR's scale, the end row only).
  */
 export function eventsCsvHeader(unit: 'ft' | 'm' = 'm'): string[] {
   return [
     'file', 'cable_id', 'fiber_id', 'wavelength_nm', 'event_id', 'source', 'type', 'role', 'marked_by_hand',
     `distance_${unit}`, 'loss_db', 'reflectance_db', 'att_before_db_per_km', 'checks', 'failed_checks', 'result',
-    `distance_past_launch_${unit}`,
+    `distance_past_launch_${unit}`, `range_from_${unit}`, `range_to_${unit}`,
   ];
 }
 export const EVENTS_CSV_HEADER = eventsCsvHeader('m');
@@ -103,6 +104,7 @@ export function eventsCsv(input: FiberReportInput, opts: { bom?: boolean } = {})
       n(inUnit(e.xM), 2), n(e.lossDb, 3), n(e.reflDb, 2), n(e.attBeforeDbPerKm, 3),
       checksText(checks), checks.filter((c) => c?.pass === false).map((c) => plain(c?.name, 24)).join('; '), passText(pass),
       launchM > 0 && num(e.xM) !== null ? n(inUnit((e.xM as number) - launchM), 2) : null,
+      n(inUnit(e.rangeFromM), 2), n(inUnit(e.rangeToM), 2),
     ];
   });
   return csvBytes(eventsCsvHeader(unitSym()), rows, opts);
@@ -113,6 +115,7 @@ export function cableCsvHeader(unit: 'ft' | 'm' = 'm'): string[] {
   return [
     'cable_id', 'cable_name', 'fiber_id', 'file', 'wavelength_nm', `length_${unit}`, 'loss_db', 'db_per_km', 'events',
     'worst_event_id', `worst_event_${unit}`, 'worst_event_loss_db', 'worst_event_reflectance_db', `fault_${unit}`, 'result', 'reasons',
+    `range_from_${unit}`, `range_to_${unit}`,
   ];
 }
 export const CABLE_CSV_HEADER = cableCsvHeader('m');
@@ -129,6 +132,7 @@ export function cableCsv(input: CableReportInput, opts: { bom?: boolean } = {}):
       n(inUnit(f.lengthM), 2), n(f.lossDb, 3), n(f.dbPerKm, 3), n(f.events, 0),
       w?.id, n(inUnit(w?.xM), 2), n(w?.lossDb, 3), n(w?.reflDb, 2), n(inUnit(f.faultM), 2), passText(f.pass),
       (Array.isArray(f.reasons) ? f.reasons : []).slice(0, 10).map((r) => plain(r, 200)).join('; '),
+      n(inUnit(f.rangeFromM), 2), n(inUnit(f.rangeToM), 2),
     ];
   });
   return csvBytes(cableCsvHeader(unitSym()), rows, opts);

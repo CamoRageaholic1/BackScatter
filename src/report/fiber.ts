@@ -6,7 +6,7 @@ import type { EventRole } from '../contract.js';
 import { ROLE_LABEL } from '../trace/labels.js';
 import { CONTENT_W, INK, PAGE, Pdf } from './pdf.js';
 import { drawTrace, PLOT_EXTRA, type PlotMarker } from './trace-plot.js';
-import { fmt, fmtDate, fmtDist, fmtNm, fmtTrim, fmtU, inUnit, num, pdfText, reportDate, unitSym } from './text.js';
+import { DIG_SAFE_LINE, fmt, fmtDate, fmtDist, fmtNm, fmtTrim, fmtU, inUnit, num, pdfText, reportDate, unitSym } from './text.js';
 import type { FiberReportInput, ReportCheck, ReportEvent, ReportJob } from './types.js';
 
 /** Most events printed in the table (parseSor accepts at most 1000 per trace). */
@@ -205,6 +205,9 @@ export function fiberReportPdf(input: FiberReportInput): Uint8Array {
     pdf.y += 24;
     bullets(pdf, reasons.length ? reasons : [verdict.pass ? 'Every graded check passed.' : 'At least one check failed.']);
   }
+  pdf.ensure(14);
+  pdf.text(DIG_SAFE_LINE, PAGE.left, pdf.y, { size: 8.5, bold: true }, CONTENT_W);
+  pdf.y += 14;
 
   // -- notes
   const notes = (Array.isArray(inp.notes) ? inp.notes : []).slice(0, MAX_NOTES).map((n) => pdfText(n, 600)).filter(Boolean);

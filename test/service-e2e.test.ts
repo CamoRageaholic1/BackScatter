@@ -16,7 +16,7 @@ import { TraceStore } from '../src/store.js';
 import { callTool } from '../src/tools/defs.js';
 import { defaultDeps } from '../src/tools/deps.js';
 import { analyzeBytes, makeAnalyzer } from '../src/tools/service.js';
-import { KEY, multipart } from './service-doubles.js';
+import { ctxOver, KEY, multipart } from './service-doubles.js';
 
 let dir = '';
 let cases: EvalCase[] = [];
@@ -34,13 +34,14 @@ after(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+/** Ask with the case's expected length, or without one (null: the same file asked about before keeps the length it was given). */
 async function uploadAndAsk(c: EvalCase, note: string, expected = true) {
   const bytes = new Uint8Array(readFileSync(join(dir, c.file)));
   const up = multipart({}, { name: c.file, data: bytes });
   const t = await app.inject({ method: 'POST', url: '/v1/traces', headers: { ...auth, ...up.headers }, payload: up.body });
   assert.equal(t.statusCode, 201, t.body);
   const id = t.json().id;
-  const r = await app.inject({ method: 'POST', url: '/v1/ask', headers: auth, payload: { trace_id: id, note, ...(expected ? { expected_length_m: c.expectedLengthM } : {}) } });
+  const r = await app.inject({ method: 'POST', url: '/v1/ask', headers: auth, payload: { trace_id: id, note, expected_length_m: expected ? c.expectedLengthM : null } });
   assert.equal(r.statusCode, 200, r.body);
   return { trace: t.json(), ask: r.json() };
 }
@@ -95,7 +96,7 @@ describe('end to end: upload a generated .sor, ask (deterministic), score along 
     const deps = defaultDeps(config);
     const store = new TraceStore({ ttlMs: 3600_000, maxEntries: 10, maxBytes: 64 * 1024 * 1024, persistDir: null, analyze: makeAnalyzer(deps), sweepIntervalMs: 0 });
     try {
-      const ctx = { config, store, deps, owner: 'e2e' };
+      const ctx = ctxOver(config, store, deps, 'e2e');
       const { stored } = await analyzeBytes(ctx, new Uint8Array(readFileSync(join(dir, c.file))), c.file);
       const r = await callTool('find_fault', { trace_id: stored.id, expected_length_m: c.expectedLengthM }, ctx, 'agent');
       assert.ok(r.ok);

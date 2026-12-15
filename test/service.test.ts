@@ -12,7 +12,7 @@ import { callTool, jsonSchemaFor, toolResultText, toolsFor } from '../src/tools/
 import { readSorConfined } from '../src/tools/files.js';
 import { cleanText, untrustedBlock } from '../src/tools/sanitize.js';
 import { analyzeBytes, decimate, makeAnalyzer } from '../src/tools/service.js';
-import { fakeDeps, fakeSor, KEY, KEY2, multipart, testConfig, testCtx } from './service-doubles.js';
+import { ctxOver, fakeDeps, fakeSor, KEY, KEY2, multipart, testConfig, testCtx } from './service-doubles.js';
 
 const base = { AUTH_MODE: 'apikey', API_KEYS: KEY };
 
@@ -345,7 +345,7 @@ describe('HTTP API', () => {
     assert.ok(!/\sstyle=/.test(r.body), 'no inline style attributes');
     assert.ok(!/\son[a-z]+=/i.test(r.body.replace(/<script>[\s\S]*<\/script>/, '')), 'no inline event handlers');
     assert.ok(!/(?:local|session)Storage[^;\n]*state\.key/.test(r.body) && !/store\([^)]*state\.key/.test(r.body), 'the API key is never stored');
-    assert.deepEqual([...r.body.matchAll(/\bstore\('(bs-[a-z]+)'/g)].map((x) => x[1]).sort(), ['bs-theme', 'bs-units'], 'only the unit and theme choices are kept');
+    assert.deepEqual([...r.body.matchAll(/\bstore\('(bs-[a-z]+)'/g)].map((x) => x[1]).sort(), ['bs-notice', 'bs-terms', 'bs-theme', 'bs-units'], 'only the terms version, the notice and the unit and theme choices are kept');
     assert.ok(!/<script[^>]+src=/.test(r.body), 'no external scripts');
     assert.ok(!r.body.includes('\u2014'), 'no em dashes');
   });
@@ -373,11 +373,13 @@ describe('HTTP API', () => {
     assert.ok(!r.body.includes(KEY));
   });
 
-  it('echoes a safe incoming request id and ignores unsafe ones', async () => {
+  it('always answers with the server\'s own request id, whatever the client sends', async () => {
     const ok = await app.inject({ method: 'GET', url: '/healthz', headers: { 'x-request-id': 'abc12345-req' } });
-    assert.equal(ok.headers['x-request-id'], 'abc12345-req');
+    assert.notEqual(ok.headers['x-request-id'], 'abc12345-req', 'the id is the server\'s own');
+    assert.equal(ok.headers['x-client-request-id'], 'abc12345-req', 'the client\'s id comes back apart, so it can still correlate');
     const bad = await app.inject({ method: 'GET', url: '/healthz', headers: { 'x-request-id': 'x\nInjected: 1' } });
     assert.notEqual(bad.headers['x-request-id'], 'x\nInjected: 1');
+    assert.equal(bad.headers['x-client-request-id'], undefined);
   });
 
   it('POST /v1/traces (multipart) analyzes and returns the trace without the raw result', async () => {
@@ -637,7 +639,7 @@ describe('review fixes', () => {
     assert.equal(store.get('alice', ids[0]), null, "alice's oldest went");
     assert.ok(store.get('alice', ids[2]));
     assert.ok(store.get('bob', other.id), "bob's trace is untouched");
-    const ctx = { config: testConfig(), store, deps: counting, owner: 'alice' };
+    const ctx = ctxOver(testConfig(), store, counting, 'alice');
     analyses = 0;
     const first = await analyzeBytes(ctx, fakeSor({ comment: 'dup' }), 'd.sor');
     const second = await analyzeBytes(ctx, fakeSor({ comment: 'dup' }), 'd.sor');
@@ -646,6 +648,24 @@ describe('review fixes', () => {
     assert.equal(second.reused, true);
     assert.equal(second.stored.id, first.stored.id);
     store.close();
+  });
+
+  it('analysis pool: an owner at its cap gets 429 too_many_analyses even when the queue is full too (the cap is checked first)', async () => {
+    const { Worker } = await import('node:worker_threads');
+    const { AnalyzerPool } = await import('../src/tools/analyze-pool.js');
+    const code = `const { parentPort } = require('node:worker_threads');
+      parentPort.on('message', (m) => { setTimeout(() => parentPort.postMessage({ id: m.id, ok: true, trace: { ok: 1 }, sor: {} }), 300); });`;
+    const pool = new AnalyzerPool({ size: 1, timeoutMs: 5000, queue: 1, perOwner: 2, workerFactory: () => new Worker(code, { eval: true }) });
+    try {
+      const b = new Uint8Array(8);
+      const mine = [pool.run(b, { fileName: 'a.sor', sha256: 'a1', owner: 'alice' }), pool.run(b, { fileName: 'a.sor', sha256: 'a2', owner: 'alice' })];
+      // one running, one waiting: the queue (1) is full and alice is at her cap (2)
+      await assert.rejects(pool.run(b, { fileName: 'a.sor', sha256: 'a3', owner: 'alice' }), (e: Error & { code?: string; status?: number }) => e.code === 'too_many_analyses' && e.status === 429);
+      await assert.rejects(pool.run(b, { fileName: 'b.sor', sha256: 'b1', owner: 'bob' }), (e: Error & { code?: string; status?: number }) => e.code === 'analyzer_busy' && e.status === 503);
+      await Promise.all(mine);
+    } finally {
+      await pool.close();
+    }
   });
 
   it('analysis pool: hard timeout, recovery, busy when the queue is full', async () => {
@@ -666,6 +686,25 @@ describe('review fixes', () => {
       await assert.rejects(pool.run(b, { fileName: 'ok.sor', sha256: 'w' }), (e: Error & { code?: string; status?: number }) => e.code === 'analyzer_busy' && e.status === 503);
       await assert.rejects(hang);
       assert.ok(await queued);
+    } finally {
+      await pool.close();
+    }
+  });
+
+  it("analysis pool: a worker that dies answers a fixed 422, never the worker's own error text (whole-branch audit, web finding 14)", async () => {
+    const { Worker } = await import('node:worker_threads');
+    const { AnalyzerPool } = await import('../src/tools/analyze-pool.js');
+    const code = `const { parentPort } = require('node:worker_threads');
+      parentPort.on('message', () => { throw new TypeError('internal detail at /srv/app/src/x.ts line 12'); });`;
+    const pool = new AnalyzerPool({ size: 1, timeoutMs: 5000, queue: 1, workerFactory: () => new Worker(code, { eval: true }) });
+    try {
+      await assert.rejects(pool.run(new Uint8Array(8), { fileName: 'a.sor', sha256: 's1' }), (e: Error & { code?: string; status?: number; logFields?: Record<string, string> }) => {
+        assert.equal(e.status, 422);
+        assert.equal(e.code, 'analysis_failed');
+        assert.equal(e.message, 'The analysis stopped on this file.');
+        assert.deepEqual(e.logFields, { worker_stop: 'error', worker_error: 'TypeError' }, 'the log gets the name only');
+        return true;
+      });
     } finally {
       await pool.close();
     }
@@ -693,7 +732,7 @@ describe('review fixes', () => {
       const gated = { ...deps, analyzeAsync: (bytes: Uint8Array, info: { fileName: string; sha256: string; owner?: string }) => pool.run(bytes, info).then(() => makeAnalyzer(deps)(bytes, { ...info, id: info.sha256.slice(0, 16) })) };
       const cfg = testConfig();
       const store = new TraceStore({ ttlMs: 60000, maxEntries: 100, maxBytes: 1 << 30, analyze: makeAnalyzer(deps), sweepIntervalMs: 0 });
-      const as = (owner: string) => ({ config: cfg, store, deps: gated, owner });
+      const as = (owner: string) => ctxOver(cfg, store, gated, owner);
       const floods = Array.from({ length: 24 }, (_, i) => analyzeBytes(as('flooder'), fakeSor({ comment: 'f' + i }), 'f.sor').then(() => 'ok', (e) => e.code));
       const other = await analyzeBytes(as('other'), fakeSor({ comment: 'other' }), 'o.sor');
       assert.ok(other.stored.id, "the other key's upload goes through");

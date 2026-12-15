@@ -362,6 +362,11 @@ function toLimit(x: number | { value: number; source?: string; note?: string } |
 }
 
 /** Check a custom profile (from a job). Never throws. */
+/** A named profile by its id, or undefined: only the table's own entries (an id such as "constructor" or "__proto__" is no profile). */
+function namedProfile(id: string): Profile | undefined {
+  return Object.hasOwn(PROFILES, id) ? PROFILES[id] : undefined;
+}
+
 export function checkProfile(x: unknown): { ok: boolean; profile: Profile | null; errors: string[] } {
   const r = ProfileInputSchema.safeParse(x);
   if (!r.success) {
@@ -373,7 +378,7 @@ export function checkProfile(x: unknown): { ok: boolean; profile: Profile | null
   const errors: string[] = [];
   let base: Profile | undefined;
   if (p.extends !== undefined) {
-    base = PROFILES[p.extends];
+    base = namedProfile(p.extends);
     if (!base) errors.push(`extends: "${p.extends}" is not a named profile (${Object.keys(PROFILES).join(', ')})`);
   }
   const ev = p.eventLossMaxDb ?? {};
@@ -444,7 +449,7 @@ export function checkProfile(x: unknown): { ok: boolean; profile: Profile | null
 export function resolveProfile(input?: string | unknown): Profile {
   if (input === undefined || input === null) return PROFILES[DEFAULT_PROFILE_ID];
   if (typeof input === 'string') {
-    const p = PROFILES[input];
+    const p = namedProfile(input);
     if (!p) throw new ProfileError([`"${input}" is not a named profile (${Object.keys(PROFILES).join(', ')})`]);
     return p;
   }
