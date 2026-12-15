@@ -1,5 +1,5 @@
 #!/bin/sh
-# The test suite in two parts, because three files check wall-clock budgets and fail under load or under coverage
+# The test suite in two parts, because four files check wall-clock budgets and fail under load or under coverage
 # instrumentation without any regression (CLAUDE.md, "Known gaps and notes"):
 #   sh scripts/test-split.sh main       every test file except the timing ones, in parallel as `npm test` does
 #   sh scripts/test-split.sh timing     the timing files, one process at a time, so nothing else competes for the CPU
@@ -8,7 +8,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-TIMING="measure-limits trace-perf regex-sonar-pins"
+TIMING="measure-limits main-thread-1m trace-perf regex-sonar-pins"
 mode="${1:-}"
 
 main_files() {

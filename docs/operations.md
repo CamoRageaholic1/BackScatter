@@ -227,7 +227,7 @@ curl -s http://127.0.0.1:8080/v1/status | jq .version
 Run these in order from a clean checkout on Node 26 (the version the image ships; CI also runs the checks on Node 22, the minimum). Each must pass; stop at the first that does not. The CI workflow (`.github/workflows/ci.yml`) runs most of them on each change, at the per-change thresholds; this list adds the release thresholds and the records kept with a release.
 
 1. `npm ci`, then `npm run typecheck` and `npm run lint`.
-2. `npm test` (or `npm run test:main` and then `npm run test:timing`: three files check wall-clock budgets, rerun them alone if one fails on a loaded machine).
+2. `npm test` (or `npm run test:main` and then `npm run test:timing`: four files check wall-clock budgets, rerun them alone if one fails on a loaded machine).
 3. `npm run build && node dist/src/cli.js eval baseline`: the accuracy gate. Bar: 39/44 or better, every miss flagged "Possible gainer".
 4. `npm audit --omit=dev --audit-level=high`.
 5. `docker build -t backscatter-api:<version> .`, then record what it carries and keep the three files with the release:
