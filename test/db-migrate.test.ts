@@ -12,6 +12,7 @@ import { after, before, describe, it } from 'node:test';
 import pg from 'pg';
 import { DbError, PgDb, pgPoolConfig, SQLSTATE, type Db } from '../src/db/db.js';
 import { checksumOf, loadMigrations, migrate, MIGRATE_LOCK_TIMEOUT_MS, MigrationError, migrationsDir, pendingMigrations } from '../src/db/migrate.js';
+import { findOrg, usageCounts, USAGE_ACTIONS, USAGE_OUTCOMES, USAGE_PULSES, USAGE_SOURCES, USAGE_STATUSES, USAGE_SURFACES, USAGE_WAVELENGTHS, UsageWriter, type UsageEvent } from '../src/db/usage.js';
 import { sharedTestDb, type TestDb } from './pg-kit.js';
 import { testConfig } from './service-doubles.js';
 
@@ -26,7 +27,7 @@ after(() => {
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
 });
 /** The migrations this build ships, in order (migrations/). */
-const SHIPPED = ['0001_init.sql', '0002_traces_org_sha.sql', '0003_traces_last_upload.sql', '0004_terms_version_plus.sql'];
+const SHIPPED = ['0001_init.sql', '0002_traces_org_sha.sql', '0003_traces_last_upload.sql', '0004_terms_version_plus.sql', '0005_usage_vocab.sql'];
 /** A migrations folder of our own: 0001 copied from the real one, plus any extra files. */
 function folder(extra: Record<string, string> = {}): string {
   const d = mkdtempSync(join(tmpdir(), 'bsx-mig-'));
@@ -181,7 +182,7 @@ describe('the migration runner', () => {
       db.query(`INSERT INTO principals (org_id, kind, owner_key, issuer, subject, terms_version, terms_accepted_at) VALUES ($1, 'person', $2, 'https://login.example/t', $2, $3, now())`, [ORG, owner, version]);
     await person('u0000000001', '2026-11-27');
     await assert.rejects(person('u0000000002', '2026-11-27+a1b2c3d4'), (e: unknown) => e instanceof DbError && e.code === SQLSTATE.checkViolation, 'refused before 0004');
-    assert.deepEqual(await migrate(db), { applied: [4], current: SHIPPED.length });
+    assert.deepEqual(await migrate(db), { applied: [4, 5], current: SHIPPED.length });
     await person('u0000000002', '2026-11-27+a1b2c3d4');
     await person('u0000000003', 'v'.repeat(48));
     for (const bad of ['v'.repeat(49), '2026-11-27 a1b2', '2026/11/27', '']) {
@@ -322,5 +323,118 @@ describe('the first schema', () => {
     assert.ok(err instanceof DbError);
     assert.equal(err.message, `database error (SQLSTATE ${SQLSTATE.checkViolation})`);
     assert.deepEqual(Object.keys(err).sort(), ['code', 'name'], 'no detail, constraint, table or value field');
+  });
+});
+
+describe('statistics hold fixed words and bounded numbers only (ISC-58, migration 0005)', () => {
+  let db: Db;
+  const ORG = '00000000-0000-4000-8000-000000000001';
+  const P1 = '00000000-0000-4000-8000-0000000000a1';
+  const P2 = '00000000-0000-4000-8000-0000000000a2';
+  before(async () => {
+    db = await tdb.scratch();
+    await migrate(db);
+    await db.query(`INSERT INTO orgs (id, slug) VALUES ($1, 'acme')`, [ORG]);
+    await db.query(`INSERT INTO principals (id, org_id, kind, owner_key) VALUES ($1, $2, 'key', 'k0000000001')`, [P1, ORG]);
+    await db.query(`INSERT INTO principals (id, org_id, kind, owner_key, status) VALUES ($1, $2, 'key', 'k0000000002', 'erased')`, [P2, ORG]);
+  });
+  const refusedWith = (code: string) => (e: unknown) => e instanceof DbError && e.code === code;
+  const columns = async (table: string) =>
+    (await db.query<{ c: string; t: string }>(`SELECT column_name AS c, data_type AS t FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 ORDER BY ordinal_position`, [table])).rows.map((r) => `${r.c} ${r.t}`);
+  const checks = async (table: string) =>
+    (await db.query<{ name: string; def: string }>(`SELECT conname AS name, pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conrelid = to_regclass($1) AND contype = 'c'`, [table])).rows;
+  const TEXT = ['action', 'surface', 'status', 'source', 'outcome', 'ai_model'];
+
+  it('the usage tables have exactly these columns: who (an id, or none), when, and fixed words and numbers', async () => {
+    // Read from the live schema after every migration: a new column fails here until it is reviewed against ISC-58.
+    const dims = ['action text', 'surface text', 'ok boolean', 'status text', 'source text', 'fallback boolean', 'outcome text', 'wavelength_nm integer', 'pulse_ns integer', 'ai_model text'];
+    assert.deepEqual(await columns('usage_events'), ['id bigint', 'org_id uuid', 'principal_id uuid', 'ts timestamp with time zone', ...dims, 'duration_ms integer']);
+    assert.deepEqual(await columns('usage_daily'), ['org_id uuid', 'principal_id uuid', 'day date', ...dims, 'n bigint', 'ok_n bigint', 'ms_sum bigint']);
+  });
+
+  it("every text column is checked against a fixed list (the model's name against a model id's shape), and the lists are the writer's", async () => {
+    const listOf = (def: string) => [...def.matchAll(/'([^']*)'::text/g)].map((m) => m[1]);
+    const numbersOf = (def: string) => (/ARRAY\[([0-9, ]+)\]/.exec(def)?.[1] ?? '').split(',').map((x) => Number(x.trim()));
+    for (const table of ['usage_events', 'usage_daily']) {
+      const defs = await checks(table);
+      const on = (col: string) => defs.filter((d) => new RegExp(`\\b${col}\\b`).test(d.def));
+      const vocab = (col: string) => {
+        const lists = on(col).map((d) => d.def).filter((d) => /= ANY \(ARRAY\[/.test(d));
+        assert.equal(lists.length, 1, `${table}.${col}: one list (${on(col).map((d) => d.name).join(', ')})`);
+        return lists[0];
+      };
+      assert.deepEqual(listOf(vocab('action')), [...USAGE_ACTIONS], `${table}.action`);
+      assert.deepEqual(listOf(vocab('surface')), [...USAGE_SURFACES], `${table}.surface`);
+      assert.deepEqual(listOf(vocab('status')), [...USAGE_STATUSES], `${table}.status`);
+      assert.deepEqual(listOf(vocab('source')), [...USAGE_SOURCES], `${table}.source`);
+      assert.deepEqual(listOf(vocab('outcome')), [...USAGE_OUTCOMES], `${table}.outcome`);
+      assert.deepEqual(numbersOf(vocab('wavelength_nm')), [...USAGE_WAVELENGTHS], `${table}.wavelength_nm`);
+      assert.deepEqual(numbersOf(vocab('pulse_ns')), [...USAGE_PULSES], `${table}.pulse_ns`);
+      assert.ok(on('ai_model').some((d) => d.name === `${table}_ai_model_shape`), `${table}.ai_model is checked`);
+      for (const col of TEXT) assert.ok(on(col).length > 0, `${table}.${col} has a check`);
+    }
+  });
+
+  it('no text column takes a trace id, a file name, a distance, a cable, fiber or place name, an address or a key', async () => {
+    const forbidden = ['a1b2c3d4e5f60718', 'abcdef', 'Northline A-1.sor', 'span-12.sor', 'tc1 001', 'pole-10', '1234.5', '1234.5 m', '1234m', '4,048 ft', '10.0.0.4', 'test-key-0123456789abcdef', 'claude-a1b2c3d4e5f60718', 'openai.span-12.sor', 'claude-1234.5 m', 'openai.x-1234m'];
+    const tried: string[] = [];
+    for (const col of TEXT) {
+      for (const v of forbidden) {
+        const ev = { org_id: ORG, action: 'upload', ok: true, [col]: v };
+        const day = { org_id: ORG, day: '2026-12-01', action: 'upload', ok: true, n: 1, ok_n: 1, ms_sum: 1, [col]: v };
+        for (const [table, row] of [['usage_events', ev], ['usage_daily', day]] as const) {
+          const cols = Object.keys(row);
+          await assert.rejects(db.query(`INSERT INTO ${table} (${cols.join(', ')}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(', ')})`, Object.values(row)), refusedWith(SQLSTATE.checkViolation), `${table}.${col} = ${v}`);
+          tried.push(`${table}.${col}`);
+        }
+      }
+    }
+    assert.equal(tried.length, TEXT.length * forbidden.length * 2);
+    for (const [col, v] of [['wavelength_nm', 1234], ['pulse_ns', 1234], ['duration_ms', 3_600_001]] as const) {
+      await assert.rejects(db.query(`INSERT INTO usage_events (org_id, action, ok, ${col}) VALUES ($1, 'upload', true, $2)`, [ORG, v]), refusedWith(SQLSTATE.checkViolation), `${col} = ${v}`);
+    }
+    const { rows } = await db.query<{ n: number }>(`SELECT (SELECT count(*) FROM usage_events)::integer + (SELECT count(*) FROM usage_daily)::integer AS n`);
+    assert.equal(rows[0].n, 0, 'nothing was written');
+  });
+
+  it("everything the writer can write is accepted: one statement adds the raw events and today's counts; an erased principal is not kept", async () => {
+    const w = new UsageWriter({ db, orgId: ORG, perPerson: true, warn: (m) => assert.fail(m) });
+    const events: UsageEvent[] = [
+      ...USAGE_ACTIONS.map((action): UsageEvent => ({ action, surface: 'rest', ok: true, durationMs: 10 })),
+      ...USAGE_STATUSES.map((status): UsageEvent => ({ action: 'refused', surface: 'mcp', ok: false, status })),
+      ...USAGE_OUTCOMES.map((outcome): UsageEvent => ({ action: 'ask', surface: 'rest', ok: true, outcome, source: 'model', fallback: false, wavelengthNm: 1550, pulseNs: 100, aiModel: 'claude-opus-5-5', principalId: P1 })),
+      ...USAGE_WAVELENGTHS.map((wavelengthNm): UsageEvent => ({ action: 'grade', surface: 'rest', ok: true, wavelengthNm })),
+      ...USAGE_PULSES.map((pulseNs): UsageEvent => ({ action: 'grade', surface: 'rest', ok: true, pulseNs })),
+      { action: 'review', surface: 'rest', ok: true, aiModel: 'us.anthropic.claude-x-v1:0' },
+      { action: 'ask', surface: 'rest', ok: true, aiModel: 'mock model with spaces' },
+      { action: 'upload', surface: 'rest', ok: true, principalId: P2 },
+      { action: 'upload', surface: 'rest', ok: false, status: 'a1b2c3d4e5f60718' },
+    ];
+    for (const e of events) w.record(e);
+    await w.close();
+    assert.deepEqual(w.stats(), { per_person: true, queued: 0, written: events.length, dropped: 0 });
+    const n = async (sql: string) => Number((await db.query<{ n: string }>(sql)).rows[0].n);
+    assert.equal(await n(`SELECT count(*) AS n FROM usage_events`), events.length);
+    assert.equal(await n(`SELECT sum(n) AS n FROM usage_daily`), events.length);
+    assert.equal(await n(`SELECT count(*) AS n FROM usage_events WHERE principal_id IS NOT NULL`), USAGE_OUTCOMES.length, "the erased principal's event has none");
+    assert.equal(await n(`SELECT count(*) AS n FROM usage_events WHERE ai_model = 'other'`), 1, 'a name that is not a model id is other');
+    assert.equal(await n(`SELECT count(*) AS n FROM usage_events WHERE status = 'other'`), 2, "a code that is not the service's is other ('other' itself, and the trace id)");
+    // A second flush of the same dimensions adds to today's rows instead of adding rows.
+    const rowsBefore = await n(`SELECT count(*) AS n FROM usage_daily`);
+    const again = new UsageWriter({ db, orgId: ORG, perPerson: true, warn: (m) => assert.fail(m) });
+    for (const action of USAGE_ACTIONS) again.record({ action, surface: 'rest', ok: true, durationMs: 5 });
+    await again.close();
+    assert.equal(await n(`SELECT count(*) AS n FROM usage_daily`), rowsBefore);
+    assert.equal(await n(`SELECT n FROM usage_daily WHERE action = 'compare' AND principal_id IS NULL`), 2);
+    assert.equal(await n(`SELECT ms_sum AS n FROM usage_daily WHERE action = 'compare' AND principal_id IS NULL`), 15);
+  });
+
+  it('bsx stats reads: the organization by its slug (never created), and the counts per week from the rollup', async () => {
+    assert.equal(await findOrg(db, 'acme'), ORG);
+    assert.equal(await findOrg(db, 'no-such-org'), null);
+    assert.equal(Number((await db.query<{ n: string }>(`SELECT count(*) AS n FROM orgs`)).rows[0].n), 1, 'nothing was created');
+    await db.query(`INSERT INTO usage_daily (org_id, day, action, ok, n, ok_n, ms_sum) VALUES ($1, '2026-11-30', 'upload', true, 2, 2, 1), ($1, '2026-12-01', 'upload', true, 3, 2, 1), ($1, '2026-12-07', 'refused', false, 4, 0, 0)`, [ORG]);
+    const weeks = await usageCounts(db, ORG, { from: '2026-11-30', to: '2026-12-07', group: 'week', by: 'org' });
+    assert.deepEqual(weeks.map((w) => [w.period, w.uploads, w.failed, w.refused]), [['2026-11-30', 4, 1, 0], ['2026-12-07', 0, 0, 4]], 'a week starts on Monday');
   });
 });

@@ -24,6 +24,7 @@ import { isStorageFull, type BlobStore } from '../blob-store.js';
 import { openBackbone, type Backbone, type SweepResult } from '../db/backbone.js';
 import { DbError, type Db } from '../db/db.js';
 import type { AdmitInfo } from '../db/principals.js';
+import { outcomeCounts, usageCounts, usageWindow, type UsageAction, type UsageOutcome } from '../db/usage.js';
 import { TraceStore, type StoredTrace } from '../store.js';
 import { MemoryTraceRepo, type TraceRepo } from '../trace-repo.js';
 import { cleanFileName, cleanText } from '../tools/sanitize.js';
@@ -54,7 +55,7 @@ import { fillLegal, legalFacts, termsVersionOf } from '../web/legal.js';
 import { SECURITY_TXT_EXPIRES, SECURITY_TXT_PATH, securityTxt, securityTxtNeedsRenewal } from '../web/security-txt.js';
 import { PUBLIC_ASSET_ROUTES, registerAssets } from '../web/assets.js';
 import { buildOpenApi } from './openapi.js';
-import { AskJsonBody, PlotQuery, ReviewBody, CableBody, CableReportBody, ExpectedLengthBody, CompareBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, QualityQuery, ReportQuery, SamplesQuery, TermsAcceptBody, TraceIdParam, UploadQuery } from './schemas.js';
+import { AskJsonBody, PlotQuery, ReviewBody, CableBody, CableReportBody, ExpectedLengthBody, CompareBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, OutcomeStatsQuery, QualityQuery, ReportQuery, SamplesQuery, TermsAcceptBody, TraceIdParam, UploadQuery, UsageStatsQuery } from './schemas.js';
 import { addressKey, BodyBudget, corsHeaders, crossSiteWrite, hostAllowed, JSON_CSP, peerIsLocal, presentedKey, RateLimiter, securityHeaders } from './security.js';
 import { Gate, looksLikeJwt, type FetchText } from './gate.js';
 
@@ -105,6 +106,12 @@ declare module 'fastify' {
     rate: { key: string; paid: number } | null;
     /** A body counted against the budget without Content-Length on POST /mcp: it reserves more as it arrives (mcpGrowing). */
     bodyHold: { reserved: number; grow: (more: number) => 'key' | 'total' | null } | null;
+    /** With a database: the admitted principal's id (principals.id), for the usage statistics and the admin routes. */
+    principalId: string | null;
+    /** What this request adds to its usage event (src/db/usage.ts), gathered from its audit record and its route. */
+    usage: UsageNote | null;
+    /** The error code this request was answered with, when it failed (errBody). */
+    failCode: string | null;
   }
   interface FastifyInstance {
     /** What main.ts needs to stop the service and reopen the audit file. */
@@ -129,7 +136,47 @@ export interface Lifecycle {
   sweepRetention(): Promise<SweepResult | null>;
   /** Bytes of request bodies counted as being received now (the BODY_IN_FLIGHT budget), for tests and diagnostics. */
   bodiesHeld(): number;
+  /** Write the queued usage statistics now (the queue writes itself every 2 s). Nothing without a database. */
+  flushUsage(): Promise<void>;
 }
+
+/** What a request adds to its usage event: fixed words and bounded numbers only (src/db/usage.ts reduces them again). */
+interface UsageNote {
+  action?: UsageAction;
+  ok?: boolean;
+  status?: string;
+  source?: 'deterministic' | 'model';
+  fallback?: boolean;
+  outcome?: UsageOutcome | null;
+  wavelengthNm?: number | null;
+  pulseNs?: number | null;
+  aiModel?: string | null;
+}
+
+/**
+ * The action a route's request counts as in the usage statistics when it has no audit record that says (a failed request,
+ * a grade). POST /mcp counts only its tool calls, through their audit records (initialize and tools/list are not counted).
+ */
+const USAGE_ROUTES = new Map<string, UsageAction>([
+  ['POST /v1/traces', 'upload'],
+  ['POST /v1/ask', 'ask'],
+  ['POST /v1/traces/:id/review', 'review'],
+  ['DELETE /v1/traces/:id', 'delete'],
+  ['POST /v1/traces/:id/labels', 'label'],
+  ['DELETE /v1/traces/:id/labels', 'label'],
+  ['POST /v1/traces/:id/events', 'event_add'],
+  ['DELETE /v1/traces/:id/events/:eventId', 'event_remove'],
+  ['PUT /v1/traces/:id/expected-length', 'expected_length'],
+  ['POST /v1/compare', 'compare'],
+  ['POST /v1/cable', 'cable'],
+  ['POST /v1/cable/report.pdf', 'export'],
+  ['POST /v1/cable/report.csv', 'export'],
+  ['POST /v1/traces/:id/grade', 'grade'],
+  ['POST /v1/terms/accept', 'terms_accept'],
+  ...['report.pdf', 'events.csv', 'labeled.sor', 'plot.png'].flatMap((f) => (['GET', 'HEAD'] as const).map((m): [string, UsageAction] => [`${m} /v1/traces/:id/${f}`, 'export'])),
+]);
+/** The audit actions that are usage actions too (audit_recovered is the service's own, not a use). */
+const USAGE_FROM_AUDIT = new Set<string>(['upload', 'ask', 'review', 'delete', 'mcp_tool', 'label', 'event_add', 'event_remove', 'expected_length', 'export', 'compare', 'cable', 'terms_accept']);
 
 /** The reason an open ask or review is aborted with at shutdown, so its handler can tell it from a client that left. */
 const SHUTDOWN_REASON = new Error('shutting_down');
@@ -227,7 +274,9 @@ export function safePath(url: string | undefined): string {
 }
 const REQ_ID_RE = /^[A-Za-z0-9._:-]{8,64}$/;
 
-function errBody(code: string, message: string, req: { id: string; clientRequestId?: string | null }, issues?: Array<{ path: string; message: string }>) {
+function errBody(code: string, message: string, req: { id: string; clientRequestId?: string | null; failCode?: string | null }, issues?: Array<{ path: string; message: string }>) {
+  // The usage statistics count a failed request by this code (src/db/usage.ts keeps only the service's own codes).
+  req.failCode = code;
   return { error: { code, message, request_id: req.id, ...(req.clientRequestId ? { client_request_id: req.clientRequestId } : {}), ...(issues ? { issues } : {}) } };
 }
 
@@ -363,7 +412,25 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       onError: (i) => app.log.error({ audit_error: { message: i.message, code: i.code }, consecutive_failures: i.consecutive, failed_writes: i.failed }, 'audit write failed: the record went to standard output; the next write tries again'),
     });
   app.log.info(auditNotice(config));
+  /** The usage statistics queue (src/db/usage.ts): with a database only. */
+  const usage = backbone?.usage ?? null;
+  /** Add to this request's usage event (written once, when the response has gone: the onResponse hook). */
+  const noteUsage = (req: FastifyRequest, n: UsageNote) => {
+    if (usage) req.usage = { ...req.usage, ...n };
+  };
+  /** A trace's wavelength and pulse width for its usage event (snapped to the standard values by src/db/usage.ts). */
+  const traceDims = (t: StoredTrace): UsageNote => ({ wavelengthNm: t.trace.meta.wavelengthNm, pulseNs: t.trace.meta.pulseNs });
   const auditFor = (req: FastifyRequest) => (e: AuditEvent) => {
+    // The usage event takes the action and the plain words of the audit record: how it ended, deterministic or model.
+    if (usage && USAGE_FROM_AUDIT.has(e.action)) {
+      noteUsage(req, {
+        action: e.action as UsageAction,
+        ...(typeof e.ok === 'boolean' ? { ok: e.ok } : {}),
+        ...(typeof e.status === 'string' ? { status: e.status } : {}),
+        ...(e.source ? { source: e.source } : {}),
+        ...(typeof e.fallback === 'boolean' ? { fallback: e.fallback } : {}),
+      });
+    }
     try {
       audit.write({
         key_id: req.keyId,
@@ -392,6 +459,8 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   };
   let summaryTimer: NodeJS.Timeout | null = null;
   const auditRefusal = (req: FastifyRequest, status: number, code: string) => {
+    // Every refusal is counted in the statistics, also the ones the audit log leaves out (the bound below).
+    noteUsage(req, { action: 'refused', ok: false, status: code });
     const ip = req.ip || 'unknown';
     writeSummary(false); // the summary of the window that has just ended, if any
     if (!refusals.admit(`${ip}|${code}`)) {
@@ -446,6 +515,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     auditStats: () => audit.stats(),
     sweepRetention: () => (backbone ? backbone.sweeper.runOnce() : Promise.resolve(null)),
     bodiesHeld: () => bodies.held(),
+    flushUsage: () => (usage ? usage.flush() : Promise.resolve()),
   } satisfies Lifecycle);
   /** Whose traces a request reaches: its key's, its signed-in account's, or the no-key modes' one owner. */
   const principalOf = (req: FastifyRequest): Principal => {
@@ -479,6 +549,35 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   app.decorateRequest('principal', null);
   app.decorateRequest('rate', null);
   app.decorateRequest('bodyHold', null);
+  app.decorateRequest('principalId', null);
+  app.decorateRequest('usage', null);
+  app.decorateRequest('failCode', null);
+
+  // The usage statistics (with a database): one event per counted request, written to the queue once its response has gone,
+  // with how long it took. Never slows or fails the request (the queue fails open).
+  if (usage) {
+    app.addHook('onResponse', async (req, reply) => {
+      const n = req.usage;
+      const route = req.routeOptions?.url;
+      const action = n?.action ?? (route ? USAGE_ROUTES.get(`${req.method} ${route}`) : undefined);
+      if (!action) return;
+      const ok = action !== 'refused' && n?.ok !== false && reply.statusCode < 400;
+      usage.record({
+        action,
+        surface: route === '/mcp' ? 'mcp' : 'rest',
+        ok,
+        status: ok ? (n?.status ?? null) : (n?.status ?? req.failCode ?? 'other'),
+        source: n?.source ?? null,
+        fallback: n?.fallback ?? null,
+        outcome: ok ? (n?.outcome ?? null) : null,
+        wavelengthNm: n?.wavelengthNm ?? null,
+        pulseNs: n?.pulseNs ?? null,
+        aiModel: n?.aiModel ?? null,
+        durationMs: reply.elapsedTime,
+        principalId: req.principalId,
+      });
+    });
+  }
 
   // ── request pipeline: ids, host check, CORS, auth, rate limit ──
   app.addHook('onRequest', async (req, reply) => {
@@ -495,6 +594,9 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     req.principal = null;
     req.rate = null;
     req.bodyHold = null;
+    req.principalId = null;
+    req.usage = null;
+    req.failCode = null;
     req.via = 'public';
     const sent = req.headers['x-request-id'];
     req.clientRequestId = typeof sent === 'string' && REQ_ID_RE.test(sent) ? sent : null;
@@ -635,6 +737,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     if (backbone) {
       const adm = await backbone.directory.admit(principal, seen);
       if (!adm.ok) return refuse(adm.status, adm.code, adm.message);
+      req.principalId = adm.id;
     }
     // Every request with a body: the body is counted against what may be held at once, per key and in all, before any of
     // it is read (its Content-Length, at most what its route takes; without one, what its route takes: a file route's limit,
@@ -819,8 +922,39 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       // file_root: whether MCP analyze_trace offers file_path on this transport. It is offered only over stdio (with
       // MCP_FILE_ROOT), never over HTTP, so here it is always false, whatever MCP_FILE_ROOT says.
       mcp: { http: '/mcp', file_root: false },
+      // With a database: the usage statistics queue (per_person: STATS_PER_PERSON; dropped: events lost to a full queue or a
+      // failed write since start). Null without one: then nothing is counted.
+      stats: usage ? usage.stats() : null,
       config: redactedConfig(config),
     };
+  });
+
+  // ── administrators: everything under /v1/admin needs the admin scope (scopeFor), and a database ──
+  /** The admin routes read the database: without one there are no statistics to show. */
+  const needDb = (): Backbone => {
+    if (!backbone || !config.database) throw new ServiceError(409, 'database_required', 'This needs a database (DATABASE_URL): without one the service keeps no usage statistics.');
+    return backbone;
+  };
+  // Counts per day, week or month from the daily rollup: fixed words and numbers only (src/db/usage.ts).
+  app.get('/v1/admin/stats/usage', async (req) => {
+    const b = needDb();
+    const q = parse(UsageStatsQuery, req.query);
+    if (q.by === 'person' && !b.usage.perPerson) {
+      throw new ServiceError(409, 'per_person_stats_off', 'Usage statistics are kept for the organization only on this server (STATS_PER_PERSON=false), so they cannot be split by person.');
+    }
+    const w = usageWindow(q.from, q.to, config.database!.statsDailyDays);
+    if ('error' in w) throw new ServiceError(400, 'invalid_request', w.error);
+    const rows = await usageCounts(b.db, b.orgId, { ...w, group: q.group, by: q.by });
+    return { from: w.from, to: w.to, group: q.group, by: q.by, rows };
+  });
+  // The answers the service gave (break, reaches, cannot tell; pass, fail, not graded) per wavelength or pulse width.
+  app.get('/v1/admin/stats/outcomes', async (req) => {
+    const b = needDb();
+    const q = parse(OutcomeStatsQuery, req.query);
+    const w = usageWindow(q.from, q.to, config.database!.statsDailyDays);
+    if ('error' in w) throw new ServiceError(400, 'invalid_request', w.error);
+    const rows = await outcomeCounts(b.db, b.orgId, { ...w, by: q.by });
+    return { from: w.from, to: w.to, by: q.by, rows };
   });
 
   // The page's click to accept the terms of use (src/web/terms.ts). Any credential with the read scope; only the current
@@ -1052,6 +1186,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     const s = viewOf(entry);
     const g = await gradeStored(s, { ...rest, ...(s.expectedM !== undefined ? { expected_length_m: s.expectedM } : {}) });
     await recordGrade(req, s, g.grade);
+    noteUsage(req, { ...traceDims(s), outcome: g.grade.notGraded ? 'not_graded' : g.grade.pass ? 'pass' : 'fail' });
     return { trace_id: g.stored.id, profile: g.grade.profile, span: g.span, grade: g.grade, quality: g.quality, expected_length_m: s.expectedM ?? null };
   });
   // The expected length a person gave for a trace, and nothing else: no grade, no ask, no model, one audit record. The page
@@ -1220,6 +1355,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
         source: 'deterministic',
         deterministic_only: true,
       });
+      noteUsage(req, { ...traceDims(pinned), outcome: result.finding?.continuity ?? null });
       const changed = changedWhileAnswering(pinned, now);
       return { ...result, ...(changed ? { warnings: [...result.warnings, changed] } : {}), expected_length_m: used ?? null };
     }
@@ -1284,7 +1420,10 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
         result = await (askUnits ? withUnits(askUnits, run) : run());
       } catch (err) {
         if (stoppedByShutdown(signal)) throw await stopped();
-        if (called) auditFor(req)({ action: 'ask', trace_id: traceId, trace_sha: pinned.sha256, status: failedAs(err) });
+        if (called) {
+          auditFor(req)({ action: 'ask', trace_id: traceId, trace_sha: pinned.sha256, status: failedAs(err) });
+          noteUsage(req, { ...traceDims(pinned), aiModel: config.ai.model });
+        }
         throw err;
       }
       if (stoppedByShutdown(signal)) throw await stopped(); // the agent answers an abort with its deterministic fallback: not what was asked
@@ -1305,6 +1444,8 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
         source: result.finding?.source ?? (result.deterministic ? 'deterministic' : 'model'),
         fallback: result.fallback,
       });
+      // The model's name only when the provider was called: the configured name (never anything the model wrote).
+      noteUsage(req, { ...traceDims(pinned), outcome: result.finding?.continuity ?? null, aiModel: called ? config.ai.model : null });
       const changed = changedWhileAnswering(pinned, now);
       return { ...result, ...(changed ? { warnings: [...result.warnings, changed] } : {}), expected_length_m: expectedLengthM ?? null };
     });
@@ -1333,13 +1474,17 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
         r = await reviewTrace(ctx, { traceId: id, expectedLengthM: b.expected_length_m, includeImage: b.include_image }, { ...(anthropic ? { client: anthropic } : {}), signal, onProviderCall: () => { called = true; } });
       } catch (err) {
         if (stoppedByShutdown(signal)) throw await stopped();
-        if (called) auditFor(req)({ action: 'review', trace_id: id, trace_sha: pinned.sha256, status: failedAs(err) });
+        if (called) {
+          auditFor(req)({ action: 'review', trace_id: id, trace_sha: pinned.sha256, status: failedAs(err) });
+          noteUsage(req, { ...traceDims(pinned), aiModel: config.ai.review.model });
+        }
         throw err;
       }
       if (stoppedByShutdown(signal)) throw await stopped();
       const now = await repo.get(principalOf(req), id);
       req.log.info({ trace: id, status: r.status, count: r.observations.length, dropped: r.dropped.count, ms: r.latency_ms }, 'review answered');
       auditFor(req)({ action: 'review', trace_id: id, trace_sha: pinned.sha256, count: r.observations.length, kinds: [...new Set(r.observations.map((o) => o.kind))], status: r.status });
+      noteUsage(req, { ...traceDims(pinned), aiModel: called ? config.ai.review.model : null });
       const changed = changedWhileAnswering(pinned, now);
       return changed ? { ...r, warnings: [...(r.warnings ?? []), changed] } : r;
     });
