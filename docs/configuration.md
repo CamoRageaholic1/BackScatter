@@ -100,6 +100,9 @@ How many signing-key lookups an unsigned request can cause behind an ALB is fixe
 | `TRACE_QUOTA_PER_PERSON` | `2000` | 1 to 10000 | With `DATABASE_URL`: the most traces one person or key keeps. An upload past it gets `409 quota_exceeded`; nothing is deleted to make room. The upper bound keeps every trace a person holds in `GET /v1/traces`, so the page can list and delete all of them. | No |
 | `TRACE_BYTES_PER_PERSON` | `2147483648` (2 GiB) | `0`, or from `MAX_UPLOAD_MB` in bytes to 1099511627776 (1 TiB) | With `DATABASE_URL`: the most bytes of trace files one person or key keeps (the sum of the file sizes of the traces they hold). An upload past it gets `409 quota_exceeded`, writes no file, and nothing is deleted to make room. `0` turns the byte limit off: then only `TRACE_QUOTA_PER_PERSON` bounds a person, at 2000 x `MAX_UPLOAD_MB` (40 GB with the defaults). The worst case for `BLOB_DIR` is the number of people times this limit (a file several traces share is stored once). When the disk under `BLOB_DIR` is full anyway, an upload gets `507 storage_full`. | No |
 | `PEOPLE_MAX` | `10000` | 1 to 10000000 | With `DATABASE_URL`: the most people the organization records. A new person past it gets `403 people_limit_reached` at sign-in; people already recorded and API keys are not affected. | No |
+| `STATS_PER_PERSON` | `false` | boolean | With `DATABASE_URL`: usage statistics name who did each thing. Off (the default), the statistics are counts for the whole organization: no statistics row names a person or a key, and `GET /v1/admin/stats/usage?by=person` answers `409 per_person_stats_off`. On, each usage event and daily count also holds the id of the person or key's row in the database, so an administrator can see, per person or key and per day, how many uploads, questions, AI calls, second opinions, exports, grades and MCP tool calls they made and how many of their requests failed or were refused. Nothing else is added: never file text, file names, cable or fiber ids, locations, notes, trace ids, distances, addresses or keys ([data-handling.md](data-handling.md#usage-statistics)). Turning it on is monitoring of staff: some places require that people are told first. | No |
+| `STATS_RAW_DAYS` | `90` | 1 to 3650 | With `DATABASE_URL`: the raw usage events (one row per request counted) are deleted this many days after they were written, by the retention sweep. | No |
+| `STATS_DAILY_DAYS` | `730` | 1 to 3650 | With `DATABASE_URL`: the daily usage counts are deleted this many days after their day, by the retention sweep. Also the longest window one statistics query may ask for. | No |
 | `ANALYZE_WORKERS` | `2` | 1 to 32 | Worker threads that parse and analyze files. Each worker's heap is capped at 512 MB (old generation) plus 64 MB (young); the caps are fixed in code. It also sets the number of measure worker threads (the cursor measurements; each capped at 64 MB plus 16 MB, with a sample cache of at most 32 MB), a pool of their own. | No |
 | `ANALYZE_TIMEOUT_MS` | `10000` | 500 to 120000 | Hard limit per file. The worker is stopped and replaced, and the upload gets `422 analysis_timeout`. (Each measurement tool has its own limit, 7 s, fixed in code: `422 measure_timeout`.) | No |
 | `ANALYZE_QUEUE` | `16` | 1 to 1000 | Files that may wait beyond the running ones. More gets `503 analyzer_busy`. The measure pool's queue holds three times as many tools, at least 8 (`503 measure_busy`). | No |
@@ -140,7 +143,20 @@ DELETE FROM blobs WHERE org_id = '<that id>';
 COMMIT;
 ```
 
-Then remove the folder `BLOB_DIR/<that id>/` on the volume. The organization's people and keys stay in `principals` (they are never deleted yet, as for every organization); the `orgs` row can stay too. Delete the rows before the files: a row whose file is gone reads as absent, while a file without a row is only unreachable.
+Then remove the folder `BLOB_DIR/<that id>/` on the volume. The organization's people and keys stay in `principals` (they are never deleted yet, as for every organization); the `orgs` row can stay too. Delete the rows before the files: a row whose file is gone reads as absent, while a file without a row is only unreachable. The old organization's usage statistics stay as well until you delete them (`DELETE FROM usage_events WHERE org_id = '<that id>';` and the same for `usage_daily`); the retention sweep prunes only the current organization's.
+
+### Usage statistics from the command line
+
+With a database, the service counts its own use ([data-handling.md](data-handling.md#usage-statistics)); an administrator reads the counts with `GET /v1/admin/stats/usage` and `/outcomes` ([api.md](api.md#administrators)). The no-key modes (`AUTH_MODE=local` and `lan`) have no administrator, so the same numbers come from the command line, with the same `DATABASE_URL` (and `ORG_SLUG`, if set) as the service:
+
+```sh
+bsx stats usage                                     # the last 30 days, per day, the organization's totals
+bsx stats usage --from 2026-12-01 --to 2026-12-31 --group week
+bsx stats usage --by person                         # needs STATS_PER_PERSON=true
+bsx stats outcomes --by pulse                       # the answers per pulse width (default: per wavelength)
+```
+
+It prints JSON, the same `rows` as the routes. It only reads: it never migrates and never creates the organization (a database that has none says so). Whoever can run it already holds the database's connection string, which reaches more than the counts.
 
 ## Rate and ask limits
 

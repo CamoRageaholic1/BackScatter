@@ -122,6 +122,21 @@ export function contractSuite(kit: RepoKit): void {
       assert.equal(JSON.stringify(await repo.get(me, id), (k, v) => (k === 'lastAccess' ? 0 : v)), mine);
     });
 
+    it('deleteAll: every trace of the caller and nothing of another owner, the same file included', async () => {
+      const { repo, ctx, id } = await rig();
+      const two = (await analyzeBytes(ctx, fakeSor({ comment: 'two' }), 'two.sor')).stored.id;
+      const theirs = { ...ctx, principal: other };
+      assert.equal((await analyzeBytes(theirs, fakeSor({ comment: 'seam' }), 'theirs.sor')).stored.id, id, 'the same bytes, another owner');
+      const own = (await analyzeBytes(theirs, fakeSor({ comment: 'their own' }), 'own.sor')).stored.id;
+      assert.equal(await repo.heldBy(me), 2);
+      assert.equal(await repo.deleteAll(me), 2);
+      assert.deepEqual(await repo.listRows(me, 100), []);
+      assert.equal(await repo.get(me, two), null);
+      assert.equal(await repo.deleteAll(me), 0, 'nothing left: 0');
+      assert.deepEqual((await repo.listRows(other, 100)).map((r) => r.id).sort(), [id, own].sort(), "another owner's traces stay");
+      assert.ok((await getStored({ ...theirs }, id)).trace.events.length > 0, 'its copy of the same file still reads');
+    });
+
     it('two uploads in the same millisecond list in one fixed order, call after call', async () => {
       const { repo, ctx } = await rig();
       await analyzeBytes(ctx, fakeSor({ comment: 'same-ms-a' }), 'a.sor');
