@@ -36,12 +36,12 @@ import { createAnthropicClient } from './anthropic.js';
 import { withRetry } from './client.js';
 import { TruncatedError, withBudget } from './driver.js';
 import { providerErrorKind } from './loop.js';
-import { cleanReviewText } from './model-text.js';
+import { cleanReviewText, quotesFileText, storedFileGrams } from './model-text.js';
 import { buildReviewText, REPAIR_MESSAGE, REVIEW_CONFIDENCES, REVIEW_KINDS, REVIEW_SCHEMA, REVIEW_SEVERITIES, REVIEW_SYSTEM_PROMPT } from './review-prompt.js';
 import type { ReviewImage, ReviewObservation, ReviewResult } from './types.js';
 
 // The cleaner lives in model-text.ts (the model's note uses it too); these names stay importable from here.
-export { cleanReviewText, dropDispositionClauses, dropSpaceBeforePunct } from './model-text.js';
+export { cleanReviewText, dropDispositionClauses, dropSpaceBeforePunct, fileTextGrams, quotesFileText } from './model-text.js';
 
 export const MAX_OBSERVATIONS = 8;
 const MAX_EVENTS_IN_TEXT = 40;
@@ -98,29 +98,6 @@ export function fencedBody(t: string): string {
   if (t.startsWith('json', a)) a += 4;
   while (a < close && /\s/.test(t[a])) a++;
   return t.slice(a, close);
-}
-
-const words = (t: string) => cleanText(t, 2000).toLowerCase().match(/[a-z0-9]+/g) ?? [];
-const grams = (w: string[], n = 5) => {
-  const out = new Set<string>();
-  for (let i = 0; i + n <= w.length; i++) out.add(w.slice(i, i + n).join(' '));
-  return out;
-};
-
-/**
- * Does the model's text copy text from the file? Five words in a row from an untrusted field count. That
- * text is replaced by a fixed sentence: the model describes the pictures, it does not relay the file.
- */
-export function quotesFileText(text: string, fileGrams: Set<string>): boolean {
-  if (!fileGrams.size) return false;
-  for (const g of grams(words(text))) if (fileGrams.has(g)) return true;
-  return false;
-}
-
-export function fileTextGrams(fields: unknown[]): Set<string> {
-  const out = new Set<string>();
-  for (const f of fields) for (const g of grams(words(String(f ?? '')))) out.add(g);
-  return out;
 }
 
 const SEVERITY_RANK = { info: 0, check: 1, likely: 2 } as const;
@@ -470,8 +447,7 @@ async function reviewIn(ctx: ServiceCtx, input: ReviewInput, opts: ReviewOptions
   }
   if (!parsed) return result('invalid_output', [], { count: 0, reasons: {} });
 
-  const m = stored.trace.meta;
-  const fileGrams = fileTextGrams([stored.fileName, m.cableId, m.fiberId, m.locationA, m.locationB, m.operator, m.comment, ...(stored.sor.events ?? []).map((e) => e.comment)]);
+  const fileGrams = storedFileGrams(stored);
   const { kept, dropped } = checkObservations(parsed.observations, sn, fileGrams);
   const meas = await measureAll(ctx, stored, kept, sn);
   const observations: ReviewObservation[] = kept.map((o, i) => {

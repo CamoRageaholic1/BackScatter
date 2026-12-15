@@ -188,8 +188,13 @@ export class UsageWriter {
     return { per_person: this.perPerson, queued: this.queue.length, written: this.written, dropped: this.dropped };
   }
 
-  /** Write what is queued now (the running flush, when one is under way, then this one). Never throws. */
+  /**
+   * Write what is queued now. Never throws. One flush at a time: a call while one runs gets that flush, which keeps writing
+   * while the queue refills, so a busy or slow database never chains one waiting flush per event (review finding,
+   * 2026-12-15: hundreds of thousands of links and tens of megabytes held during a slow or failed write).
+   */
   flush(): Promise<void> {
+    if (this.flushing) return this.flushing;
     const run = async (): Promise<void> => {
       while (this.queue.length) {
         const batch = this.queue.splice(0, this.max);
@@ -207,8 +212,7 @@ export class UsageWriter {
         }
       }
     };
-    const prev = this.flushing;
-    const next = (prev ? prev.then(run) : run()).finally(() => {
+    const next = run().finally(() => {
       if (this.flushing === next) this.flushing = null;
     });
     this.flushing = next;
@@ -221,6 +225,8 @@ export class UsageWriter {
     this.timer = null;
     this.closed = true;
     await this.flush();
+    // (a flush that was running and stopped on a failed write leaves what was queued after it: one more try, then done)
+    if (this.queue.length) await this.flush();
   }
 }
 
@@ -379,7 +385,9 @@ export async function findOrg(db: Queryable, slug: string): Promise<string | nul
 /** STATS_RAW_DAYS and STATS_DAILY_DAYS: delete older rows of this organization, in batches. Returns how many went. */
 export async function pruneUsage(db: Db, orgId: string, o: { rawDays: number; dailyDays: number; batch?: number; maxBatches?: number }): Promise<{ events: number; days: number }> {
   const batch = o.batch ?? 5000;
-  const maxBatches = o.maxBatches ?? 20;
+  // (200 batches of 5,000: a million rows per sweep, every 10 minutes, so retention keeps up with about 1,600 events a
+  // second; 20 kept up with 167, which a flood of refused requests could outgrow, review finding 2026-12-15)
+  const maxBatches = o.maxBatches ?? 200;
   let events = 0;
   let days = 0;
   for (const [sql, keep] of [[SQL.USAGE_EVENTS_PRUNE, o.rawDays], [SQL.USAGE_DAILY_PRUNE, o.dailyDays]] as const) {

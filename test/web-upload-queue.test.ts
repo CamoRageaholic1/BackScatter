@@ -549,6 +549,26 @@ describe('page: a stalled upload is sent again', () => {
     });
   });
 
+  it('a refusal that can change (409 quota_exceeded) keeps Retry; a file that is not a trace gets none (review finding, 2026-12-15)', async () => {
+    await withPageApp(async (a) => {
+      const quota = { status: 409, json: { error: { code: 'quota_exceeded', message: 'You keep the most traces allowed. Delete some, then upload again.' } } };
+      const page = loadPage(a, PAGE_KEY, { link: (m, url) => (m === 'POST' && url === '/v1/traces' ? quota : undefined) });
+      await page.settle();
+      page.upload('full.sor', shot);
+      await page.settle();
+      assert.match(page.byId('session-list').textContent, /full\.sor\s*Error/);
+      assert.ok(page.byId('session-list').all().some((e) => e.getAttribute('aria-label') === 'Retry full.sor'), 'Retry is offered after a quota refusal');
+    });
+    await withPageApp(async (a) => {
+      const page = loadPage(a, PAGE_KEY);
+      await page.settle();
+      page.upload('notes.sor', new TextEncoder().encode('not an otdr file'));
+      await page.settle();
+      assert.match(page.byId('session-list').textContent, /notes\.sor\s*Error/);
+      assert.ok(!page.byId('session-list').all().some((e) => e.getAttribute('aria-label') === 'Retry notes.sor'), 'no Retry for a file the server cannot read');
+    });
+  });
+
   it('after the last try the row is an error that names the file, with Retry', async () => {
     await withPageApp(async (a) => {
       const page = loadPage(a, PAGE_KEY, { link: (m, url) => (m === 'POST' && url === '/v1/traces' ? stall : undefined) });

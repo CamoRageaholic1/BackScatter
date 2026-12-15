@@ -98,6 +98,53 @@ describe('the queue: bounded, fails open, drops counted', () => {
     assert.match(warned[0], /SQLSTATE 57P01/);
   });
 
+  it('one flush at a time: a call while one runs gets that flush, which writes what is queued meanwhile (review finding, 2026-12-15)', async () => {
+    // A slow database: the first write waits until released. Before, every call (and every event past half the queue) chained
+    // one more flush behind the running one, and a slow or failing database held one link per event.
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const written: number[] = [];
+    let calls = 0;
+    const query = async <R>(_sql: string, params?: readonly unknown[]): Promise<QueryResult<R>> => {
+      calls++;
+      if (calls === 1) await gate;
+      written.push((params?.[1] as unknown[]).length);
+      return { rows: [], rowCount: 0 } as unknown as QueryResult<R>;
+    };
+    const q: Queryable = { query, exec: async () => undefined };
+    const db = { query, exec: q.exec, transaction: (fn: (x: Queryable) => unknown) => fn(q), close: async () => undefined } as unknown as Db;
+    const w = new UsageWriter({ db, orgId: 'org', perPerson: false, max: 10, warn: () => undefined });
+    for (let i = 0; i < 5; i++) w.record(ev()); // the fifth reaches half and starts the flush, which waits on the database
+    const running = w.flush();
+    for (let i = 0; i < 4; i++) w.record(ev()); // queued while it waits (one more past half: no second flush)
+    for (let i = 0; i < 50; i++) assert.equal(w.flush(), running, 'the running flush, not a new one chained behind it');
+    release();
+    await running;
+    assert.deepEqual(written, [5, 4], 'the running flush wrote the first five, then the four queued while it waited');
+    assert.deepEqual(w.stats(), { per_person: false, queued: 0, written: 9, dropped: 0 });
+    // finished: the next call starts a new flush
+    assert.notEqual(w.flush(), running);
+  });
+
+  it('close tries once more when the running flush stopped on a failed write with events queued behind it', async () => {
+    let fail = true;
+    const query = async <R>(): Promise<QueryResult<R>> => {
+      if (fail) {
+        fail = false;
+        await new Promise((r) => setTimeout(r, 5));
+        throw new DbError('57P01');
+      }
+      return { rows: [], rowCount: 0 } as unknown as QueryResult<R>;
+    };
+    const q: Queryable = { query, exec: async () => undefined };
+    const db = { query, exec: q.exec, transaction: (fn: (x: Queryable) => unknown) => fn(q), close: async () => undefined } as unknown as Db;
+    const w = new UsageWriter({ db, orgId: 'org', perPerson: false, max: 10, warn: () => undefined });
+    for (let i = 0; i < 5; i++) w.record(ev()); // a flush starts and will fail
+    w.record(ev()); // queued behind it
+    await w.close();
+    assert.deepEqual(w.stats(), { per_person: false, queued: 0, written: 1, dropped: 5 });
+  });
+
   it('after close nothing more is queued: a late event is dropped and counted', async () => {
     const db = fakeDb();
     const w = new UsageWriter({ db, orgId: 'org', perPerson: false, warn: () => undefined });

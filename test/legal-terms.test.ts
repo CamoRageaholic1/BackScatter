@@ -67,6 +67,8 @@ const PINNED_PRIVACY_SHOWN: Record<string, Record<string, string>> = {
   // what administrators see, how to delete one's traces and get the account erased, the backups and who holds the data
   // every reading re-pinned the same day (2026-12-15, lead): one more refusal named, 409 terms_outdated
   // every reading re-pinned at the merge of the backbone steps with the release branch (2026-12-15, lead): both sides' changes
+  // the database readings re-pinned the same day (2026-12-15, lead, release review): refused requests counted at most once per
+  // address and reason a minute
   '2026-11-27': {
     'no AI, traces in memory': '94316fde63ae3e1e8f6127acfc913686d8a5c0e1a338952e7d4f63bc8fd8c4ce',
     'no AI, traces on disk': '6a984a186859ef6b8c2a46ded9a92faa71ae6291a789b703ce6a964393cb7df0',
@@ -86,16 +88,16 @@ const PINNED_PRIVACY_SHOWN: Record<string, Record<string, string>> = {
     // the earlier text, so the version stays, and the readings in memory and on disk are unchanged
     // re-pinned with the wd-fixes follow-ups: every database reading also names each instance's analysis cache and the
     // measuring threads' sample cache (the same text as the readings above gained); nothing was released, so the version stays
-    'no AI, traces in the database': 'd58e645f7acb8462d9b82fb0b215e3c5154547921be3ead339b04d44172e4971',
-    'no AI, traces in the database with no byte limit': 'b2a04ac35622525d227dff3d2bf3dfe4b54b677618087d668011e6ecb790627d',
-    'Anthropic, traces in the database': 'a08ccd92e5f2c5f6930e53eead91b6103d25a32f8ecfef2b9131ec2140832a9c',
-    'Anthropic, traces in the database with no byte limit': '65c1b55f16687b9c6a5418d19148e16f8e7a6bfac17d26b4a6a033b2ee68bccc',
-    'Anthropic with second opinion, traces in the database': '91a8170847d44e9799224c7fd157dcf294b42cde11addd9ab7aa4b23075c78ed',
-    'Anthropic with second opinion, traces in the database with no byte limit': '6375d867a83f4a1dd2aee4ce09ab3049c5ba1386478092c9fb0748759c0cd998',
-    'Bedrock, traces in the database': '44382ccaef19ea53ac878ebe0c9834e6340ac3bf7bd393b60ee9e705e63638ac',
-    'Bedrock, traces in the database with no byte limit': 'b2ecfc5335e1bdeb3b232e809a5d4266642022fdf0100af0e80c788668c73532',
-    'Bedrock with second opinion, traces in the database': 'c027435d2c360a214e47a3d5e30f87205aaf0fe09fd576738b44cca100361a85',
-    'Bedrock with second opinion, traces in the database with no byte limit': '84fd40b854a6e41bdf90fc147efcc0a3150f7628e43df9a24b8a9401fe0a10d8',
+    'no AI, traces in the database': '056809c20deae0179608413d0154e37fadd9de85f41b39ba9cc758671deca5c2',
+    'no AI, traces in the database with no byte limit': '3ae05f30964dd64414fd7925fdb1b8b90e3bd772b1645ca012c375aebf2903f4',
+    'Anthropic, traces in the database': '38a3f215339eb76f62c7836b76ab2926e1ec50c52909266db96d8bd563e6dbd6',
+    'Anthropic, traces in the database with no byte limit': 'c9cd38ec7f25472225b6ee96a14b955bc52a6785903c75053b845cff7772b2bc',
+    'Anthropic with second opinion, traces in the database': '5da9ce7364bf8ac5efce094f86bb8f4a3b4e83689ff0f89458c1ea65444d2820',
+    'Anthropic with second opinion, traces in the database with no byte limit': '0ecbea7d257b14863f3b1b4b0175145dd28820543715c2346f93043ddda03418',
+    'Bedrock, traces in the database': '2113aa88fda7046cae18f9bd874aedf274c25742c53b4fd9ac6dd91cd86b57c3',
+    'Bedrock, traces in the database with no byte limit': '629e6656d71b1735b0142a685f7ed48191b31b660a34b93635482ec0bc5a4d70',
+    'Bedrock with second opinion, traces in the database': 'e0f13910d5f69b855e23ca7ec5328b9b8784bf8ce791f794f54f306c5861662b',
+    'Bedrock with second opinion, traces in the database with no byte limit': '5255202ec1c2cd71e306dcb4a8b4fea013a3a4dd597f9d7f0fbc8f1cfe9d1fec',
     // added 2026-12-15, before any release: with the AI endpoint on a host in between (a gateway named in AI_ALLOWED_HOSTS)
     // the Privacy section names that host; the readings above are unchanged, and nothing was released under this version
     // re-pinned the same day (lead, 2026-12-15): the sentence no longer prints the gateway's host, since the dialog is public

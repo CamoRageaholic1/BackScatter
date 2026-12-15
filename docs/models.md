@@ -31,7 +31,7 @@ The model cannot make the answer worse silently:
 - the accepted pick is then checked against the deterministic `find_fault` at the caller's expected length. If they differ, the **deterministic answer is returned first** with confidence `low`, the model's pick is only an `alternative` (rebuilt with `describe_event`), and the response says `disagreement: true, fallback: true`;
 - when the pick agrees, the answer, verdict, next steps and warnings are the deterministic `find_fault`'s, never the model's own tool call (the model chooses its tool arguments, so leaving out `expected_length_m` cannot weaken the verdict), and the model can only lower the confidence;
 - the model never computes or converts a distance, and cannot choose the unit: the unit comes from the request (`units`) or `DEFAULT_UNITS`;
-- the answer text is always built from the tool output; the model's own words come back separately as `modelNote`, labelled as unchecked and scrubbed of distances, losses, numbers and verdict words like the second opinion's text (`src/agent/model-text.ts`; event ids and wavelengths stay);
+- the answer text is always built from the tool output; the model's own words come back separately as `modelNote`, labelled as unchecked and scrubbed of distances, losses, numbers and verdict words, and not shown at all when it repeats five words in a row of the file's own text, like the second opinion's text (`src/agent/model-text.ts`; event ids and wavelengths stay);
 - if the model stops without a valid report, hits the step limit, is truncated twice, or runs past the deadline, the deterministic answer is returned with `fallback: true`.
 
 ## Tools the model sees

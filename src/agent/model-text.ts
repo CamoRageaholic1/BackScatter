@@ -3,6 +3,7 @@
  * beside an accepted answer (modelNote, src/agent/loop.ts). The code gives every distance, loss and verdict; the model's
  * words may describe and suggest, never measure or rule (non-negotiables 1 and 8).
  */
+import type { StoredTrace } from '../store.js';
 import { cleanText } from '../tools/sanitize.js';
 
 /** (the lookbehind keeps a long run of digits and commas from being retried at every digit: linear time) */
@@ -114,4 +115,38 @@ export function cleanReviewText(v: unknown, max: number, fallback: string): stri
   // Only placeholders left is no content.
   const content = s.replace(/\[(?:distance|value|number) removed\]/g, '');
   return content.replace(/[A-Za-z]/g, '').length === content.length || content.trim().length < 3 ? fallback : s;
+}
+
+// ── text copied from the file (moved from review.ts so the agent's note uses it too, 2026-12-15) ──
+
+const words = (t: string) => cleanText(t, 2000).toLowerCase().match(/[a-z0-9]+/g) ?? [];
+const grams = (w: string[], n = 5) => {
+  const out = new Set<string>();
+  for (let i = 0; i + n <= w.length; i++) out.add(w.slice(i, i + n).join(' '));
+  return out;
+};
+
+/**
+ * Does the model's text copy text from the file? Five words in a row from an untrusted field count. That
+ * text is replaced by a fixed sentence: the model describes the pictures, it does not relay the file.
+ */
+export function quotesFileText(text: string, fileGrams: Set<string>): boolean {
+  if (!fileGrams.size) return false;
+  for (const g of grams(words(text))) if (fileGrams.has(g)) return true;
+  return false;
+}
+
+export function fileTextGrams(fields: unknown[]): Set<string> {
+  const out = new Set<string>();
+  for (const f of fields) for (const g of grams(words(String(f ?? '')))) out.add(g);
+  return out;
+}
+
+/**
+ * The grams of a stored trace's untrusted text: the file name and the .sor's own text fields (cable and fiber ids, locations,
+ * operator, comment, event comments). Text the model writes that copies five words in a row from them is not shown.
+ */
+export function storedFileGrams(stored: Pick<StoredTrace, 'fileName' | 'trace' | 'sor'>): Set<string> {
+  const m = stored.trace.meta;
+  return fileTextGrams([stored.fileName, m.cableId, m.fiberId, m.locationA, m.locationB, m.operator, m.comment, ...(stored.sor.events ?? []).map((e) => e.comment)]);
 }

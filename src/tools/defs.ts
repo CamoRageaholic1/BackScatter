@@ -135,7 +135,7 @@ export const ReportFindingSchema = z.object({
   trace_id: TraceId,
   event_id: z.string().min(1).max(40).describe('Event id (copy from report_finding_args).'),
   confidence: z.enum(['high', 'medium', 'low']),
-  explanation: z.string().min(1).max(1200).describe('Two or three plain sentences for the tech, quoting only numbers from tool results.'),
+  explanation: z.string().min(1).max(1200).describe('Two or three plain sentences for the tech: what the event is and what to check first. No distances, numbers or verdict words (the answer gives them from the code) and no text copied from the file.'),
 });
 export type ReportFinding = z.infer<typeof ReportFindingSchema>;
 
