@@ -39,7 +39,8 @@ const PINNED_TERMS: Record<string, string> = {
 /**
  * The Privacy section as a person reads it. Its two slots (where traces are kept, which AI service gets data and what it
  * gets) are filled from src/web/legal.ts, so the raw template above cannot pin them. One hash per way the slots read: the
- * AI service (none, Anthropic, Bedrock) with and without the second opinion, and traces in memory, on disk or in the database. A change to
+ * AI service (none, Anthropic, Bedrock) with and without the second opinion, and traces in memory, on disk or in the database,
+ * and each AI service through a host in between (the sentence that names it reads the same with any retention). A change to
  * any of that text needs a new TERMS_VERSION and its own entry here, like the table above. Never edit a past entry.
  */
 const PINNED_PRIVACY_SHOWN: Record<string, Record<string, string>> = {
@@ -78,8 +79,16 @@ const PINNED_PRIVACY_SHOWN: Record<string, Record<string, string>> = {
     'Bedrock, traces in the database with no byte limit': 'c9d2e94c3313b2bf99066f613b96f84a8769c7caa3bfcb43be5c84034089f81d',
     'Bedrock with second opinion, traces in the database': '30d25688fcbef48f0cf193e9364941cc3f555bd348f794e0916b5d463fbfef18',
     'Bedrock with second opinion, traces in the database with no byte limit': 'fce57ecd60bcab4b9b8e09513808e1c734c23b9aae0e987ef86d95295967c3c4',
+    // added 2026-12-15, before any release: with the AI endpoint on a host in between (a gateway named in AI_ALLOWED_HOSTS)
+    // the Privacy section names that host; the readings above are unchanged, and nothing was released under this version
+    'Anthropic through a host in between, traces in memory': 'e00ad4be43303c4d7b7484bb282213b21528550ff5cb0e6e31f4a41f5c0e5049',
+    'Anthropic with second opinion through a host in between, traces in memory': 'c5b174825a12dcc467a083bf05109445234b70c338e52caa2ae9e2c969d9be59',
+    'Bedrock through a host in between, traces in memory': '219413a794abc0087eab48c2daa71ad2b2b4bb33f3a95128b734f45fddbffb40',
+    'Bedrock with second opinion through a host in between, traces in memory': '68a71ae5a4eed7e1fdadb15783d37fd0691f4e86ea2124a4ad2009709caf7e61',
   },
 };
+/** A gateway host as AI_ALLOWED_HOSTS names it (fictional). */
+const VIA = 'ai-gw.northline.example:8443';
 const AI_MODES: Array<[string, LegalFacts['ai'], boolean]> = [
   ['no AI', 'off', false],
   ['Anthropic', 'anthropic', false],
@@ -101,7 +110,11 @@ const KEPT: Array<[string, Pick<LegalFacts, 'ttlMin' | 'onDisk' | 'db' | 'quota'
 function privacyCases(): Array<[string, LegalFacts]> {
   const out: Array<[string, LegalFacts]> = [];
   for (const [aiLabel, ai, review] of AI_MODES) {
-    for (const [keptLabel, kept] of KEPT) out.push([`${aiLabel}, traces ${keptLabel}`, { ...kept, ai, review, auth: 'apikey', gate: null, idp: [], vendor: 'CamoZeroDay', contact: 'security@osisekfamily.com' }]);
+    for (const [keptLabel, kept] of KEPT) out.push([`${aiLabel}, traces ${keptLabel}`, { ...kept, ai, aiVia: null, review, auth: 'apikey', gate: null, idp: [], vendor: 'CamoZeroDay', contact: 'security@osisekfamily.com' }]);
+  }
+  // The AI endpoint on a host in between (a gateway named in AI_ALLOWED_HOSTS): one more sentence, the same with any retention.
+  for (const [aiLabel, ai, review] of AI_MODES.filter(([, x]) => x !== 'off')) {
+    out.push([`${aiLabel} through a host in between, traces in memory`, { ...KEPT[0]![1], ai, aiVia: VIA, review, auth: 'apikey', gate: null, idp: [], vendor: 'CamoZeroDay', contact: 'security@osisekfamily.com' }]);
   }
   return out;
 }
