@@ -18,8 +18,8 @@ import { writeSor } from '../src/sor/write.js';
 import { analyzeTrace, engineEvents, pickFaultEvent, traceToSor } from '../src/trace/analyze.js';
 import type { TraceEvent } from '../src/contract.js';
 import { defaultDeps } from '../src/tools/deps.js';
-import { describeEvent, findFault } from '../src/tools/finding.js';
-import { analyzeBytes } from '../src/tools/service.js';
+import { describeEvent, findFault, pointRange } from '../src/tools/finding.js';
+import { analyzeBytes, refinePick } from '../src/tools/service.js';
 import type { ServiceCtx } from '../src/tools/types.js';
 import { withUnits } from '../src/units.js';
 import { testConfig, testCtx } from './service-doubles.js';
@@ -352,5 +352,92 @@ describe('deliberate: an OTDR end before the end of the light', () => {
     assert.equal(f.outcome, 'end_of_fiber');
     assert.equal(f.reachesExpected, false);
     assert.ok(f.grade === null || f.grade.pass === false, 'never PASS');
+  });
+});
+
+// ── ISC-39: the ghost and end warnings that bear on the pick are the finding's own
+
+describe('ISC-39: ghost and end-disagreement warnings that bear on the fault pick are in the finding\'s own warnings', () => {
+  it('a real connector at a ghost position, that would be the pick without the ghost heuristic: left out, and find_fault and /v1/ask say so', async () => {
+    // A -20 dB connector at 3 km puts a ghost position at 2 x 3 km - 0 = 6 km. A real -40 dB connector there, 0.15 dB
+    // (the most the heuristic flags as lossless), is flagged possible-ghost; on a fiber that reaches its 10 km it is the
+    // largest loss, so without the heuristic it would be the pick (src/tools/service.ts refinePick, the largest loss of
+    // 0.15 dB or more). The answer must not hide that it left it out.
+    const els = [{ t: 'fiber', len: 3000 }, { t: 'connector', loss: 0.1, refl: -20 }, { t: 'fiber', len: 3000 }, { t: 'connector', loss: 0.15, refl: -40 }, { t: 'fiber', len: 4000 }, { t: 'end', refl: -14.7 }];
+    const res: any = BSEngine.simulate({ elements: els }, { lambda: 1550, pulseNs: 100, rangeM: 20000, avgSec: 30, seed: 11 });
+    res.timestamp = 1700000000;
+    const n = BSEngine.atLambda(BSEngine.FIBER_TYPES.G652D.n, 1550), d = (m: number) => (m * n) / res.settings.ior;
+    const table = [{ xM: 0, type: 'front', reflDb: -50, lossDb: null }, { xM: d(3000), type: 'reflective', reflDb: -20, lossDb: 0.1 }, { xM: d(6000), type: 'reflective', reflDb: -40, lossDb: 0.15 }, { xM: d(10000), type: 'end', reflDb: -14.7, lossDb: null }]
+      .map((e, i) => ({ id: 'e' + i, source: 'sor', index: i, saturated: false, attBeforeDbPerKm: null, flags: [], ...e })) as TraceEvent[];
+    const c = ctx();
+    const st = (await analyzeBytes(c, traceToSor(res, table), 'ghost-pick.sor')).stored;
+    const g = st.trace.events.find((e) => Math.abs(e.xM - d(6000)) < 3)!;
+    assert.ok(g.flags.includes('possible-ghost') && g.flags.some((f) => /^ghost-at 2 x 3,000\.0 m - 0\.0 m$/.test(f)), g.flags.join(','));
+    assert.equal(st.trace.launch.detected, false);
+    // without the heuristic flag it is the pick
+    const plain = { ...st.trace, events: st.trace.events.map((e) => (e === g ? { ...e, flags: e.flags.filter((f) => f !== 'possible-ghost') } : e)) };
+    assert.equal(refinePick(c.deps, plain, d(10000))?.fault.event.id, g.id, 'the pick without the ghost heuristic');
+    const f = await withUnits('m', () => findFault(c, { traceId: st.id, expectedLengthM: d(10000) }));
+    assert.notEqual(f.fault.event.id, g.id, 'left out of the pick');
+    const want = new RegExp(`^Left out of the fault pick as a possible ghost \\(an echo between strong reflections\\), and it would be the pick otherwise: ${g.id} at 6,000\\.0 m \\(2 x 3,000\\.0 m - 0\\.0 m\\)\\. An echo leaves the trace at the same level on both sides; if the trace steps down there, it is a real event\\. Shoot again with another range: a ghost moves, a real event stays\\.$`);
+    assert.ok(f.warnings.some((w) => want.test(w)), f.warnings.join(' | '));
+    assert.notEqual(f.confidence, 'high', 'a warning that bears on the pick lowers the confidence');
+    // the deterministic /v1/ask answer carries the finding's warnings
+    const a = await withUnits('m', () => deterministicAsk(c, { traceId: st.id, expectedLengthM: d(10000) }));
+    assert.ok(a.warnings.some((w) => want.test(w)), a.warnings.join(' | '));
+  });
+
+  // The counterexample of 2026-11-28 03:15 (ISA, Decisions): a break answered at high confidence with no warning where the
+  // OTDR's end marker and the end the trace shows disagree. Rechecked on aeda128 over 264 hand-built and 378 simulated
+  // cases (the marker 12 W before to 12 W past where the light ends, 10 ns to 10 us, reflective and not): none reads
+  // high with no warning, and every break lies inside its stated range. These cases hold that: wherever the marker and
+  // the trace's own end are further apart than the shot's +/-, a break answer names the disagreement and is not high.
+  const DISAGREE = /^The OTDR marked the end at |^The OTDR's end-of-fiber marker at |^No light is seen past |^The answer's position \(.*\) and where this trace shows the light ending \(.*\) are .* apart/;
+  type Case = { name: string; make: () => { bytes: Uint8Array; truthM: number; expectedM: number } };
+  const cases: Case[] = [];
+  for (const [pulseNs, dx, n, lightEndM, expectedM] of [[100, 0.5, 40000, 5000, 10000], [1000, 2, 15000, 9200, 20000]] as const) {
+    const W = pulseNs * 0.102;
+    for (const k of [-3, -1, 0.5, 1, 2, 4]) for (const listAtLight of [false, true]) {
+      cases.push({ name: `hand-built, ${pulseNs} ns, the marker ${k} W from where the light ends${listAtLight ? ', the light\'s end listed' : ''}`, make: () => ({ bytes: handSor({ lightEndM, markerM: lightEndM + k * W, pulseNs, dx, n, listAtLight }), truthM: lightEndM, expectedM }) });
+    }
+  }
+  for (const [pulseNs, refl] of [[100, -35], [1000, -14.7], [300, -55]] as const) {
+    for (const k of [-1, 1, 2]) {
+      cases.push({
+        name: `simulated, ${pulseNs} ns, a ${refl} dB break at 4 km, the marker ${k} W off it`,
+        make: () => {
+          const res: any = BSEngine.simulate({ elements: [{ t: 'fiber', len: 1500 }, { t: 'connector', loss: 0.3, refl: -45 }, { t: 'fiber', len: 2500 }, { t: 'end', refl }] }, { lambda: 1550, pulseNs, rangeM: 20000, avgSec: 30, seed: 7 });
+          res.timestamp = 1700000000;
+          const truthM = (4000 * BSEngine.atLambda(BSEngine.FIBER_TYPES.G652D.n, 1550)) / res.settings.ior;
+          // the engine's own table (as an OTDR writes it), with its end marker moved k pulse widths off the break
+          const evs = engineEvents(BSEngine.analyze(res), 0).map((e) => ({ ...e, flags: [] }));
+          evs.find((e) => e.type === 'end')!.xM = truthM + k * BSEngine.pulseWidthM(pulseNs, res.settings.ior);
+          return { bytes: traceToSor(res, evs), truthM, expectedM: 1.6 * truthM };
+        },
+      });
+    }
+  }
+
+  it(`a break where the OTDR's marker and the trace's end disagree beyond the shot's +/- says so, below high confidence, with the break inside its range (${cases.length} cases)`, async (t) => {
+    const c = ctx();
+    let disagreeing = 0;
+    for (const k0 of cases) {
+      const m = k0.make(), k = { ...k0, ...m };
+      const st = (await analyzeBytes(c, m.bytes, 'end.sor')).stored;
+      const launchM = st.trace.launch.detected ? st.trace.launch.xM ?? 0 : 0;
+      const f = await withUnits('m', () => findFault(c, { traceId: st.id, expectedLengthM: k.expectedM - launchM }));
+      const marker = (st.trace.sorEvents ?? []).find((e) => e.type === 'end');
+      const traced = (st.trace.engineEvents ?? []).find((e) => e.type === 'end');
+      assert.equal(f.outcome, 'break', k.name);
+      const r = pointRange(f.point) ?? { fromM: f.point.displayM - f.point.plusMinusM, toM: f.point.displayM + f.point.plusMinusM };
+      assert.ok(k.truthM >= r.fromM - 1 && k.truthM <= r.toM + 1, `${k.name}: the break at ${k.truthM.toFixed(1)} m is outside ${r.fromM.toFixed(1)} to ${r.toM.toFixed(1)} m`);
+      if (!marker || !traced || Math.abs(marker.xM - traced.xM) <= f.point.plusMinusM) continue;
+      disagreeing++;
+      assert.ok(f.warnings.some((w) => DISAGREE.test(w)), `${k.name}: marker ${marker.xM.toFixed(1)} m, the trace's end ${traced.xM.toFixed(1)} m, +/- ${f.point.plusMinusM.toFixed(1)} m, and no warning says so: ${f.warnings.join(' | ')}`);
+      assert.notEqual(f.confidence, 'high', `${k.name}: ${f.warnings.join(' | ')}`);
+    }
+    t.diagnostic(`${disagreeing} of ${cases.length} cases put the marker and the trace's end further apart than the shot's +/-`);
+    // (not vacuous: most cases put the two ends further apart than the +/-)
+    assert.ok(disagreeing >= cases.length / 2, `${disagreeing} of ${cases.length} cases disagree beyond the +/-`);
   });
 });
