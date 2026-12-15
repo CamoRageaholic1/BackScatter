@@ -160,6 +160,8 @@ interface UsageNote {
   wavelengthNm?: number | null;
   pulseNs?: number | null;
   aiModel?: string | null;
+  /** A refusal the flood bound leaves out (auditRefusal): not counted, not even as its route's failed request. */
+  skip?: boolean;
 }
 
 /**
@@ -469,11 +471,14 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   };
   let summaryTimer: NodeJS.Timeout | null = null;
   const auditRefusal = (req: FastifyRequest, status: number, code: string) => {
-    // Every refusal is counted in the statistics, also the ones the audit log leaves out (the bound below).
-    noteUsage(req, { action: 'refused', ok: false, status: code });
     const ip = req.ip || 'unknown';
     writeSummary(false); // the summary of the window that has just ended, if any
-    if (!refusals.admit(`${ip}|${code}`)) {
+    const admitted = refusals.admit(`${ip}|${code}`);
+    // Counted in the statistics under the same bound as the audit log (one per address and reason a minute): a flood of
+    // refused requests, which needs no key, cannot fill usage_events faster than the retention sweep empties it (review
+    // finding, 2026-12-15). The audit summary says how many were left out.
+    noteUsage(req, admitted ? { action: 'refused', ok: false, status: code } : { skip: true });
+    if (!admitted) {
       // Left out: make sure the summary is written when the window ends, even if no refusal follows.
       summaryTimer ??= setTimeout(() => {
         summaryTimer = null;
@@ -618,6 +623,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   if (usage) {
     app.addHook('onResponse', async (req, reply) => {
       const n = req.usage;
+      if (n?.skip) return;
       const route = req.routeOptions?.url;
       const action = n?.action ?? (route ? USAGE_ROUTES.get(`${req.method} ${route}`) : undefined);
       if (!action) return;

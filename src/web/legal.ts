@@ -168,7 +168,7 @@ function usageCounts(f: LegalFacts): string {
   if (!f.stats) return '';
   const days = (n: number) => `${n} day${n === 1 ? '' : 's'}`;
   return (
-    `<p>The server also counts how it is used. For each upload, AI question, second opinion, deletion, label, added or removed event, expected length, export, comparison, cable batch, grade, AI tool call (MCP) and agreement to the terms, and for each refused request, it records what kind of request it was, when, whether it worked and its error code, whether the answer came from the code or the AI, the kind of answer (a break, the far end reached, cannot tell, pass, fail or not graded), the trace's wavelength and pulse width, the AI model's name and how long the request took. ` +
+    `<p>The server also counts how it is used. For each upload, AI question, second opinion, deletion, label, added or removed event, expected length, export, comparison, cable batch, grade, AI tool call (MCP) and agreement to the terms, and for refused requests (at most one per address and reason a minute), it records what kind of request it was, when, whether it worked and its error code, whether the answer came from the code or the AI, the kind of answer (a break, the far end reached, cannot tell, pass, fail or not graded), the trace's wavelength and pulse width, the AI model's name and how long the request took. ` +
     `These counts never hold file names or file text, cable or fiber IDs, locations, notes, trace IDs, distances, IP addresses or keys. ` +
     (f.stats.perPerson
       ? `On this server each count also names the account or key that made the request, and the server's administrators can see each person's counts. `

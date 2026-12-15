@@ -93,6 +93,9 @@ export function httpStatsSuite(tdb: TestDb): void {
         assert.equal((await s.app.inject({ method: 'GET', url: `/v1/traces/${id}/events.csv`, headers: bearer(KEY) })).statusCode, 200);
         assert.equal((await s.app.inject({ method: 'GET', url: `/v1/traces/${id}`, headers: bearer(KEY) })).statusCode, 200, 'a read is not counted');
         assert.equal((await s.app.inject({ method: 'POST', url: '/v1/traces', headers: bearer('not-a-key-0123456789abcdef'), payload: {} })).statusCode, 401, 'refused: no such key');
+        // the same refusal from the same address again: counted under the audit log's bound (one per address and reason a
+        // minute), so a flood that needs no key cannot fill the statistics (review finding, 2026-12-15); still one below
+        for (let i = 0; i < 5; i++) assert.equal((await s.app.inject({ method: 'POST', url: '/v1/traces', headers: bearer(`not-a-key-${i}123456789abcdef`), payload: {} })).statusCode, 401);
         assert.equal((await s.app.inject({ method: 'GET', url: '/v1/admin/stats/usage', headers: bearer(KEY2) })).statusCode, 403, 'refused: no admin scope');
         assert.equal((await s.app.inject({ method: 'GET', url: `/v1/traces/${id}/events.csv`, headers: bearer(KEY2) })).statusCode, 404, "a failed export: another key's trace");
       });

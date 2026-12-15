@@ -31,7 +31,7 @@ import { compactFinding } from '../tools/compact.js';
 import { callTool, getTool, jsonSchemaFor, ReportFindingSchema, toolResultText, toolsFor, type ReportFinding } from '../tools/defs.js';
 import { describeEvent } from '../tools/finding.js';
 import { brief, cleanList, cleanText } from '../tools/sanitize.js';
-import { cleanReviewText } from './model-text.js';
+import { cleanReviewText, quotesFileText, storedFileGrams } from './model-text.js';
 import { getStored, sameStoredTrace, ServiceError } from '../tools/service.js';
 import type { ServiceCtx } from '../tools/types.js';
 import { fmtDist, withDefaultUnits } from '../units.js';
@@ -84,6 +84,8 @@ const traceErrorCode = (code: string): string => (ERR_CODE_RE.test(code) ? code 
 const MAX_REJECTED_REPORTS = 2;
 /** The model's note when scrubbing left nothing readable: the numbers and verdict it held are the code's to give. */
 const NOTE_EMPTY = "The AI's note held only distances, numbers or verdict words, which the answer above gives from the code, so it is not shown.";
+/** Said in place of a note that repeats the file's own text (five words in a row): the file is untrusted, so the note is not shown. */
+const NOTE_QUOTED = "The AI's note repeated text from the file, which is not checked and may carry instructions, so it is not shown.";
 const FINDING_TOOLS = new Set(['find_fault', 'describe_event']);
 
 /**
@@ -262,7 +264,7 @@ export function runAgent(ctx: ServiceCtx, input: { traceId: string; note: string
 
 async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: string; expectedLengthM?: number }, opts: RunAgentOptions): Promise<AskResult> {
   const t0 = Date.now();
-  await getStored(ctx, input.traceId); // 404 early if the trace is gone
+  const stored0 = await getStored(ctx, input.traceId); // 404 early if the trace is gone
   // The ask's one length: the pinned entry's when the route pinned one (ServiceCtx.pinned), none included, else the input's.
   const askLength = ctx.pinned && ctx.pinned.id === input.traceId ? ctx.pinned.expectedM : input.expectedLengthM;
   const cfg = ctx.config.ai;
@@ -475,7 +477,9 @@ async function runAgentIn(ctx: ServiceCtx, input: { traceId: string; note: strin
     const WITHHELD = "The AI's own note was withheld because its pick disagreed with the deterministic finding or it reported a finding no tool produced.";
     // The note is scrubbed like the second opinion (owner, 2026-12-15): no distance, loss, number or verdict word, which the
     // answer beside it gives from the code; event ids (sor-3) and wavelengths stay. A note with nothing else left says so.
-    const modelNote = cleanReviewText(report.explanation, 1200, NOTE_EMPTY);
+    // and, like the second opinion, a note that copies five words in a row from the file's own text (its name, ids,
+    // locations, comments: untrusted, and possibly an injected instruction) is not shown (review finding, 2026-12-15)
+    const modelNote = quotesFileText(report.explanation, storedFileGrams(stored0)) ? NOTE_QUOTED : cleanReviewText(report.explanation, 1200, NOTE_EMPTY);
     const d = det?.finding ?? null;
     const agrees = !!d && d.trace_id === hit.args.trace_id && d.event_id.toLowerCase() === hit.args.event_id.toLowerCase();
 

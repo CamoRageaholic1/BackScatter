@@ -765,7 +765,9 @@
         var path = '';
         try { path = new URL(xhr.responseURL || '', location.href).pathname; } catch (e) { path = ''; }
         if (path && path !== '/v1/traces') { reject(bad('Your sign-in has ended. Reload the page to sign in again.', 401, 'signin_required')); return; }
-        if (xhr.status >= 400 && xhr.status < 500 && [401, 408, 429].indexOf(xhr.status) < 0 && noRetry) noRetry.set(file, true);
+        // No Retry only when the file itself was refused (unreadable, too big, not a trace): a quota, the terms or the account
+        // (409, 403) can change, so the row keeps Retry for after the person deletes some traces or agrees again.
+        if ([400, 413, 415, 422].indexOf(xhr.status) >= 0 && noRetry) noRetry.set(file, true);
         if (xhr.status >= 200 && xhr.status < 300 && data) { resolve(data); return; }
         var err = bad((data && data.error && data.error.message) || ('HTTP ' + xhr.status), xhr.status, data && data.error && data.error.code);
         var ra = Number(xhr.getResponseHeader('retry-after'));
