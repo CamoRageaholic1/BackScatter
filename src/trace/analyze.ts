@@ -1634,6 +1634,56 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
     if (sorEnd) endM = sorEnd.xM;
     else if (engEnd && !(an?.warnings ?? []).some((w: string) => /End not found/.test(w))) endM = engEnd.xM;
   }
+  // ── The end of the record when the trace never comes down to the noise floor (the range set shorter than the fiber).
+  // The floor estimate is then the trace's own last samples (levels.ts estimateFloor: tailIsNoise false), so the samples
+  // prove no light against a floor and show no fall to one. The light is seen to the end of the record and no further,
+  // and one trace cannot tell a break there from a fiber that goes on: the end of the light is the end of the record,
+  // flagged end-of-record and end-unconfirmed (src/trace/continuity.ts: cannot tell, never reaches and never a break on
+  // it). That covers no end on the trace, an end at the edge of the record (within max(4 W, 50 m) of its last sample), an
+  // end further back with the trace going on past it (light-continues, as a marker set early on a fiber with a floor),
+  // and an OTDR end past the last sample (not seen on the trace). Any end with a clean drop after it (cleanEndAt: 3 dB
+  // from the level before it to the lowest after it) shows a floor on the record after all, and the trace is read as before.
+  const lastSampleM = res.x0M + (res.n - res.levels.padSamples - 1) * dx;
+  /** where the light is last seen when that is the end of the record (display m), else null */
+  let recordEndM: number | null = null;
+  if (!res.levels.tailIsNoise && res.levels.floorClipDb === null) {
+    const ends = merged0.filter((e) => e.type === 'end' && !e.flags.includes('beyond-end'));
+    const inRecord = ends.filter((e) => e.xM <= lastSampleM + tolSame);
+    if (!inRecord.some((e) => cleanEndAt(res, e.xM))) {
+      const addRecordEnd = () => {
+        const ev: TraceEvent = { id: `eng-${eEv.length + 1}`, source: 'engine', index: eEv.length + 1, xM: lastSampleM, type: 'end', lossDb: null, reflDb: null, saturated: false, attBeforeDbPerKm: null, flags: ['engine-only', 'end-of-record', 'end-unconfirmed'] };
+        eEv.push(ev);
+        merged0.push(ev);
+        merged0.sort((a, b) => a.xM - b.xM || (a.source === 'sor' ? -1 : 1));
+        engEnd = ev;
+        endM = lastSampleM;
+        recordEndM = lastSampleM;
+      };
+      // (an OTDR end past the stored trace: no sample shows light there, the trace is seen only to the end of the record)
+      const past = ends.find((e) => e.source === 'sor' && e.xM > lastSampleM + tolSame) ?? null;
+      if (past) addFlag(past, 'end-not-seen-on-trace');
+      const le = inRecord.find((e) => e.source === 'sor') ?? inRecord[0] ?? null;
+      if (!le) {
+        addRecordEnd();
+        if (past) endM = past.xM;
+      } else if (le.xM >= lastSampleM - tolSame) {
+        for (const e of inRecord) if (e.xM >= lastSampleM - tolSame) { addFlag(e, 'end-of-record'); addFlag(e, 'end-unconfirmed'); }
+        recordEndM = lastSampleM;
+      } else {
+        // the trace goes on past the end with no drop to the floor, to the end of the record: the end is not where the light ends
+        for (const e of inRecord) {
+          addFlag(e, 'light-continues');
+          if (e.source === 'sor') addFlag(e, 'otdr-end-marker');
+          e.type = e.reflDb !== null || e.saturated ? 'reflective' : 'nonreflective';
+          e.lossDb = null;
+        }
+        for (const e of merged0) if (e.xM <= lastSampleM + tol) e.flags = e.flags.filter((f) => f !== 'beyond-end');
+        if (le.source === 'sor') warn(`The OTDR's end-of-fiber marker at ${fm(le.xM)} is not where the light ends: the trace goes on past it with no drop to the noise floor, to the end of the record at ${fm(lastSampleM)}. Check the end threshold on the unit.`);
+        if (sorEnd && inRecord.includes(sorEnd)) sorEnd = null;
+        addRecordEnd();
+      }
+    }
+  }
   if (sorEnd && engEnd && !sorEnd.flags.includes('end-not-seen-on-trace')) {
     const d = engEnd.xM - sorEnd.xM;
     if (Math.abs(d) > Math.max(2 * W, 10, 3 * dx)) warn(`The OTDR marked the end at ${fm(sorEnd.xM)}; the independent analysis puts it at ${fm(engEnd.xM)} (${d > 0 ? '+' : ''}${fm(d)}). ${d > 0 ? 'Backscatter continues past the OTDR\'s end marker: check the end threshold used on the unit.' : 'The trace falls before the OTDR\'s end marker.'}`);
@@ -1680,12 +1730,15 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
   const at = sor.fixed.averagingTimeS;
   if (at !== null && at < 10) warn(`Averaging time ${at < 1 ? at.toFixed(1) : Math.round(at)} s is short (under 10 s): small events and the far end can be lost in the noise.`);
   const recEnd = res.x0M + res.rangeM;
-  if (endM === null && (an?.warnings ?? []).some((w: string) => /End not found/.test(w))) {
+  if (recordEndM !== null) {
+    warn(`The record ends before the trace reaches the noise floor: the range may be shorter than the fiber. The light is seen to the end of the record, at ${fm(recordEndM)}, so this trace cannot tell a break there from a fiber that goes on past it. Shoot again with a longer range (1.5 to 2 times the fiber length).`);
+  } else if (endM === null && (an?.warnings ?? []).some((w: string) => /End not found/.test(w))) {
     warn(`The trace does not reach the end of the fiber within the ${fm(res.rangeM)} record: the fiber (or the break) is past the range, or the dynamic range ran out. Shoot again with a longer range and a wider pulse.`);
   } else if (!res.levels.tailIsNoise && endM === null) {
     warn('The record ends before the trace reaches the noise floor: the range may be shorter than the fiber.');
   }
-  if (endM !== null && endM > 0 && recEnd - res.x0M < 1.5 * (endM - res.x0M) && recEnd > endM) {
+  // (the end of the record is not the length of the fiber: no range-to-length ratio from it)
+  if (recordEndM === null && endM !== null && endM > 0 && recEnd - res.x0M < 1.5 * (endM - res.x0M) && recEnd > endM) {
     warn(`The range (${fm(recEnd - res.x0M)}) is less than 1.5 times the fiber length (${fm(endM - res.x0M)}): ghosts from the previous pulse can fold into the trace. Use the next range up.`);
   }
   if (endM !== null && endM > recEnd) warn(`The OTDR's end-of-fiber event (${fm(endM)}) is beyond the end of the stored trace (${fm(recEnd)}).`);
