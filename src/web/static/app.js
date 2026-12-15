@@ -480,16 +480,19 @@
   // opts.paceMs() is the least time between two starts (0 or no function: none), and opts.paceBurst starts may go at once, so a
   // big batch stays under the server's rate limit instead of running into it. A 429, or a 503 "analyzer busy", still happens
   // now and then (other tabs share the key's limit): it pauses the WHOLE queue for the server's Retry-After, widens the pace, and
-  // the file goes again, up to 6 times; a retried 429 is a wait, never a failure. Every file keeps its own
+  // the file goes again, up to 6 times; a retried 429 is a wait, never a failure. A 408 "body stalled" (the server stopped
+  // receiving the file: nothing arrived for a while, or it came too slowly) is a wait too: the line pauses a few seconds and
+  // that file goes again, up to opts.maxStalls times (default 2), then it is an error that names the file. Every file keeps its own
   // state: queued, uploading, analyzing, done, error, canceled or skipped. Cancel aborts an upload in flight; Retry puts an error
   // or a canceled file back in the line. No page code in here: opts.send(item, ctx) does the request, opts.setTimer / clearTimer
   // default to the globals, opts.now to Date.now, opts.onChange(items) draws, opts.onIdle(doneItems) runs when the line empties.
   function makeUploadQueue(opts) {
     var max = opts.max || 2, maxTries = opts.maxTries === undefined ? 6 : opts.maxTries;
+    var maxStalls = opts.maxStalls === undefined ? 2 : opts.maxStalls, STALL_WAIT_S = 3;
     var setT = opts.setTimer || function (f, ms) { return setTimeout(f, ms); };
     var clearT = opts.clearTimer || function (t) { clearTimeout(t); };
     var nowMs = opts.now || function () { return Date.now(); };
-    var items = [], seq = 0, pauseTimer = null, pausedUntil = 0, paceTimer = null, finished = [], idlePending = false;
+    var items = [], seq = 0, pauseTimer = null, pausedUntil = 0, pauseWhy = '', paceTimer = null, finished = [], idlePending = false;
     var paceTokens = null, paceAt = 0, paceScale = 1;
     function live(it) { return it.state === 'uploading' || it.state === 'analyzing'; }
     function active() { return items.filter(live).length; }
@@ -498,19 +501,23 @@
     function retriable(err) {
       return !!err && (err.status === 429 || (err.status === 503 && (err.code === 'analyzer_busy' || err.code === 'busy' || err.code === 'uploads_busy')));
     }
+    function stalled(err) { return !!err && err.status === 408 && err.code === 'body_stalled'; }
     // Pause the whole line until the server's Retry-After has passed; a shorter pause never cuts a longer one short.
-    function pause(ms) {
+    // why: 'limit' (the server's upload limit) or 'stall' (a file goes again after a stall), for the words on the page.
+    function pause(ms, why) {
       var until = nowMs() + ms;
       if (pauseTimer !== null) {
         if (until <= pausedUntil) return;
         clearT(pauseTimer);
       }
       pausedUntil = until;
+      pauseWhy = why || 'limit';
       pauseTimer = setT(function () {
         pauseTimer = null;
         pausedUntil = 0;
-        paceTokens = 0;
-        paceAt = nowMs();
+        // After the server's limit its bucket is empty, so no burst; a stall says nothing about the bucket.
+        if (pauseWhy === 'limit') { paceTokens = 0; paceAt = nowMs(); }
+        pauseWhy = '';
         items.forEach(function (it) { if (it.state === 'queued') it.note = ''; });
         pump();
         notify();
@@ -545,12 +552,24 @@
         it.progress = 0;
         it.note = 'Waiting ' + s + ' s for the server\'s upload limit, then it goes again.';
         paceScale = Math.min(4, paceScale * 1.5);
-        pause(s * 1000);
+        pause(s * 1000, 'limit');
+        return settle(it);
+      }
+      // A stall is not the server's limit, so the pace stays as it is; the wait is short (no Retry-After comes with a 408).
+      if (stalled(err) && it.stalls < maxStalls) {
+        var w = Math.max(1, Math.min(30, Math.ceil(err.retryAfter || STALL_WAIT_S)));
+        it.stalls++;
+        it.state = 'queued';
+        it.progress = 0;
+        it.note = 'The upload stalled; sending it again in ' + w + ' s.';
+        pause(w * 1000, 'stall');
         return settle(it);
       }
       it.state = 'error';
       it.note = '';
-      it.err = (err && err.message) || String(err);
+      it.err = stalled(err)
+        ? it.fileName + ' did not upload: it stalled ' + (it.stalls === 0 ? 'once' : (it.stalls + 1) + ' times') + ' on the way to the server. Check the network connection, then press Retry.'
+        : (err && err.message) || String(err);
       if (err && err.status === 401) {
         if (opts.onAuthError) opts.onAuthError(err);
         items.forEach(function (o) { if (o.state === 'queued') { o.state = 'error'; o.err = 'Not uploaded: a key or sign-in is needed.'; o.note = ''; } });
@@ -615,8 +634,10 @@
       // True while starts are being spaced out to stay under the server's rate limit.
       pacing: function () { return paceTimer !== null; },
       pausedFor: function () { return pauseTimer !== null ? Math.max(1, Math.ceil((pausedUntil - nowMs()) / 1000)) : 0; },
+      // Why the line is paused: 'limit' (the server's upload limit), 'stall' (a stalled file goes again), '' when it is not.
+      pausedWhy: function () { return pauseTimer !== null ? pauseWhy : ''; },
       add: function (file) {
-        var it = { qid: ++seq, file: file, fileName: file.name, state: 'queued', err: null, note: '', progress: 0, tries: 0, ctl: null, result: null, final: false, open: false };
+        var it = { qid: ++seq, file: file, fileName: file.name, state: 'queued', err: null, note: '', progress: 0, tries: 0, stalls: 0, ctl: null, result: null, final: false, open: false };
         var why = opts.check ? opts.check(file) : null;
         if (why) { it.state = 'skipped'; it.err = why; it.final = true; }
         items.push(it);
@@ -650,6 +671,7 @@
         it.err = null;
         it.note = '';
         it.tries = 0;
+        it.stalls = 0;
         it.progress = 0;
         idlePending = true;
         pump();
@@ -687,7 +709,7 @@
   // The text under "Drop several .sor files here": how many are held, or what the queue is doing.
   function dropText() {
     var q = uploadQ, act = q.active(), wt = q.waiting(), pf = q.pausedFor();
-    if (pf && (act || wt)) { tickPause(); return 'Waiting ' + pf + ' s for the server\'s upload limit. ' + plural(wt + act, 'file') + ' left.'; }
+    if (pf && (act || wt)) { tickPause(); return 'Waiting ' + pf + (q.pausedWhy() === 'stall' ? ' s, then a stalled upload goes again. ' : ' s for the server\'s upload limit. ') + plural(wt + act, 'file') + ' left.'; }
     if (act || wt) return act + ' uploading or analyzing, ' + wt + ' waiting. ' + (q.pacing() ? 'Paced to stay under the server\'s upload limit.' : 'Two at a time.');
     var c = capInfo();
     return 'or press to choose. Up to ' + maxMb() + ' MB each' + (c ? ', ' + c.held + ' of ' + c.cap + ' traces held' : '') + '. ' + (inDatabase(state.status) ? 'Traces are kept on the server for ' + keptDays(state.status) + '.' : onDisk(state.status) ? 'Traces are kept in memory and on the server\'s disk, and expire.' : 'Traces stay in memory on the server and expire.');
