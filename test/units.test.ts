@@ -72,6 +72,27 @@ describe('distance formatter: src/units.ts and the page give the same text', () 
       for (const unit of ['ft', 'm'] as const) for (const miles of [false, true]) assert.equal(formatDistance(m, unit, miles), pageFmt().formatDistance(m, unit, miles), `${m} ${unit} ${miles}`);
     }
   });
+  it('the kept formatters give the text toLocaleString gives, number for number (halves, signed zero, the unit boundaries, 20,000 random)', () => {
+    // src/units.ts keeps one Intl.NumberFormat per number of decimals; this is the per-call toLocaleString it replaced
+    const fixedOld = (v: number, d: number) => {
+      const s = v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+      return /^-0(\.0+)?$/.test(s) ? s.slice(1) : s;
+    };
+    const old = (m: number, unit: 'ft' | 'm', miles: boolean): string => {
+      if (!Number.isFinite(m)) return '-';
+      if (unit === 'm') return Math.abs(m) >= 10000 ? fixedOld(m / 1000, 3) + ' km' : fixedOld(m, 1) + ' m';
+      const ft = m / 0.3048, a = Math.abs(ft);
+      let s = (Math.round(a * 10) / 10 < 100 ? fixedOld(ft, 1) : fixedOld(ft, 0)) + ' ft';
+      if (miles && a >= 5280) s += ' (' + fixedOld(ft / 5280, 2) + ' mi)';
+      return s;
+    };
+    const edges = [0, -0, 0.04, -0.04, 0.05, -0.05, 0.25, -0.25, 1.25, 2.5, 12.345, 30.46, 30.47, 99.95 * 0.3048, 9999.95, 9999.9999, 10000, 10000.0005, 1609.344, 1609.3, 123456.789, 1e6, -1e6, 399999.95, 400000, Number.MIN_VALUE, -Number.MIN_VALUE, 1e-9, -1e-9];
+    let seed = 99;
+    const rnd = () => ((seed = (seed * 1664525 + 1013904223) % 4294967296) / 4294967296);
+    // random magnitudes, and values on a decimal half (where rounding could differ), both signs
+    const values = [...edges, ...Array.from({ length: 10000 }, () => (rnd() < 0.3 ? -1 : 1) * Math.pow(10, rnd() * 7 - 2)), ...Array.from({ length: 10000 }, () => (rnd() < 0.3 ? -1 : 1) * (Math.floor(rnd() * 2e6) + 0.5) / 1000)];
+    for (const m of values) for (const unit of ['ft', 'm'] as const) for (const miles of [false, true]) assert.equal(formatDistance(m, unit, miles), old(m, unit, miles), `${m} ${unit} ${miles}`);
+  });
   it('null and non-numbers are a dash; units are parsed strictly', () => {
     assert.equal(formatDistance(null, 'ft'), '-');
     assert.equal(parseUnits(' FT '), 'ft');
