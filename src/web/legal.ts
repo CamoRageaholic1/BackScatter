@@ -48,6 +48,11 @@ export interface LegalFacts {
   vendor: string;
   /** CONTACT_EMAIL: where to write about the terms, a person's data or a security problem (checked at startup). */
   contact: string;
+  /**
+   * With a database: the usage statistics (src/db/usage.ts): whether each count names the person or key (STATS_PER_PERSON),
+   * and how many days the record of each request (STATS_RAW_DAYS) and the daily totals (STATS_DAILY_DAYS) are kept.
+   */
+  stats: { perPerson: boolean; rawDays: number; dailyDays: number } | null;
 }
 
 export function legalFacts(config: Config): LegalFacts {
@@ -66,6 +71,7 @@ export function legalFacts(config: Config): LegalFacts {
     idp: idpOf(config),
     vendor: config.legal.name,
     contact: config.legal.contact,
+    stats: config.traceStore === 'database' && config.database ? { perPerson: config.database.statsPerPerson, rawDays: config.database.statsRawDays, dailyDays: config.database.statsDailyDays } : null,
   };
 }
 
@@ -115,8 +121,10 @@ const ext = (href: string, text: string) => `<a href="${href}" target="_blank" r
 function retention(f: LegalFacts): string {
   const ttl = ttlText(f.ttlMin);
   if (f.db) {
-    // Where the traces are, for how long, and what is kept about a person. The full text (what administrators see, how to
-    // delete one's own data) is the plan's step I12.
+    // Where the traces are, for how long, what is kept about a person, what administrators see, how to delete one's own data
+    // and get the account erased, the backups, and who holds the data for whom (backbone step I12, ISC-59). The numbers come
+    // from the configuration (TRACE_RETENTION_DAYS, the quotas, the STATS_* settings); every word is fixed here.
+    const perPerson = !!f.stats?.perPerson;
     return (
       `<p>Trace files you upload are kept so they can be analyzed and opened again: in this server's database and its file storage. ` +
       `Other users of the service cannot open them; the people who run the database and its backups can. ` +
@@ -125,7 +133,20 @@ function retention(f: LegalFacts): string {
         ? `One person keeps at most ${f.quota} traces and ${bytesText(f.bytesQuota)} of trace files: past either, a new upload is refused, and nothing is deleted to make room. `
         : `One person keeps at most ${f.quota} traces, with no limit on their total size: past that, a new upload is refused, and nothing is deleted to make room. `) +
       `Labels and events you add, and the expected length you give for a trace, are deleted with the trace.</p>` +
-      `<p>Each trace's record also holds when it was last opened. Each server instance also keeps the analysis of a trace it opened in its memory for up to an hour: after a delete, the instance that deleted it drops it unless another trace uses the same file, and another instance can still hold it for that hour. For each person who signs in, the database also keeps the account id the sign-in service gives (its issuer and subject), the email and name it states, the role worked out from them and where that role came from, the account's status (in use, or turned off by an administrator), when it was first seen and the last day it was used. These records are not deleted yet, not even when your traces are.</p>`
+      `<p>Each trace's record also holds when it was last opened. Each server instance also keeps the analysis of a trace it opened in its memory for up to an hour: after a delete, the instance that deleted it drops it unless another trace uses the same file, and another instance can still hold it for that hour. For each person who signs in, the database also keeps the account id the sign-in service gives (its issuer and subject), the email and name it states, the role worked out from them and where that role came from, the account's status (in use, or turned off or erased by an administrator), when it was first seen and the last day it was used. This record is kept until an administrator erases the account, even after all its traces are deleted.</p>` +
+      usageCounts(f) +
+      `<p><b>What administrators see.</b> The server's administrators see the usage counts${f.stats ? ' above' : ''}, which hold no file content, and a list of the people and access keys that have used this server, with the account id, email, name, role, status and last day used of each. ` +
+      `They can turn an account off or erase it, but they cannot open, read or download your traces through the service. ` +
+      `The audit log records each time an administrator looks at the list of people or changes an account, by the account's id.</p>` +
+      `<p><b>Deleting your data.</b> You can delete one trace from the list of your traces, or all of your traces at once with the API's delete-all call (<code>DELETE /v1/me/traces</code>), if your access key or account may delete traces. ` +
+      `Either way the stored file is deleted too, unless another person uploaded the same file, and your account record stays. ` +
+      `To have your account erased as well, ask this server's administrator, normally through your employer. ` +
+      `Erasing deletes your traces, the files only you used${perPerson ? ' and the record of each of your requests' : ''}, and forgets your email, name and last day used. ` +
+      `The account id stays, so the same sign-in is still refused${perPerson ? ', and the daily totals keep only that id' : ''}. ` +
+      `The audit log keeps its records, which can name your account by its email, for as long as this server keeps its logs.</p>` +
+      `<p><b>Backups, and who holds this data.</b> Deleted traces, files and account details can stay in backups of the database and its file storage until those backups expire; how long that is depends on how this server is run. ` +
+      `This server is run for an organization, normally your employer, which decides who may use it and how long data is kept. ` +
+      `If another company runs or hosts it for that organization (the database and file storage can be on a cloud provider's servers), that company holds this data for the organization and under its instructions, not for its own use.</p>`
     );
   }
   if (f.onDisk) {
@@ -139,6 +160,20 @@ function retention(f: LegalFacts): string {
     `<p>Trace files you upload are kept only in the server's memory so they can be analyzed, never on its disk. ` +
     `Each one is deleted ${ttl} after it was uploaded (uploading the same file again restarts the clock), or sooner when the server restarts or needs room. ` +
     `Labels and events you add, and the expected length you give for a trace, are deleted with the trace.</p>`
+  );
+}
+
+/** With a database: what the usage statistics hold, who sees them and how long they are kept (src/db/usage.ts). */
+function usageCounts(f: LegalFacts): string {
+  if (!f.stats) return '';
+  const days = (n: number) => `${n} day${n === 1 ? '' : 's'}`;
+  return (
+    `<p>The server also counts how it is used. For each upload, AI question, second opinion, deletion, label, added or removed event, expected length, export, comparison, cable batch, grade, AI tool call (MCP) and agreement to the terms, and for each refused request, it records what kind of request it was, when, whether it worked and its error code, whether the answer came from the code or the AI, the kind of answer (a break, the far end reached, cannot tell, pass, fail or not graded), the trace's wavelength and pulse width, the AI model's name and how long the request took. ` +
+    `These counts never hold file names or file text, cable or fiber IDs, locations, notes, trace IDs, distances, IP addresses or keys. ` +
+    (f.stats.perPerson
+      ? `On this server each count also names the account or key that made the request, and the server's administrators can see each person's counts. `
+      : `On this server the counts are for the whole organization and name no one; the server's administrators see only those totals. `) +
+    `The record of each request is deleted after ${days(f.stats.rawDays)}, and the daily totals after ${days(f.stats.dailyDays)}.</p>`
   );
 }
 

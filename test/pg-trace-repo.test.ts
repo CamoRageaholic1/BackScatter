@@ -27,6 +27,8 @@ import { askPinDeleteSuite } from './suites/ask-pin-delete.js';
 import { contractSuite, raceSuite } from './suites/repo-contract.js';
 import { latencySuite } from './suites/repo-latency.js';
 import { httpDbSuite } from './suites/http-db.js';
+import { httpStatsSuite } from './suites/http-stats.js';
+import { httpEraseSuite } from './suites/http-erase.js';
 
 const tdb: TestDb = await sharedTestDb();
 after(async () => tdb.close());
@@ -39,6 +41,10 @@ askLengthPinSuite(kit);
 askPinDeleteSuite(kit);
 // The HTTP service wired to the database (backbone step I7), on the same test database (one PGlite per file).
 httpDbSuite(tdb);
+// Usage statistics over HTTP (backbone step I8).
+httpStatsSuite(tdb);
+// Deleting all of one's traces and erasing people (backbone step I9, ISC-56).
+httpEraseSuite(tdb);
 
 // ── what only the database driver has to show ──
 

@@ -73,8 +73,8 @@ describe('Legal dialog', () => {
 
   it('says what the browser stores, key by key, and the page stores exactly those', async () => {
     const d = dialogOf(await pageWith());
-    assert.match(d, /<b>No tracking, no ads, no analytics\.<\/b>/);
-    assert.match(d, /<b>No analytics, ads or third-party trackers\.<\/b>/);
+    assert.match(d, /<b>No tracking, no ads, no outside analytics\.<\/b>/);
+    assert.match(d, /<b>No outside analytics, ads or third-party trackers\.<\/b>/);
     // the page's own storage keys, so this text goes stale loudly if the page starts storing more
     const js = readFileSync(join(process.cwd(), 'src/web/static/app.js'), 'utf8');
     const keys = [...new Set([...js.matchAll(/store\('([^']+)'/g)].map((m) => m[1]))].sort();
@@ -135,7 +135,7 @@ describe('Legal dialog', () => {
   it('says what the logs hold: the audit log records the address on writes and refusals, the request log never does', async () => {
     const d = dialogOf(await pageWith());
     assert.match(d, /The server's request log records each request's method, path, result code and a request ID \(and the ID your software sent, if any\), and no IP address\./);
-    assert.match(d, /The audit log also records your IP address when you upload a trace file with the page or the API's upload call, delete one, change a label or event or set a trace's expected length, and when the server refuses a request \(for example /);
+    assert.match(d, /The audit log also records your IP address when you upload a trace file with the page or the API's upload call, delete one or all of yours, change a label or event or set a trace's expected length, and when the server refuses a request \(for example /);
     assert.match(d, /so that misuse can be traced\. A flood of refusals is not written one by one: it is cut to one record per address and reason a minute, plus a summary that names the addresses left out, so the log cannot be used to fill the disk\. Uploads sent through the AI tools \(MCP\) or together with an AI question are recorded without an address\./);
     assert.match(d, /The audit log is a file on the server or, when the server has no audit file, lines in the same output stream as the request log, so it is then kept as long as that stream is, addresses included\. While the audit file cannot be written, its records are copied to that stream too\. Neither log holds file names, file text, notes or keys\./);
     assert.ok(!d.includes('Logs never contain IP addresses') && !d.includes("The server's log holds no IP addresses"), 'the old sentences are gone');
@@ -228,7 +228,7 @@ describe('Legal dialog', () => {
   });
 
   it('reads the facts from the configuration', () => {
-    assert.deepEqual(legalFacts(testConfig()), { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null, ai: 'off', aiVia: null, review: false, auth: 'apikey', gate: null, idp: [], vendor: 'CamoZeroDay', contact: 'security@osisekfamily.com' });
+    assert.deepEqual(legalFacts(testConfig()), { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null, ai: 'off', aiVia: null, review: false, auth: 'apikey', gate: null, idp: [], vendor: 'CamoZeroDay', contact: 'security@osisekfamily.com', stats: null });
     assert.deepEqual(legalFacts(testConfig({ LEGAL_NAME: 'Northline Fiber', CONTACT_EMAIL: 'noc@northline.example' })).vendor, 'Northline Fiber');
     assert.equal(legalFacts(testConfig(GATE)).gate, 'cloudflare');
     assert.equal(legalFacts(testConfig({ AUTH_MODE: 'local' })).auth, 'local');
@@ -249,7 +249,7 @@ describe('Legal dialog', () => {
   });
 
   it('refuses a template that lost a slot', () => {
-    const f: LegalFacts = { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null, ai: 'off', aiVia: null, review: false, auth: 'apikey', gate: null, idp: [], vendor: 'CamoZeroDay', contact: 'security@osisekfamily.com' };
+    const f: LegalFacts = { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null, ai: 'off', aiVia: null, review: false, auth: 'apikey', gate: null, idp: [], vendor: 'CamoZeroDay', contact: 'security@osisekfamily.com', stats: null };
     assert.throws(() => fillLegal('<!--legal:retention-->', f), /missing <!--legal:ai-->/);
     assert.throws(() => fillLegal('<!--legal:ai-->', f), /missing <!--legal:retention-->/);
     assert.throws(() => fillLegal('<!--legal:retention--><!--legal:ai-->', f), /missing <!--legal:access-->/);
@@ -311,7 +311,8 @@ describe('the Privacy text names what else is kept (whole-branch audit, web find
     const a = s.indexOf('<section aria-labelledby="legal-privacy">');
     return s.slice(a, s.indexOf('</section>', a));
   };
-  const base: LegalFacts = { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null, ai: 'off', aiVia: null, review: false, auth: 'apikey', gate: null, idp: [], vendor: 'CamoZeroDay', contact: 'security@osisekfamily.com' };
+  const base: LegalFacts = { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null, ai: 'off', aiVia: null, review: false, auth: 'apikey', gate: null, idp: [], vendor: 'CamoZeroDay', contact: 'security@osisekfamily.com', stats: null };
+  const STATS = { perPerson: false, rawDays: 90, dailyDays: 730 };
   it('the cached pictures after a delete, and the account printed as the technician behind a sign-in', () => {
     for (const f of [base, { ...base, onDisk: true }, { ...base, db: true, ttlMin: 365 * 1440, quota: 2000, bytesQuota: 2 * 1024 ** 3 }]) {
       const p = privacy(f);
@@ -325,7 +326,7 @@ describe('the Privacy text names what else is kept (whole-branch audit, web find
   it('with a database: when each trace was last opened, and the person record\'s role source, status and first-seen time', () => {
     const p = privacy({ ...base, db: true, ttlMin: 365 * 1440, quota: 2000, bytesQuota: 2 * 1024 ** 3 });
     assert.match(p, /Each trace's record also holds when it was last opened\./);
-    assert.match(p, /the role worked out from them and where that role came from, the account's status \(in use, or turned off by an administrator\), when it was first seen and the last day it was used\./);
+    assert.match(p, /the role worked out from them and where that role came from, the account's status \(in use, or turned off or erased by an administrator\), when it was first seen and the last day it was used\./);
   });
   it('with a database: the most traces and the most bytes one person keeps, and the reading with no byte limit', () => {
     const db = { ...base, db: true, ttlMin: 365 * 1440, quota: 2000 };
@@ -334,6 +335,66 @@ describe('the Privacy text names what else is kept (whole-branch audit, web find
     assert.match(off, /One person keeps at most 2000 traces, with no limit on their total size: past that, a new upload is refused, and nothing is deleted to make room\./);
     assert.doesNotMatch(off, /GiB|MiB|bytes of trace files/);
     for (const f of [base, { ...base, onDisk: true }]) assert.doesNotMatch(privacy(f), /One person keeps at most/);
+  });
+  it('with a database: what the usage counts hold and never hold, whether they name anyone, and how long they are kept (backbone step I8)', () => {
+    const db = { ...base, db: true, ttlMin: 365 * 1440, quota: 2000, bytesQuota: 2 * 1024 ** 3 };
+    const org = privacy({ ...db, stats: STATS });
+    assert.match(org, /The server also counts how it is used\./);
+    assert.match(org, /These counts never hold file names or file text, cable or fiber IDs, locations, notes, trace IDs, distances, IP addresses or keys\./);
+    assert.match(org, /On this server the counts are for the whole organization and name no one; the server's administrators see only those totals\./);
+    assert.match(org, /The record of each request is deleted after 90 days, and the daily totals after 730 days\./);
+    assert.doesNotMatch(org, /names the account or key/);
+    const each = privacy({ ...db, stats: { perPerson: true, rawDays: 1, dailyDays: 30 } });
+    assert.match(each, /On this server each count also names the account or key that made the request, and the server's administrators can see each person's counts\./);
+    assert.match(each, /deleted after 1 day, and the daily totals after 30 days\./);
+    for (const f of [base, { ...base, onDisk: true }]) assert.doesNotMatch(privacy(f), /counts how it is used/, 'nothing is counted without a database');
+  });
+  it('with a database: how long traces are kept, what is kept about a person, what administrators see, how to delete it and get erased, and the backups (ISC-59)', () => {
+    const db = { ...base, db: true, ttlMin: 365 * 1440, quota: 2000, bytesQuota: 2 * 1024 ** 3 };
+    const org = privacy({ ...db, stats: STATS });
+    // how long traces are kept, from TRACE_RETENTION_DAYS
+    assert.match(org, /Each one is deleted 365 days after it was last uploaded \(uploading the same file again restarts the clock\), or when you delete it\./);
+    assert.match(privacy({ ...db, ttlMin: 30 * 1440, stats: STATS }), /Each one is deleted 30 days after it was last uploaded/);
+    // what is kept about a person, and for how long
+    assert.match(org, /For each person who signs in, the database also keeps the account id the sign-in service gives \(its issuer and subject\), the email and name it states, the role worked out from them/);
+    assert.match(org, /This record is kept until an administrator erases the account, even after all its traces are deleted\./);
+    assert.match(org, /The server also counts how it is used\./, 'the usage counts are part of what is kept');
+    // what administrators see, and what they cannot
+    assert.match(org, /<b>What administrators see\.<\/b> The server's administrators see the usage counts above, which hold no file content, and a list of the people and access keys that have used this server, with the account id, email, name, role, status and last day used of each\./);
+    assert.match(org, /They can turn an account off or erase it, but they cannot open, read or download your traces through the service\./);
+    assert.match(org, /The audit log records each time an administrator looks at the list of people or changes an account, by the account's id\./);
+    // how to delete one's own traces, and get the account erased
+    assert.match(org, /You can delete one trace from the list of your traces, or all of your traces at once with the API's delete-all call \(<code>DELETE \/v1\/me\/traces<\/code>\), if your access key or account may delete traces\./);
+    assert.match(org, /Either way the stored file is deleted too, unless another person uploaded the same file, and your account record stays\./);
+    assert.match(org, /To have your account erased as well, ask this server's administrator, normally through your employer\./);
+    assert.match(org, /Erasing deletes your traces, the files only you used, and forgets your email, name and last day used\. The account id stays, so the same sign-in is still refused\./);
+    assert.match(org, /The audit log keeps its records, which can name your account by its email, for as long as this server keeps its logs\./);
+    // the backups, and who holds the data for whom
+    assert.match(org, /Deleted traces, files and account details can stay in backups of the database and its file storage until those backups expire; how long that is depends on how this server is run\./);
+    assert.match(org, /This server is run for an organization, normally your employer, which decides who may use it and how long data is kept\./);
+    assert.match(org, /If another company runs or hosts it for that organization \(the database and file storage can be on a cloud provider's servers\), that company holds this data for the organization and under its instructions, not for its own use\./);
+    assert.doesNotMatch(org, /not deleted yet|last day used and agreement/, 'no record the server does not keep, and no "not deleted yet"');
+    assert.doesNotMatch(org, /record of each of your requests|daily totals keep only that id/, 'with counts that name no one, an erase has no per-person counts to mention');
+    // counting per person: an erase also deletes the per-request records, and the daily totals keep only the id
+    const each = privacy({ ...db, stats: { ...STATS, perPerson: true } });
+    assert.match(each, /Erasing deletes your traces, the files only you used and the record of each of your requests, and forgets your email, name and last day used\. The account id stays, so the same sign-in is still refused, and the daily totals keep only that id\./);
+    // none of this without a database
+    for (const f of [base, { ...base, onDisk: true }]) {
+      const p = privacy(f);
+      assert.doesNotMatch(p, /What administrators see|DELETE \/v1\/me\/traces|erase|backups of the database|run for an organization/, 'no accounts, administrators or database backups without a database');
+    }
+  });
+  it('reads the statistics settings from the configuration, with a database only', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bsx-legal-stats-'));
+    try {
+      const env = { DATABASE_URL: 'postgres://bsx:pw@db.internal.example:5432/backscatter', BLOB_DIR: join(dir, 'blobs') };
+      assert.deepEqual(legalFacts(testConfig(env)).stats, STATS);
+      assert.deepEqual(legalFacts(testConfig({ ...env, STATS_PER_PERSON: 'true', STATS_RAW_DAYS: '7', STATS_DAILY_DAYS: '365' })).stats, { perPerson: true, rawDays: 7, dailyDays: 365 });
+      assert.notEqual(termsVersionOf(legalFacts(testConfig(env))), termsVersionOf(legalFacts(testConfig({ ...env, STATS_PER_PERSON: 'true' }))), 'counting per person is another text, so the page asks again');
+      assert.equal(legalFacts(testConfig({ STATS_PER_PERSON: 'true' })).stats, null, 'no database, nothing counted');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
   it('reads TRACE_BYTES_PER_PERSON from the configuration, the way the trace count is read', () => {
     const dir = mkdtempSync(join(tmpdir(), 'bsx-legal-db-'));

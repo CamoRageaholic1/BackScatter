@@ -1,7 +1,9 @@
 /**
  * Append-only audit log: one JSON line per upload, ask, delete, MCP find / compare / cable tool call, REST compare and
- * cable batch, label change, hand-added event, export, and agreement to the terms of use on the page, plus a bounded
- * record of each refused request (401, 403, cross-site, 429). An upload that carried or dropped labels also says how many labels were kept, which hand-added
+ * cable batch, label change, hand-added event, export, agreement to the terms of use on the page, and, with a database,
+ * each deletion of all of a caller's traces and each look at or change to the people list by an administrator (people_list,
+ * person_status, erase: the account's id and new status, never its email or name), plus a bounded record of each refused
+ * request (401, 403, cross-site, 429). An upload that carried or dropped labels also says how many labels were kept, which hand-added
  * events and which labels (id and role) could not be kept; a refused replace says the same.
  * Records who (key id, never the key; the signed-in account's email behind a sign-in gate; the client's address on a
  * refusal and on a write), what (trace sha256, the reported event and its display distance, deterministic or model)
@@ -86,7 +88,10 @@ export interface AuditOptions {
   errorEveryMs?: number;
 }
 
-const ACTIONS = new Set(['upload', 'ask', 'review', 'delete', 'mcp_tool', 'label', 'event_add', 'event_remove', 'expected_length', 'export', 'compare', 'cable', 'terms_accept', 'refused', 'audit_recovered']);
+const ACTIONS = new Set(['upload', 'ask', 'review', 'delete', 'mcp_tool', 'label', 'event_add', 'event_remove', 'expected_length', 'export', 'compare', 'cable', 'terms_accept', 'refused', 'audit_recovered', 'people_list', 'person_status', 'erase']);
+const ACCOUNTS = new Set(['active', 'disabled', 'erased']);
+// A principal's id in the database (principals.id): a lower-case UUID, nothing a client chose beyond its shape.
+const PERSON_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SOURCES = new Set(['deterministic', 'model']);
 const TOKEN = /^[a-z_]{1,32}$/;
 const KEY_ID = /^[A-Za-z0-9_-]{1,32}$/;
@@ -132,6 +137,9 @@ function clean(e: AuditEvent): Record<string, unknown> {
   else if (typeof e.expected_length_m === 'number' && Number.isFinite(e.expected_length_m)) out.expected_length_m = e.expected_length_m;
   // The terms of use a person agreed to on the page: a version string of a fixed shape (src/web/terms.ts).
   put('terms_version', str(e.terms_version, TERMS_VERSION_RE));
+  // An administrator's account change: whose account (its id only) and the status it was given.
+  put('person_id', str(e.person_id, PERSON_ID));
+  put('account', typeof e.account === 'string' && ACCOUNTS.has(e.account) ? e.account : undefined);
   // Review fields: kept only when they have the expected plain shape (no model or file text can ride along).
   if (typeof e.count === 'number' && Number.isFinite(e.count)) out.count = e.count;
   if (Array.isArray(e.kinds) && e.kinds.length <= 10 && e.kinds.every((x) => typeof x === 'string' && TOKEN.test(x))) out.kinds = e.kinds;

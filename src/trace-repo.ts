@@ -85,6 +85,11 @@ export interface TraceRepo {
   listRows(p: Principal, limit: number): Promise<TraceRow[]>;
   /** Delete this principal's trace. False when it was not there (or is another owner's). */
   delete(p: Principal, id: string): Promise<boolean>;
+  /**
+   * Delete every trace of this principal, expired or not, and the stored files only it used (DELETE /v1/me/traces).
+   * Returns how many traces were deleted. Another principal's traces, and files another principal still uses, stay.
+   */
+  deleteAll(p: Principal): Promise<number>;
   /** How many traces this principal holds now. */
   heldBy(p: Principal): Promise<number>;
   stats(): Promise<RepoStats>;
@@ -188,6 +193,10 @@ export class MemoryTraceRepo implements TraceRepo {
 
   async delete(p: Principal, id: string): Promise<boolean> {
     return this.store.delete(this.owner(p), id);
+  }
+
+  async deleteAll(p: Principal): Promise<number> {
+    return this.store.deleteAll(this.owner(p));
   }
 
   async heldBy(p: Principal): Promise<number> {

@@ -121,7 +121,7 @@ export function httpDbSuite(tdb: TestDb): void {
   describe(`the HTTP service wired to the database (${tdb.kind})`, () => {
     it('DB_MIGRATE=check refuses to start on a schema with a pending migration and names the command; auto applies it', async () => {
       const db = await tdb.scratch();
-      await assert.rejects(rig({ DB_MIGRATE: 'check' }, { db }), (e: unknown) => e instanceof MigrationError && /missing \d+ migrations: 1 \(0001_init\.sql\), 2 \(0002_traces_org_sha\.sql\), 3 \(0003_traces_last_upload\.sql\), 4 \(0004_terms_version_plus\.sql\)\. Run "bsx db migrate" first/.test(e.message));
+      await assert.rejects(rig({ DB_MIGRATE: 'check' }, { db }), (e: unknown) => e instanceof MigrationError && /missing \d+ migrations: 1 \(0001_init\.sql\), 2 \(0002_traces_org_sha\.sql\), 3 \(0003_traces_last_upload\.sql\), 4 \(0004_terms_version_plus\.sql\), 5 \(0005_usage_vocab\.sql\)\. Run "bsx db migrate" first/.test(e.message));
       const { rows } = await db.query<{ present: boolean }>(SQL.MIGRATIONS_TABLE_EXISTS);
       assert.equal(rows[0].present, false, 'check wrote nothing');
       const { app, root } = await rig({}, { db });
@@ -136,7 +136,7 @@ export function httpDbSuite(tdb: TestDb): void {
       assert.equal(m.store.persist, 'memory');
       assert.ok(!('trace_bytes_per_person' in m.limits), 'no byte quota field without a database');
       assert.equal(s.config.database, 'configured');
-      assert.deepEqual(s.config.store, { org: 'default', migrate: 'auto', retentionDays: 365, quotaPerPerson: 2000, bytesPerPerson: 2 * 1024 ** 3, peopleMax: 10000 });
+      assert.deepEqual(s.config.store, { org: 'default', migrate: 'auto', retentionDays: 365, quotaPerPerson: 2000, bytesPerPerson: 2 * 1024 ** 3, peopleMax: 10000, statsPerPerson: false, statsRawDays: 90, statsDailyDays: 730 });
       assert.ok(existsSync(root));
       // A second instance on the migrated schema starts with the default check.
       const again = await rig({ DB_MIGRATE: 'check' }, { db });

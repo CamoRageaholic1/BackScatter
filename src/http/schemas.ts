@@ -173,3 +173,39 @@ export const TermsAcceptBody = z
     version: z.string().max(32).regex(TERMS_VERSION_RE).describe('The terms version shown on the page, e.g. 2026-11-27+a1b2c3d4'),
   })
   .strict();
+
+// ── administrators (scope admin; with a database only) ──
+
+const StatsDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+
+export const UsageStatsQuery = z
+  .object({
+    from: StatsDay.optional().describe('First day (UTC), YYYY-MM-DD, inclusive. Default: 29 days before to'),
+    to: StatsDay.optional().describe('Last day (UTC), YYYY-MM-DD, inclusive. Default: today'),
+    group: z.enum(['day', 'week', 'month']).optional().default('day').describe('One row per day, per week (from Monday) or per month'),
+    by: z.enum(['org', 'person']).optional().default('org').describe('org: counts for the organization; person: per person or key as well (needs STATS_PER_PERSON=true, else 409 per_person_stats_off)'),
+  })
+  .strict();
+
+export const OutcomeStatsQuery = z
+  .object({
+    from: StatsDay.optional().describe('First day (UTC), YYYY-MM-DD, inclusive. Default: 29 days before to'),
+    to: StatsDay.optional().describe('Last day (UTC), YYYY-MM-DD, inclusive. Default: today'),
+    by: z.enum(['wavelength', 'pulse']).optional().default('wavelength').describe('One row per wavelength or per pulse width (snapped to the standard OTDR values)'),
+  })
+  .strict();
+
+export const PeopleQuery = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(10000).optional().default(1000).describe('At most this many rows, newest first'),
+    status: z.enum(['active', 'disabled', 'erased']).optional().describe('Only the accounts with this status'),
+  })
+  .strict();
+
+export const PersonParam = z.object({ personId: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/).describe('The account id from GET /v1/admin/people (a lower-case UUID)') });
+
+export const PersonStatusBody = z
+  .object({
+    status: z.enum(['active', 'disabled']).describe('disabled: refused on every request from the next one on (403 account_disabled); active: let in again. An erased account stays erased'),
+  })
+  .strict();

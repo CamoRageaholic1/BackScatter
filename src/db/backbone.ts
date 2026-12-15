@@ -18,6 +18,7 @@ import { migrate, MigrationError, pendingMigrations } from './migrate.js';
 import { ensureOrg, PgTraceRepo } from './pg-trace-repo.js';
 import { PrincipalDirectory } from './principals.js';
 import * as SQL from './sql.js';
+import { pruneUsage, UsageWriter } from './usage.js';
 
 /** How often each instance tries the retention sweep (only the one holding the lock sweeps). */
 export const SWEEP_INTERVAL_MS = 10 * 60_000;
@@ -103,6 +104,10 @@ export interface Backbone {
   repo: PgTraceRepo;
   directory: PrincipalDirectory;
   sweeper: RetentionSweeper;
+  /** The usage statistics queue (src/db/usage.ts): flushed every 2 s, and a last time by close(). */
+  usage: UsageWriter;
+  /** The pool, for the statistics and people reads of the admin routes. */
+  db: Db;
   /** The organization's slug: every principal of this deployment carries it as its orgId (src/principal.ts). */
   orgSlug: string;
   /**
@@ -110,7 +115,9 @@ export interface Backbone {
    * SQLSTATE only) when it cannot. The readiness check (GET /healthz?ready=1) bounds and caches it.
    */
   ping(): Promise<void>;
-  /** Stop the sweeper, empty the analysis cache, and close the pool when this module opened it. */
+  /** The organization's id in the database (orgs.id). */
+  orgId: string;
+  /** Stop the sweeper, write the statistics still queued, empty the analysis cache, and close the pool when this module opened it. */
   close(): Promise<void>;
 }
 
@@ -123,6 +130,8 @@ export interface BackboneOptions {
   /** Test hook: the sweep's timing (default every 10 min, the first after 30 s). */
   sweepIntervalMs?: number;
   sweepFirstMs?: number;
+  /** Test hook: how often the statistics queue is written (default every 2 s). */
+  usageFlushMs?: number;
 }
 
 /** Open the database side of the service from the configuration (config.traceStore must be 'database'). */
@@ -163,18 +172,39 @@ export async function openBackbone(config: Config, deps: Deps, o: BackboneOption
       warn: (m) => o.log.warn(m),
     });
     const directory = new PrincipalDirectory({ db, orgId, peopleMax: s.peopleMax });
-    const sweeper = new RetentionSweeper({ sweep: () => repo.sweepExpired({ orgSlug: s.orgSlug }), log: o.log, ...(o.sweepIntervalMs ? { intervalMs: o.sweepIntervalMs } : {}), ...(o.sweepFirstMs ? { firstMs: o.sweepFirstMs } : {}) });
+    const usage = new UsageWriter({ db, orgId, perPerson: s.statsPerPerson, warn: (m) => o.log.warn(m), ...(o.usageFlushMs ? { flushMs: o.usageFlushMs } : {}) });
+    usage.start();
+    const sweep = async (): Promise<SweepResult> => {
+      const r = await repo.sweepExpired({ orgSlug: s.orgSlug });
+      // The statistics' retention (STATS_RAW_DAYS, STATS_DAILY_DAYS), by the instance that had the retention lock. Its own
+      // failure is logged and does not undo what the trace sweep did.
+      if (r.swept) {
+        try {
+          const u = await pruneUsage(db, orgId, { rawDays: s.statsRawDays, dailyDays: s.statsDailyDays });
+          if (u.events > 0 || u.days > 0) o.log.info(`retention sweep: deleted ${u.events} usage event${u.events === 1 ? '' : 's'} older than STATS_RAW_DAYS (${s.statsRawDays}) and ${u.days} daily usage row${u.days === 1 ? '' : 's'} older than STATS_DAILY_DAYS (${s.statsDailyDays})`);
+        } catch (err) {
+          o.log.warn(`retention sweep: the usage statistics could not be pruned (${err instanceof DbError ? `SQLSTATE ${err.code}` : err instanceof Error ? err.name : 'unknown error'}); the next sweep tries again`);
+        }
+      }
+      return r;
+    };
+    const sweeper = new RetentionSweeper({ sweep, log: o.log, ...(o.sweepIntervalMs ? { intervalMs: o.sweepIntervalMs } : {}), ...(o.sweepFirstMs ? { firstMs: o.sweepFirstMs } : {}) });
     sweeper.start();
     return {
       repo,
       directory,
       sweeper,
+      usage,
+      db,
       orgSlug: s.orgSlug,
       async ping() {
         await db.query(SQL.PING);
       },
+      orgId,
       async close() {
         await sweeper.stop();
+        // The last statistics, before the pool goes (the plan's shutdown order: drain, flush, pool.end()).
+        await usage.close();
         await repo.close();
         if (own) await db.close();
       },

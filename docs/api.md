@@ -5,7 +5,7 @@ Base URL: wherever the service listens (default `http://127.0.0.1:8080`). The Op
 ## Conventions
 
 - **Auth**: `Authorization: Bearer <key>` or `X-API-Key: <key>` on every route except `GET /healthz`, `GET /` (the page shell), the favicon, `GET /.well-known/security.txt` (the security contact, fixed text) and the page's brand and font files (`/brand/...` and `/fonts/...`; the page asks for them as `?v=<hash>` URLs, so a changed logo or font gets a new address and is never served stale). Missing or wrong key: `401 unauthorized`. Behind a sign-in gate (`AUTH_MODE=proxy`) the gate's signed token is the credential, and API keys, when configured, still work for scripts; with `AUTH_MODE=local` no key is needed from this computer. See [auth.md](auth.md).
-- **Scopes**: `API_KEYS=key:read+locate` limits a key. `read`: status, the key's own traces and their samples and pictures, OpenAPI, and the workbench reads (cursor measurements, grading, shot quality, profiles, comparisons, the cable batch, reports and exports). `locate`: `POST /v1/traces` (upload), labels and hand-added events (`POST` and `DELETE` on `/v1/traces/:id/labels` and `/v1/traces/:id/events`), `DELETE /v1/traces/:id`, `/mcp`. (The scope keeps the name `locate` so existing keys keep working.) `ask`: `/v1/ask` and `POST /v1/traces/:id/review`; `/v1/ask` with a file attached (multipart) stores the file, so it also needs `locate` (`403 forbidden` before the file is read). A key without a suffix has all three; a missing scope is `403 forbidden`. `admin`: everything under `/v1/admin` (no routes yet); never part of the default, only `key:...+admin` or a signed-in admin (docs/auth.md, Roles) has it. Scope and rate-limit cost follow the route the request matches, however its path is spelled (`/v1/%74races` is `/v1/traces`). `/v1/status` shows the scopes of the calling key.
+- **Scopes**: `API_KEYS=key:read+locate` limits a key. `read`: status, the key's own traces and their samples and pictures, OpenAPI, and the workbench reads (cursor measurements, grading, shot quality, profiles, comparisons, the cable batch, reports and exports). `locate`: `POST /v1/traces` (upload), labels and hand-added events (`POST` and `DELETE` on `/v1/traces/:id/labels` and `/v1/traces/:id/events`), `DELETE /v1/traces/:id`, `DELETE /v1/me/traces`, `/mcp`. (The scope keeps the name `locate` so existing keys keep working.) `ask`: `/v1/ask` and `POST /v1/traces/:id/review`; `/v1/ask` with a file attached (multipart) stores the file, so it also needs `locate` (`403 forbidden` before the file is read). A key without a suffix has all three; a missing scope is `403 forbidden`. `admin`: everything under `/v1/admin` (the usage statistics and the people list; see [Administrators](#administrators)); never part of the default, only `key:...+admin` or a signed-in admin (docs/auth.md, Roles) has it. Scope and rate-limit cost follow the route the request matches, however its path is spelled (`/v1/%74races` is `/v1/traces`). `/v1/status` shows the scopes of the calling key.
 - **Audit**: uploads, asks, second opinions (`review`), deletes, label changes (`label`), hand-added events (`event_add`, `event_remove`), comparisons and cable batches (`compare`, `cable`), downloads (`export`, including the trace pictures), the page's agreement to the terms of use (`terms_accept`) and refused requests (`refused`: 401, 403, cross-site, 429) are recorded as JSON lines (`AUDIT_LOG`, or standard output marked `"log":"audit"`; whatever `LOG_LEVEL` says): key id, trace sha256, the event id and its display distance, whether the answer was deterministic or the model's, the export format. Writes and refusals also carry the client's address. No file text. If the audit file cannot be written the service keeps serving and the records go to standard output; with `AUDIT_REQUIRED=true` requests that must be audited get `503 audit_unavailable` after 30 s ([operations.md](operations.md#the-audit-log)).
 - **Errors**: always JSON, always this shape, with the request id to quote. The message is plain language: what went wrong and what to do next.
 
@@ -43,11 +43,12 @@ Both answers carry `Cache-Control: no-store`. After `SIGTERM` the server stops l
   "store": { "entries": 3, "held": 2, "persist": "memory", "ttl_min": 60 },
   "limits": { "max_upload_mb": 20, "trace_max_per_key": 200, "rate_limit_per_min": 120 },
   "mcp": { "http": "/mcp", "file_root": false },
+  "stats": { "per_person": false, "queued": 0, "written": 1532, "dropped": 0 },
   "config": { "...": "the settings, with every secret left out" }
 }
 ```
 
-`mcp.file_root` says whether the MCP `analyze_trace` tool offers `file_path` on this transport: over HTTP it is always `false`, whatever `MCP_FILE_ROOT` is set to, because `file_path` is offered only over stdio. `ai.review.available` is true only when the operator turned the AI second opinion on (`REVIEW_ENABLED=true`, `AI_PROVIDER=anthropic`, a key set); the page shows its button only then. `store.held` is how many traces the calling key holds now and `limits.trace_max_per_key` is `TRACE_MAX_PER_KEY` (default 200): past it, that key's oldest trace is dropped for each new one. `store.persist` is `memory`, `disk` (`PERSIST_DIR`) or `database` (`DATABASE_URL`); with `database`, `store.ttl_min` is `TRACE_RETENTION_DAYS` in minutes, `limits.trace_max_per_key` is `TRACE_QUOTA_PER_PERSON`, and past it a new upload is refused (`409 quota_exceeded`) instead of dropping the oldest. With `database` only, `limits.trace_bytes_per_person` is `TRACE_BYTES_PER_PERSON` in bytes (default 2147483648, 2 GiB; `null` when it is `0`, no byte limit): an upload that would take the caller's stored files past it is refused the same way. Without a database the field is not there. The page reads `store.held` and `limits.trace_max_per_key` to warn before a big upload (its Your traces row), and shows `limits.trace_bytes_per_person`, when it is there and above 0, as its Storage row (for example `up to 2 GiB`). Nothing here carries a secret; the AI key shows only as set or not set.
+`mcp.file_root` says whether the MCP `analyze_trace` tool offers `file_path` on this transport: over HTTP it is always `false`, whatever `MCP_FILE_ROOT` is set to, because `file_path` is offered only over stdio. `ai.review.available` is true only when the operator turned the AI second opinion on (`REVIEW_ENABLED=true`, `AI_PROVIDER=anthropic`, a key set); the page shows its button only then. `store.held` is how many traces the calling key holds now and `limits.trace_max_per_key` is `TRACE_MAX_PER_KEY` (default 200): past it, that key's oldest trace is dropped for each new one. `store.persist` is `memory`, `disk` (`PERSIST_DIR`) or `database` (`DATABASE_URL`); with `database`, `store.ttl_min` is `TRACE_RETENTION_DAYS` in minutes, `limits.trace_max_per_key` is `TRACE_QUOTA_PER_PERSON`, and past it a new upload is refused (`409 quota_exceeded`) instead of dropping the oldest. With `database` only, `limits.trace_bytes_per_person` is `TRACE_BYTES_PER_PERSON` in bytes (default 2147483648, 2 GiB; `null` when it is `0`, no byte limit): an upload that would take the caller's stored files past it is refused the same way. Without a database the field is not there. `stats` is the usage statistics queue, with a database only (`null` without one, when nothing is counted): `per_person` is `STATS_PER_PERSON`, `queued` the events waiting to be written (every 2 seconds), `written` and `dropped` the events written and lost since the instance started. An event is dropped, never waited for, when the queue (1,000 events) is full or the database refuses the write, so a rising `dropped` means the statistics undercount while requests still work ([data-handling.md](data-handling.md#usage-statistics)). The page reads `store.held` and `limits.trace_max_per_key` to warn before a big upload (its Your traces row), and shows `limits.trace_bytes_per_person`, when it is there and above 0, as its Storage row (for example `up to 2 GiB`). Nothing here carries a secret; the AI key shows only as set or not set.
 
 ### POST /v1/terms/accept
 
@@ -132,6 +133,16 @@ Min/max decimation of the display samples (dB) for plotting. `max` is 100 to 200
 ### DELETE /v1/traces/:id
 
 `204`. Removes the trace from memory and, with `PERSIST_DIR`, from disk.
+
+### DELETE /v1/me/traces
+
+Deletes every trace the calling key or signed-in person keeps, an expired one not yet swept included, from memory, from `PERSIST_DIR` and, with `DATABASE_URL`, from the database with each file under `BLOB_DIR` that no other trace uses. Another key's or person's traces stay, the same file uploaded by them included. Scope `locate`; one `delete` audit record with the count.
+
+```json
+{ "deleted": 3 }
+```
+
+`0` when there was nothing to delete. The person or key row stays ([data-handling.md](data-handling.md#erase-a-person)).
 
 ### POST /v1/ask
 
@@ -482,3 +493,73 @@ The same functions, read-only, for MCP clients (not the agent). They grade and r
 | `cable_summary` | `trace_ids`, `expected_length_m?`, `profile?` (id) | `POST /v1/cable` |
 
 Outputs are compact, with a one-line `summary` built from numbers and ids. File text stays in `untrusted_file_text` (`cable_summary` puts the fiber ids there).
+
+## Administrators
+
+Everything under `/v1/admin` needs the `admin` scope: a key given `:admin` in `API_KEYS`, or a signed-in person named in `AUTH_ADMINS` or holding `AUTH_ADMIN_ROLE` ([auth.md](auth.md#roles)). Anyone else gets `403 forbidden`. The routes read the database: without `DATABASE_URL` they answer `409 database_required`. In the no-key modes (`AUTH_MODE=local` and `lan`) nobody holds the scope; read the same numbers with `bsx stats` ([configuration.md](configuration.md#usage-statistics-from-the-command-line)). The people routes have no command-line form: the no-key modes have one shared owner, not people.
+
+The statistics are counts from the daily rollup ([data-handling.md](data-handling.md#usage-statistics)): fixed words and numbers, never file text, file names, cable or fiber ids, locations, notes, trace ids, distances, IP addresses or keys. Days are UTC dates. A window is at most `STATS_DAILY_DAYS` days (730 by default); a bad date, a window the wrong way round or a longer one is `400 invalid_request`, and so is an option not listed here.
+
+### GET /v1/admin/stats/usage?from=&to=&group=day&by=org
+
+`from` and `to` are `YYYY-MM-DD`, both included (default: the 30 days up to today). `group` is `day`, `week` (a week starts on Monday) or `month`. `by` is `org` (the organization's totals) or `person` (per person or key as well; only with `STATS_PER_PERSON=true`, else `409 per_person_stats_off`).
+
+```json
+{
+  "from": "2026-12-01", "to": "2026-12-15", "group": "day", "by": "org",
+  "rows": [
+    { "period": "2026-12-15", "uploads": 41, "asks": 17, "ai_calls": 9, "reviews": 2, "exports": 12, "grades": 30, "mcp_calls": 4, "failed": 3, "refused": 6 }
+  ]
+}
+```
+
+One row per period that has any count. `uploads`, `asks`, `reviews`, `exports`, `grades` and `mcp_calls` count requests that worked (an export is a report, CSV, labeled `.sor` or picture, from REST or MCP; `mcp_calls` are MCP tool calls). `ai_calls` counts asks and second opinions that called the AI service, whether or not they worked. `failed` counts counted requests that ended in an error (a bad file, another key's trace, a timeout), and `refused` the requests turned away before they ran (no key or sign-in, a missing scope, too many requests, a turned-off account). Reads (the trace list, a trace, its samples) are not counted.
+
+With `by=person` each row also has `person`: `{ "id", "kind" ("person" or "key"), "key_id", "email", "name", "status" }`, the principal's row in the database (the email and name are what the sign-in service stated; a key has none). `person` is `null` for the counts that name nobody: refusals before anyone was admitted, and events written while `STATS_PER_PERSON` was off.
+
+### GET /v1/admin/stats/outcomes?from=&to=&by=wavelength
+
+The answers the service gave, per wavelength (`by=wavelength`, the default) or per pulse width (`by=pulse`), snapped to the standard OTDR values (850, 1300, 1310, 1383, 1410, 1490, 1550, 1625, 1650 nm; 3 ns to 20 us). `from` and `to` as above.
+
+```json
+{ "from": "2026-11-16", "to": "2026-12-15", "by": "wavelength",
+  "rows": [ { "wavelength_nm": 1550, "break": 6, "reaches": 22, "cannot_tell": 3, "pass": 25, "fail": 4, "not_graded": 1 } ] }
+```
+
+`break`, `reaches` and `cannot_tell` are the continuity of `/v1/ask` answers (deterministic or AI); `pass`, `fail` and `not_graded` are grades (`POST /v1/traces/:id/grade`). A trace whose wavelength or pulse width is not near a standard value is counted under `null`.
+
+### GET /v1/admin/people?limit=1000&status=
+
+The people and API keys that have used the service in this organization, newest first: at most `limit` rows (1 to 10000, default 1000), only those with `status` (`active`, `disabled` or `erased`) when it is given. Audited as `people_list` with the count.
+
+```json
+{
+  "people": [
+    { "id": "0b7c2d4e-1f2a-4b3c-8d9e-0123456789ab", "kind": "person",
+      "issuer": "https://login.microsoftonline.com/<tenant>/v2.0", "subject": "<the account's id at the sign-in service>",
+      "key_id": null, "email": "tech@example.net", "name": "A. Tech", "role": "member", "role_source": "default",
+      "status": "active", "last_seen_day": "2026-12-15", "created_at": "2026-12-01T14:03:11.402Z" }
+  ],
+  "count": 1,
+  "totals": { "active": 1, "disabled": 0, "erased": 0 }
+}
+```
+
+`kind` is `person` (signed in through the gate), `key` (an API key: `key_id` is its id, `k` and 10 hex characters, never the key) or `local` (the no-key modes' shared owner). `issuer` and `subject` are the pair `AUTH_ADMINS` names (`issuer|subject`), so an administrator can name another one from here. `email` and `name` are what the sign-in service stated; `role` is the one worked out on the account's last request (it grants nothing by itself). An erased account shows `status: "erased"` with no issuer, subject, email, name or day. No trace, file, file name or count is in this list.
+
+### PATCH /v1/admin/people/{id}
+
+Body `{ "status": "disabled" }` turns the account off: every request it makes is refused with `403 account_disabled` from the next one on, whatever token or key it carries, and an upload already under way stores nothing. `{ "status": "active" }` lets it in again. Nothing is deleted. Answers `{ "person": { ... } }` (as in the list). Audited as `person_status` with the account's id and the status given (`status: "unchanged"` when it already had it).
+
+### POST /v1/admin/people/{id}/erase
+
+Erases the account (no body): refused for good (`erased`: no `PATCH` turns it back); its email, name and last day seen cleared; every trace it kept and every file under `BLOB_DIR` only it used deleted; its raw usage events deleted (with `STATS_PER_PERSON=true`; the daily counts stay under its id alone). The row stays with the sign-in's issuer and subject (or the key's id) and nothing else, so the same sign-in is refused and is not recorded again as someone new. Audited as `erase` with the account's id and the number of traces.
+
+```json
+{ "person": { "id": "0b7c2d4e-...", "kind": "person", "status": "erased", "email": null, "name": null, "issuer": null, "subject": null, "...": "..." },
+  "deleted": { "traces": 12, "files": 9, "usage_events": 340 } }
+```
+
+Running it again on an erased account finishes an erase that stopped half way (the database or the disk failed) and answers the counts it deleted, `0` when there was nothing left.
+
+Refusals of both routes: `400 invalid_person_id` (not a lower-case UUID), `404 person_not_found` (no such account in this organization; another organization's id answers the same), `409 cannot_change_self` (your own account: another administrator can), `409 no_key_owner` (the no-key modes' shared owner is not one person), and for `PATCH` `409 person_erased` (an erased account stays erased) and `400 invalid_request` (a status other than `active` or `disabled`).

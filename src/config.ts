@@ -93,7 +93,8 @@ export interface Config {
   traceStore: 'memory' | 'disk' | 'database';
   /**
    * Trace store settings that do nothing in this setup, named in a startup warning: without a database, the database-only
-   * ones (ORG_SLUG, DB_MIGRATE, BLOB_DIR, TRACE_RETENTION_DAYS, TRACE_QUOTA_PER_PERSON, TRACE_BYTES_PER_PERSON, PEOPLE_MAX);
+   * ones (ORG_SLUG, DB_MIGRATE, BLOB_DIR, TRACE_RETENTION_DAYS, TRACE_QUOTA_PER_PERSON, TRACE_BYTES_PER_PERSON, PEOPLE_MAX,
+   * STATS_PER_PERSON, STATS_RAW_DAYS, STATS_DAILY_DAYS);
    * with one, TRACE_MAX,
    * the memory store's own cap.
    */
@@ -211,6 +212,15 @@ export interface DatabaseSettings {
   bytesPerPerson: number;
   /** PEOPLE_MAX: the most people the organization records; a new person past it is refused at sign-in (default 10000). */
   peopleMax: number;
+  /**
+   * STATS_PER_PERSON: usage statistics name the principal (person or key) of each event (default false: counts for the
+   * organization only, and the admin routes refuse by=person). src/db/usage.ts.
+   */
+  statsPerPerson: boolean;
+  /** STATS_RAW_DAYS: raw usage events are deleted this many days after they were written (default 90). */
+  statsRawDays: number;
+  /** STATS_DAILY_DAYS: daily usage counts are deleted this many days after their day (default 730). */
+  statsDailyDays: number;
 }
 
 export class ConfigError extends Error {
@@ -367,6 +377,9 @@ const EnvSchema = z.object({
   // Bytes; 0 switches it off. At most 1 TiB.
   TRACE_BYTES_PER_PERSON: intStr(2 * 1024 ** 3, 0, 1024 ** 4),
   PEOPLE_MAX: intStr(10000, 1, 10000000),
+  STATS_PER_PERSON: boolStr(false),
+  STATS_RAW_DAYS: intStr(90, 1, 3650),
+  STATS_DAILY_DAYS: intStr(730, 1, 3650),
   ANALYZE_WORKERS: intStr(2, 1, 32),
   ANALYZE_TIMEOUT_MS: intStr(10000, 500, 120000),
   ANALYZE_QUEUE: intStr(16, 1, 1000),
@@ -958,6 +971,9 @@ function databaseSettings(e: z.infer<typeof EnvSchema>, issues: string[], prod: 
     quotaPerPerson: e.TRACE_QUOTA_PER_PERSON,
     bytesPerPerson: e.TRACE_BYTES_PER_PERSON,
     peopleMax: e.PEOPLE_MAX,
+    statsPerPerson: e.STATS_PER_PERSON,
+    statsRawDays: e.STATS_RAW_DAYS,
+    statsDailyDays: e.STATS_DAILY_DAYS,
   };
 }
 
@@ -972,7 +988,7 @@ const LEGAL_NAME_RE = /^(?=.*\S)[\p{L}\p{N} .,&'()-]{1,80}$/u;
 // One plain address: no spaces, quotes, angle brackets, commas or line breaks; a dot in the domain.
 const CONTACT_EMAIL_RE = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/;
 /** Settings read only with a database; without one they change nothing (named in a startup warning). */
-const DATABASE_ONLY_SETTINGS = ['ORG_SLUG', 'DB_MIGRATE', 'BLOB_DIR', 'TRACE_RETENTION_DAYS', 'TRACE_QUOTA_PER_PERSON', 'TRACE_BYTES_PER_PERSON', 'PEOPLE_MAX'];
+const DATABASE_ONLY_SETTINGS = ['ORG_SLUG', 'DB_MIGRATE', 'BLOB_DIR', 'TRACE_RETENTION_DAYS', 'TRACE_QUOTA_PER_PERSON', 'TRACE_BYTES_PER_PERSON', 'PEOPLE_MAX', 'STATS_PER_PERSON', 'STATS_RAW_DAYS', 'STATS_DAILY_DAYS'];
 /** The memory store's cap on entries: with a database there is no such store (the analysis cache is held to TRACE_MAX_MB). */
 const MEMORY_ONLY_SETTINGS = ['TRACE_MAX'];
 
@@ -1341,7 +1357,7 @@ export function redactedConfig(c: Config): Record<string, unknown> {
     traceTtlMin: Math.round(c.traceTtlMs / 60000),
     persist: c.persistDir ? 'disk' : 'memory',
     // Only whether one is configured, and only when it is (so a service without one prints exactly what it printed before).
-    ...(c.database ? { database: 'configured', store: { org: c.database.orgSlug, migrate: c.database.migrate, retentionDays: c.database.retentionDays, quotaPerPerson: c.database.quotaPerPerson, bytesPerPerson: c.database.bytesPerPerson, peopleMax: c.database.peopleMax } } : {}),
+    ...(c.database ? { database: 'configured', store: { org: c.database.orgSlug, migrate: c.database.migrate, retentionDays: c.database.retentionDays, quotaPerPerson: c.database.quotaPerPerson, bytesPerPerson: c.database.bytesPerPerson, peopleMax: c.database.peopleMax, statsPerPerson: c.database.statsPerPerson, statsRawDays: c.database.statsRawDays, statsDailyDays: c.database.statsDailyDays } } : {}),
     publicUrl: c.publicUrl,
     legal: c.legal,
     ai: { provider: c.ai.provider, model: c.ai.model, api: agentApi(c), maxSteps: c.ai.maxSteps, keySet: !!c.ai.apiKey },

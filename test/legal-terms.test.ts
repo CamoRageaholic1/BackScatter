@@ -30,12 +30,17 @@ const PINNED_TERMS: Record<string, string> = {
   // under the earlier text, so the version stays)
   // re-pinned before any release (wd-fixes follow-ups): the dialog's key help no longer says the key is never saved, and
   // the Privacy section names the measuring threads' sample cache (nothing was released, so the version stays)
+  // re-pinned before any release (backbone step I8, usage statistics): the Privacy section says "no outside analytics", since
+  // a server with a database now counts its own use (nothing was released under the earlier text, so the version stays)
+  // re-pinned before any release (backbone step I9): the audit log's address sentence names deleting all of one's traces
+  // (nothing was released under the earlier text, so the version stays)
   // re-pinned before any release (owner, 2026-12-15): the party to the terms and the contact are the operator's LEGAL_NAME and
   // CONTACT_EMAIL slots, no person is named, and a paragraph says what the terms allow (use of this copy, no right to the
   // source). Nothing was released under the earlier text, so the version stays; it moves to the release date at release
   // re-pinned before any release (2026-12-15, lead): the Privacy section names one more refusal the audit log records with
   // the address, a change sent from a page opened under older terms (409 terms_outdated)
-  '2026-11-27': 'dba00c06b8b58e7f9b7b91cd631adfa07c6065a33ca0281418158a7dcfb7f368',
+  // re-pinned at the merge of the backbone steps with the release branch (2026-12-15, lead): both sides' changes above, together
+  '2026-11-27': '790a42f89a73f0b01aa5b863eecb2675eb27d0823c0cf3e0105dd6c76ddff87d',
 };
 
 /**
@@ -52,18 +57,27 @@ const PINNED_PRIVACY_SHOWN: Record<string, Record<string, string>> = {
   // database readings each instance's analysis cache
   // re-pinned again before any release (whole-branch audit, web finding 8): every reading gained the sentences on cached
   // pictures and the PDF's technician, and the database readings what each trace and person record also holds
+  // re-pinned before any release (backbone step I8): every reading says "no outside analytics", and the database readings
+  // say what the usage counts hold and never hold, that they name no one (STATS_PER_PERSON=false, the default) and how long
+  // they are kept (STATS_RAW_DAYS, STATS_DAILY_DAYS); no tag holds this version, so nobody agreed to another text under it
+  // re-pinned before any release (backbone step I9): every reading names deleting all of one's traces in the audit log's
+  // address sentence, and the database readings say that an administrator can turn an account off or erase it, what an
+  // erase removes and that the audit log records it, in place of "These records are not deleted yet"
+  // re-pinned before any release (backbone step I12, ISC-59): the database readings say how long the person record is kept,
+  // what administrators see, how to delete one's traces and get the account erased, the backups and who holds the data
   // every reading re-pinned the same day (2026-12-15, lead): one more refusal named, 409 terms_outdated
+  // every reading re-pinned at the merge of the backbone steps with the release branch (2026-12-15, lead): both sides' changes
   '2026-11-27': {
-    'no AI, traces in memory': '8b76c23d2e4d3af2657ec0d25084fe25d323cbf8bce7bd45633f632b5bbe5cc6',
-    'no AI, traces on disk': 'b577ea3052bb449bb08210e0c8441b6a8df9cf7544c04fad3c04b4535a7cb17d',
-    'Anthropic, traces in memory': 'de2b7886b13bd9235d24ebd8f70f50fb9fc2d9d6b52a3e358d984d13128023f2',
-    'Anthropic, traces on disk': '873273c1ee4999c58c5bbb5dadd6a2efc3c31694e74cc38040e6fdb79edd1fae',
-    'Anthropic with second opinion, traces in memory': 'e0d87529661d9498f0429e134b4e6d0370e3626a92b8bb7f3b1f2f15ef426f8a',
-    'Anthropic with second opinion, traces on disk': '2530950138daa5cccada348ea5d4508a92eb630e8f6577ff0b6bf8691f0801f6',
-    'Bedrock, traces in memory': 'd9b31946f3f478ee9744e72715a288247eed4d0658f9f1a1f7fc9fee7c3c6271',
-    'Bedrock, traces on disk': '5a4a62b37fb29bd831b0833421bba84ffeb36589021c31ca5263738dbbee2f06',
-    'Bedrock with second opinion, traces in memory': '2e5aa5f9126bf1ec5167f8639d09a3495ed5791c17a0d9233f8522dd5f4c2e2b',
-    'Bedrock with second opinion, traces on disk': 'f5307f594a20dcee04c85a12965171897901ce59100d19bedad48586e151be49',
+    'no AI, traces in memory': '94316fde63ae3e1e8f6127acfc913686d8a5c0e1a338952e7d4f63bc8fd8c4ce',
+    'no AI, traces on disk': '6a984a186859ef6b8c2a46ded9a92faa71ae6291a789b703ce6a964393cb7df0',
+    'Anthropic, traces in memory': 'faeea6d787b4bd1373249ef0462cb80e93476312b5ac22339436f6680c7d36d5',
+    'Anthropic, traces on disk': 'd49c6bd86736b3a4257b316a4db6d429300a910569fb93709d441e64a12881ad',
+    'Anthropic with second opinion, traces in memory': '2e477520d4f725f7c577b6fef28db7ecfd3285624c893b208bbbd06eb35abb0f',
+    'Anthropic with second opinion, traces on disk': '926b8e9cacc6bb1dd0d784819c91537819af1869ee898467e6eed4a9b3bd919c',
+    'Bedrock, traces in memory': 'c184cf2c19c9cdb1c7254f6e9200f2fdf066821b5a227d97303a68c1d290474a',
+    'Bedrock, traces on disk': '93a83a5cd5506c2f00ea9d7bbc76f8bed1b3cf1fc1187b2b3340938d70acbe9b',
+    'Bedrock with second opinion, traces in memory': 'd797825db82ed289b4c14aed1d8d02bbb6288420df6d0da6166a4adcb8914772',
+    'Bedrock with second opinion, traces on disk': '87d8733e9b8fb349696f1ae58a8b592e5229bbbe9ae716d4a11e639eb59cd4ca',
     // the database readings, added with backbone step I7 (the first build that keeps traces in a database) and re-pinned in
     // its fix round with what is kept about a person: no deployment showed them, and no tag holds this version, so nobody
     // agreed to another text under it; the readings above are unchanged
@@ -72,23 +86,23 @@ const PINNED_PRIVACY_SHOWN: Record<string, Record<string, string>> = {
     // the earlier text, so the version stays, and the readings in memory and on disk are unchanged
     // re-pinned with the wd-fixes follow-ups: every database reading also names each instance's analysis cache and the
     // measuring threads' sample cache (the same text as the readings above gained); nothing was released, so the version stays
-    'no AI, traces in the database': '12c3ebf8cbbfefbc09f02bc74684aeeb7f4da3142529b10a11181586db1716ac',
-    'no AI, traces in the database with no byte limit': 'eca880ce4d5930a0314a1bcac4efd5aa31b39cda0bed6a1838f3038a9ca7e046',
-    'Anthropic, traces in the database': '73864ecc30ac6fe20dc497ceb513635a5730154b85a7ca840ee67a4292f65ed8',
-    'Anthropic, traces in the database with no byte limit': '6c7c6f00fae78d6617c999d9ba9e893e480bec344711c50415f2660c26784d8c',
-    'Anthropic with second opinion, traces in the database': 'f2e61b451ad77aac31de0fb38d6282bbaa232731997a54c4563ad644775c138d',
-    'Anthropic with second opinion, traces in the database with no byte limit': 'd13780d0f9701453d531d0d27242eaf5750e64ad2848d9c8f5c56969d5af0e53',
-    'Bedrock, traces in the database': 'd4897f81960271f97aaf4e070a262d107da707f46dd569fad5352c63e4abdf74',
-    'Bedrock, traces in the database with no byte limit': '96e1a94408f72d808674a72b8ac592f415cfd143b527dc7afa727e76eb3f2b53',
-    'Bedrock with second opinion, traces in the database': '341fb231088fcbef0a327f2a056af146fb76effefda903d7f6cc43a55f3cb8d2',
-    'Bedrock with second opinion, traces in the database with no byte limit': '4c6f710ddbd91b23cca804d0df77d1a61592575ed7ca121ef96d6a43e8c6c8a9',
+    'no AI, traces in the database': 'd58e645f7acb8462d9b82fb0b215e3c5154547921be3ead339b04d44172e4971',
+    'no AI, traces in the database with no byte limit': 'b2a04ac35622525d227dff3d2bf3dfe4b54b677618087d668011e6ecb790627d',
+    'Anthropic, traces in the database': 'a08ccd92e5f2c5f6930e53eead91b6103d25a32f8ecfef2b9131ec2140832a9c',
+    'Anthropic, traces in the database with no byte limit': '65c1b55f16687b9c6a5418d19148e16f8e7a6bfac17d26b4a6a033b2ee68bccc',
+    'Anthropic with second opinion, traces in the database': '91a8170847d44e9799224c7fd157dcf294b42cde11addd9ab7aa4b23075c78ed',
+    'Anthropic with second opinion, traces in the database with no byte limit': '6375d867a83f4a1dd2aee4ce09ab3049c5ba1386478092c9fb0748759c0cd998',
+    'Bedrock, traces in the database': '44382ccaef19ea53ac878ebe0c9834e6340ac3bf7bd393b60ee9e705e63638ac',
+    'Bedrock, traces in the database with no byte limit': 'b2ecfc5335e1bdeb3b232e809a5d4266642022fdf0100af0e80c788668c73532',
+    'Bedrock with second opinion, traces in the database': 'c027435d2c360a214e47a3d5e30f87205aaf0fe09fd576738b44cca100361a85',
+    'Bedrock with second opinion, traces in the database with no byte limit': '84fd40b854a6e41bdf90fc147efcc0a3150f7628e43df9a24b8a9401fe0a10d8',
     // added 2026-12-15, before any release: with the AI endpoint on a host in between (a gateway named in AI_ALLOWED_HOSTS)
     // the Privacy section names that host; the readings above are unchanged, and nothing was released under this version
     // re-pinned the same day (lead, 2026-12-15): the sentence no longer prints the gateway's host, since the dialog is public
-    'Anthropic through a host in between, traces in memory': '27d1aadb077834bdc673302ef03512c2c759042f899eb3b83e7699c824b6d466',
-    'Anthropic with second opinion through a host in between, traces in memory': '4920d0369c7a160da86a731b09e521f06e2c4c29d6791e83de698dd750f50dc5',
-    'Bedrock through a host in between, traces in memory': '305eb64c8cd4c7a6b42e6e3d87bea974ad7b9d2b6a5b38297ed561c665cf8f91',
-    'Bedrock with second opinion through a host in between, traces in memory': '538de3660d365ddcc75acc83f1343ae4cc4877bbeb232b00ba31d2a66c824d36',
+    'Anthropic through a host in between, traces in memory': '6a71b3324f985885c88060f2bd340d262bf3bd11c3226b94a6a6ddb0eff2746d',
+    'Anthropic with second opinion through a host in between, traces in memory': '2f93f2100681fb1273d2bde979c308abc678c43e25b7aec3f9b460ae021cfdd6',
+    'Bedrock through a host in between, traces in memory': '9a982cea13016ee7f6cd5120a61724fafdedb18adebf82aa787169008fd7ddee',
+    'Bedrock with second opinion through a host in between, traces in memory': '6d3bfcb1cd41165e0d41edb287b564f6694c171a6bd044e2387b2adf31eb181d',
   },
 };
 /** A gateway host as AI_ALLOWED_HOSTS names it (fictional). */
@@ -104,11 +118,12 @@ const AI_MODES: Array<[string, LegalFacts['ai'], boolean]> = [
  * Where traces are kept, as the Privacy slot reads it: memory, disk, or the database (365 days, 2000 traces and 2 GiB a
  * person: the defaults), and the database with TRACE_BYTES_PER_PERSON=0 (no byte limit).
  */
-const KEPT: Array<[string, Pick<LegalFacts, 'ttlMin' | 'onDisk' | 'db' | 'quota' | 'bytesQuota'>]> = [
-  ['in memory', { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null }],
-  ['on disk', { ttlMin: 60, onDisk: true, db: false, quota: null, bytesQuota: null }],
-  ['in the database', { ttlMin: 365 * 1440, onDisk: false, db: true, quota: 2000, bytesQuota: 2 * 1024 ** 3 }],
-  ['in the database with no byte limit', { ttlMin: 365 * 1440, onDisk: false, db: true, quota: 2000, bytesQuota: 0 }],
+const STATS = { perPerson: false, rawDays: 90, dailyDays: 730 };
+const KEPT: Array<[string, Pick<LegalFacts, 'ttlMin' | 'onDisk' | 'db' | 'quota' | 'bytesQuota' | 'stats'>]> = [
+  ['in memory', { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null, stats: null }],
+  ['on disk', { ttlMin: 60, onDisk: true, db: false, quota: null, bytesQuota: null, stats: null }],
+  ['in the database', { ttlMin: 365 * 1440, onDisk: false, db: true, quota: 2000, bytesQuota: 2 * 1024 ** 3, stats: STATS }],
+  ['in the database with no byte limit', { ttlMin: 365 * 1440, onDisk: false, db: true, quota: 2000, bytesQuota: 0, stats: STATS }],
 ];
 /** Every fact set the Privacy section can read differently for, by label. */
 function privacyCases(): Array<[string, LegalFacts]> {

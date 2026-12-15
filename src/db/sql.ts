@@ -61,11 +61,12 @@ export const PRINCIPAL_BY_PERSON = `SELECT id, kind FROM principals WHERE org_id
 export const PRINCIPAL_INSERT = `INSERT INTO principals (org_id, kind, issuer, subject, owner_key) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`;
 
 /**
- * One principal's uploads one at a time (the quota count and the insert it allows). FOR NO KEY UPDATE, not FOR UPDATE: it
- * still makes a second upload by the same principal wait, but not an insert of a row that names the principal by a
- * foreign key (a statistics row, the terms update), which takes FOR KEY SHARE.
+ * One principal's uploads one at a time (the quota count and the insert it allows), and its deletions of all its traces.
+ * FOR NO KEY UPDATE, not FOR UPDATE: it still makes a second upload by the same principal wait, but not an insert of a row
+ * that names the principal by a foreign key (a statistics row, the terms update), which takes FOR KEY SHARE. The status
+ * comes back so an upload admitted just before an administrator turned the account off or erased it stores nothing.
  */
-export const PRINCIPAL_LOCK = `SELECT id FROM principals WHERE id = $1 FOR NO KEY UPDATE`;
+export const PRINCIPAL_LOCK = `SELECT id, status FROM principals WHERE id = $1 FOR NO KEY UPDATE`;
 
 // ── admission: who a request is, recorded on first sight (src/db/principals.ts) ──
 // The day is the database's UTC date, so every instance agrees on it. Display fields (email, name) and the role are
@@ -201,6 +202,15 @@ DELETE FROM traces USING c
 WHERE org_id = $2 AND owner_id = $3 AND id = $4
 RETURNING sha256, (expires_at > c.t) AS live`;
 
+/**
+ * Delete at most $4 of one owner's traces, expired or not (DELETE /v1/me/traces, an administrator's erase), under the
+ * owner's lock (PRINCIPAL_LOCK). The bytes they used come back so their blob counts can go down.
+ */
+export const TRACE_DELETE_ALL = `WITH c AS (SELECT date_trunc('milliseconds', coalesce($1::timestamptz, now())) AS t)
+DELETE FROM traces USING c
+WHERE org_id = $2 AND owner_id = $3 AND id IN (SELECT id FROM traces WHERE org_id = $2 AND owner_id = $3 ORDER BY id LIMIT $4)
+RETURNING sha256, (expires_at > c.t) AS live`;
+
 // ── retention (src/db/pg-trace-repo.ts, sweepExpired) ──
 
 /**
@@ -286,3 +296,118 @@ export const BLOB_ROWS_AMONG = `SELECT sha256 FROM blobs WHERE org_id = $1 AND s
 
 /** The lock every change to one blob's file takes, for the rest of its transaction (src/db/pg-trace-repo.ts, the blob rule). */
 export const BLOB_LOCK = `SELECT pg_advisory_xact_lock(hashtextextended('backscatter-api:blob:' || $1::text || ':' || $2::text, 0))`;
+
+// ── usage statistics (src/db/usage.ts; the backbone plan, section D) ──
+// Fixed words and bounded numbers only (migrations/0005_usage_vocab.sql). No statement here reads or writes a trace.
+
+/**
+ * One flush of the statistics queue for organization $1: $2 to $13 are arrays with one element per event (principal id,
+ * action, surface, ok, status, source, fallback, outcome, wavelength, pulse width, AI model, duration). The raw events go
+ * to usage_events and are added to today's rows of usage_daily (the database's UTC date) in the same statement. A principal
+ * id is kept only while its row is in the organization and not erased, so an erase that ran on another instance between
+ * the request and this flush leaves no raw event of that person.
+ */
+export const USAGE_FLUSH = `WITH u AS (
+  SELECT p.id AS principal_id, e.action, e.surface, e.ok, e.status, e.source, e.fallback, e.outcome, e.wavelength_nm, e.pulse_ns, e.ai_model, e.duration_ms
+  FROM unnest($2::uuid[], $3::text[], $4::text[], $5::boolean[], $6::text[], $7::text[], $8::boolean[], $9::text[], $10::integer[], $11::integer[], $12::text[], $13::integer[])
+    AS e (principal_id, action, surface, ok, status, source, fallback, outcome, wavelength_nm, pulse_ns, ai_model, duration_ms)
+  LEFT JOIN principals p ON p.org_id = $1::uuid AND p.id = e.principal_id AND p.status <> 'erased'
+),
+raw AS (
+  INSERT INTO usage_events (org_id, principal_id, action, surface, ok, status, source, fallback, outcome, wavelength_nm, pulse_ns, ai_model, duration_ms)
+  SELECT $1::uuid, principal_id, action, surface, ok, status, source, fallback, outcome, wavelength_nm, pulse_ns, ai_model, duration_ms FROM u
+)
+INSERT INTO usage_daily (org_id, principal_id, day, action, surface, ok, status, source, fallback, outcome, wavelength_nm, pulse_ns, ai_model, n, ok_n, ms_sum)
+SELECT $1::uuid, principal_id, (now() AT TIME ZONE 'UTC')::date, action, surface, ok, status, source, fallback, outcome, wavelength_nm, pulse_ns, ai_model,
+  count(*), count(*) FILTER (WHERE ok), coalesce(sum(duration_ms), 0)
+FROM u
+GROUP BY principal_id, action, surface, ok, status, source, fallback, outcome, wavelength_nm, pulse_ns, ai_model
+ORDER BY principal_id, action, surface, ok, status, source, fallback, outcome, wavelength_nm, pulse_ns, ai_model
+ON CONFLICT ON CONSTRAINT usage_daily_dims DO UPDATE SET n = usage_daily.n + EXCLUDED.n, ok_n = usage_daily.ok_n + EXCLUDED.ok_n, ms_sum = usage_daily.ms_sum + EXCLUDED.ms_sum`;
+
+/**
+ * The organization's ($1) counts per period from $2 to $3 (dates, inclusive), the period being $4 (day, week or month; a week
+ * starts on Monday). Completed requests by kind, AI calls (events that name a model), failed requests and refused ones.
+ */
+export const USAGE_BY_PERIOD = `SELECT to_char(date_trunc($4::text, d.day::timestamp), 'YYYY-MM-DD') AS period,
+  coalesce(sum(d.ok_n) FILTER (WHERE d.action = 'upload'), 0) AS uploads,
+  coalesce(sum(d.ok_n) FILTER (WHERE d.action = 'ask'), 0) AS asks,
+  coalesce(sum(d.n) FILTER (WHERE d.ai_model IS NOT NULL), 0) AS ai_calls,
+  coalesce(sum(d.ok_n) FILTER (WHERE d.action = 'review'), 0) AS reviews,
+  coalesce(sum(d.ok_n) FILTER (WHERE d.action = 'export'), 0) AS exports,
+  coalesce(sum(d.ok_n) FILTER (WHERE d.action = 'grade'), 0) AS grades,
+  coalesce(sum(d.ok_n) FILTER (WHERE d.action = 'mcp_tool'), 0) AS mcp_calls,
+  coalesce(sum(d.n - d.ok_n) FILTER (WHERE d.action <> 'refused'), 0) AS failed,
+  coalesce(sum(d.n) FILTER (WHERE d.action = 'refused'), 0) AS refused
+FROM usage_daily d
+WHERE d.org_id = $1 AND d.day >= $2::date AND d.day <= $3::date
+GROUP BY 1 ORDER BY 1`;
+
+/** As USAGE_BY_PERIOD, per principal as well (STATS_PER_PERSON): who, by the person or key's row in principals. */
+export const USAGE_BY_PERSON = `SELECT to_char(date_trunc($4::text, d.day::timestamp), 'YYYY-MM-DD') AS period,
+  d.principal_id AS person_id, p.kind, p.owner_key, p.email, p.display_name, p.status,
+  coalesce(sum(d.ok_n) FILTER (WHERE d.action = 'upload'), 0) AS uploads,
+  coalesce(sum(d.ok_n) FILTER (WHERE d.action = 'ask'), 0) AS asks,
+  coalesce(sum(d.n) FILTER (WHERE d.ai_model IS NOT NULL), 0) AS ai_calls,
+  coalesce(sum(d.ok_n) FILTER (WHERE d.action = 'review'), 0) AS reviews,
+  coalesce(sum(d.ok_n) FILTER (WHERE d.action = 'export'), 0) AS exports,
+  coalesce(sum(d.ok_n) FILTER (WHERE d.action = 'grade'), 0) AS grades,
+  coalesce(sum(d.ok_n) FILTER (WHERE d.action = 'mcp_tool'), 0) AS mcp_calls,
+  coalesce(sum(d.n - d.ok_n) FILTER (WHERE d.action <> 'refused'), 0) AS failed,
+  coalesce(sum(d.n) FILTER (WHERE d.action = 'refused'), 0) AS refused
+FROM usage_daily d LEFT JOIN principals p ON p.org_id = d.org_id AND p.id = d.principal_id
+WHERE d.org_id = $1 AND d.day >= $2::date AND d.day <= $3::date
+GROUP BY 1, d.principal_id, p.kind, p.owner_key, p.email, p.display_name, p.status
+ORDER BY 1, p.email NULLS LAST, d.principal_id NULLS LAST`;
+
+/** The organization's ($1) outcomes from $2 to $3 (dates, inclusive) per wavelength, or per pulse width when $4 is 'pulse'. */
+export const USAGE_OUTCOMES = `SELECT (CASE WHEN $4::text = 'pulse' THEN d.pulse_ns ELSE d.wavelength_nm END) AS v,
+  coalesce(sum(d.n) FILTER (WHERE d.outcome = 'break'), 0) AS "break",
+  coalesce(sum(d.n) FILTER (WHERE d.outcome = 'reaches'), 0) AS reaches,
+  coalesce(sum(d.n) FILTER (WHERE d.outcome = 'cannot_tell'), 0) AS cannot_tell,
+  coalesce(sum(d.n) FILTER (WHERE d.outcome = 'pass'), 0) AS pass,
+  coalesce(sum(d.n) FILTER (WHERE d.outcome = 'fail'), 0) AS fail,
+  coalesce(sum(d.n) FILTER (WHERE d.outcome = 'not_graded'), 0) AS not_graded
+FROM usage_daily d
+WHERE d.org_id = $1 AND d.day >= $2::date AND d.day <= $3::date AND d.outcome IS NOT NULL
+GROUP BY 1 ORDER BY 1 NULLS LAST`;
+
+/** STATS_RAW_DAYS: at most $3 of the organization's ($1) raw events older than $2 days. */
+export const USAGE_EVENTS_PRUNE = `DELETE FROM usage_events WHERE id IN (SELECT id FROM usage_events WHERE org_id = $1 AND ts < now() - $2::integer * interval '1 day' LIMIT $3)`;
+
+/** STATS_DAILY_DAYS: at most $3 of the organization's ($1) daily rows for days more than $2 days before today (UTC). */
+export const USAGE_DAILY_PRUNE = `DELETE FROM usage_daily WHERE ctid IN (SELECT ctid FROM usage_daily WHERE org_id = $1 AND day < (now() AT TIME ZONE 'UTC')::date - $2::integer LIMIT $3)`;
+
+// ── the administrator's people list and account changes (src/db/people.ts) ──
+// One organization's rows ($1) only. No statement here reads a trace, a file or a statistics count.
+
+/** The organization's people and keys, newest first, at most $2; only those with status $3 when it is given. */
+export const PEOPLE_LIST = `SELECT id, kind, issuer, subject, owner_key, email, display_name, role, role_source, status, last_seen_day::text AS last_seen_day, created_at
+FROM principals
+WHERE org_id = $1 AND ($3::text IS NULL OR status = $3::text)
+ORDER BY created_at DESC, id DESC
+LIMIT $2`;
+
+/** How many people and keys the organization has, per status (the list's totals). */
+export const PEOPLE_TOTALS = `SELECT status, count(*)::integer AS n FROM principals WHERE org_id = $1 GROUP BY status`;
+
+/**
+ * One principal of the organization by id ($2), locked for an account change: the same lock an upload takes
+ * (PRINCIPAL_LOCK), so a change waits for an upload in progress and the next upload sees the new status.
+ */
+export const PERSON_LOCK = `SELECT id, kind, issuer, subject, owner_key, email, display_name, role, role_source, status, last_seen_day::text AS last_seen_day, created_at
+FROM principals WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE`;
+
+/** Turn an account on or off ($3: active or disabled). An erased account stays erased. */
+export const PERSON_STATUS = `UPDATE principals SET status = $3 WHERE org_id = $1 AND id = $2 AND status <> 'erased' AND $3::text IN ('active', 'disabled')`;
+
+/**
+ * Erase an account: refused from now on (status erased, which nothing turns back), and the email, name, last sign-in day
+ * and terms agreement from sign-in forgotten. The issuer and subject (or the key's id) stay, so the same sign-in is
+ * still refused and is not recorded again as a new person.
+ */
+export const PERSON_ERASE = `UPDATE principals SET status = 'erased', email = NULL, display_name = NULL, last_seen_day = NULL, terms_version = NULL, terms_accepted_at = NULL
+WHERE org_id = $1 AND id = $2`;
+
+/** An erased principal's raw usage events (STATS_PER_PERSON). The daily totals stay, under the principal's id alone. */
+export const USAGE_EVENTS_FORGET = `DELETE FROM usage_events WHERE org_id = $1 AND principal_id = $2`;

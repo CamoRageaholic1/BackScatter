@@ -1,8 +1,10 @@
 // The configuration boundaries: what production refuses, what no single switch can loosen, and what the service
 // says at startup. Each block names the review finding it closes.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import http from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { createAnthropicClient } from '../src/agent/anthropic.js';
 import { createModelClient } from '../src/agent/client.js';
@@ -207,11 +209,20 @@ describe('startup notices', () => {
     assert.deepEqual(n, [{ level: 'info', msg: 'AI endpoint: bedrock_mantle at bedrock-mantle.us-east-1.api.aws' }, adminLine]);
   });
 
-  it('name the admin keys by key id only, and say in production when nobody is an admin (info until admin routes exist)', () => {
+  it('name the admin keys by key id only, and say in production when nobody is an admin: a warning with a database (the admin routes need one), else info', () => {
     const msgs = startupNotices(loadConfig({ ...prod, API_KEYS: `${KEY}:read+admin` })).map((x) => x.msg).join('\n');
     assert.ok(msgs.includes(keyIdOf(KEY)) && !msgs.includes(KEY), 'the key id, never the key');
     assert.deepEqual(startupNotices(loadConfig({ ...prod })), [{ level: 'info', msg: 'No admin is configured: nobody can use /v1/admin. Give an API key :admin in API_KEYS (docs/auth.md, Roles)' }]);
     assert.deepEqual(startupNotices(loadConfig({ ...dev })), [], 'not outside production');
+    const blobDir = mkdtempSync(join(tmpdir(), 'bsx-noadmin-'));
+    try {
+      const db = { DATABASE_URL: 'postgres://bsx@db.internal.example/bsx', BLOB_DIR: blobDir };
+      const noAdmin = (env: Record<string, string>) => startupNotices(loadConfig({ ...prod, ...db, ...env })).filter((x) => /^No admin is configured/.test(x.msg));
+      assert.deepEqual(noAdmin({}), [{ level: 'warn', msg: 'No admin is configured: nobody can see the usage statistics, list people, turn an account off or erase one (/v1/admin). Give an API key :admin in API_KEYS (docs/auth.md, Roles)' }]);
+      assert.deepEqual(noAdmin({ API_KEYS: `${KEY},${KEY}-admin:admin` }), [], 'an admin key: nothing to say');
+    } finally {
+      rmSync(blobDir, { recursive: true, force: true });
+    }
   });
 
   it('flag the test-double switch outside production', () => {

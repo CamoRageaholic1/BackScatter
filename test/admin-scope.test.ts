@@ -2,8 +2,8 @@
  * The admin scope and the roles (the backbone plan, disagreement 3 and section C). `admin` is never in SCOPES, the list an
  * unscoped API key, the no-key modes and a signed-in member get by default, so no default credential holds it: only a key
  * with an explicit `:admin`, or a person named in AUTH_ADMINS or carrying the Entra app role AUTH_ADMIN_ROLE. Everything under
- * /v1/admin needs it. There are no admin routes yet (the plan's step I8), so an admin's request there is a 404 and anyone
- * else's a 403.
+ * /v1/admin needs it. The admin routes read the database (the plan's step I8): without one an admin's request there is a
+ * 409 database_required, and anyone else's a 403 (with a database: test/suites/http-stats.ts).
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
@@ -221,7 +221,7 @@ describe('scopeFor: everything under /v1/admin needs admin; every other route ke
   });
 });
 
-describe('over HTTP: only an explicit admin gets past /v1/admin (there is nothing there yet)', () => {
+describe('over HTTP: only an explicit admin gets past /v1/admin (here without a database: 409 database_required)', () => {
   const at = async (app: Awaited<ReturnType<typeof buildApp>>, headers: Record<string, string>) => {
     const admin = await app.inject({ method: 'GET', url: '/v1/admin/stats/usage', headers });
     const status = await app.inject({ method: 'GET', url: '/v1/status', headers });
@@ -237,7 +237,18 @@ describe('over HTTP: only an explicit admin gets past /v1/admin (there is nothin
         assert.ok(!r.scopes.includes('admin'));
       }
       const r = await at(app, bearer(KEYS.admin));
-      assert.deepEqual([r.admin, r.code], [404, 'not_found'], 'past the scope check; no admin route exists yet');
+      assert.deepEqual([r.admin, r.code], [409, 'database_required'], 'past the scope check; the statistics need a database');
+      const outcomes = await app.inject({ method: 'GET', url: '/v1/admin/stats/outcomes', headers: bearer(KEYS.adminOnly) });
+      assert.deepEqual([outcomes.statusCode, outcomes.json().error.code], [409, 'database_required'], 'an admin-only key too');
+      // The people routes (backbone step I9) need the database too: without one there is no list of people.
+      for (const [method, url, payload] of [['GET', '/v1/admin/people', undefined], ['PATCH', '/v1/admin/people/00000000-0000-4000-8000-000000000000', { status: 'disabled' }], ['POST', '/v1/admin/people/00000000-0000-4000-8000-000000000000/erase', undefined]] as const) {
+        const p = await app.inject({ method, url, headers: bearer(KEYS.admin), ...(payload ? { payload } : {}) });
+        assert.deepEqual([p.statusCode, p.json().error.code], [409, 'database_required'], `${method} ${url}`);
+        const plain = await app.inject({ method, url, headers: bearer(KEYS.scoped), ...(payload ? { payload } : {}) });
+        assert.deepEqual([plain.statusCode, plain.json().error.code], [403, 'forbidden'], `${method} ${url} without admin`);
+      }
+      const nothing = await app.inject({ method: 'GET', url: '/v1/admin/nothing-here', headers: bearer(KEYS.admin) });
+      assert.deepEqual([nothing.statusCode, nothing.json().error.code], [404, 'not_found'], 'an admin path that is no route');
       assert.ok(r.scopes.includes('admin'));
       const none = await app.inject({ method: 'GET', url: '/v1/admin/stats/usage' });
       assert.equal(none.statusCode, 401, 'no credential, no admin path');
@@ -261,7 +272,7 @@ describe('over HTTP: only an explicit admin gets past /v1/admin (there is nothin
       assert.deepEqual([member.admin, member.code], [403, 'forbidden']);
       assert.deepEqual(member.scopes, ['read', 'locate', 'ask']);
       const admin = await at(app, bearer(entraTok({ oid: 'oid-admin', preferred_username: 'tech2@example.net' })));
-      assert.equal(admin.admin, 404);
+      assert.deepEqual([admin.admin, admin.code], [409, 'database_required']);
       assert.deepEqual(admin.scopes, ['read', 'locate', 'ask', 'admin']);
       const forged = await at(app, { ...bearer(entraTok({ oid: 'oid-member', preferred_username: 'tech@example.net' })), 'x-forwarded-user': 'oid-admin', 'x-ms-client-principal-id': 'oid-admin' });
       assert.equal(forged.admin, 403, 'unsigned headers cannot name the admin');
