@@ -25,9 +25,14 @@ import type { MockServer } from '../src/agent/mockServer.js';
 import { loadConfig } from '../src/config.js';
 import { buildApp } from '../src/http/app.js';
 import { checkPng } from '../src/report/png.js';
-import { MAX_SAMPLES } from '../src/sor/parse.js';
+import { MAX_KEY_EVENTS, MAX_SAMPLES, parseSor } from '../src/sor/parse.js';
 import { writeSor } from '../src/sor/write.js';
 import { defaultDeps } from '../src/tools/deps.js';
+import { analyzeBytes } from '../src/tools/service.js';
+import { gradeStored } from '../src/tools/workbench.js';
+import { analyzeTrace, pickFaultEvent } from '../src/trace/analyze.js';
+import { withUnits } from '../src/units.js';
+import { testCtx } from './service-doubles.js';
 
 const BAR_MS = 250;
 const N = 1 << 20;
@@ -167,6 +172,31 @@ describe('ISC-47: every caller of findFault on a 1,048,576-sample file with 400 
     const r = await held(t, 'GET report.pdf', () => app.inject({ method: 'GET', url: `/v1/traces/${id}/report.pdf?expected_length_m=${L}`, headers: auth }));
     assert.equal(r.statusCode, 200, r.body.slice(0, 300));
     assert.equal(r.rawPayload.subarray(0, 5).toString('latin1'), '%PDF-');
+  });
+});
+
+describe('the grade every findFault runs on the main thread, at the parser\'s most key events (1,000)', () => {
+  it('costs a few milliseconds per call (src/units.ts: one formatter per number of decimals)', async (t) => {
+    // The grade writes several thousand distances on such a trace. When each one built a new Intl.NumberFormat
+    // (toLocaleString with options), one grade took 134 to 177 ms here, the largest part of every find_fault's main-thread
+    // time on a many-event file (and of the report export, which grades twice); with the formatters kept, 12 to 53 ms
+    // (the first call compiles). The bar is the median of five calls after one warm-up.
+    const real = { parseSor, analyzeTrace, pickFaultEvent };
+    const ctx = testCtx({}, real);
+    const { bytes } = shot1m(MAX_KEY_EVENTS - 3);
+    const { stored } = await analyzeBytes(ctx, bytes, 'events.sor');
+    assert.equal(stored.trace.events.length, MAX_KEY_EVENTS, 'front, 997 gains, the step and the end');
+    const once = async () => {
+      const t0 = performance.now();
+      const g = await withUnits('ft', () => gradeStored(stored, { expected_length_m: Math.round(END_M) }));
+      return { ms: performance.now() - t0, g };
+    };
+    await once();
+    const runs = [await once(), await once(), await once(), await once(), await once()];
+    const ms = runs.map((r) => Math.round(r.ms)).sort((a, b) => a - b);
+    t.diagnostic(`grade of a ${MAX_KEY_EVENTS}-event trace: ${ms.join(', ')} ms`);
+    assert.ok(ms[2] < 50, `median ${ms[2]} ms (${ms.join(', ')})`);
+    assert.ok(runs[0].g.grade.events.length >= MAX_KEY_EVENTS - 2, `every event but the front and the end is graded: ${runs[0].g.grade.events.length}`);
   });
 });
 
