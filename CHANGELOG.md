@@ -6,9 +6,13 @@ Entries are written by hand: nothing generates them from `git log` or the tag me
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-15
+
+The terms of use move to version 2026-12-15 (the text changed in this release: see Added and Changed), so every browser is asked to agree again.
+
 ### Security
 
-- A change sent from a page that agreed to older terms is refused before it is done. The page sends the terms version it agreed to (`X-Terms-Version`); a write (any method but `GET`, `HEAD`, `OPTIONS`) that names another version than the server's gets `409 terms_outdated`, audited, with the current version in the answer's `X-Terms-Version`, so the page asks again before any file reaches the store or the AI service. Clients that do not send the header are not affected. The Privacy text names this refusal among those the audit log records with the address (terms re-pinned under 2026-11-27, never released). `test/legal-terms.test.ts`.
+- A change sent from a page that agreed to older terms is refused before it is done. The page sends the terms version it agreed to (`X-Terms-Version`); a write (any method but `GET`, `HEAD`, `OPTIONS`) that names another version than the server's gets `409 terms_outdated`, audited, with the current version in the answer's `X-Terms-Version`, so the page asks again before any file reaches the store or the AI service. Clients that do not send the header are not affected. The Privacy text names this refusal among those the audit log records with the address (terms version 2026-12-15). `test/legal-terms.test.ts`.
 - Smaller guards: `HEAD` on an export (`report.pdf`, `events.csv`, `labeled.sor`, `plot.png`) is an audited route like its `GET`, so it is refused while the audit file cannot be written; `AUTH_MODE=proxy` without `TRUST_PROXY` warns at startup (every client would look like the proxy); `/v1/status` answers `mcp.file_root: false` over HTTP whatever `MCP_FILE_ROOT` says (it said true when the stdio-only setting was set, though `file_path` is never offered over HTTP); `npm run scan` never reads `deploy/eks/secrets.env` or `oidc.env`; `docker-compose.yml` raises `mem_limit` from 1 GiB to 3 GiB, above the 2450 MB the defaults can use.
 - The rate limiters keep at most 50,000 buckets (the one used longest ago goes first), and a client address is limited by its IPv6 /64: one bucket per new address (a failed sign-in, a request in a no-key mode) could grow the map without bound.
 - A URL the router cannot read (`GET /v1/traces/%zz`, a path part over its length limit) is answered with the service's error body (`400 bad_url`, `414 path_too_long`), a request id and the security headers; Fastify used to answer it with its own body and none of the headers.
