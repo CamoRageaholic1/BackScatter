@@ -176,7 +176,7 @@ Auth: `Authorization: Bearer <key>` or `X-API-Key: <key>` on everything except `
 
 | Method | Path | What it does |
 |---|---|---|
-| GET | `/healthz` | liveness (no auth) |
+| GET | `/healthz` | liveness; `?ready=1` readiness (no auth) |
 | GET | `/` | the web page (no auth for the shell; its API calls authenticate like any other request) |
 | GET | `/v1/status` | version, AI provider and model, whether the second opinion is available, limits, how many traces this key holds |
 | POST | `/v1/traces` | upload a `.sor` (multipart field `file`, or `application/octet-stream`); returns the analyzed trace and the fault pick |

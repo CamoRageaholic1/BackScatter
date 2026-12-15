@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { connect, type Socket } from 'node:net';
 import { describe, it } from 'node:test';
 import type { FastifyInstance } from 'fastify';
+import { ConfigError } from '../src/config.js';
 import { buildApp } from '../src/http/app.js';
 import { cfTok, fetchText, GATE_ENV } from './gate-tokens.js';
 import { fakeDeps, fakeSor, KEY, KEY2, testConfig } from './service-doubles.js';
@@ -243,8 +244,10 @@ describe('the in-flight body budget', () => {
   });
 
   it('declared bodies that send nothing are dropped after BODY_STALL_MS with 408, and a real upload then gets in', async () => {
-    // four keys' worth of holders: two keys, two each, all of the 3 MB total, sending nothing after their first bytes
-    const { app, port } = await listen({ ...env, BODY_STALL_MS: '1000' });
+    // four keys' worth of holders: two keys, two each, all of the 3 MB total, sending nothing after their first bytes.
+    // The floor is off here (BODY_MIN_KB_PER_S=0), so only silence is judged: the drip below is kept. With the floor on it
+    // is dropped too (the minimum-progress tests below).
+    const { app, port } = await listen({ ...env, BODY_STALL_MS: '1000', BODY_MIN_KB_PER_S: '0' });
     const open: Array<{ socket: Socket; got: () => string }> = [];
     try {
       open.push(held(port, octetHead('/v1/traces', KEY, MB)), held(port, octetHead('/v1/traces', KEY, MB)), held(port, octetHead('/v1/traces', KEY2, MB)));
@@ -336,6 +339,111 @@ describe('the in-flight body budget', () => {
       assert.match(got, /uploads_busy/);
     } finally {
       for (const h of open) h.socket.destroy();
+      await app.close();
+    }
+  });
+});
+
+describe('the minimum-progress rule: BODY_MIN_KB_PER_S averaged over BODY_STALL_MS', () => {
+  // A 1 s window here (BODY_STALL_MS=1000) with the default floor of 16 KB a second: 16 KB a window.
+  const env = { MAX_UPLOAD_MB: '1', BODY_IN_FLIGHT: '3', BODY_IN_FLIGHT_PER_KEY: '2', BODY_STALL_MS: '1000', CORS_ORIGINS: 'https://app.example.net' };
+
+  it('the setting: 16 KB a second by default, 0 switches the floor off, anything but a whole number from 0 to 10240 is refused at startup', () => {
+    assert.equal(testConfig().bodies.minBytesPerS, 16 * 1024);
+    assert.equal(testConfig({ BODY_MIN_KB_PER_S: '0' }).bodies.minBytesPerS, 0);
+    assert.equal(testConfig({ BODY_MIN_KB_PER_S: '10240' }).bodies.minBytesPerS, 10240 * 1024);
+    for (const bad of ['-1', '10241', '2.5', 'fast']) {
+      assert.throws(() => testConfig({ BODY_MIN_KB_PER_S: bad }), (e: unknown) => e instanceof ConfigError && /BODY_MIN_KB_PER_S/.test(e.message), bad);
+    }
+  });
+
+  it('bodies that trickle in under the floor are dropped like silent ones: 408 with the usual headers, audited, every share given back', async () => {
+    const audit: string[] = [];
+    const app = await buildApp({ config: testConfig({ RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000', ...env }), deps: fakeDeps(), logger: false, auditStream: { write: (l) => void audit.push(l) } });
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const port = (app.server.address() as { port: number }).port;
+    const trickleHead = (key: string) => octetHead('/v1/traces', key, MB).replace('\r\n\r\n', '\r\nOrigin: https://app.example.net\r\nX-Request-Id: trickle-0001\r\n\r\n');
+    // Three uploads fill the 3 MB total, each sending 1 KB every 200 ms (5 KB a second): never silent, so the silence rule
+    // alone would keep them, and the total with them, until REQUEST_TIMEOUT_MS.
+    const open: Array<{ socket: Socket; got: () => string }> = [];
+    const drip = setInterval(() => {
+      for (const h of open) if (!h.socket.destroyed) h.socket.write('x'.repeat(1024));
+    }, 200);
+    try {
+      open.push(held(port, trickleHead(KEY)), held(port, trickleHead(KEY)), held(port, trickleHead(KEY2)));
+      await quiet(300);
+      const blocked = held(port, octetHead('/v1/traces', KEY2, 200 * 1024));
+      assert.match(await head(blocked), /^HTTP\/1\.1 503 [\s\S]*uploads_busy/, 'the trickles fill the total');
+      blocked.socket.destroy();
+      await quiet(2500);
+      for (const h of open) {
+        const got = h.got();
+        assert.match(got, /^HTTP\/1\.1 408 /, got.slice(0, 120));
+        assert.match(got, /"code":"body_stalled"/);
+        assert.match(got, /The request body arrived too slowly \(\d+ KB in 1 s, under the 16 KB a second this server needs\)/);
+        assert.match(got, /connection: close/i);
+        // the headers any other error carries: security, CSP, CORS for the allowed origin, the ids, the terms version
+        assert.match(got, /x-content-type-options: nosniff/i);
+        assert.match(got, /x-frame-options: DENY/i);
+        assert.match(got, /content-security-policy: default-src 'none'/i);
+        assert.match(got, /access-control-allow-origin: https:\/\/app\.example\.net/i);
+        assert.match(got, /access-control-expose-headers: /i);
+        assert.match(got, /x-request-id: [0-9a-f-]{36}/i);
+        assert.match(got, /x-client-request-id: trickle-0001/i);
+        assert.match(got, /x-terms-version: \S+/i);
+        assert.ok(h.socket.destroyed || h.socket.readableEnded, 'the connection is closed');
+      }
+      assert.equal(app.lifecycle.bodiesHeld(), 0, 'every share is given back');
+      // Audited as a refusal (bounded to one record per address and reason a minute, so the three from here make one).
+      const refused = audit.map((l) => JSON.parse(l) as Record<string, unknown>).filter((r) => r.action === 'refused' && r.status === 'body_stalled');
+      assert.ok(refused.length >= 1, audit.join(''));
+      assert.equal(refused[0].http_status, 408);
+      assert.equal(refused[0].route, 'POST /v1/traces');
+      assert.equal(refused[0].ip, '127.0.0.1');
+      assert.match(String(refused[0].key_id), /\S/);
+      // the budget is free again: a real upload gets in
+      const up = await fetch(`http://127.0.0.1:${port}/v1/traces`, { method: 'POST', headers: { authorization: `Bearer ${KEY2}`, 'content-type': 'application/octet-stream' }, body: Buffer.from(fakeSor({ pad: 200 * 1024 })) });
+      assert.equal(up.status, 201, await up.text());
+    } finally {
+      clearInterval(drip);
+      for (const h of open) h.socket.destroy();
+      await app.close();
+    }
+  });
+
+  it('slow but steady uploads above the floor are not dropped: about 64 KB a second over several windows, evenly or in bursts', async () => {
+    const { app, port } = await listen(env);
+    const file = Buffer.from(fakeSor({ pad: 256 * 1024 }));
+    /** Send `file` in `step` pieces every `everyMs` on a raw connection; resolves with what came back once a response head is in. */
+    const slowly = (key: string, step: number, everyMs: number) => {
+      const h = held(port, octetHead('/v1/traces', key, file.length), '');
+      let sent = 0;
+      const pump = setInterval(() => {
+        if (sent >= file.length || h.socket.destroyed) return clearInterval(pump);
+        h.socket.write(file.subarray(sent, sent + step));
+        sent += step;
+      }, everyMs);
+      return { h, stop: () => clearInterval(pump), sent: () => Math.min(sent, file.length) };
+    };
+    // 16 KB every 250 ms, and 32 KB then half a window of nothing (a phone on a bad link): both about 64 KB a second, four
+    // times the floor, so the 256 KB file takes about 4 s, four 1 s windows. (A gap as long as the whole window is silence,
+    // and is dropped: the window is 30 s by default.)
+    const even = slowly(KEY, 16 * 1024, 250);
+    const bursts = slowly(KEY2, 32 * 1024, 500);
+    try {
+      const t0 = Date.now();
+      while ((!even.h.got().includes('\r\n\r\n') || !bursts.h.got().includes('\r\n\r\n')) && Date.now() - t0 < 15000) await quiet(50);
+      assert.ok(Date.now() - t0 > 2500, `it took several windows (${Date.now() - t0} ms)`);
+      for (const s of [even, bursts]) {
+        assert.match(s.h.got(), /^HTTP\/1\.1 201 /, s.h.got().slice(0, 300));
+        assert.equal(s.sent(), file.length);
+      }
+      assert.equal(app.lifecycle.bodiesHeld(), 0);
+    } finally {
+      even.stop();
+      bursts.stop();
+      even.h.socket.destroy();
+      bursts.h.socket.destroy();
       await app.close();
     }
   });

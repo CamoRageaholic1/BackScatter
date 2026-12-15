@@ -1,7 +1,7 @@
 /**
  * Fastify app: REST API, the web page, OpenAPI, and the MCP Streamable HTTP endpoint.
- * Auth (API key, sign-in gate, or local only) on everything except GET /healthz, the page shell and the
- * favicon: there is no other unauthenticated path. Consistent JSON errors,
+ * Auth (API key, sign-in gate, or local only) on everything except GET /healthz (liveness, and readiness with ?ready=1),
+ * the page shell and the favicon: there is no other unauthenticated path. Consistent JSON errors,
  * request ids, security headers, per-key rate limit, and no secrets or file contents in logs.
  */
 import { randomUUID } from 'node:crypto';
@@ -22,7 +22,7 @@ import { DEFAULT_ORG_ID, personIdentity, personPrincipal, principalFor, type Pri
 import { ADMIN_SCOPE, roleAndSource, scopesForRole } from '../roles.js';
 import { isStorageFull, type BlobStore } from '../blob-store.js';
 import { openBackbone, type Backbone, type SweepResult } from '../db/backbone.js';
-import { DbError, type Db } from '../db/db.js';
+import { DbError, toDbError, type Db } from '../db/db.js';
 import type { AdmitInfo } from '../db/principals.js';
 import { TraceStore, type StoredTrace } from '../store.js';
 import { MemoryTraceRepo, type TraceRepo } from '../trace-repo.js';
@@ -54,7 +54,7 @@ import { fillLegal, legalFacts, termsVersionOf } from '../web/legal.js';
 import { SECURITY_TXT_EXPIRES, SECURITY_TXT_PATH, securityTxt, securityTxtNeedsRenewal } from '../web/security-txt.js';
 import { PUBLIC_ASSET_ROUTES, registerAssets } from '../web/assets.js';
 import { buildOpenApi } from './openapi.js';
-import { AskJsonBody, PlotQuery, ReviewBody, CableBody, CableReportBody, ExpectedLengthBody, CompareBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, QualityQuery, ReportQuery, SamplesQuery, TermsAcceptBody, TraceIdParam, UploadQuery } from './schemas.js';
+import { AskJsonBody, HealthzQuery, PlotQuery, ReviewBody, CableBody, CableReportBody, ExpectedLengthBody, CompareBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, QualityQuery, ReportQuery, SamplesQuery, TermsAcceptBody, TraceIdParam, UploadQuery } from './schemas.js';
 import { addressKey, BodyBudget, corsHeaders, crossSiteWrite, hostAllowed, JSON_CSP, peerIsLocal, presentedKey, RateLimiter, securityHeaders } from './security.js';
 import { Gate, looksLikeJwt, type FetchText } from './gate.js';
 
@@ -113,7 +113,7 @@ declare module 'fastify' {
 }
 
 export interface Lifecycle {
-  /** Stop taking requests (they get 503 shutting_down, except GET /healthz). */
+  /** Stop taking requests (they get 503 shutting_down, except GET /healthz, whose readiness check answers 503 from now on). */
   beginDrain(): void;
   isDraining(): boolean;
   /** Abort every open ask and review through its abort path: each is answered 503 shutting_down. Returns how many. */
@@ -130,6 +130,14 @@ export interface Lifecycle {
   /** Bytes of request bodies counted as being received now (the BODY_IN_FLIGHT budget), for tests and diagnostics. */
   bodiesHeld(): number;
 }
+
+/**
+ * The readiness check (GET /healthz?ready=1) asks a configured database at most once per READY_DB_CACHE_MS: probes, or
+ * anyone (the path is public), cannot make it run more than one SELECT in that time, and only one runs at once. It waits at
+ * most READY_DB_TIMEOUT_MS for the answer, then says not ready: under the 3 s probe timeout of the EKS template.
+ */
+export const READY_DB_CACHE_MS = 2000;
+export const READY_DB_TIMEOUT_MS = 1500;
 
 /** The reason an open ask or review is aborted with at shutdown, so its handler can tell it from a client that left. */
 const SHUTDOWN_REASON = new Error('shutting_down');
@@ -453,6 +461,56 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     if (!req.principal) throw new Error('no principal on an authenticated route');
     return req.principal;
   };
+  // ── readiness (GET /healthz?ready=1): not while starting (until the server listens; buildApp has opened the database and
+  // checked its migrations before that), not while draining (from the moment shutdown begins), and not while a configured
+  // database cannot be reached (asked at most once per READY_DB_CACHE_MS, one SELECT at a time, bounded) ──
+  let listening = false;
+  app.addHook('onListen', async () => {
+    listening = true;
+  });
+  type DbReading = { at: number; ok: boolean; why: string };
+  let dbReading: DbReading | null = null;
+  let dbPing: Promise<void> | null = null;
+  const databaseAnswers = async (db: Backbone): Promise<DbReading> => {
+    if (dbReading && Date.now() - dbReading.at < READY_DB_CACHE_MS) return dbReading;
+    // One SELECT at a time: a check that is still waiting on the database is waited on again, never doubled.
+    dbPing ??= db
+      .ping()
+      .then(
+        () => void (dbReading = { at: Date.now(), ok: true, why: '' }),
+        (err: unknown) => void (dbReading = { at: Date.now(), ok: false, why: `database error (SQLSTATE ${toDbError(err).code})` }),
+      )
+      .finally(() => {
+        dbPing = null;
+      });
+    let timer: NodeJS.Timeout | undefined;
+    const answered = await Promise.race([dbPing.then(() => true), new Promise<false>((r) => (timer = setTimeout(() => r(false), READY_DB_TIMEOUT_MS)))]);
+    clearTimeout(timer);
+    if (!answered) dbReading = { at: Date.now(), ok: false, why: `the database did not answer within ${READY_DB_TIMEOUT_MS} ms` };
+    return dbReading!;
+  };
+  type Readiness = { ready: true } | { ready: false; reason: 'starting' | 'draining' | 'database'; why?: string };
+  const readiness = async (): Promise<Readiness> => {
+    if (draining) return { ready: false, reason: 'draining' };
+    if (!listening) return { ready: false, reason: 'starting' };
+    if (backbone) {
+      const d = await databaseAnswers(backbone);
+      if (!d.ok) return { ready: false, reason: 'database', why: d.why };
+    }
+    // Shutdown may have begun while the database was asked.
+    return draining ? { ready: false, reason: 'draining' } : { ready: true };
+  };
+  /** Why the service is not ready goes to the log (once per change), never to the caller. */
+  let saidReadiness = '';
+  const logReadiness = (r: Readiness) => {
+    const said = r.ready ? 'ready' : `${r.reason}:${r.why ?? ''}`;
+    if (said === saidReadiness) return;
+    saidReadiness = said;
+    if (r.ready) app.log.info({ ready: true }, 'readiness: ready');
+    else if (r.reason === 'database') app.log.warn({ ready: false, reason: r.reason }, `readiness: not ready: ${r.why}`);
+    else app.log.info({ ready: false, reason: r.reason }, `readiness: not ready: ${r.reason === 'starting' ? 'still starting' : 'shutting down'}`);
+  };
+
   // Every request's abort signal: it aborts when the client closes the connection before the answer is written, so the
   // measurements its tools queued and have not started leave the queue (src/tools/measure-pool.ts)
   const clientGone = new WeakMap<FastifyRequest, AbortSignal>();
@@ -668,45 +726,69 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       }
       reply.raw.once('close', held.release);
       if (mcpChunked) req.bodyHold = { reserved: first, grow: held.grow };
-      watchStall(req, reply, held.release);
+      watchProgress(req, reply, held.release);
     }
   });
 
   /**
-   * A counted body that makes no progress (no byte read from its connection) for BODY_STALL_MS is dropped: 408 body_stalled
-   * with Connection: close when nothing has been answered yet, the connection closed, its share given back. So declared but
-   * unsent bodies cannot hold the budget for REQUEST_TIMEOUT_MS. A body that keeps arriving, however slowly, is not
-   * touched; once it has all arrived the watch ends. (An injected request has no socket to watch.)
+   * A counted body must keep arriving. It is dropped when its connection delivers less than BODY_MIN_KB_PER_S (16 KB a
+   * second by default) on average over the last BODY_STALL_MS (30 s), or nothing at all over it when that floor is 0. So
+   * neither a declared but unsent body nor one that trickles in (a byte every few seconds) can hold its share of the budget
+   * until REQUEST_TIMEOUT_MS. Dropped: 408 body_stalled with Connection: close when nothing has been answered yet, with the
+   * headers every other answer carries (request id, terms version, CORS for an allowed origin, the security headers),
+   * audited as a refusal; then the connection is closed and its share given back. The first judgement comes one window
+   * after the body was counted; once the body has all arrived, or an answer has been sent, the watch ends. (An injected
+   * request has no socket to watch.)
    */
-  function watchStall(req: FastifyRequest, reply: FastifyReply, release: () => void): void {
+  function watchProgress(req: FastifyRequest, reply: FastifyReply, release: () => void): void {
     const sock = req.raw.socket as (typeof req.raw.socket & { bytesRead?: number }) | undefined;
     if (!sock || typeof sock.bytesRead !== 'number') return;
-    const stallMs = config.bodies.stallMs;
-    let lastRead = sock.bytesRead;
-    let lastAt = Date.now();
+    const windowMs = config.bodies.stallMs;
+    const floor = config.bodies.minBytesPerS;
+    const tickMs = Math.min(5000, Math.max(100, Math.floor(windowMs / 4)));
+    // Readings of the connection's byte count, oldest first: the newest one at least a window old, and every one after it.
+    const seen: Array<{ at: number; read: number }> = [{ at: Date.now(), read: sock.bytesRead }];
+    let lastTick = Date.now();
     const timer = setInterval(() => {
       if (req.raw.complete || sock.destroyed) {
         clearInterval(timer);
         return;
       }
-      if (sock.bytesRead !== lastRead) {
-        lastRead = sock.bytesRead;
-        lastAt = Date.now();
-        return;
-      }
-      if (Date.now() - lastAt < stallMs) return;
+      const now = Date.now();
+      const late = now - lastTick > 2 * tickMs;
+      lastTick = now;
+      seen.push({ at: now, read: sock.bytesRead });
+      while (seen.length > 1 && now - seen[1].at >= windowMs) seen.shift();
+      // A tick that comes late (the event loop was busy) only records: the socket has not been read since it was free, so
+      // what the client sent meanwhile is not counted yet. The next tick judges.
+      if (late) return;
+      const spanMs = now - seen[0].at;
+      if (spanMs < windowMs) return;
+      const got = sock.bytesRead - seen[0].read;
+      const need = Math.max(1, Math.ceil((floor * spanMs) / 1000));
+      if (got >= need) return;
       clearInterval(timer);
       release();
-      req.log.info({ stalled_ms: Date.now() - lastAt }, 'request body stalled: dropped');
+      req.log.info({ window_ms: spanMs, received_bytes: got, needed_bytes: need }, got === 0 ? 'request body stalled: dropped' : 'request body too slow: dropped');
       const res = reply.raw;
       if (res.headersSent) {
         sock.destroy();
         return;
       }
-      const body = JSON.stringify(errBody('body_stalled', `The request body stopped arriving (nothing for ${Math.round(stallMs / 1000)} s), so the request was dropped. Send it again.`, req));
-      res.writeHead(408, { ...secHeaders, 'content-security-policy': JSON_CSP, 'x-request-id': req.id, 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(body), connection: 'close' });
+      auditRefusal(req, 408, 'body_stalled');
+      const secs = Math.round(spanMs / 1000);
+      const message =
+        got === 0
+          ? `The request body stopped arriving (nothing for ${secs} s), so the request was dropped. Send it again.`
+          : `The request body arrived too slowly (${Math.round(got / 1024)} KB in ${secs} s, under the ${floor / 1024} KB a second this server needs), so the request was dropped. Send it again, on a better connection if you can.`;
+      const body = JSON.stringify(errBody('body_stalled', message, req));
+      // What the request pipeline already put on the answer (x-request-id, x-terms-version, x-client-request-id, CORS),
+      // then what onSend adds to every answer, as an error sent through Fastify would carry.
+      const headers: Record<string, string | number | string[]> = {};
+      for (const [k, v] of Object.entries(reply.getHeaders())) if (v !== undefined) headers[k] = v;
+      res.writeHead(408, { ...headers, ...secHeaders, 'content-security-policy': JSON_CSP, 'x-request-id': req.id, 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(body), connection: 'close' });
       res.end(body, () => sock.destroy());
-    }, Math.min(5000, Math.max(100, Math.floor(stallMs / 4))));
+    }, tickMs);
     timer.unref();
     reply.raw.once('close', () => clearInterval(timer));
   }
@@ -779,7 +861,19 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   });
 
   // ── public ──
-  app.get('/healthz', async () => ({ ok: true }));
+  // Liveness (no query: 200 { ok: true } while the process can answer, draining or not) and readiness (?ready=1: 200
+  // { ready: true }, or 503 { ready: false }) on one public path, so the set of paths that answer without a credential is
+  // unchanged. The readiness body is fixed: the reason is logged, never sent.
+  app.get('/healthz', async (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    // Any other value of `ready` is a 400, so a mistyped probe cannot pass as the liveness check.
+    if (parse(HealthzQuery, req.query).ready === undefined) return { ok: true };
+    const r = await readiness();
+    logReadiness(r);
+    if (r.ready) return { ready: true };
+    reply.header('retry-after', '5');
+    return reply.code(503).send({ ready: false });
+  });
 
   app.get('/', async (_req, reply) => {
     reply.header('content-security-policy', page.csp);

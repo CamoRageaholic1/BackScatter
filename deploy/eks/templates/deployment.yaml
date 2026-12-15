@@ -88,9 +88,13 @@ spec:
             # filesystem's lost+found is not in it). Pinned here so the path and the mount cannot drift apart.
             - name: PERSIST_DIR
               value: /data/traces
+          # Readiness: /healthz?ready=1 answers 503 while the service starts, from the moment it begins to shut down, and
+          # while a configured database cannot be reached (asked at most every 2 s, waiting 1.5 s at most), so the ALB sends
+          # no new work here (the load balancer controller registers ready pods only). Liveness stays the plain /healthz:
+          # 200 while the process answers, so a database outage or a shutdown never gets the container restarted.
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /healthz?ready=1
               port: http
             periodSeconds: 10
             timeoutSeconds: 3
