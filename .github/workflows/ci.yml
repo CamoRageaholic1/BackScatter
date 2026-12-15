@@ -1,8 +1,14 @@
 name: CI
 
-# The checks of CLAUDE.md ("Checks before you hand off"), on every pull request
-# and on master.  No API key is used: the evals run the deterministic baseline
-# and the scripted models only.
+# The checks of CLAUDE.md ("Checks before you hand off") and docs/operations.md, on every pull request and on master.
+# Checks only: it pushes nothing, tags nothing, publishes no image and uses no secret. No API key is used: the evals run
+# the deterministic baseline and the scripted models only.
+#
+# Repository variable (optional): TRIVY_SHA256 overrides the Trivy archive hash recorded in scripts/install-trivy.sh;
+# leave it unset.
+#
+# The end-of-fiber grid with every family cell (`npm run test:end-full`) is not here: it runs in end-grid-full.yml,
+# weekly and on demand, because one family is red by the owner's decision while its rows are open (test/end-families.ts, FULL_RUN_ONLY).
 
 on:
   push:
@@ -18,50 +24,117 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  TRIVY_VERSION: "0.76.1"
+
 jobs:
   test:
     name: Node ${{ matrix.node }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        # 22 is the minimum in package.json, 26 is the Docker image
+        # 22 is the minimum in package.json, 26 is what the Docker image ships
         node: ["22", "26"]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-      - run: npm ci --no-audit --no-fund
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run build
-      - name: Eval baseline
-        run: npx tsx src/cli.ts eval baseline
+      - name: Install (lockfile only)
+        run: npm ci --no-audit --no-fund
+      - name: Type check
+        run: npm run typecheck
+      - name: Lint
+        run: npm run lint
+      # Every test file except the three that check wall-clock budgets.
+      - name: Tests
+        run: npm run test:main
+      # Three files time their work (trace-perf, measure-limits, regex-sonar-pins). They run here one at a time, after the
+      # main suite, so a red here is a timing problem first: rerun the job before looking for a regression. They still fail
+      # the build.
+      - name: Timing checks (one file at a time)
+        run: npm run test:timing
+      - name: Build
+        run: npm run build
+      # The 44 baseline cases through find_fault, no model. Bar (CLAUDE.md): 39/44 or better, and every miss flagged
+      # "Possible gainer" at low confidence. The command exits 1 when the gate fails.
+      - name: Accuracy gate (baseline)
+        run: node dist/src/cli.js eval baseline
       - name: Eval mock (Bedrock Mantle)
-        run: npx tsx src/cli.ts eval mock
+        run: node dist/src/cli.js eval mock
       - name: Eval mock (Anthropic)
-        run: npx tsx src/cli.ts eval mock --provider anthropic
+        run: node dist/src/cli.js eval mock --provider anthropic
       - name: Eval review mock
-        run: npx tsx src/cli.ts eval review mock
+        run: node dist/src/cli.js eval review mock
+
+  audit:
+    name: Runtime packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+      # The runtime packages only: the tree the image ships.
+      - name: Install runtime packages (lockfile only)
+        run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+      # Known vulnerabilities in the packages the image ships (dev tools are not in the image).
+      - name: npm audit (runtime dependencies, high and above)
+        run: npm audit --omit=dev --audit-level=high
+      # scripts/sbom.mjs installs the runtime packages in a scratch folder and runs `npm sbom` there (npm sbom on a tree
+      # that has dev tools leaves runtime packages out). Then every installed package must be in the SBOM, and nothing else.
+      - name: SBOM lists exactly the installed runtime packages
+        run: |
+          npm run --silent sbom > sbom.cdx.json
+          node scripts/check-sbom.mjs sbom.cdx.json node_modules
+      # Permissive licenses require their notices to travel with copies, and the image and the web fonts are copies. Fails
+      # when a runtime package or a shipped font has no license text, or a runtime package is AGPL, SSPL or a GPL variant.
+      - name: License texts travel with the runtime packages and fonts
+        run: npm run --silent check:licenses
 
   docker:
     name: Docker image
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    env:
+      IMG: backscatter-api:ci
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: The base image is pinned by digest in both stages
+        run: test "$(grep -c -E '^FROM node:26-alpine@sha256:[0-9a-f]{64} ' Dockerfile)" = 2
+      # Builds locally and looks inside. Nothing is pushed.
       - name: Build
-        run: docker build -t backscatter-api:ci .
+        run: docker build -t "$IMG" .
+      # What this image carries, in the log: the Alpine packages (all from the pinned base) and the OpenSSL and zlib
+      # inside Node, which Trivy does not assess.
+      - name: What the image ships (OS packages, Node's own OpenSSL and zlib)
+        run: |
+          docker run --rm --entrypoint apk "$IMG" info -v | sort
+          docker run --rm --entrypoint node "$IMG" -p "'node ' + process.versions.node + ', openssl ' + process.versions.openssl + ', zlib ' + process.versions.zlib"
+      - name: The image's SBOM lists exactly the packages in the image
+        run: |
+          docker run --rm --entrypoint cat "$IMG" /app/sbom.cdx.json > sbom.cdx.json
+          cid="$(docker create "$IMG")"
+          docker cp "$cid:/app/node_modules" image_node_modules
+          docker rm "$cid"
+          node scripts/check-sbom.mjs sbom.cdx.json image_node_modules
       - name: The command line tool runs in the image
-        run: docker run --rm --read-only --tmpfs /tmp backscatter-api:ci bsx help
+        run: docker run --rm --read-only --tmpfs /tmp "$IMG" bsx help
       - name: The service starts in the image and asks for a key
         run: |
           key="$(openssl rand -hex 24)"
           docker run -d --name bsx --read-only --tmpfs /tmp -p 127.0.0.1:8080:8080 \
-            -e AUTH_MODE=apikey -e API_KEYS="$key" backscatter-api:ci
+            -e AUTH_MODE=apikey -e API_KEYS="$key" "$IMG"
           for _ in $(seq 1 30); do
             curl -fsS -o /dev/null http://127.0.0.1:8080/healthz && break
             sleep 1
@@ -70,3 +143,16 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/v1/status)" = 401
           test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" http://127.0.0.1:8080/v1/status)" = 200
           docker rm -f bsx
+      # Trivy on the repository (vulnerabilities, secrets, misconfigurations) and on the image (scripts/scan.sh,
+      # `npm run scan`). The version is pinned in `env` above, and the archive is checked against the sha256 recorded in
+      # scripts/install-trivy.sh for that version (a version with no recorded hash fails; nothing is installed unverified).
+      - name: Install Trivy (pinned version, sha256 checked)
+        env:
+          TRIVY_SHA256: ${{ vars.TRIVY_SHA256 }}
+        run: |
+          dir="$(sh scripts/install-trivy.sh "$RUNNER_TEMP/trivy-bin")"
+          echo "$dir" >> "$GITHUB_PATH"
+      - name: Scan the repository and the image
+        env:
+          TRIVY_EXPECT_VERSION: ${{ env.TRIVY_VERSION }}
+        run: sh scripts/scan.sh "$IMG"

@@ -143,7 +143,7 @@ The image runs as user `bsapi` (uid 10001, not root), works with a read-only roo
 
 ### From source
 
-Needs Node 22.
+Needs Node 22 or later (the Docker image ships Node 26).
 
 ```sh
 npm ci
@@ -322,7 +322,7 @@ It is off by default. To turn it on you need `AI_PROVIDER=anthropic`, an Anthrop
 
 ## Eval
 
-Build once, then run the compiled command line tool (Node 22):
+Build once, then run the compiled command line tool (Node 22 or later):
 
 ```sh
 npm run build                                          # compiles src/ into dist/
@@ -340,7 +340,7 @@ Reports land in `eval/out/` (JSON and a markdown table). A case is a hit when bo
 
 ## Docker
 
-See [Quick start](#with-docker-recommended) above and [docs/docker.md](docs/docker.md). The runtime image is based on `node:26-alpine` (pinned by digest; the build upgrades three Alpine packages, OpenSSL and zlib, to the newest on that Alpine branch), has no `npm`, `npx` or `yarn`, and runs as uid 10001.
+See [Quick start](#with-docker-recommended) above and [docs/docker.md](docs/docker.md). The runtime image is based on `node:26-alpine` (pinned by digest, with no Alpine package added or upgraded), has no `npm`, `npx` or `yarn`, and runs as uid 10001.
 
 ## Configuration
 

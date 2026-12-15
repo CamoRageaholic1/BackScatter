@@ -1,6 +1,6 @@
 #!/bin/sh
 # Trivy scan of this repository, and of an image when one is named.
-#   npm run scan                           repository only (what the CI workflow's scan job runs on each change, once Actions is on)
+#   npm run scan                           repository only (the CI workflow runs it with the image, see below)
 #   npm run scan -- backscatter-api:tag    repository, then the image, at the per-change thresholds
 #   npm run scan -- --release IMAGE        repository, then the image at the release thresholds (the release checklist)
 #

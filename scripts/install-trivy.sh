@@ -7,7 +7,7 @@
 # A version with no recorded hash fails: it never installs unverified. To move to a new version, take the two Linux lines
 # (trivy_<version>_Linux-64bit.tar.gz and trivy_<version>_Linux-ARM64.tar.gz) from that release's own checksum list
 # (trivy_<version>_checksums.txt on the release page), add them to `recorded_sha` below, and change TRIVY_VERSION in
-# .forgejo/workflows/ci.yml in the same commit.
+# .github/workflows/ci.yml in the same commit.
 #
 # Optional overrides: TRIVY_SHA256 replaces the recorded hash (the repository variable of the same name feeds it in CI);
 # TRIVY_ASSET_ARCH (Linux-64bit or Linux-ARM64) replaces the detected architecture; TRIVY_DOWNLOAD_URL replaces the release
