@@ -11,6 +11,9 @@ import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/http/app.js';
+import { TraceStore } from '../src/store.js';
+import { makeAnalyzer } from '../src/tools/service.js';
+import { MemoryTraceRepo } from '../src/trace-repo.js';
 import { fakeDeps, fakeSor, KEY, KEY2, testConfig } from './service-doubles.js';
 
 const READER = 'reader-key-0123456789abcdef';
@@ -82,5 +85,28 @@ describe('DELETE /v1/me/traces (memory and PERSIST_DIR)', () => {
     const r = await app.inject({ method: 'DELETE', url: '/v1/me/traces', headers: bearer(READER) });
     assert.deepEqual([r.statusCode, r.json().error.code], [403, 'forbidden']);
     assert.equal((await app.inject({ method: 'DELETE', url: '/v1/me/traces' })).statusCode, 401);
+  });
+});
+
+describe('DELETE /v1/me/traces that fails part way (review finding, 2026-12-15)', () => {
+  it('is audited as a failed delete, like the erase, and answers the error', async () => {
+    const deps = fakeDeps();
+    const repo = new MemoryTraceRepo(new TraceStore({ ttlMs: 3600e3, maxEntries: 100, maxBytes: 1024 ** 3, analyze: makeAnalyzer(deps) }));
+    // the database stops answering after some batches have committed
+    repo.deleteAll = async () => {
+      throw Object.assign(new Error('the database stopped answering'), { code: '57P01' });
+    };
+    const audit: Array<Record<string, unknown>> = [];
+    const app = await buildApp({ config: testConfig({ API_KEYS: KEY }), deps, repo, logger: false, auditStream: { write: (s: string) => audit.push(JSON.parse(s)) } });
+    try {
+      const d = await app.inject({ method: 'DELETE', url: '/v1/me/traces', headers: bearer(KEY) });
+      assert.ok(d.statusCode >= 500, d.body);
+      const rec = audit.filter((a) => a.action === 'delete');
+      assert.equal(rec.length, 1, 'one audit record of the failed delete-all');
+      assert.equal(rec[0].ok, false);
+      assert.equal(typeof rec[0].status, 'string');
+    } finally {
+      await app.close();
+    }
   });
 });

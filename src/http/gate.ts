@@ -204,7 +204,14 @@ export const fetchText: FetchText = async (url) => {
   return Buffer.concat(chunks).toString('utf8');
 };
 
-/** A JWKS document, cached for an hour; an unknown kid refetches it at most every 30 s. */
+/** How long to wait between tries while no signing key has ever been fetched: requests in between are refused at once. */
+export const FIRST_FETCH_RETRY_MS = 5_000;
+
+/**
+ * A JWKS document, cached for an hour; an unknown kid refetches it at most every 30 s. Before the first fetch has worked
+ * (the identity provider down at startup), it is tried at most every FIRST_FETCH_RETRY_MS, and a request in between gets
+ * the 503 at once, so callers with no credential cannot turn into one outbound fetch each (review finding, 2026-12-15).
+ */
 class JwksSource {
   private keys = new Map<string, KeyObject>();
   private fetchedAt = 0;
@@ -220,7 +227,10 @@ class JwksSource {
     const t = this.now();
     const fresh = this.fetchedAt > 0 && t - this.fetchedAt < 3600_000;
     if (fresh && this.keys.has(kid)) return this.keys.get(kid)!;
-    if (t - this.tryAt >= 30_000 || !this.fetchedAt) await this.refresh();
+    if (!this.fetchedAt) {
+      if (!this.inflight && this.tryAt > 0 && t - this.tryAt < FIRST_FETCH_RETRY_MS) throw new Reject('signing keys unavailable (waiting to try again)', 503);
+      await this.refresh();
+    } else if (t - this.tryAt >= 30_000) await this.refresh();
     return this.keys.get(kid) ?? null;
   }
 

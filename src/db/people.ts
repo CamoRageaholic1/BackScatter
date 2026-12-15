@@ -127,6 +127,10 @@ export async function erasePerson(
   });
   if ('ok' in marked) return marked;
   const t = await repo.deleteAllOf(org.slug, id);
-  const ev = await db.query(SQL.USAGE_EVENTS_FORGET, [org.id, id]);
+  // after the flushes under way, whose snapshot may predate the erase (src/db/sql.ts USAGE_FLUSH)
+  const ev = await db.transaction(async (tx) => {
+    await tx.query(SQL.USAGE_FORGET_LOCK, [org.id]);
+    return tx.query(SQL.USAGE_EVENTS_FORGET, [org.id, id]);
+  });
   return { ok: true, person: out({ ...marked, status: 'erased' }), deleted: { traces: t.traces, files: t.files, usage_events: ev.rowCount } };
 }

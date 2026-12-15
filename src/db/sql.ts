@@ -304,9 +304,16 @@ export const BLOB_LOCK = `SELECT pg_advisory_xact_lock(hashtextextended('backsca
  * One flush of the statistics queue for organization $1: $2 to $13 are arrays with one element per event (principal id,
  * action, surface, ok, status, source, fallback, outcome, wavelength, pulse width, AI model, duration). The raw events go
  * to usage_events and are added to today's rows of usage_daily (the database's UTC date) in the same statement. A principal
- * id is kept only while its row is in the organization and not erased, so an erase that ran on another instance between
- * the request and this flush leaves no raw event of that person.
+ * id is kept only while its row is in the organization and not erased. It runs in a transaction after USAGE_FLUSH_LOCK, so
+ * an erase (USAGE_FORGET_LOCK, then USAGE_EVENTS_FORGET) waits for a flush already under way, whose snapshot may predate
+ * the erase, and then deletes its raw events too; a flush that starts later sees the account erased (review finding,
+ * 2026-12-15: before, such a flush could leave raw events of an erased person).
  */
+/** Taken by every statistics flush (shared, for the rest of its transaction), per organization ($1): see USAGE_FLUSH. */
+export const USAGE_FLUSH_LOCK = `SELECT pg_advisory_xact_lock_shared(hashtextextended('backscatter-api:usage:' || $1::text, 0))`;
+/** Taken by an erase before it deletes raw usage events (exclusive): it waits for the flushes under way. See USAGE_FLUSH. */
+export const USAGE_FORGET_LOCK = `SELECT pg_advisory_xact_lock(hashtextextended('backscatter-api:usage:' || $1::text, 0))`;
+
 export const USAGE_FLUSH = `WITH u AS (
   SELECT p.id AS principal_id, e.action, e.surface, e.ok, e.status, e.source, e.fallback, e.outcome, e.wavelength_nm, e.pulse_ns, e.ai_model, e.duration_ms
   FROM unnest($2::uuid[], $3::text[], $4::text[], $5::boolean[], $6::text[], $7::text[], $8::boolean[], $9::text[], $10::integer[], $11::integer[], $12::text[], $13::integer[])
