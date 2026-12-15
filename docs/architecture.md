@@ -107,7 +107,7 @@ Boundaries, in the order a request meets them:
    - the pick is compared with the deterministic `find_fault` at the same expected length;
    - **agree:** the answer, verdict, next steps and warnings are the deterministic ones; the model can only lower the confidence;
    - **disagree, no report, a timeout or an error:** the deterministic answer comes first with `fallback: true`; a different pick is returned only as an `alternative`.
-6. **Words.** The model's own sentences come back separately as a labelled `modelNote`, withheld after a disagreement or a rejected report.
+6. **Words.** The model's own sentences come back separately as a labelled `modelNote`, scrubbed of distances, losses, numbers and verdict words like the second opinion's text (`src/agent/model-text.ts`; event ids and wavelengths stay), and withheld after a disagreement or a rejected report.
 7. **Audit.** One `ask` record: the event id, its display distance, whether the source was deterministic or the model, and whether it fell back.
 
 ## How the second opinion flows
