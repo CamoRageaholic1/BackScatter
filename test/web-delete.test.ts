@@ -309,3 +309,114 @@ describe('page: delete a trace from its row', () => {
     });
   });
 });
+
+// Keyboard focus after "Delete it" (web leftover): the next row, the one before for the last row, Add .sor files when no trace is
+// left; never the page itself (what document.activeElement is when the focused element is removed) or a row that went away.
+describe('page: where the keyboard focus goes after "Delete it"', () => {
+  // As a person with the keyboard does it: the button has the focus when it is pressed.
+  const key = (page: Page, label: string) => {
+    const b = page.byId('session-list').all().find((e) => e.getAttribute('aria-label') === label);
+    if (!b) throw new Error('no button ' + label);
+    b.focus();
+    b.click();
+  };
+  const del = async (page: Page, file: string) => {
+    key(page, `Delete ${file} from the server`);
+    await page.settle();
+    key(page, `Delete ${file} now`);
+  };
+  // The focused element: a row's button (named by its file), Add .sor files, or what else it is.
+  const focusIs = (page: Page): string => {
+    const a = page.active();
+    if (page.isBody(a)) return '(the page itself)';
+    if (a === page.byId('add-files')) return 'Add .sor files';
+    if (a.className.split(/\s+/).includes('trow')) {
+      const name = a.all().find((e) => e.className.split(/\s+/).includes('tname'));
+      return 'row ' + (name ? name.textContent : '?');
+    }
+    return `${a.tagName} ${a.getAttribute('aria-label') ?? a.textContent}`;
+  };
+  const three = async (page: Page) => {
+    for (const [f, s] of [['one.sor', 1], ['two.sor', 2], ['three.sor', 3]] as const) {
+      page.upload(f, shot(String(s), 10 + s));
+      await page.settle();
+    }
+  };
+
+  it('lands on the next row, on the one before for the last row, then on Add .sor files', async () => {
+    await withApp({}, async (a) => {
+      const page = loadPage(a, KEY);
+      await page.settle();
+      await three(page);
+      page.openRow('one.sor');
+      await page.settle();
+      await del(page, 'two.sor');
+      await page.settle();
+      assert.deepEqual(await list(a), ['one.sor', 'three.sor']);
+      assert.equal(focusIs(page), 'row three.sor', 'the next row');
+      await del(page, 'three.sor');
+      await page.settle();
+      assert.equal(focusIs(page), 'row one.sor', 'the last row went: the one before it');
+      assert.equal(page.byId('trace-file').textContent, 'one.sor', 'still open');
+      await del(page, 'one.sor');
+      await page.settle();
+      assert.deepEqual(await list(a), []);
+      assert.equal(page.byId('trace-file').textContent, '', 'nothing is open');
+      assert.equal(focusIs(page), 'Add .sor files', 'no trace left');
+    });
+  });
+
+  it('deleting the open trace: the focus is on the row of the trace that opens, and stays there while it opens', async () => {
+    await withApp({}, async (a) => {
+      const page = loadPage(a, KEY);
+      await page.settle();
+      await three(page);
+      page.openRow('two.sor');
+      await page.settle();
+      await del(page, 'two.sor');
+      await page.settle();
+      assert.equal(page.byId('trace-file').textContent, 'three.sor', 'the next trace opened');
+      assert.equal(focusIs(page), 'row three.sor');
+    });
+  });
+
+  it('while the delete is on its way the focus waits on the row being deleted, not on the page', async () => {
+    await withApp({}, async (a) => {
+      const page = loadPage(a, KEY, { link: (m, url) => (m === 'DELETE' && url.includes('/v1/traces/') ? { delayMs: 400 } : undefined) });
+      await page.settle();
+      await three(page);
+      await del(page, 'one.sor');
+      await page.settle({ held: false });
+      assert.match(page.byId('session-list').textContent, /Deleting/, 'the delete is on its way');
+      assert.equal(focusIs(page), 'row one.sor');
+      await page.settle();
+      assert.equal(focusIs(page), 'row two.sor', 'then the next row');
+    });
+  });
+
+  it('a person who moved to another control while the delete was on its way keeps the focus there', async () => {
+    await withApp({}, async (a) => {
+      const page = loadPage(a, KEY, { link: (m, url) => (m === 'DELETE' && url.includes('/v1/traces/') ? { delayMs: 400 } : undefined) });
+      await page.settle();
+      await three(page);
+      await del(page, 'three.sor');
+      await page.settle({ held: false });
+      page.byId('note').focus();
+      await page.settle();
+      assert.deepEqual(await list(a), ['one.sor', 'two.sor']);
+      assert.equal(page.active(), page.byId('note'), 'not taken back to the list');
+    });
+  });
+
+  it('a refused delete leaves the focus on its own row', async () => {
+    await withApp({}, async (a) => {
+      const page = loadPage(a, KEY, { link: (m, url) => (m === 'DELETE' && url.includes('/v1/traces/') ? { status: 403 } : undefined) });
+      await page.settle();
+      await three(page);
+      await del(page, 'two.sor');
+      await page.settle();
+      assert.match(page.byId('file-msg').textContent, /^Not deleted: /);
+      assert.equal(focusIs(page), 'row two.sor');
+    });
+  });
+});

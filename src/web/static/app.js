@@ -986,12 +986,22 @@
   }
   // Delete a trace from the server (DELETE /v1/traces/:id, which needs the locate scope): the row's Delete asks first, in the
   // row itself, and only "Delete it" sends the request. Then the row leaves the list, the count of traces kept is read again,
-  // and when it was the open trace the next one in the list opens (none left: nothing is open).
+  // and when it was the open trace the next one in the list opens (none left: nothing is open). The keyboard focus follows:
+  // on the row being deleted while the request is on its way, then on the next row (the one before, for the last row), or on
+  // Add .sor files when no trace is left; never on the page itself or on a row that went away.
   var delAsk = null;
   // Delete is offered only when the server says this credential may delete (the locate scope in /v1/status)
   function mayDelete() {
     var a = state.status && state.status.auth;
     return !!(a && Array.isArray(a.scopes) && a.scopes.indexOf('locate') >= 0);
+  }
+  // The focus to the row button of trace `id` (else Add .sor files), only when it is in the trace list or was lost with a row
+  // the list no longer has (it is then on the page itself): a person who moved on to another control keeps it.
+  function focusInList(id) {
+    var a = document.activeElement, ul = $('session-list');
+    if (a && a !== document.body && !ul.contains(a)) return;
+    var b = id ? ul.querySelector('[data-k="t' + id + '"]') : null;
+    (b || $('add-files')).focus();
   }
   function askDelete(id) { delAsk = id; renderSession(); }
   function keepTrace() { delAsk = null; renderSession(); }
@@ -1005,6 +1015,7 @@
     ent.deleting = true;
     clear($('file-msg'));
     renderSession();
+    focusInList(id);
     return api('/v1/traces/' + id, { method: 'DELETE' }).then(function () { return deleted(id, name, at); }, function (err) {
       ent.deleting = false;
       // already gone from the server: the same end as a delete
@@ -1030,11 +1041,12 @@
     renderDrop();
     api('/v1/status').then(function (s) { setStatus(s); renderDrop(); }, function () { });
     showDeleted(name);
+    var rest = realSession();
+    var next = rest.length ? rest[Math.min(Math.max(at, 0), rest.length - 1)] : null;
+    focusInList(next ? next.id : null);
     if (!wasOpen) return;
     // nothing of the deleted trace stays on screen, even when the next one fails to open
     closeTrace();
-    var rest = realSession();
-    var next = rest.length ? rest[Math.min(Math.max(at, 0), rest.length - 1)] : null;
     if (next) return openTrace(next.id).then(function () { showDeleted(name); });
   }
   // Said in the message box, beside whatever else is there (an error opening the next trace stays): once.
@@ -1295,7 +1307,8 @@
         sub = [x.nm + ' nm', [x.cableId, x.fiberId].filter(Boolean).join(' / '), traceRowEnds(x.endM, x.lengthM)].filter(Boolean).join(', ');
       }
       var unsent = x.id && x.id in state.expUnsent ? state.expUnsent[x.id] : undefined;
-      var b = h('button', { type: 'button', class: 'trow', 'aria-current': cur ? 'true' : null, disabled: pending },
+      // (data-k: the keyboard focus stays on a row's button when the list is drawn again)
+      var b = h('button', { type: 'button', class: 'trow', 'aria-current': cur ? 'true' : null, disabled: pending, 'data-k': pending ? null : 't' + x.id },
         h('span', { class: 'tname', text: x.fileName, title: x.fileName }), badge,
         sub ? h('span', { class: 'tsub' + (x.state === 'error' ? ' t-bad' : ''), text: sub }) : null,
         unsent !== undefined ? h('span', { class: 'tsub t-bad t-unsaved', text: (unsent === null ? 'Length cleared' : 'Length ' + D(unsent)) + ' not saved: sent again before the next action' }) : null,
@@ -1357,9 +1370,10 @@
     var ids = cableGroup(realSession().map(function (x) { return x.id; }));
     $('tl-cable').hidden = ids.length < 2;
     $('tl-cable').disabled = !!(state.cable && state.cable.busy);
+    // (the same control drawn again: no scrolling, the person may have scrolled the page away from it)
     if (keepFocus) {
       var again = ul.querySelector('[data-k="' + keepFocus + '"]');
-      if (again) again.focus();
+      if (again) again.focus({ preventScroll: true });
     }
   }
   function dropPending(p) {
