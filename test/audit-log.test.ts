@@ -614,3 +614,28 @@ describe('MCP records (whole-branch audit, tools finding 5)', () => {
     }
   });
 });
+
+describe("an administrator's account changes and the deletion of all of a caller's traces (backbone step I9)", () => {
+  it('keep the account id and its new status only in their fixed shapes: no email, name or other value rides along', () => {
+    const out = sink();
+    const s = openAudit(null, { stdout: out });
+    const id = '0b7c2d4e-1f2a-4b3c-8d9e-0123456789ab';
+    s.write({ action: 'erase', person_id: id, account: 'erased', ok: true, count: 2 });
+    s.write({ action: 'person_status', person_id: id, account: 'disabled', ok: true });
+    s.write({ action: 'people_list', count: 3 });
+    s.write({ action: 'delete', count: 5 });
+    // Values a client or a row could choose: an email as the id, an upper-case id, a status outside the list, extra keys.
+    s.write({ action: 'person_status', person_id: 'boss@example.net', account: 'deleted' as never, ...({ email: 'boss@example.net', name: 'Boss' } as object) });
+    s.write({ action: 'erase', person_id: id.toUpperCase() });
+    s.close();
+    const recs = out.json().map(({ ts: _ts, log: _log, ...r }) => r);
+    assert.deepEqual(recs, [
+      { action: 'erase', person_id: id, account: 'erased', ok: true, count: 2 },
+      { action: 'person_status', person_id: id, account: 'disabled', ok: true },
+      { action: 'people_list', count: 3 },
+      { action: 'delete', count: 5 },
+      { action: 'person_status' },
+      { action: 'erase' },
+    ]);
+  });
+});

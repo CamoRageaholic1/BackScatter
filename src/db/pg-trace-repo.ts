@@ -378,8 +378,11 @@ export class PgTraceRepo implements TraceRepo {
         const keep = await this.carried(p, w, prev, sha256, bytes, mine, opts.inherit);
         const r = await this.db.transaction(async (tx) => {
           // Lock order, the same in every transaction here: the principal, its trace row, the blob row, the blob's lock.
-          const { rows: owner } = await tx.query<{ id: string }>(SQL.PRINCIPAL_LOCK, [w.owner]);
+          const { rows: owner } = await tx.query<{ id: string; status: string }>(SQL.PRINCIPAL_LOCK, [w.owner]);
           if (!owner[0]) throw new StaleOwner();
+          // Admitted before an administrator turned the account off or erased it: nothing is stored (an erase deletes the
+          // traces after it sets the status, so this upload cannot leave one behind it).
+          if (owner[0].status !== 'active') throw new ServiceError(403, 'account_disabled', 'This account is turned off on this service. Ask the administrator.');
           const { rows: cur } = await tx.query<{ version: number | string; sha256: string; live: boolean }>(SQL.TRACE_LOCK, [this.t(), w.org, w.owner, id]);
           const now = cur[0] ?? null;
           // The row is not the one inherit decided on: another write got in first.
@@ -573,6 +576,65 @@ export class PgTraceRepo implements TraceRepo {
       }
     }
     return r.live;
+  }
+
+  /** Delete every trace of this principal, expired or not, and the files only it used. Returns how many rows went. */
+  async deleteAll(p: Principal): Promise<number> {
+    const w = await this.who(p, false);
+    if (!w) return 0;
+    return (await this.deleteOwned(w)).traces;
+  }
+
+  /**
+   * An administrator's erase (src/db/people.ts): every trace of the organization's principal `ownerId`, as deleteAll.
+   * `files` counts the blob files removed (bytes another principal still uses are kept).
+   */
+  async deleteAllOf(orgSlug: string, ownerId: string): Promise<{ traces: number; files: number }> {
+    const org = await this.orgOf(orgSlug);
+    if (!org) throw new Error('trace store: the organization is not in the database');
+    return this.deleteOwned({ org, owner: ownerId });
+  }
+
+  /**
+   * In transactions of at most 500 rows, each under the owner's lock (PRINCIPAL_LOCK, the order of an upload: the
+   * principal, its trace rows, then the blob rows sorted): delete the rows, take each file's count down by the rows that
+   * used it, and drop the blob row at zero when no trace names the bytes (as the retention sweep does). The files go
+   * after each commit under the blob rule (releaseBlob), so another principal's upload of the same bytes meanwhile keeps
+   * them; a file that cannot be removed now has no row, so nothing reads it, and the sweep's orphan pass removes it later.
+   */
+  private async deleteOwned(w: Who, batch = 500): Promise<{ traces: number; files: number }> {
+    let traces = 0;
+    let files = 0;
+    for (;;) {
+      const r = await this.db.transaction(async (tx) => {
+        await tx.query(SQL.PRINCIPAL_LOCK, [w.owner]);
+        const { rows } = await tx.query<{ sha256: string }>(SQL.TRACE_DELETE_ALL, [this.t(), w.org, w.owner, batch]);
+        const per = new Map<string, number>();
+        for (const row of rows) per.set(row.sha256, (per.get(row.sha256) ?? 0) + 1);
+        const dropped: string[] = [];
+        for (const sha256 of [...per.keys()].sort()) {
+          const { rows: left } = await tx.query<{ refs: number | string }>(SQL.BLOB_UNREF_BY, [w.org, sha256, per.get(sha256)]);
+          if (!left[0] || Number(left[0].refs) > 0) continue;
+          const { rows: gone } = await tx.query(SQL.BLOB_DROP_UNUSED, [w.org, sha256]);
+          if (gone.length) dropped.push(sha256);
+          else {
+            const { rows: fixed } = await tx.query<{ refs: number | string }>(SQL.BLOB_RECOUNT, [w.org, sha256]);
+            this.warn(`trace store: a deletion found the reference count of a stored file (${sha256.slice(0, 12)}...) too low and set it to ${Number(fixed[0]?.refs ?? 0)}; the file is kept`);
+          }
+        }
+        return { n: rows.length, dropped };
+      });
+      traces += r.n;
+      for (const sha256 of r.dropped) {
+        this.cache.dropBytes(w.org, sha256);
+        try {
+          if (await this.releaseBlob(w.org, sha256)) files++;
+        } catch (err) {
+          this.warn(`trace store: the file of a deleted trace (${sha256.slice(0, 12)}...) could not be removed now (${errName(err)}); the retention sweep removes it later`);
+        }
+      }
+      if (r.n < batch) return { traces, files };
+    }
   }
 
   async heldBy(p: Principal): Promise<number> {

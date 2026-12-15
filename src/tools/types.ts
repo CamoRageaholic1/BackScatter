@@ -56,7 +56,7 @@ export interface ServiceCtx {
 }
 
 export interface AuditEvent {
-  action: 'upload' | 'ask' | 'review' | 'delete' | 'mcp_tool' | 'label' | 'event_add' | 'event_remove' | 'expected_length' | 'export' | 'compare' | 'cable' | 'terms_accept' | 'refused' | 'audit_recovered';
+  action: 'upload' | 'ask' | 'review' | 'delete' | 'mcp_tool' | 'label' | 'event_add' | 'event_remove' | 'expected_length' | 'export' | 'compare' | 'cable' | 'terms_accept' | 'refused' | 'audit_recovered' | 'people_list' | 'person_status' | 'erase';
   key_id?: string;
   /** AUTH_MODE=proxy: the signed-in account (email or sign-in name from the gate's signed token) */
   user?: string;
@@ -83,7 +83,7 @@ export interface AuditEvent {
   expected_length_m?: number | null;
   /** export: pdf, csv, sor, cable-pdf, cable-csv, plot-overview, plot-ends */
   format?: string;
-  /** review: how many observations, their kinds and the status (no model text) */
+  /** review: how many observations, their kinds and the status (no model text); delete of all traces, erase: how many traces were deleted; people_list: how many rows were shown */
   count?: number;
   kinds?: string[];
   status?: string;
@@ -104,6 +104,9 @@ export interface AuditEvent {
   labels_dropped?: Array<{ event_id: string; role: string }>;
   /** terms_accept: the version of the terms of use the person agreed to on the page (src/web/terms.ts) */
   terms_version?: string;
+  /** person_status / erase: the account an administrator changed (principals.id, never its email or name) and its new status */
+  person_id?: string;
+  account?: 'active' | 'disabled' | 'erased';
 }
 
 export type Surface = 'mcp' | 'agent';

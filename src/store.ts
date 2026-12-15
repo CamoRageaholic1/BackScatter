@@ -711,6 +711,28 @@ export class TraceStore {
     return had;
   }
 
+  /**
+   * Delete every trace of this owner, in memory and in PERSIST_DIR, expired or not (DELETE /v1/me/traces). Only this
+   * owner's entries and folder are touched. Returns how many traces there were.
+   */
+  deleteAll(owner: string): number {
+    if (!OWNER_RE.test(owner)) return 0;
+    const ids = new Set<string>();
+    for (const e of this.map.values()) if (e.owner === owner) ids.add(e.id);
+    if (this.opts.persistDir) {
+      try {
+        for (const f of readdirSync(join(this.opts.persistDir, owner))) {
+          const m = /^([a-f0-9]{16})\.(sor|json)$/.exec(f);
+          if (m) ids.add(m[1]);
+        }
+      } catch {
+        /* no folder: nothing on disk */
+      }
+    }
+    for (const id of ids) this.remove(owner, id);
+    return ids.size;
+  }
+
   private remove(owner: string, id: string): void {
     const k = this.key(owner, id);
     const e = this.map.get(k);

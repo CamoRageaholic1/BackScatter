@@ -240,6 +240,13 @@ describe('over HTTP: only an explicit admin gets past /v1/admin (here without a 
       assert.deepEqual([r.admin, r.code], [409, 'database_required'], 'past the scope check; the statistics need a database');
       const outcomes = await app.inject({ method: 'GET', url: '/v1/admin/stats/outcomes', headers: bearer(KEYS.adminOnly) });
       assert.deepEqual([outcomes.statusCode, outcomes.json().error.code], [409, 'database_required'], 'an admin-only key too');
+      // The people routes (backbone step I9) need the database too: without one there is no list of people.
+      for (const [method, url, payload] of [['GET', '/v1/admin/people', undefined], ['PATCH', '/v1/admin/people/00000000-0000-4000-8000-000000000000', { status: 'disabled' }], ['POST', '/v1/admin/people/00000000-0000-4000-8000-000000000000/erase', undefined]] as const) {
+        const p = await app.inject({ method, url, headers: bearer(KEYS.admin), ...(payload ? { payload } : {}) });
+        assert.deepEqual([p.statusCode, p.json().error.code], [409, 'database_required'], `${method} ${url}`);
+        const plain = await app.inject({ method, url, headers: bearer(KEYS.scoped), ...(payload ? { payload } : {}) });
+        assert.deepEqual([plain.statusCode, plain.json().error.code], [403, 'forbidden'], `${method} ${url} without admin`);
+      }
       const nothing = await app.inject({ method: 'GET', url: '/v1/admin/nothing-here', headers: bearer(KEYS.admin) });
       assert.deepEqual([nothing.statusCode, nothing.json().error.code], [404, 'not_found'], 'an admin path that is no route');
       assert.ok(r.scopes.includes('admin'));

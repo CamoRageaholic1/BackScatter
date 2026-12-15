@@ -132,7 +132,7 @@ describe('Legal dialog', () => {
   it('says what the logs hold: the audit log records the address on writes and refusals, the request log never does', async () => {
     const d = dialogOf(await pageWith());
     assert.match(d, /The server's request log records each request's method, path, result code and a request ID \(and the ID your software sent, if any\), and no IP address\./);
-    assert.match(d, /The audit log also records your IP address when you upload a trace file with the page or the API's upload call, delete one, change a label or event or set a trace's expected length, and when the server refuses a request \(for example /);
+    assert.match(d, /The audit log also records your IP address when you upload a trace file with the page or the API's upload call, delete one or all of yours, change a label or event or set a trace's expected length, and when the server refuses a request \(for example /);
     assert.match(d, /so that misuse can be traced\. A flood of refusals is not written one by one: it is cut to one record per address and reason a minute, plus a summary that names the addresses left out, so the log cannot be used to fill the disk\. Uploads sent through the AI tools \(MCP\) or together with an AI question are recorded without an address\./);
     assert.match(d, /The audit log is a file on the server or, when the server has no audit file, lines in the same output stream as the request log, so it is then kept as long as that stream is, addresses included\. While the audit file cannot be written, its records are copied to that stream too\. Neither log holds file names, file text, notes or keys\./);
     assert.ok(!d.includes('Logs never contain IP addresses') && !d.includes("The server's log holds no IP addresses"), 'the old sentences are gone');
@@ -340,6 +340,17 @@ describe('the Privacy text names what else is kept (whole-branch audit, web find
     assert.match(each, /On this server each count also names the account or key that made the request, and the server's administrators can see each person's counts\./);
     assert.match(each, /deleted after 1 day, and the daily totals after 30 days\./);
     for (const f of [base, { ...base, onDisk: true }]) assert.doesNotMatch(privacy(f), /counts how it is used/, 'nothing is counted without a database');
+  });
+  it('with a database: deleting all of one\'s traces leaves the person record; an administrator can turn it off or erase it, and what an erase removes (backbone step I9)', () => {
+    const db = { ...base, db: true, ttlMin: 365 * 1440, quota: 2000, bytesQuota: 2 * 1024 ** 3 };
+    for (const stats of [null, STATS, { ...STATS, perPerson: true }]) {
+      const p = privacy({ ...db, stats });
+      assert.doesNotMatch(p, /not deleted yet/, 'the old sentence is gone');
+      assert.match(p, /Deleting all your traces leaves this record\. An administrator can turn an account off, or erase it: that deletes its traces, the files only it used(?: and the record of each of its requests)?, and forgets its email, name, last day used and agreement to the terms; the account id stays, so the same sign-in is still refused\./);
+      assert.match(p, /The audit log records each time an administrator looks at the list of people or changes an account, by the account's id\./);
+      assert.equal(/and the record of each of its requests/.test(p), !!stats?.perPerson, 'the per-request records name someone only per person');
+    }
+    for (const f of [base, { ...base, onDisk: true }]) assert.doesNotMatch(privacy(f), /An administrator can turn an account off/, 'no accounts without a database');
   });
   it('reads the statistics settings from the configuration, with a database only', () => {
     const dir = mkdtempSync(join(tmpdir(), 'bsx-legal-stats-'));

@@ -186,3 +186,18 @@ export const OutcomeStatsQuery = z
     by: z.enum(['wavelength', 'pulse']).optional().default('wavelength').describe('One row per wavelength or per pulse width (snapped to the standard OTDR values)'),
   })
   .strict();
+
+export const PeopleQuery = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(10000).optional().default(1000).describe('At most this many rows, newest first'),
+    status: z.enum(['active', 'disabled', 'erased']).optional().describe('Only the accounts with this status'),
+  })
+  .strict();
+
+export const PersonParam = z.object({ personId: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/).describe('The account id from GET /v1/admin/people (a lower-case UUID)') });
+
+export const PersonStatusBody = z
+  .object({
+    status: z.enum(['active', 'disabled']).describe('disabled: refused on every request from the next one on (403 account_disabled); active: let in again. An erased account stays erased'),
+  })
+  .strict();
