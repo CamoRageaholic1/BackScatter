@@ -146,6 +146,8 @@ describe('Legal dialog', () => {
       auth_unavailable: /cannot check sign-ins/, audit_unavailable: /write its audit log/,
       // the upload budget (src/http/app.ts, BodyBudget): too many uploads at once, for the key or for the server
       too_many_uploads: /too many requests/, uploads_busy: /too many requests/,
+      // a write from a page that agreed to other terms than the server's (X-Terms-Version)
+      terms_outdated: /a change sent from a page opened under older terms/,
     };
     const src = readFileSync(join(process.cwd(), 'src/http/app.ts'), 'utf8');
     const codes = new Set([...src.matchAll(/refuse\(\d{3}, '([a-z_]+)'/g), ...src.matchAll(/fail\(\d{3}, '([a-z_]+)'/g)].map((m) => m[1]));

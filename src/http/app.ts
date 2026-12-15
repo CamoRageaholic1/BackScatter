@@ -669,6 +669,15 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       if (missing !== need) reply.header('connection', 'close');
       return refuse(403, 'forbidden', req.via === 'gate' ? `Your account is not allowed to do this here (it needs the "${missing}" permission). Ask the administrator.` : `This API key does not have the "${missing}" scope.`);
     }
+    // A page that agreed to other terms than this server's: its writes are refused before anything is done (a model call,
+    // an upload, a label), so a tab opened before the terms changed (an AI service turned on, another retention) cannot
+    // send data under the old ones before it shows the new terms; the 409 carries the current X-Terms-Version, which makes
+    // the page ask again. Only when the request says which version it agreed to (X-Terms-Version, which the page sends);
+    // a client that does not send it is not affected. Reads stay open. POST /v1/terms/accept checks its own body.
+    const agreed = req.headers['x-terms-version'];
+    if (agreed !== undefined && agreed !== termsVersion && req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS' && matched !== '/v1/terms/accept') {
+      return refuse(409, 'terms_outdated', `This page agreed to other terms than the current ones (version ${termsVersion}). Reload the page, read the current terms and agree again.`);
+    }
     // The audit file has been unwritable for a sustained period: what must be audited is refused until it can be written.
     if (AUDITED_ROUTE.test(`${req.method} ${matched}`) && audit.refusing()) {
       reply.header('retry-after', '5');

@@ -236,6 +236,9 @@
     if (termsHold(method, path)) return Promise.reject(termsError());
     var headers = { 'accept': opts.accept || 'application/json' };
     if (state.key) headers['authorization'] = 'Bearer ' + state.key;
+    // The terms this page shows and the person agreed to: the server refuses a write made under other terms (409
+    // terms_outdated), and its answer's X-Terms-Version then asks again (noteTermsOnServer).
+    if (termsVersion()) headers['x-terms-version'] = termsVersion();
     var body;
     if (opts.form) body = opts.form;
     else if (opts.json !== undefined) { headers['content-type'] = 'application/json'; body = JSON.stringify(opts.json); }
@@ -749,6 +752,7 @@
       xhr.open('POST', withUnit('/v1/traces'));
       xhr.setRequestHeader('accept', 'application/json');
       if (state.key) xhr.setRequestHeader('authorization', 'Bearer ' + state.key);
+      if (termsVersion()) xhr.setRequestHeader('x-terms-version', termsVersion());
       xhr.upload.onprogress = function (e) { if (e.lengthComputable && e.total > 0) ctx.progress(e.loaded / e.total); };
       xhr.upload.onload = function () { ctx.analyzing(); };
       xhr.onerror = function () { reject(bad('Could not reach the server. If your sign-in ended, reload the page.')); };

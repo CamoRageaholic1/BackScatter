@@ -249,7 +249,7 @@ export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string,
         rec.raw = Buffer.from(body);
         return { ok: false, status: link.status, type: 'basic', headers: { get: () => null }, json: async () => JSON.parse(body), blob: async () => Buffer.from(body) };
       }
-      const headers = { ...(opts.headers || {}), authorization: `Bearer ${key}` };
+      const headers = standInSent({ ...(opts.headers || {}), authorization: `Bearer ${key}` });
       const r = await app.inject({ method, url, headers, payload: opts.body });
       rec.status = r.statusCode;
       rec.raw = r.rawPayload;
@@ -271,6 +271,14 @@ export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string,
   const shellVersion = () => byId('tg-ver').textContent;
   const standIn = () => !/^\d{4}-\d{2}-\d{2}(?:\.\d{1,2})?\+[0-9a-f]{8}$/.test(shellVersion());
   const standInTerms = (h: Record<string, unknown>): Record<string, unknown> => (standIn() && 'x-terms-version' in h ? { ...h, 'x-terms-version': shellVersion() } : h);
+  // The other way: the page sends the version its shell shows (X-Terms-Version) and the server refuses a write under another
+  // one. A stand-in shell stands for the server's own version, so the header it sends is the server's version: left out
+  // here, which the server reads the same (no claim, no check). A served version is sent as it is.
+  const standInSent = (h: Record<string, string>): Record<string, string> => {
+    if (!standIn() || !('x-terms-version' in h)) return h;
+    const { 'x-terms-version': _v, ...rest } = h;
+    return rest;
+  };
   const standInStatus = (path: string, body: string): string => {
     if (!standIn() || path !== '/v1/status') return body;
     try {
@@ -318,7 +326,7 @@ export function loadPage(app: { inject: (o: any) => Promise<any> }, key: string,
           }
           // A Blob has a bytes() method of its own: only the stand-in's own { name, bytes } carries the bytes as data.
           const bytes = f.bytes instanceof Uint8Array ? f.bytes : new Uint8Array(await f.arrayBuffer!());
-          const r = await app.inject({ method: this.method, url, headers: { ...this.hdrs, authorization: `Bearer ${key}`, 'content-type': 'application/octet-stream' }, payload: Buffer.from(bytes) });
+          const r = await app.inject({ method: this.method, url, headers: standInSent({ ...this.hdrs, authorization: `Bearer ${key}`, 'content-type': 'application/octet-stream' }), payload: Buffer.from(bytes) });
           rec.status = r.statusCode; rec.raw = r.rawPayload;
           this.status = r.statusCode; this.responseText = r.body; this.responseURL = 'http://localhost' + this.url; this.replyHdrs = standInTerms(r.headers as Record<string, unknown>) as Record<string, string>;
           this.upload.onload?.();
