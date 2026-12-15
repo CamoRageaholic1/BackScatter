@@ -668,45 +668,69 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       }
       reply.raw.once('close', held.release);
       if (mcpChunked) req.bodyHold = { reserved: first, grow: held.grow };
-      watchStall(req, reply, held.release);
+      watchProgress(req, reply, held.release);
     }
   });
 
   /**
-   * A counted body that makes no progress (no byte read from its connection) for BODY_STALL_MS is dropped: 408 body_stalled
-   * with Connection: close when nothing has been answered yet, the connection closed, its share given back. So declared but
-   * unsent bodies cannot hold the budget for REQUEST_TIMEOUT_MS. A body that keeps arriving, however slowly, is not
-   * touched; once it has all arrived the watch ends. (An injected request has no socket to watch.)
+   * A counted body must keep arriving. It is dropped when its connection delivers less than BODY_MIN_KB_PER_S (16 KB a
+   * second by default) on average over the last BODY_STALL_MS (30 s), or nothing at all over it when that floor is 0. So
+   * neither a declared but unsent body nor one that trickles in (a byte every few seconds) can hold its share of the budget
+   * until REQUEST_TIMEOUT_MS. Dropped: 408 body_stalled with Connection: close when nothing has been answered yet, with the
+   * headers every other answer carries (request id, terms version, CORS for an allowed origin, the security headers),
+   * audited as a refusal; then the connection is closed and its share given back. The first judgement comes one window
+   * after the body was counted; once the body has all arrived, or an answer has been sent, the watch ends. (An injected
+   * request has no socket to watch.)
    */
-  function watchStall(req: FastifyRequest, reply: FastifyReply, release: () => void): void {
+  function watchProgress(req: FastifyRequest, reply: FastifyReply, release: () => void): void {
     const sock = req.raw.socket as (typeof req.raw.socket & { bytesRead?: number }) | undefined;
     if (!sock || typeof sock.bytesRead !== 'number') return;
-    const stallMs = config.bodies.stallMs;
-    let lastRead = sock.bytesRead;
-    let lastAt = Date.now();
+    const windowMs = config.bodies.stallMs;
+    const floor = config.bodies.minBytesPerS;
+    const tickMs = Math.min(5000, Math.max(100, Math.floor(windowMs / 4)));
+    // Readings of the connection's byte count, oldest first: the newest one at least a window old, and every one after it.
+    const seen: Array<{ at: number; read: number }> = [{ at: Date.now(), read: sock.bytesRead }];
+    let lastTick = Date.now();
     const timer = setInterval(() => {
       if (req.raw.complete || sock.destroyed) {
         clearInterval(timer);
         return;
       }
-      if (sock.bytesRead !== lastRead) {
-        lastRead = sock.bytesRead;
-        lastAt = Date.now();
-        return;
-      }
-      if (Date.now() - lastAt < stallMs) return;
+      const now = Date.now();
+      const late = now - lastTick > 2 * tickMs;
+      lastTick = now;
+      seen.push({ at: now, read: sock.bytesRead });
+      while (seen.length > 1 && now - seen[1].at >= windowMs) seen.shift();
+      // A tick that comes late (the event loop was busy) only records: the socket has not been read since it was free, so
+      // what the client sent meanwhile is not counted yet. The next tick judges.
+      if (late) return;
+      const spanMs = now - seen[0].at;
+      if (spanMs < windowMs) return;
+      const got = sock.bytesRead - seen[0].read;
+      const need = Math.max(1, Math.ceil((floor * spanMs) / 1000));
+      if (got >= need) return;
       clearInterval(timer);
       release();
-      req.log.info({ stalled_ms: Date.now() - lastAt }, 'request body stalled: dropped');
+      req.log.info({ window_ms: spanMs, received_bytes: got, needed_bytes: need }, got === 0 ? 'request body stalled: dropped' : 'request body too slow: dropped');
       const res = reply.raw;
       if (res.headersSent) {
         sock.destroy();
         return;
       }
-      const body = JSON.stringify(errBody('body_stalled', `The request body stopped arriving (nothing for ${Math.round(stallMs / 1000)} s), so the request was dropped. Send it again.`, req));
-      res.writeHead(408, { ...secHeaders, 'content-security-policy': JSON_CSP, 'x-request-id': req.id, 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(body), connection: 'close' });
+      auditRefusal(req, 408, 'body_stalled');
+      const secs = Math.round(spanMs / 1000);
+      const message =
+        got === 0
+          ? `The request body stopped arriving (nothing for ${secs} s), so the request was dropped. Send it again.`
+          : `The request body arrived too slowly (${Math.round(got / 1024)} KB in ${secs} s, under the ${floor / 1024} KB a second this server needs), so the request was dropped. Send it again, on a better connection if you can.`;
+      const body = JSON.stringify(errBody('body_stalled', message, req));
+      // What the request pipeline already put on the answer (x-request-id, x-terms-version, x-client-request-id, CORS),
+      // then what onSend adds to every answer, as an error sent through Fastify would carry.
+      const headers: Record<string, string | number | string[]> = {};
+      for (const [k, v] of Object.entries(reply.getHeaders())) if (v !== undefined) headers[k] = v;
+      res.writeHead(408, { ...headers, ...secHeaders, 'content-security-policy': JSON_CSP, 'x-request-id': req.id, 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(body), connection: 'close' });
       res.end(body, () => sock.destroy());
-    }, Math.min(5000, Math.max(100, Math.floor(stallMs / 4))));
+    }, tickMs);
     timer.unref();
     reply.raw.once('close', () => clearInterval(timer));
   }
