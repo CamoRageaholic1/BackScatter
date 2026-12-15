@@ -34,6 +34,10 @@ export interface LegalFacts {
   gate: GatePreset | null;
   /** The account services a person signs in with behind the gate, when the configuration says (AUTH_PROXY=oidc, iap). */
   idp: Array<'Microsoft' | 'Google'>;
+  /** LEGAL_NAME: who offers this copy (checked at startup: letters, digits, spaces and . , & ' ( ) - only). */
+  vendor: string;
+  /** CONTACT_EMAIL: where to write about the terms, a person's data or a security problem (checked at startup). */
+  contact: string;
 }
 
 export function legalFacts(config: Config): LegalFacts {
@@ -49,6 +53,8 @@ export function legalFacts(config: Config): LegalFacts {
     auth: config.auth.mode,
     gate: config.auth.mode === 'proxy' && config.auth.gate ? config.auth.gate.preset : null,
     idp: idpOf(config),
+    vendor: config.legal.name,
+    contact: config.legal.contact,
   };
 }
 
@@ -194,14 +200,24 @@ function notice(f: LegalFacts): string {
     : `${keep} No cookies, no tracking, no ads.`;
 }
 
+/** Text for the page: the configuration checks both settings, and this escapes them all the same. */
+function esc(t: string): string {
+  return t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+/** Who offers this copy: the party to the terms, named in the summary, the liability clause and the license grant. */
+const vendor = (f: LegalFacts): string => esc(f.vendor);
+/** The contact address as a mail link. */
+const contact = (f: LegalFacts): string => `<a href="mailto:${esc(f.contact)}">${esc(f.contact)}</a>`;
+
 /** The slots this server's settings fill (every slot but the version), in the order they are digested. */
-const FILLED: Record<string, (f: LegalFacts) => string> = { retention, ai, access, cookies, notice };
+const FILLED: Record<string, (f: LegalFacts) => string> = { retention, ai, access, cookies, notice, vendor, contact };
 
 /**
  * The terms version this server asks a person to agree to: TERMS_VERSION (the fixed wording, pinned in
  * test/legal-terms.test.ts), then `+` and 8 hex of the sha256 of the texts its settings fill in (where traces are kept and
- * for how long, the AI service, who can get in, the cookies, the notice). A setting that changes what the Privacy section
- * says (an AI service turned on, a database, another retention) is a new version, so the page asks again and the
+ * for how long, the AI service, who can get in, the cookies, the notice, who offers this copy and the contact). A setting
+ * that changes what the terms or the Privacy section say (an AI service turned on, a database, another retention, another
+ * LEGAL_NAME or CONTACT_EMAIL) is a new version, so the page asks again and the
  * terms_accept record names the text that was shown.
  */
 export function termsVersionOf(f: LegalFacts): string {

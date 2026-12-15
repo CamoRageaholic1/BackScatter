@@ -101,6 +101,12 @@ export interface Config {
   /** PUBLIC_URL: the https origin people open (no path), or null. Used for the Canonical line of /.well-known/security.txt. */
   publicUrl: string | null;
   /**
+   * Who offers this copy of BackScatteR, for the terms of use and the Legal dialog (LEGAL_NAME, default CamoZeroDay) and
+   * where to write about the terms, a person's data or a security problem (CONTACT_EMAIL, also the Contact line of
+   * /.well-known/security.txt). Plain text, checked at startup, so neither can carry markup into the page.
+   */
+  legal: { name: string; contact: string };
+  /**
    * The analysis worker pool (src/tools/analyze-pool.ts): uploads, reloads of persisted traces and cable batches. Per key at
    * most perKey jobs in flight and runningPerKey running (workers - 1, at least 1, so one key cannot hold every worker; in
    * the no-key modes, where everyone is one owner, every worker).
@@ -404,6 +410,8 @@ const EnvSchema = z.object({
   MCP_FILE_ROOT: optStr,
   CORS_ORIGINS: listStr,
   PUBLIC_URL: optStr,
+  LEGAL_NAME: optStr,
+  CONTACT_EMAIL: optStr,
   RATE_LIMIT_PER_MIN: intStr(120, 1, 100000),
   RATE_LIMIT_BURST: intStr(60, 1, 100000),
 });
@@ -682,6 +690,12 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     }
   }
 
+  // Who offers this copy, and the contact address: plain text for the terms, the Legal dialog and security.txt.
+  const legalName = e.LEGAL_NAME ?? DEFAULT_LEGAL_NAME;
+  if (!LEGAL_NAME_RE.test(legalName)) issues.push('LEGAL_NAME must be 1 to 80 letters, digits, spaces and . , & \' ( ) - (the name of the person or company offering this copy)');
+  const contact = e.CONTACT_EMAIL ?? DEFAULT_CONTACT_EMAIL;
+  if (!CONTACT_EMAIL_RE.test(contact)) issues.push(`CONTACT_EMAIL "${contact.slice(0, 80)}" must be one email address like security@example.com`);
+
   // Paths
   const absOrNull = (p: string | null) => (p ? (isAbsolute(p) ? p : resolve(process.cwd(), p)) : null);
   const persistDir = absOrNull(e.PERSIST_DIR);
@@ -767,6 +781,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     traceStore: dbStore ? 'database' : persistDir ? 'disk' : 'memory',
     ignoredStoreSettings,
     publicUrl,
+    legal: { name: legalName, contact },
     analyze: { workers: e.ANALYZE_WORKERS, timeoutMs: e.ANALYZE_TIMEOUT_MS, queue: e.ANALYZE_QUEUE, perKey: e.ANALYZE_PER_KEY, runningPerKey: sharedOwner ? e.ANALYZE_WORKERS : Math.max(1, e.ANALYZE_WORKERS - 1) },
     measure: sharedOwner
       ? { workers: e.ANALYZE_WORKERS, timeoutMs: MEASURE_TIMEOUT_MS, deadlineMs: measureDeadlineMs, queue: measureQueue, perKey: null, runningPerKey: e.ANALYZE_WORKERS, fairBy: 'request', work: null }
@@ -942,6 +957,14 @@ function databaseSettings(e: z.infer<typeof EnvSchema>, issues: string[], prod: 
 
 /** An organization's name (ORG_SLUG): the orgs.slug check in migrations/0001_init.sql. */
 const ORG_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+/** LEGAL_NAME when unset: the maker's handle, so the terms name no person unless the operator sets one. */
+export const DEFAULT_LEGAL_NAME = 'CamoZeroDay';
+/** CONTACT_EMAIL when unset: the maker's security mailbox (SECURITY.md). */
+export const DEFAULT_CONTACT_EMAIL = 'security@osisekfamily.com';
+// Letters (any script), digits, spaces and a few marks: no < > " ; or line break can reach the page or security.txt.
+const LEGAL_NAME_RE = /^(?=.*\S)[\p{L}\p{N} .,&'()-]{1,80}$/u;
+// One plain address: no spaces, quotes, angle brackets, commas or line breaks; a dot in the domain.
+const CONTACT_EMAIL_RE = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/;
 /** Settings read only with a database; without one they change nothing (named in a startup warning). */
 const DATABASE_ONLY_SETTINGS = ['ORG_SLUG', 'DB_MIGRATE', 'BLOB_DIR', 'TRACE_RETENTION_DAYS', 'TRACE_QUOTA_PER_PERSON', 'TRACE_BYTES_PER_PERSON', 'PEOPLE_MAX'];
 /** The memory store's cap on entries: with a database there is no such store (the analysis cache is held to TRACE_MAX_MB). */
@@ -1314,6 +1337,7 @@ export function redactedConfig(c: Config): Record<string, unknown> {
     // Only whether one is configured, and only when it is (so a service without one prints exactly what it printed before).
     ...(c.database ? { database: 'configured', store: { org: c.database.orgSlug, migrate: c.database.migrate, retentionDays: c.database.retentionDays, quotaPerPerson: c.database.quotaPerPerson, bytesPerPerson: c.database.bytesPerPerson, peopleMax: c.database.peopleMax } } : {}),
     publicUrl: c.publicUrl,
+    legal: c.legal,
     ai: { provider: c.ai.provider, model: c.ai.model, api: agentApi(c), maxSteps: c.ai.maxSteps, keySet: !!c.ai.apiKey },
     mcpFileRoot: c.mcpFileRoot ? 'set' : 'unset',
     corsOrigins: c.corsOrigins,
