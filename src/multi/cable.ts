@@ -15,6 +15,7 @@ import type { AnalyzedTrace, TraceEvent } from '../contract.js';
 import { cleanText } from '../tools/sanitize.js';
 import { addStep, EPS, f1, f2, fm, isReflective, mad, median, shotInfo, traceRef, usableEvents, type ShotInfo, type Step } from './common.js';
 import { DEFAULTS } from './sources.js';
+import { continuityOf } from '../trace/continuity.js';
 
 export interface CableOptions {
   /** expected fiber length from the fiber start (display metres), e.g. from the as-built */
@@ -43,6 +44,11 @@ export interface CableRow {
   worstEvent: { eventId: string; xM: number; fiberM: number; lossDb: number; type: TraceEvent['type'] } | null;
   eventCount: number;
   status: 'reaches-end' | 'short' | 'long' | 'no-end' | 'unknown';
+  /** a short fiber's break the trace cannot place closer than a stretch: display m, the shot's +/- at each side (set by src/tools/workbench.ts cable) */
+  rangeFromM?: number;
+  rangeToM?: number;
+  /** where the expected length ends on this trace's own scale (display m: its launch cable end plus the length, converted to this trace's IOR); the one end the status and the range are both judged at */
+  expectedEndM?: number;
   /** filled by the pass/fail module */
   passFail: null;
   flags: string[];
@@ -157,10 +163,26 @@ export function cableSummary(traces: AnalyzedTrace[], opts: CableOptions = {}): 
     addStep(steps, 'Expected fiber length', exp, 'm', `not given: the longest group (${group.length} of ${lens.length} fibers within ${fm(tolAt(top))} of ${fm(top)}) is taken to reach the far end; median ${fm(exp)}`);
     if (group.length < lens.length) warn(`No expected length given: the ${group.length} longest fiber(s) (about ${fm(exp)}) are assumed to reach the far end. Pass the length from the as-built to be sure.`);
   }
-  for (const r of rows) {
-    if (r.lengthM === null || exp === null || tolEnd === null) continue;
+  rows.forEach((r, i) => {
+    if (r.lengthM === null || exp === null || tolEnd === null) return;
     r.status = r.lengthM < exp - tolEnd ? 'short' : r.lengthM > exp + tolEnd ? 'long' : 'reaches-end';
-  }
+    // Cannot tell (src/trace/continuity.ts, the decision /v1/ask makes at the same expected end): the trace does not
+    // show the fiber reaching the far end and does not show a break either. Neither reaches nor short: status
+    // unknown, flagged, and the batch grades it as not graded. The expected end is on this trace's own scale: the
+    // fiber start (the launch cable end /v1/ask measures from) plus the expected length.
+    const t = traces[i];
+    const launchM = t.launch?.detected && Number.isFinite(t.launch.xM) && (t.launch.xM as number) > 0 ? (t.launch.xM as number) : 0;
+    r.expectedEndM = launchM + exp / scaleOf(infos[i]);
+    const c = continuityOf(t, r.expectedEndM);
+    if (r.status !== 'long' && c === 'cannot_tell') {
+      r.status = 'unknown';
+      if (!r.flags.includes('far-end-not-confirmed')) r.flags.push('far-end-not-confirmed');
+    } else if (c === 'break') {
+      // A break the way /v1/ask decides it is short, whatever the batch's tolerance says (it is widened by the widest pulse
+      // in the batch, so a narrow-pulse fiber among wide ones would read as reaching).
+      r.status = 'short';
+    }
+  });
 
   // ── points: short ends and large losses, by distance from the fiber start
   const pts: Pt[] = [];

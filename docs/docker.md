@@ -20,7 +20,11 @@ open http://127.0.0.1:8080      # no key: Compose runs AUTH_MODE=local, which an
 `AUTH_MODE=apikey` and `API_KEYS=...` in `.env`. Online, behind Entra ID or Google sign-in, use
 `AUTH_MODE=proxy`: see [auth.md](auth.md).
 
+**Keep the port on `127.0.0.1`.** In `local` mode the check on the connection is only "a private or loopback address", because a container cannot see who really connected: Docker Desktop forwards every connection from a private address, and on Linux a device on your network that reaches a port published on all interfaces keeps its own `192.168.x.x` address, then sends `Host: localhost` and is let in with no key. What keeps other machines out is the `127.0.0.1:` in `ports: ["127.0.0.1:8080:8080"]`. Do not remove it, and do not start the image with `docker run -p 8080:8080` in `local` mode; to serve other machines use `AUTH_MODE=apikey` (with `API_KEYS`) or `proxy`. The service prints an info line, `AUTH_MODE=local is bound to HOST=0.0.0.0 and accepts any peer on a private network address. Check how the container's port is published ...`, at startup in a container; it is the same with Compose and with `docker run -p`, so it cannot tell you which you have: check the `ports:` line. Details and what we could not test: [auth.md](auth.md#on-your-computer-auth_modelocal).
+
 `docker compose ps` should show the service healthy. Logs: `docker compose logs -f`. Stop: `docker compose down`.
+
+**Stopping.** On `SIGTERM` the service stops taking requests, lets running ones finish and ends what is left at `SHUTDOWN_DEADLINE_MS` (200 s by default, [operations.md](operations.md#stopping)). `docker stop` waits only 10 s before it kills the container, which would cut a running ask with no answer and no audit record. The Compose file sets `stop_grace_period: 240s` (the deadline plus 40 s). With plain Docker use `docker stop -t 240 <container>` (or `docker run --stop-timeout 240`). If you raise `AGENT_DEADLINE_MS`, `REVIEW_DEADLINE_MS` or `ANALYZE_*`, use the new deadline plus 40 s in both. With nothing running, it stops in well under a second.
 
 ## The CLI in the container
 
@@ -42,7 +46,7 @@ Put a key in a file under `./secrets` and point at it from `.env`, for example `
 ## Behind a TLS-inspecting proxy
 
 If `npm ci` fails during the build with a certificate error, pass the proxy's CA as a build secret (used
-for that step only, never stored in the image):
+for `npm ci` and for the `apk upgrade` step in the runtime stage, never stored in a layer):
 
 ```sh
 docker build --secret id=build_ca,src=/path/to/corp-ca.pem -t backscatter-api:local .
@@ -50,8 +54,37 @@ docker build --secret id=build_ca,src=/path/to/corp-ca.pem -t backscatter-api:lo
 
 ## Notes
 
-- The container runs with `ENVIRONMENT=production`: API keys are required and test-only settings are refused.
+- The container runs with `ENVIRONMENT=production`: API keys are required in `apikey` mode (`local` and `lan` take none; `proxy` takes them optionally) and test-only settings are refused. The AI client reaches only `api.anthropic.com` or Bedrock Mantle, or a host you name in `AI_ALLOWED_HOSTS`.
 - `secrets/` and `.env` stay on your machine; `.dockerignore` keeps them out of the image and `.gitignore` keeps
   them out of git.
 - The image carries no customer data. Traces live in memory and are dropped after `TRACE_TTL_MIN` unless you set `PERSIST_DIR` to a volume.
 - The image carries `/app/LICENSE` and `/app/THIRD-PARTY-NOTICES.txt`, written during the build from the packages it ships.
+- The image carries `/app/sbom.cdx.json`, a CycloneDX software bill of materials of the npm packages it ships (the runtime packages only, listed from the pruned `node_modules`). Read it with `docker run --rm --entrypoint cat backscatter-api /app/sbom.cdx.json`. `npm run sbom` makes the same list from the lockfile without a Docker build, and `node scripts/check-sbom.mjs sbom.cdx.json node_modules` checks an SBOM against an installed `node_modules` (every package present, nothing extra). It does not list the Alpine and Node layers, the vendored engine or the fonts. Those come from the base image, which the Dockerfile pins by digest (`node:22-alpine@sha256:...`), except for three Alpine packages that float (see [The base image and its licenses](#the-base-image-and-its-licenses)). To move the pin, look the tag up again and change both `FROM` lines (the Dockerfile header has the command). What the OS layer really carries is read from the built image: `docker run --rm --entrypoint apk backscatter-api info -v`.
+
+## CI image job
+
+`.forgejo/workflows/ci.yml` has an optional `image` job that builds this Dockerfile, checks the pin and the image's SBOM against its `node_modules`, prints the image's OS packages (`apk info -v`) and the OpenSSL and zlib inside Node in the log, scans the image with Trivy and removes the image tag it made (one tag per run, removed even when a step fails). It is skipped unless the repository variable `CI_IMAGE_JOB` is `true`, because an ordinary job container has no Docker. What it needs:
+
+- a docker CLI with buildx in the job image (the Dockerfile uses BuildKit's `RUN --mount=type=secret`), and the host's Docker socket, which the runner mounts into job containers with `container.docker_host: automount` in its `config.yml`;
+- a `runs-on` label for it. Do not put that on the label other jobs use;
+- outbound HTTPS to Docker Hub (the base image), `dl-cdn.alpinelinux.org` (the build's `apk upgrade`) and the Trivy hosts listed at the top of the workflow.
+
+What it costs: a mounted Docker socket gives every job on that runner root on the runner's VM. Give the runner a label of its own for this job, keep it away from repositories you do not trust, and run `docker builder prune` on the VM now and then, because build cache stays on the host.
+
+## The base image and its licenses
+
+The image is built on the official `node:22-alpine` image, pinned by digest in the [Dockerfile](../Dockerfile). A Docker image hands over everything in it, so the image carries more than this repository's code and the npm packages.
+
+The build upgrades three Alpine packages that the pinned base still ships with published fixes outstanding: `libcrypto3` and `libssl3` (OpenSSL) and `zlib`. Node.js uses its own bundled OpenSSL and zlib, so the service does not load them; they are upgraded so the image carries no package with a known fix outstanding. That step needs the Alpine package mirror (`dl-cdn.alpinelinux.org`) at build time and reads the same `build_ca` build secret as `npm ci`: the secret is joined to the system certificate bundle in a temporary file system and apk is pointed at that file, so the proxy's CA is added to the public roots, not put in their place, and neither the secret nor the joined file reaches a layer. That path has not been tried behind a TLS-inspecting proxy. It goes away when a newer base digest carries the fixes.
+
+**Those three packages float.** They take whatever is newest on the base's Alpine branch (3.24) when the image is built (OpenSSL 3.5.9-r1 and zlib 1.4-r0 on 2026-11-28), so the digest no longer fixes the whole image: two builds from the same commit and digest can carry different versions of them. Their versions are not pinned on purpose. Alpine's branch repositories keep only the current version of each package, so a pin would break the build the day Alpine replaces that version and would hold back the next fix. Read what an image carries from the image: `docker run --rm --entrypoint apk <image> info -v`. The release checklist saves that listing, and the CI image job prints it.
+
+**What Trivy does not see.** Trivy reads the OS package database and the npm packages. The OpenSSL and zlib compiled into the Node binary (OpenSSL 3.5.9 and zlib 1.3.1 in Node 22.23.5; `node -p "process.versions"` in the image shows them) are not in that database, so a scan neither finds nor clears them. They follow Node's own security releases, which reach this image when the base digest moves.
+
+**Which scan gates what.** `npm run scan` fails on HIGH and CRITICAL vulnerabilities in the repository, and on any secret or misconfiguration at any severity; given an image (`npm run scan -- <image>`) it also fails on HIGH and CRITICAL vulnerabilities in the image and on any secret in it. The CI workflow's per-change `scan` job (once Actions is on) scans the repository only; the image is scanned by the optional `image` job (off unless `CI_IMAGE_JOB` is `true`). `npm run scan -- --release <image>` (the release checklist) also fails on every vulnerability in the image that has a fix published, at any severity. A medium OS finding in the base image therefore does not turn a per-change run red on an unrelated commit, but it blocks a release.
+
+- **Covered:** the npm packages the service runs on and the IBM Plex fonts. `/app/THIRD-PARTY-NOTICES.txt` carries their license texts, and `/app/sbom.cdx.json` lists the packages. `npm run check:licenses` checks that every runtime package and font has its license text, that none is AGPL, SSPL or a GPL variant, and that every license is on a short allowlist (anything else needs a person to decide). The CI workflow runs it on the runtime-only install once Actions is on (it is off at the time of writing), and the Dockerfile's build stage runs it on the pruned tree and the notices that build writes, so an image that fails it is not built.
+- **Not covered:** the base image's own layers. The bill of materials and the notices do not list or reproduce the Alpine Linux packages (the C library, BusyBox and the rest of the Alpine base) or the Node.js runtime and the libraries built into it. Each has its own licenses, some of them copyleft.
+- **Where those projects publish their sources:** the Alpine Linux project publishes the build files for its packages, and the Node.js project publishes the Node.js source code, each on its own public project site. The official image's own build files are public too. Find them through the project sites, and use the digest in the Dockerfile, with the package listing from `apk info -v` for the three that float, to know what to look up. This repository does not copy them.
+
+This note says what is and is not covered. It does not claim to satisfy any license. What a customer must be given when an image is handed over is a question for a lawyer ([vendor-checklist.md](vendor-checklist.md)).

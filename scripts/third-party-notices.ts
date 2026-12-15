@@ -20,7 +20,11 @@ export interface Notice {
   files: Array<{ file: string; text: string }>;
 }
 
-const LICENSE_FILE = /^(licen[cs]e|copying|notice)(-[a-z0-9.-]+)?(\.(md|txt|markdown))?$/i;
+// LICENSE, LICENSE.md, LICENSE.MIT, LICENSE-MIT, COPYING, NOTICE ... but not a code file such as license.js.
+const LICENSE_FILE = /^(licen[cs]e|copying|notice)([-.][a-z0-9.-]+)?$/i;
+const CODE_FILE = /\.(c?js|mjs|ts|json|map)$/i;
+// For a package that ships no license file: a text kept in the repository (scripts/license-texts/<name>.txt, with / written as __).
+export const SUPPLIED_DIR = 'scripts/license-texts';
 export const FONT_LICENSE = 'src/web/static/fonts/IBM-Plex-OFL.txt';
 
 interface LockEntry {
@@ -50,9 +54,12 @@ export function runtimePackages(root: string = process.cwd()): Notice[] {
     if (!existsSync(pj)) continue; // an optional package not installed on this platform, or pruned
     const meta = JSON.parse(readFileSync(pj, 'utf8')) as Record<string, unknown>;
     const files = readdirSync(dir)
-      .filter((f) => LICENSE_FILE.test(f))
+      .filter((f) => LICENSE_FILE.test(f) && !CODE_FILE.test(f))
       .sort()
       .map((f) => ({ file: f, text: readFileSync(join(dir, f), 'utf8').replace(/\r\n?/g, '\n').trim() }));
+    const name = path.replace(/^.*node_modules\//, '');
+    const supplied = join(root, SUPPLIED_DIR, `${name.replace(/\//g, '__')}.txt`);
+    if (!files.length && existsSync(supplied)) files.push({ file: 'supplied', text: readFileSync(supplied, 'utf8').replace(/\r\n?/g, '\n').trim() });
     out.push({
       name: path.replace(/^.*node_modules\//, ''),
       version: String(meta.version ?? entry.version ?? ''),

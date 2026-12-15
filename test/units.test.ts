@@ -15,6 +15,7 @@ import { callTool, getTool, jsonSchemaFor } from '../src/tools/defs.js';
 import { defaultDeps } from '../src/tools/deps.js';
 import { analyzeBytes, makeAnalyzer } from '../src/tools/service.js';
 import { currentUnits, fmtDist, formatDistance, parseUnits, reunitText, withUnits } from '../src/units.js';
+import { ctxOver } from './service-doubles.js';
 
 // ── the formatter: one table, checked against src/units.ts and the page (app.js, between its format markers) ──
 
@@ -347,7 +348,7 @@ async function withService<T>(extra: Record<string, string>, fn: (ctx: Parameter
   const deps = defaultDeps(config);
   const store = new TraceStore({ ttlMs: 3600_000, maxEntries: 10, maxBytes: 64 * 1024 * 1024, persistDir: null, analyze: makeAnalyzer(deps), sweepIntervalMs: 0 });
   try {
-    const ctx = { config, store, deps, owner: 'u' };
+    const ctx = ctxOver(config, store, deps, 'u');
     const { stored } = await analyzeBytes(ctx, simShot(link, { lambda: 1550, seed: 3 }).bytes, 'u.sor');
     return await fn(ctx, stored.id);
   } finally {

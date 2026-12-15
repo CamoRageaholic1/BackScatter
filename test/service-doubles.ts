@@ -5,7 +5,9 @@
  */
 import type { AnalyzedTrace, FaultPick, SorFile, TraceEvent } from '../src/contract.js';
 import { loadConfig, type Config } from '../src/config.js';
+import { principalFor } from '../src/principal.js';
 import { TraceStore } from '../src/store.js';
+import { MemoryTraceRepo } from '../src/trace-repo.js';
 import { makeAnalyzer } from '../src/tools/service.js';
 import type { Deps, ServiceCtx } from '../src/tools/types.js';
 
@@ -127,10 +129,21 @@ export function testConfig(env: Record<string, string> = {}): Config {
   return loadConfig({ AUTH_MODE: 'apikey', API_KEYS: `${KEY},${KEY2}`, LOG_LEVEL: 'silent', ...env });
 }
 
+/** A service context over this store, for this owner (the store's owner id; one organization). */
+export function ctxOver(config: Config, store: TraceStore, deps: Deps, owner: string): ServiceCtx {
+  return { config, repo: new MemoryTraceRepo(store), deps, principal: principalFor(owner) };
+}
+
+/** The TraceStore under a context built by testCtx or ctxOver (memory driver only), for tests that set it up by hand. */
+export function storeOf(ctx: ServiceCtx): TraceStore {
+  if (!(ctx.repo instanceof MemoryTraceRepo)) throw new Error('not the memory trace store');
+  return ctx.repo.store;
+}
+
 export function testCtx(env: Record<string, string> = {}, deps: Deps = fakeDeps()): ServiceCtx {
   const config = testConfig(env);
   const store = new TraceStore({ ttlMs: config.traceTtlMs, maxEntries: 100, maxBytes: 1 << 28, analyze: makeAnalyzer(deps), sweepIntervalMs: 0 });
-  return { config, store, deps, owner: 'test' };
+  return ctxOver(config, store, deps, 'test');
 }
 
 export function multipart(fields: Record<string, string>, file?: { name: string; data: Uint8Array; field?: string }): { body: Buffer; headers: Record<string, string> } {
@@ -160,8 +173,8 @@ export function failAfterReport(ctx: ServiceCtx, what: 'cross-check' | 'both'): 
     if (broken) throw new Error('pick failed');
     return pick(...a);
   };
-  const get = ctx.store.get.bind(ctx.store);
-  if (what === 'both') ctx.store.get = ((...a: Parameters<typeof get>) => (broken ? undefined : get(...a))) as typeof ctx.store.get;
+  const get = ctx.repo.get.bind(ctx.repo);
+  if (what === 'both') ctx.repo.get = ((...a: Parameters<typeof get>) => (broken ? Promise.resolve(null) : get(...a))) as typeof ctx.repo.get;
   return (e) => {
     if (e.type === 'tool' && (e.detail ?? '').startsWith('report_finding')) broken = true;
   };

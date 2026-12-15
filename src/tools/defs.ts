@@ -9,7 +9,7 @@ import { compactFinding, compactTrace } from './compact.js';
 import { describeEvent, findFault } from './finding.js';
 import { readSorConfined } from './files.js';
 import { cleanList, cleanText, round, untrustedBlock } from './sanitize.js';
-import { cable, compareTraces, gradeTrace, measure, MEASURE_TOOLS, traceQuality, type MeasureTool } from './workbench.js';
+import { cable, cablePass, compareTraces, gradeTrace, measure, MEASURE_TOOLS, traceQuality, type MeasureTool } from './workbench.js';
 import { analyzeBytes, findEvent, getStored, safePick, ServiceError } from './service.js';
 import { PLOT_VIEWS, tracePlot, type PlotView } from './plot.js';
 import type { ServiceCtx, Surface } from './types.js';
@@ -63,8 +63,10 @@ const analyzeTrace: ToolDef = {
     const given = ['trace_id', 'file_path', 'sor_base64'].filter((k) => args[k] !== undefined);
     if (given.length !== 1) throw new ServiceError(400, 'invalid_request', 'Give exactly one of trace_id, file_path or sor_base64.');
     const launchM = typeof args.launch_m === 'number' ? args.launch_m : undefined;
+    // A stored trace keeps the launch it was read with: launch_m is not silently dropped
+    if (args.trace_id && launchM !== undefined) throw new ServiceError(400, 'invalid_request', 'launch_m applies only when a file is read (sor_base64 or file_path): a stored trace keeps the launch cable it was read with. Send the file again with launch_m.');
     if (args.trace_id) {
-      const stored = getStored(ctx, args.trace_id as string);
+      const stored = await getStored(ctx, args.trace_id as string);
       return compactTrace(stored, safePick(ctx.deps, stored.trace));
     }
     if (surface === 'agent') throw new ServiceError(400, 'invalid_request', 'Use trace_id.');
@@ -88,6 +90,17 @@ const analyzeTrace: ToolDef = {
 
 const ExpectedLength = z.number().min(1).max(400000).describe('Expected length of the fiber past the launch cable, in meters, if the tech or the records give it. Copy it; do not compute it.');
 
+/**
+ * The expected length a find_fault or describe_event call uses. Inside an ask (the agent surface, with the ask's entry
+ * pinned) it is the ask's own length, the one its route resolved (ServiceCtx.pinned), whatever the model passes or leaves
+ * out: the model cannot choose or weaken it, and its tool calls answer at the length the deterministic reference uses.
+ * Elsewhere it is the caller's argument (MCP), and findFault falls back to the kept length.
+ */
+function askLength(ctx: ServiceCtx, surface: Surface, args: Record<string, unknown>): number | undefined {
+  if (surface === 'agent' && ctx.pinned && ctx.pinned.id === args.trace_id) return ctx.pinned.expectedM;
+  return args.expected_length_m as number | undefined;
+}
+
 const findFaultTool: ToolDef = {
   name: 'find_fault',
   title: 'Find the fault (one shot)',
@@ -96,8 +109,8 @@ const findFaultTool: ToolDef = {
     'loss, reflectance, verdict, worst shot-quality finding, next steps, alternatives and report_finding_args. Call this first.',
   surfaces: ['mcp', 'agent'],
   schema: () => z.object({ trace_id: TraceId, expected_length_m: ExpectedLength.optional() }),
-  async handler(args, ctx) {
-    return compactFinding(await findFault(ctx, { traceId: args.trace_id as string, expectedLengthM: args.expected_length_m as number | undefined }));
+  async handler(args, ctx, surface) {
+    return compactFinding(await findFault(ctx, { traceId: args.trace_id as string, expectedLengthM: askLength(ctx, surface, args) }));
   },
 };
 
@@ -111,8 +124,8 @@ const describeEventTool: ToolDef = {
     'Returns its distance along the fiber, loss, reflectance, next steps and report_finding_args.',
   surfaces: ['mcp', 'agent'],
   schema: () => z.object({ trace_id: TraceId, event_id: z.string().min(1).max(40).describe('Event id from analyze_trace, e.g. "sor-3", or "end".'), expected_length_m: ExpectedLength.optional() }),
-  async handler(args, ctx) {
-    return compactFinding(await describeEvent(ctx, { traceId: args.trace_id as string, eventId: args.event_id as string, expectedLengthM: args.expected_length_m as number | undefined }));
+  async handler(args, ctx, surface) {
+    return compactFinding(await describeEvent(ctx, { traceId: args.trace_id as string, eventId: args.event_id as string, expectedLengthM: askLength(ctx, surface, args) }));
   },
 };
 
@@ -135,7 +148,7 @@ const reportFinding: ToolDef = {
   schema: () => ReportFindingSchema,
   async handler(args, ctx) {
     const r = args as unknown as ReportFinding;
-    const stored = getStored(ctx, r.trace_id);
+    const stored = await getStored(ctx, r.trace_id);
     const e = r.event_id.trim().toLowerCase() === 'end' ? null : findEvent(stored.trace, r.event_id);
     if (!e) throw new ServiceError(400, 'unknown_event', `Event ${cleanText(r.event_id, 40)} is not on trace ${stored.id}. Copy event_id from report_finding_args.`);
     return {
@@ -172,7 +185,8 @@ const gradeTool: ToolDef = {
     return {
       summary: cleanText(g.grade.summary, 300),
       data: {
-        pass: g.grade.pass,
+        pass: g.grade.notGraded ? null : g.grade.pass,
+        ...(g.grade.notGraded ? { not_graded: true } : {}),
         profile: g.grade.profile,
         span: { start_m: round(g.span.start.xM, 1), end_m: round(g.span.end.xM, 1), length_m: round(g.span.lengthM, 1), loss_db: round(g.span.loss.levelDb ?? g.span.loss.sumDb, 2) },
         failed_checks: failed,
@@ -215,7 +229,7 @@ const measureTool: ToolDef = {
       b_m: z.number().min(0).max(400000).optional(),
     }),
   async handler(args, ctx) {
-    const r = measure(ctx, args.trace_id as string, { tool: args.tool as MeasureTool, x_m: args.x_m as number | undefined, a_m: args.a_m as number | undefined, b_m: args.b_m as number | undefined });
+    const r = await measure(ctx, args.trace_id as string, { tool: args.tool as MeasureTool, x_m: args.x_m as number | undefined, a_m: args.a_m as number | undefined, b_m: args.b_m as number | undefined });
     const pick = ['lossDb', 'attenuationDbPerKm', 'reflectanceDb', 'reflDb', 'orlDb', 'levelDb', 'distanceM', 'lossSeDb', 'saturated', 'bound', 'reason'];
     const key: Record<string, unknown> = {};
     for (const k of pick) if (r[k] !== undefined) key[k] = r[k];
@@ -239,7 +253,10 @@ const compareTool: ToolDef = {
     const r = await compareTraces(ctx, args.kind as 'bidirectional' | 'wavelengths' | 'baseline', args.a as string, args.b as string);
     const res = (r.result ?? {}) as Record<string, unknown>;
     const data: Record<string, unknown> = { kind: r.kind, a: r.a, b: r.b };
-    for (const k of ['summary', 'valid', 'comparable', 'lengthM', 'length', 'topChange', 'likelyBends', 'verdict']) if (res[k] !== undefined) data[k] = res[k];
+    // (the comparison's own summary is figures, not a sentence: kept as summary_figures, so the tool's summary stays the
+    // sentence below on every surface, MCP's structuredContent included)
+    for (const k of ['valid', 'comparable', 'lengthM', 'length', 'topChange', 'likelyBends', 'verdict']) if (res[k] !== undefined) data[k] = res[k];
+    if (res.summary !== undefined && typeof res.summary !== 'string') data.summary_figures = res.summary;
     data.events = firstLines(res.events ?? res.changes, 20);
     data.warnings = cleanList(res.warnings, 6, 240);
     const sum = typeof res.summary === 'string' ? cleanText(res.summary, 300) : `${r.kind} comparison of ${r.a} and ${r.b}.`;
@@ -255,7 +272,7 @@ const cableTool: ToolDef = {
   schema: () => z.object({ trace_ids: z.array(TraceId).min(2).max(432), expected_length_m: z.number().min(1).max(400000).optional(), profile: z.string().min(1).max(64).optional() }),
   async handler(args, ctx) {
     const c = await cable(ctx, { trace_ids: args.trace_ids as string[], expected_length_m: args.expected_length_m as number | undefined, profile: args.profile as string | undefined });
-    const rows = c.summary.rows.map((r) => ({ trace_id: r.traceId, wavelength_nm: r.wavelengthNm, length_m: round(r.lengthM, 1), loss_db: round(r.totalLossDb, 2), status: r.status, worst: r.worstEvent ? { event_id: r.worstEvent.eventId, x_m: round(r.worstEvent.xM, 1), loss_db: round(r.worstEvent.lossDb, 2) } : null, pass: (c.grades[r.traceId] as { pass?: boolean })?.pass ?? null }));
+    const rows = c.summary.rows.map((r) => ({ trace_id: r.traceId, wavelength_nm: r.wavelengthNm, length_m: round(r.lengthM, 1), loss_db: round(r.totalLossDb, 2), status: r.status, worst: r.worstEvent ? { event_id: r.worstEvent.eventId, x_m: round(r.worstEvent.xM, 1), loss_db: round(r.worstEvent.lossDb, 2) } : null, pass: cablePass(c.grades[r.traceId]) }));
     const fiberIds: Record<string, string> = {};
     for (const r of c.summary.rows) fiberIds[r.traceId] = r.fiberId;
     const clusters = c.summary.clusters.map((k) => ({ kind: k.kind, fiber_m: round(k.fiberM, 1), fibers: k.fiberCount, trace_ids: k.fibers.map((f) => f.traceId) }));

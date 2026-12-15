@@ -1,5 +1,6 @@
 /** Request schemas for the REST API (zod). The OpenAPI document is generated from these. */
 import { z } from 'zod';
+import { TERMS_VERSION_RE } from '../web/terms.js';
 
 /** feet or meters for the text and files in the response; numbers stay in meters. Default: DEFAULT_UNITS (ft). Anything else is a 400. */
 export const UnitsField = z.string().describe('ft (feet) or m (meters): the unit of the distances written in the text and files. JSON numbers stay in meters (*_m). Default: the server setting DEFAULT_UNITS (ft).');
@@ -21,7 +22,7 @@ export const AskJsonBody = z
   .object({
     trace_id: z.string().regex(/^[a-f0-9]{16}$/),
     note: z.string().max(4000).optional().default(''),
-    expected_length_m: z.number().min(1).max(400000).optional().describe('Expected length of the fiber past the launch cable (m)'),
+    expected_length_m: z.number().min(1).max(400000).nullable().optional().describe('Expected length of the fiber past the launch cable (m). A number replaces the length kept for the trace, null clears it, and without the field the kept one is used.'),
     units: UnitsField.optional(),
     deterministic_only: z.boolean().optional().describe('Skip the AI: return only the deterministic answer (for re-reading it in another unit). Costs no model call.'),
   })
@@ -43,7 +44,7 @@ export const PlotQuery = z.object({
 });
 
 export const ErrorBody = z.object({
-  error: z.object({ code: z.string(), message: z.string(), request_id: z.string(), issues: z.array(z.object({ path: z.string(), message: z.string() })).optional() }),
+  error: z.object({ code: z.string(), message: z.string(), request_id: z.string(), client_request_id: z.string().optional(), issues: z.array(z.object({ path: z.string(), message: z.string() })).optional() }),
 });
 
 // ── the OTDR workbench: labels, hand-added events, cursors, pass/fail, several traces, reports ──
@@ -93,6 +94,7 @@ export const GradeBody = z
     reference_grade_cords: z.boolean().optional(),
     budget_counts: z.object({ connectors: z.number().int().min(0).max(1000).optional(), splices: z.number().int().min(0).max(5000).optional(), splitters: z.number().int().min(0).max(50).optional() }).strict().optional(),
     group_index: z.number().min(1.3).max(1.7).optional().describe('True group index of the cable at this wavelength, from its spec sheet'),
+    expected_length_m: z.number().min(1).max(400000).nullable().optional().describe('Expected length past the launch cable (records): the grade then also answers continuity, and a fiber the trace does not show reaching it is never a PASS. A number replaces the length kept for the trace, null clears it, and without the field the kept one is used.'),
     units: UnitsField.optional(),
   })
   .strict();
@@ -119,7 +121,7 @@ export const CompareBody = z
 export const CableBody = z
   .object({
     trace_ids: z.array(TraceIdStr).min(2).max(432),
-    expected_length_m: z.number().min(1).max(400000).optional(),
+    expected_length_m: z.number().min(1).max(400000).nullable().optional().describe('Expected length past the launch cable for every fiber of the batch (m). A number replaces the length kept for each fiber, null clears it, and without the field each fiber is graded at its own kept length.'),
     profile: ProfileIn.optional(),
     units: UnitsField.optional(),
   })
@@ -131,6 +133,13 @@ const JobIn = z
     company: z.string().max(120).optional(),
     tech: z.string().max(120).optional(),
     date: z.string().max(40).optional(),
+  })
+  .strict();
+
+/** PUT /v1/traces/:id/expected-length: keep (a number) or forget (null) the expected length a person gave for a trace. */
+export const ExpectedLengthBody = z
+  .object({
+    expected_length_m: z.number().min(1).max(400000).nullable().describe('Expected length of the fiber past the launch cable (m), or null to forget the kept one'),
   })
   .strict();
 
@@ -149,3 +158,10 @@ export const ReportQuery = z.object({
   bom: z.enum(['0', '1']).optional().describe('CSV: 1 adds a UTF-8 byte order mark for Excel'),
   units: UnitsField.optional(),
 });
+
+/** POST /v1/terms/accept: the terms version the page showed and the person agreed to (src/web/terms.ts). */
+export const TermsAcceptBody = z
+  .object({
+    version: z.string().max(32).regex(TERMS_VERSION_RE).describe('The terms version shown on the page, e.g. 2026-11-27+a1b2c3d4'),
+  })
+  .strict();

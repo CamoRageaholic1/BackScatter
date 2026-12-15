@@ -8,7 +8,7 @@ import type { SorFile } from '../contract.js';
 import type { StoredTrace } from '../store.js';
 import { renderEnds, renderEndsAsync, renderOverview, renderOverviewAsync, type PlotImage, type PlotInput } from '../report/trace-png.js';
 import { findFault } from './finding.js';
-import { getStored } from './service.js';
+import { getStored, ServiceError } from './service.js';
 import type { ServiceCtx } from './types.js';
 
 export type PlotView = 'overview' | 'ends';
@@ -29,10 +29,12 @@ export function plotInputOf(s: StoredTrace, faultId: string | null): PlotInput {
 }
 
 /** The deterministic fault event id (find_fault, at the expected length when given), or null when there is none. */
-export async function deterministicFaultId(ctx: ServiceCtx, traceId: string, expectedLengthM?: number): Promise<string | null> {
+export async function deterministicFaultId(ctx: ServiceCtx, traceId: string, expectedLengthM?: number, stored?: StoredTrace): Promise<string | null> {
   try {
-    return (await findFault(ctx, { traceId, expectedLengthM })).fault.event.id;
-  } catch {
+    return (await findFault(ctx, { traceId, expectedLengthM, ...(stored ? { stored } : {}) })).fault.event.id;
+  } catch (e) {
+    // a refusal to come back later (busy, rate limited) fails the picture: drawn without its fault line it would mislead
+    if (e instanceof ServiceError && (e.status === 429 || e.status === 503)) throw e;
     return null;
   }
 }
@@ -92,7 +94,8 @@ export function renderPlotCached(s: StoredTrace, input: PlotInput, view: PlotVie
 
 /** One picture of a stored trace the caller owns (404 for another key's trace). */
 export async function tracePlot(ctx: ServiceCtx, traceId: string, view: PlotView = 'overview', expectedLengthM?: number): Promise<{ stored: StoredTrace; image: PlotImage }> {
-  const stored = getStored(ctx, traceId);
-  const faultId = await deterministicFaultId(ctx, traceId, expectedLengthM);
+  const stored = await getStored(ctx, traceId);
+  // The fault line is drawn from the same read as the picture, never from a later one.
+  const faultId = await deterministicFaultId(ctx, traceId, expectedLengthM, stored);
   return { stored, image: await renderPlotCached(stored, plotInputOf(stored, faultId), view) };
 }

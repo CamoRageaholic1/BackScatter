@@ -1,0 +1,28 @@
+# Optional (NETWORK_POLICY=true in site.env; off by default). Only the load balancer may open a connection to the pod.
+# Without it any other workload in the cluster or VPC can reach port 8080 directly, past the ALB sign-in. The service
+# still refuses anything without a valid signed token, so this is a second wall, not the only one.
+#
+# Needs a network plugin that ENFORCES NetworkPolicy (Amazon VPC CNI with network policy enabled, Calico or Cilium).
+# On a cluster without one this object is accepted and does nothing, and nothing says so.
+#
+# The ALB reaches the pod (target-type ip) from addresses in the subnets it was created in, so the allowed list is those
+# subnets' CIDRs (ALB_CIDRS in site.env). The policy is only as narrow as that list: if pods or nodes share those
+# subnets they are allowed too, so give the ALB its own small subnets. Ingress only: egress (Bedrock, the ALB's signing
+# keys, the Anthropic API) is untouched. Kubelet health probes come from the node and are allowed by the plugins above;
+# if yours blocks them, the pod will never become ready (docs/eks.md).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: backscatter-api-from-alb
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: backscatter-api
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+@ALB_CIDR_ENTRIES@
+      ports:
+        - protocol: TCP
+          port: 8080

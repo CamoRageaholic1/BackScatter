@@ -172,7 +172,7 @@ curl -s -H "Authorization: Bearer $KEY" http://127.0.0.1:8080/v1/status
 
 ## REST API
 
-Auth: `Authorization: Bearer <key>` or `X-API-Key: <key>` on everything except `GET /healthz`, the page shell `GET /`, the favicon and the page's brand and font files. Online, put it behind Entra ID or Google sign-in (an AWS load balancer, Cloudflare Access, Google IAP or oauth2-proxy) with `AUTH_MODE=proxy`: no key box, the page shows who is signed in, and API keys stay optional for scripts ([docs/auth.md](docs/auth.md)). On AWS EKS behind an ALB with Entra ID sign-in: `deploy/eks/` and [docs/eks.md](docs/eks.md). Docker on your own computer runs `AUTH_MODE=local`: no key, this computer only. Errors are always `{"error": {"code", "message", "request_id"}}`. Full reference: [docs/api.md](docs/api.md); machine-readable: `GET /openapi.json`.
+Auth: `Authorization: Bearer <key>` or `X-API-Key: <key>` on everything except `GET /healthz`, the page shell `GET /`, the favicon, the page's brand and font files and `/.well-known/security.txt`. Online, put it behind Entra ID or Google sign-in (an AWS load balancer, Cloudflare Access, Google IAP or oauth2-proxy) with `AUTH_MODE=proxy`: no key box, the page shows who is signed in, and API keys stay optional for scripts ([docs/auth.md](docs/auth.md)). On AWS EKS behind an ALB with Entra ID sign-in: `deploy/eks/` and [docs/eks.md](docs/eks.md). Docker on your own computer runs `AUTH_MODE=local`: no key, this computer only. Errors are always `{"error": {"code", "message", "request_id"}}`. Full reference: [docs/api.md](docs/api.md); machine-readable: `GET /openapi.json`.
 
 | Method | Path | What it does |
 |---|---|---|
@@ -279,7 +279,7 @@ BEDROCK_MODEL=openai.gpt-oss-20b
 AGENT_API=chat            # or responses (store:false, transcript re-sent each turn)
 ```
 
-The base URL must be `https://bedrock-mantle.<region>.api.aws/v1`; anything else is refused unless `AGENT_ALLOW_NON_AWS=true` (local test doubles only, refused in production). With `AI_PROVIDER=off` (the default) `/v1/ask` answers deterministically. Why a 20B model is enough, and what it costs per call: [docs/models.md](docs/models.md). The second opinion does not work with Bedrock Mantle.
+The base URL must be `https://bedrock-mantle.<region>.api.aws/v1`; anything else is refused unless an https host is named in `AI_ALLOWED_HOSTS`, or, outside production, `AGENT_ALLOW_NON_AWS=true` (local test doubles only). With `AI_PROVIDER=off` (the default) `/v1/ask` answers deterministically. Why a 20B model is enough, and what it costs per call: [docs/models.md](docs/models.md). The second opinion does not work with Bedrock Mantle.
 
 ## AI on the Anthropic API (optional)
 
@@ -328,7 +328,7 @@ Build once, then run the compiled command line tool (Node 22):
 npm run build                                          # compiles src/ into dist/
 node dist/src/cli.js eval make                         # 44 cases from the 8 scenarios (ideal + variants + traps)
 node dist/src/cli.js eval baseline                     # deterministic find_fault, no model
-node dist/src/cli.js eval mock                         # scripted fake model (no real AI calls) through the real tool loop, used in CI (automated checks on each change)
+node dist/src/cli.js eval mock                         # scripted fake model (no real AI calls) through the real tool loop
 node dist/src/cli.js eval mock --provider anthropic    # the same over the Anthropic Messages API
 node dist/src/cli.js eval review mock                  # the AI second opinion against scripted adversarial models
 BEDROCK_API_KEY=... node dist/src/cli.js eval run openai.gpt-oss-20b openai.gpt-oss-120b
@@ -340,11 +340,11 @@ Reports land in `eval/out/` (JSON and a markdown table). A case is a hit when bo
 
 ## Docker
 
-See [Quick start](#with-docker-recommended) above and [docs/docker.md](docs/docker.md). The runtime image is based on `node:26-alpine`, has no `npm`, `npx` or `yarn`, and runs as uid 10001.
+See [Quick start](#with-docker-recommended) above and [docs/docker.md](docs/docker.md). The runtime image is based on `node:26-alpine` (pinned by digest; the build upgrades three Alpine packages, OpenSSL and zlib, to the newest on that Alpine branch), has no `npm`, `npx` or `yarn`, and runs as uid 10001.
 
 ## Configuration
 
-Everything is an environment variable, validated at startup (the service refuses to start on a bad value and says which). See [.env.example](.env.example) for every setting with a safe placeholder and a one-line comment. Highlights:
+Everything is an environment variable, validated at startup (the service refuses to start on a bad value and says which). See [.env.example](.env.example) for every setting a deployment sets, with a safe placeholder and a one-line comment (the two test-only switches, `AUTH_ALLOW_TEST_ENDPOINTS` and `AUTH_KEYS_URL`, are left out on purpose; [docs/configuration.md](docs/configuration.md) lists them). Highlights:
 
 | Setting | What it does |
 |---|---|
@@ -353,11 +353,15 @@ Everything is an environment variable, validated at startup (the service refuses
 | `API_KEYS` | compared as sha256 digests in constant time; can carry scopes (`key:read+locate`; scopes `read`, `locate`, `ask`) |
 | `DEFAULT_UNITS` | `ft` (default) or `m` for server-written text, CSV headers and reports |
 | `TRACE_TTL_MIN`, `TRACE_MAX`, `TRACE_MAX_MB`, `TRACE_MAX_PER_KEY` | how long traces live (memory, unless `PERSIST_DIR` is set) and how many are kept; `TRACE_MAX_PER_KEY` defaults to 200 |
-| `MAX_UPLOAD_MB`, `ANALYZE_WORKERS`, `ANALYZE_PER_KEY` | upload size and how many files are analyzed at once |
+| `MAX_UPLOAD_MB`, `ANALYZE_WORKERS`, `ANALYZE_PER_KEY` | upload size and how many files are analyzed at once (the cursor measurements get as many worker threads again, a pool of their own) |
+| `REQUEST_TIMEOUT_MS`, `CONNECTION_TIMEOUT_MS` | how long a whole request may take to arrive (default 5 min; Node checks about every 30 s, so a small value is not honoured to the second) and how long a connection may carry no traffic, even while a request runs on it (default: the longest request the service can run plus 30 s, 210 s with the defaults; a value below the longest request plus 5 s, 185 s with the defaults, is refused at startup) |
+| `TRUST_PROXY` | `false` (default), the number of reverse proxies in front (`1`), or their addresses or ranges (`10.0.0.0/8`, the stricter form); `true` trusts the client's own `X-Forwarded-For`. A hop count assumes the service is reachable only through the proxy. **Upgrade note:** `TRUST_PROXY=1` used to mean `true`; it now means one hop ([docs/auth.md](docs/auth.md)) |
 | `AI_PROVIDER`, `REVIEW_ENABLED` | the AI agent and the second opinion (both off by default) |
 | `CORS_ORIGINS` | exact origins only |
 | `PUBLIC_URL` | the https origin people open, e.g. `https://backscatter.example.com`; adds the Canonical line to `/.well-known/security.txt` (the EKS deploy sets it) |
-| `AUDIT_LOG` | an append-only JSON-lines record of who uploaded, asked, labeled and exported what (no file text) |
+| `AUDIT_LOG` | an append-only JSON-lines record of who uploaded, asked, labeled and exported what, and of refused requests (no file text); empty = standard output, marked `"log":"audit"`; reopened on `SIGHUP` |
+| `SHUTDOWN_DEADLINE_MS` | on `SIGTERM`, how long running requests may finish before open asks are aborted and the process exits (default: the longest request plus 20 s, 200000 with the defaults) |
+| `AUDIT_REQUIRED` | `true` (needs `AUDIT_LOG`): refuse audited requests (503 `audit_unavailable`) after 30 s of audit file failures; default `false`: keep serving, records go to standard output marked `audit_degraded` |
 
 ## Layout
 
@@ -379,6 +383,12 @@ src/multi            bidirectional, bend check, baseline, cable batch
 src/report           PDFs, CSVs, the .sor export, the PNG trace pictures
 ```
 
+## Docs
+
+- Using it: [quickstart](docs/quickstart.md), [API](docs/api.md), [configuration](docs/configuration.md), [glossary](docs/glossary.md).
+- Running it: [Docker](docs/docker.md), [EKS](docs/eks.md), [auth](docs/auth.md), [operations](docs/operations.md) (including what to do on a suspected exposure of data), [architecture](docs/architecture.md).
+- Data and legal: [data handling](docs/data-handling.md) (what is kept, retention, telecom customer information), [security](SECURITY.md), [vendor checklist](docs/vendor-checklist.md) (the sanctions check before a customer, and the agreements still to do).
+
 ## Legal
 
 - The page's footer links **Legal** and **Security** open one dialog: terms of use, privacy notice, security
@@ -390,9 +400,20 @@ src/report           PDFs, CSVs, the .sor export, the PNG trace pictures
 - `/.well-known/security.txt` (RFC 9116) publishes the security contact without sign-in, the standard place
   security researchers look. Its `Expires` date must be moved forward yearly (`SECURITY_TXT_EXPIRES` in
   `src/web/security-txt.ts`); the tests fail and the server warns 30 days before.
-- No cookie banner is needed: the page sets no cookies and keeps only the unit and theme the user picked in
-  local storage. Adding analytics, ads, third-party content or another cookie would change that, and the
-  privacy notice with it.
+- The page asks each browser to agree to the terms of use (a blocking dialog with one **I agree** button, in
+  every auth mode) and records the click with `POST /v1/terms/accept` (audited as `terms_accept`); a change to
+  the terms text needs a new `TERMS_VERSION` (`src/web/terms.ts`, pinned per version in
+  `test/legal-terms.test.ts`) and asks again. What that record is and is not, without a database:
+  [docs/data-handling.md](docs/data-handling.md#agreement-to-the-terms).
+- No consent banner is needed, and the page shows an honest notice instead: a slim bar saying what it keeps,
+  with **Details** and **Got it**. The server and the page set no cookies (behind a sign-in gate, the gate sets
+  its own); the page keeps four keys in local storage (`bs-terms`, `bs-notice`, `bs-units`, `bs-theme`), each
+  listed in the Legal dialog's Cookies and browser storage section with a **Reset saved choices** button.
+  Adding analytics, ads, third-party content, a cookie or another key would change that, and the notice with it.
+- Every fault answer and verdict on the page, the fiber and cable PDFs, and the last of the deterministic next
+  steps (so `/v1/ask`, the MCP tools and the CLI) say that BackScatteR does not locate buried utilities and does
+  not replace calling 811 before you dig. Until the terms are agreed the page sends nothing but the status, the
+  limit profiles and the agreement: no upload, ask or export, however a file or a request is started.
 - The code is proprietary: [LICENSE](LICENSE) (all rights reserved; `package.json` says `UNLICENSED`).
 - [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) lists every runtime package with its license text, plus the
   IBM Plex fonts (SIL Open Font License 1.1). After a dependency change run `npm run notices`;

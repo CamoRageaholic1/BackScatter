@@ -7,15 +7,24 @@
 import { APIConnectionError as AnthropicConnectionError, APIError as AnthropicAPIError, APIUserAbortError as AnthropicUserAbortError } from '@anthropic-ai/sdk';
 import OpenAI, { APIConnectionError, APIError, APIUserAbortError } from 'openai';
 import type { Config } from '../config.js';
-import { BEDROCK_MANTLE_URL_RE } from '../config.js';
+import { aiEndpointAllowed } from '../config.js';
+
+/**
+ * fetch for both model SDKs, with redirects refused. Without this an SDK follows a 307 or 308 to another origin and
+ * sends the request body, which holds file text, there again: "the model client reaches only the provider's host"
+ * would stop at the first hop. A redirect from a model endpoint is an error, not a detour.
+ */
+export const noRedirectFetch = (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): ReturnType<typeof fetch> => fetch(input, { ...init, redirect: 'error' });
 
 export function createModelClient(config: Config): OpenAI {
   const base = config.ai.baseUrl;
-  if (!config.ai.allowNonAws && !BEDROCK_MANTLE_URL_RE.test(base)) {
+  // The provider's own address, a host in AI_ALLOWED_HOSTS, or (outside production) a test double.
+  if (!aiEndpointAllowed(config.ai)) {
     throw new Error('Refusing to call a non Bedrock Mantle base URL');
   }
   return new OpenAI({
     baseURL: base,
+    fetch: noRedirectFetch,
     apiKey: config.ai.apiKey ?? 'missing-key',
     timeout: config.ai.timeoutMs,
     maxRetries: 0,

@@ -26,7 +26,8 @@ describe('page: export query', () => {
   });
 
   it('the buttons build their URL with reportQuery, and the labeled .sor does not', () => {
-    assert.match(js, /'\/v1\/traces\/' \+ state\.traceId \+ '\/' \+ suffix \+ \(suffix === 'labeled\.sor' \? '' : reportQuery\(\)\)/);
+    // (the open trace's id is taken once, so the reply's length is adopted for the trace the file is of)
+    assert.match(js, /var id = state\.traceId;[\s\S]{0,400}'\/v1\/traces\/' \+ id \+ '\/' \+ suffix \+ \(suffix === 'labeled\.sor' \? '' : reportQuery\(\)\)/);
     assert.match(js, /fiberDownload\('report\.pdf'/);
     assert.match(js, /fiberDownload\('events\.csv'/);
   });

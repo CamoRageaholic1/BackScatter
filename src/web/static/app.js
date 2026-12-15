@@ -1,5 +1,6 @@
 /* BackScatteR web page. Plain JS, no dependencies. The API key lives in a variable and is never stored; the only things kept
-   in localStorage are the display unit and the theme choice (both optional, both wrapped in try / catch). */
+   in localStorage are the terms version agreed to, that the storage notice was closed, and the display unit and theme choice
+   (the last two optional), all wrapped in try / catch and listed in the Legal dialog's section 3. */
 (function () {
   'use strict';
 
@@ -38,7 +39,13 @@
     findingStale: false,                   // labels, events or the expected length changed after it
     gradeStale: false,                     // grade settings changed after the last grade
     forms: {},                             // trace id -> { note, expM }: the tech note and expected length per trace
+    expKept: {},                           // trace id -> the expected length (m) the server keeps for it, or null
+    expSync: null,                         // { id, m, p }: the write taking an edited box to the server (m: the length sent)
+    expDirty: {},                          // trace id -> true while the box holds an edit the server has not confirmed
+    expEdits: {},                          // trace id -> how many edits the person made in its box (tells a superseded reply apart)
+    expUnsent: {},                         // trace id -> an edited length whose write failed (shown again, sent at the next action)
     restored: {},                          // trace id -> what a re-upload brought back (hand-added events, labels)
+    dropped: {},                           // trace id -> labels the server could not keep when the file was stored again
     ask: null,                             // last /v1/ask answer, kept so a unit change can redraw it
     review: null,                          // last AI second opinion for the open trace (advisory; nothing reads it back)
     reviewBusy: false, reviewCtl: null, reviewErr: null, reviewNote: null, reviewGone: false, reviewExpected: undefined,
@@ -149,7 +156,7 @@
   function toDisp(m) { return toDisplay(m, state.unit); }
   function fromDisp(v) { return fromDisplay(v, state.unit); }
   function unitWord() { return state.unit === 'ft' ? 'feet' : 'meters'; }
-  var kmOrM = D, mText = D;
+  var mText = D;
   // A pass / fail / not graded badge.
   function pfBadge(pass, wordNg) { return h('span', { class: 'badge ' + (pass === null ? 'b-neutral' : pass ? 'b-ok' : 'b-bad'), text: pass === null ? (wordNg || 'Not graded') : pass ? 'Pass' : 'Fail' }); }
   function plural(n, one, many) { return n + ' ' + (n === 1 ? one : (many || one + 's')); }
@@ -213,6 +220,8 @@
   }
   function send(path, opts) {
     opts = opts || {};
+    var method = opts.method || (opts.form || opts.json !== undefined ? 'POST' : 'GET');
+    if (termsHold(method, path)) return Promise.reject(termsError());
     var headers = { 'accept': opts.accept || 'application/json' };
     if (state.key) headers['authorization'] = 'Bearer ' + state.key;
     var body;
@@ -220,6 +229,7 @@
     else if (opts.json !== undefined) { headers['content-type'] = 'application/json'; body = JSON.stringify(opts.json); }
     return fetch(withUnit(path), { method: opts.method || (body ? 'POST' : 'GET'), headers: headers, body: body, credentials: 'same-origin', redirect: 'manual', cache: 'no-store', signal: opts.signal })
       .then(function (res) {
+        if (res.headers && res.headers.get) noteTermsOnServer(res.headers.get('x-terms-version'));
         if (res.type === 'opaqueredirect' || res.status === 0) {
           var r = new Error('Your sign-in has ended. Reload the page to sign in again.');
           r.status = 401;
@@ -250,6 +260,7 @@
     opts = opts || {};
     opts.accept = '*/*';
     return send(path, opts).then(function (res) {
+      if (opts.onReply) opts.onReply(res);
       var cd = res.headers.get('content-disposition') || '';
       var m = /filename="?([^";]+)"?/i.exec(cd);
       var name = String(m ? m[1] : fallbackName).replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 120) || fallbackName;
@@ -275,7 +286,16 @@
   // in plain words, instead of the raw id, and mark its row so the list offers to upload it again or remove it.
   function goneText(name) {
     var st = state.status || {}, ttl = st.store && st.store.ttl_min ? st.store.ttl_min : 60, cap = st.limits && st.limits.trace_max_per_key ? st.limits.trace_max_per_key : 200;
+    if (inDatabase(st)) return (name ? name : 'This trace') + ' is no longer on the server. Traces are kept ' + keptDays(st) + ' after their last upload, unless they are deleted sooner.';
     return (name ? name : 'This trace') + ' is no longer on the server. Traces expire after ' + ttl + ' minutes, and the oldest are removed when you reach ' + cap + '.';
+  }
+  // With a database (store.persist "database") traces are kept a number of days, and at the per-person limit a new upload
+  // is refused (409 quota_exceeded), never made room for. Without one they expire after minutes and the oldest is dropped.
+  function inDatabase(st) { return !!(st && st.store && st.store.persist === 'database'); }
+  function onDisk(st) { return !!(st && st.store && st.store.persist === 'disk'); }
+  function keptDays(st) {
+    var d = Math.round((st && st.store && st.store.ttl_min ? st.store.ttl_min : 525600) / 1440);
+    return d + (d === 1 ? ' day' : ' days');
   }
   function noteGone(e, path) {
     var m = /^\/v1\/traces\/([0-9a-f]{6,})/.exec(path || '') || /\bNo trace ([0-9a-f]{6,})/.exec(e.message || '');
@@ -294,6 +314,7 @@
     }
     $('keyform').hidden = false;
     $('apikey').classList.add('need');
+    if (termsGateTakesKey()) return true;
     $('apikey').focus();
     return true;
   }
@@ -325,8 +346,11 @@
     }
     if (s.store && typeof s.store.held === 'number' && s.limits && typeof s.limits.trace_max_per_key === 'number') {
       var full = s.store.held >= s.limits.trace_max_per_key;
-      rows.push({ label: 'Your traces', value: s.store.held + ' of ' + s.limits.trace_max_per_key, level: full ? 'warn' : '', why: full ? 'At the limit: a new upload pushes out your oldest trace.' : '' });
+      rows.push({ label: 'Your traces', value: s.store.held + ' of ' + s.limits.trace_max_per_key, level: full ? 'warn' : '', why: full ? (inDatabase(s) ? 'At the limit: a new upload is refused until you delete one of your traces.' : 'At the limit: a new upload pushes out your oldest trace.') : '' });
     }
+    // With a database the server may also cap the bytes one person keeps (TRACE_BYTES_PER_PERSON; 0 or absent: no cap).
+    var capBytes = s.limits ? s.limits.trace_bytes_per_person : undefined;
+    if (typeof capBytes === 'number' && isFinite(capBytes) && capBytes > 0) rows.push({ label: 'Storage', value: 'up to ' + bytesText(capBytes), level: '', why: '' });
     return rows;
   }
   function renderStatus() {
@@ -370,7 +394,7 @@
 
   function loadStatus() {
     return api('/v1/status').then(function (s) {
-      state.status = s;
+      setStatus(s);
       state.reviewGone = false;
       renderReview();
       // With no choice made in this browser, start in the server's unit (DEFAULT_UNITS); the choice is not saved.
@@ -399,11 +423,11 @@
 
   // After a reload the server still holds this key's traces: list them again (and open the one used last).
   function traceRowEntry(t) {
-    return { id: t.id, state: 'ok', fileName: t.file_name, nm: t.wavelength_nm, n: t.points, endM: t.end_m, lengthM: t.length_m, cableId: t.cable_id, fiberId: t.fiber_id, locationA: t.location_a, locationB: t.location_b, source: null, pf: t.graded ? !!t.graded.pass : null, file: null, gone: false };
+    return { id: t.id, state: 'ok', fileName: t.file_name, nm: t.wavelength_nm, n: t.points, endM: t.end_m, lengthM: t.length_m, cableId: t.cable_id, fiberId: t.fiber_id, locationA: t.location_a, locationB: t.location_b, source: null, pf: t.graded && !isNotGraded(t.graded) ? !!t.graded.pass : null, gp: t.graded ? !!t.graded.pass : null, ng: isNotGraded(t.graded), brk: false, file: null, gone: false };
   }
   var restoreTried = false;
   function restoreTraces() {
-    if (restoreTried) return;
+    if (restoreTried || !termsOk) return; // listed once the terms are agreed (the agreement calls loadStatus again)
     restoreTried = true;
     api('/v1/traces').then(function (r) {
       var rows = (r && r.traces) || [], last = null;
@@ -447,7 +471,7 @@
     function waiting() { return items.filter(function (it) { return it.state === 'queued'; }).length; }
     function notify() { if (opts.onChange) opts.onChange(items); }
     function retriable(err) {
-      return !!err && (err.status === 429 || (err.status === 503 && (err.code === 'analyzer_busy' || err.code === 'busy')));
+      return !!err && (err.status === 429 || (err.status === 503 && (err.code === 'analyzer_busy' || err.code === 'busy' || err.code === 'uploads_busy')));
     }
     // Pause the whole line until the server's Retry-After has passed; a shorter pause never cuts a longer one short.
     function pause(ms) {
@@ -618,6 +642,16 @@
   // </queue>
 
   var drop = $('drop');
+  // 2147483648 -> "2 GiB", 536870912 -> "512 MiB": whole or one decimal, in binary units as the setting is
+  function bytesText(n) {
+    var units = ['bytes', 'KiB', 'MiB', 'GiB', 'TiB'], i = 0;
+    while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+    return (Math.round(n * 10) / 10) + ' ' + units[i];
+  }
+  function setStatus(s) {
+    state.status = s;
+    noteTermsOnServer(s && s.terms_version);
+  }
   function sizeText(n) { return n >= 1048576 ? fmt(n / 1048576, 1) + ' MB' : fmt(Math.max(1, n / 1024), 0) + ' KB'; }
   function maxMb() { return state.status && state.status.limits ? state.status.limits.max_upload_mb : 20; }
   function capInfo() {
@@ -631,7 +665,7 @@
     if (pf && (act || wt)) { tickPause(); return 'Waiting ' + pf + ' s for the server\'s upload limit. ' + plural(wt + act, 'file') + ' left.'; }
     if (act || wt) return act + ' uploading or analyzing, ' + wt + ' waiting. ' + (q.pacing() ? 'Paced to stay under the server\'s upload limit.' : 'Two at a time.');
     var c = capInfo();
-    return 'or press to choose. Up to ' + maxMb() + ' MB each' + (c ? ', ' + c.held + ' of ' + c.cap + ' traces held' : '') + '. Traces stay in memory on the server and expire.';
+    return 'or press to choose. Up to ' + maxMb() + ' MB each' + (c ? ', ' + c.held + ' of ' + c.cap + ' traces held' : '') + '. ' + (inDatabase(state.status) ? 'Traces are kept on the server for ' + keptDays(state.status) + '.' : onDisk(state.status) ? 'Traces are kept in memory and on the server\'s disk, and expire.' : 'Traces stay in memory on the server and expire.');
   }
   // While the line waits on the server's limit the seconds count down on the status line.
   var pauseTick = null;
@@ -658,6 +692,7 @@
     return new Promise(function (resolve, reject) {
       function bad(msg, status, code) { var e = new Error(msg); if (status) e.status = status; if (code) e.code = code; return e; }
       if (ctx.signal.aborted) { var a = new Error('Canceled'); a.name = 'AbortError'; reject(a); return; }
+      if (termsHold('POST', '/v1/traces')) { reject(termsError()); return; }
       var xhr = new XMLHttpRequest();
       var fd = new FormData();
       fd.append('file', file, file.name);
@@ -670,6 +705,7 @@
       xhr.onabort = function () { var e = new Error('Canceled'); e.name = 'AbortError'; reject(e); };
       xhr.ontimeout = function () { reject(bad('The upload timed out.')); };
       xhr.onload = function () {
+        noteTermsOnServer(xhr.getResponseHeader('x-terms-version'));
         var data = null;
         try { data = JSON.parse(xhr.responseText); } catch (e) { data = null; }
         var path = '';
@@ -700,6 +736,7 @@
         // The first trace to arrive opens by itself; a single file always opens.
         if (it.open || !state.traceId) { it.open = false; openLoaded(r, null).catch(function () { /* the panels show their own errors */ }); }
         noteRestored(r);
+        noteDropped(r);
         return r;
       });
     },
@@ -726,8 +763,9 @@
   function handleFiles(list) {
     var files = Array.prototype.slice.call(list || []);
     if (!files.length) return;
+    if (!termsOk) { termsSay('Agree to the terms first, then add your files.'); return; }
     clear($('file-msg'));
-    api('/v1/status').then(function (s) { state.status = s; }, function () { /* keep the numbers from the last look */ }).then(function () {
+    api('/v1/status').then(function (s) { setStatus(s); }, function () { /* keep the numbers from the last look */ }).then(function () {
       var c = capInfo();
       var sor = files.filter(function (f) { return /\.sor$/i.test(f.name || ''); });
       var free = c ? Math.max(0, c.cap - c.held - uploadQ.pending()) : Infinity;
@@ -757,12 +795,15 @@
         clear($('file-msg'));
       } }));
     }
-    actions.appendChild(h('button', { type: 'button', class: 'btn small', text: sor.length === 1 ? 'Upload it anyway' : 'Upload all ' + sor.length + ' anyway', onclick: function () { clear($('file-msg')); queueFiles(files); } }));
+    // With a database the server refuses what does not fit, so there is nothing to upload "anyway".
+    var db = inDatabase(state.status);
+    if (!db) actions.appendChild(h('button', { type: 'button', class: 'btn small', text: sor.length === 1 ? 'Upload it anyway' : 'Upload all ' + sor.length + ' anyway', onclick: function () { clear($('file-msg')); queueFiles(files); } }));
     actions.appendChild(h('button', { type: 'button', class: 'btn small', text: 'Cancel', onclick: function () { clear($('file-msg')); } }));
     box.appendChild(h('div', { class: 'callout warn', role: 'alert' },
       h('strong', { text: 'This is more than your trace limit' }),
       h('p', { text: 'Your key holds ' + c.held + ' of ' + c.cap + ' traces and you chose ' + sor.length + ' .sor ' + (sor.length === 1 ? 'file' : 'files') + '. ' +
-        (free > 0 ? 'Only ' + free + ' fit. Uploading all of them would drop your ' + pushed + ' oldest ' + (pushed === 1 ? 'trace' : 'traces') + ' without asking.'
+        (db ? (free > 0 ? 'Only ' + free + ' fit: the server refuses the others until you delete some of your traces.' : 'Nothing fits: the server refuses new uploads until you delete some of your traces.')
+          : free > 0 ? 'Only ' + free + ' fit. Uploading all of them would drop your ' + pushed + ' oldest ' + (pushed === 1 ? 'trace' : 'traces') + ' without asking.'
           : 'Nothing fits. Uploading would drop your ' + pushed + ' oldest ' + (pushed === 1 ? 'trace' : 'traces') + ' without asking. Traces expire after ' + (state.status && state.status.store ? state.status.store.ttl_min : 60) + ' minutes.') }),
       actions));
   }
@@ -771,7 +812,7 @@
     renderSession();
     renderDrop();
     if (!done.length) return;
-    api('/v1/status').then(function (s) { state.status = s; renderDrop(); }, function () { });
+    api('/v1/status').then(function (s) { setStatus(s); renderDrop(); }, function () { });
     var group = cableGroup(done.map(function (it) { return it.result; }).filter(Boolean).map(function (r) { return r.id; }));
     if (group.length < 2) return;
     var autoOpened = state.traceId;
@@ -783,8 +824,9 @@
     });
   }
   // The ids, out of `ids`, that share the most common non-empty cable ID (all of them when none is named twice, none when fewer than two).
+  // (The cable ID is text from the file: the map has no prototype, so an ID such as "constructor" or "__proto__" is a plain key.)
   function cableGroup(ids) {
-    var by = {};
+    var by = Object.create(null);
     ids.forEach(function (id) {
       var e = sessionEntry(id);
       var k = e ? norm(e.cableId) : '';
@@ -819,7 +861,16 @@
     draw();
     $('ask').disabled = false;
     if (!state.connTouched) $('gr-conn').value = r.trace.meta.wavelengthNm < 1000 ? 'multimode' : 'upc';
-    if (!keepForm) restoreForm(r.id);
+    var keptBefore = state.expKept[r.id];
+    state.expKept[r.id] = typeof r.expected_length_m === 'number' ? r.expected_length_m : null;
+    // Changed elsewhere (another tab, a re-upload): what this tab worked out at the old length no longer stands.
+    if (keptBefore !== undefined && keptBefore !== state.expKept[r.id]) forgetVerdict(r.id);
+    // Every way a trace opens (upload, a re-upload, the list, a reload, the cable table) fills the box for this trace: the
+    // length on its way to the server, else one whose write failed (sent again at the next action), else the server's. Never
+    // what the box held for another trace.
+    if (state.expSync && state.expSync.id === r.id) restoreForm(r.id, state.expSync.m, keepForm);
+    else if (r.id in state.expUnsent) restoreForm(r.id, state.expUnsent[r.id], keepForm);
+    else { state.expDirty[r.id] = false; restoreForm(r.id, state.expKept[r.id], keepForm); }
     clear($('ai-out')).appendChild(h('p', { class: 'muted', text: 'Press Find the fault for the event, how far past the launch cable it is, the verdict and what to do next.' }));
     clear($('ev-msg'));
     state.evNoteFn = null;
@@ -839,7 +890,7 @@
     if (state.cable) renderCable();
     // A trace graded before is graded again with the current settings, so the bar and the list agree.
     var was = sessionEntry(r.id);
-    if (was && was.pf !== null && was.pf !== undefined) runGrade();
+    if (was && was.gp !== null && was.gp !== undefined) runGrade();
     return Promise.all([loadSamples(), autoFind(), loadQuality()]);
   }
   // Open a trace already loaded in this tab (session list, cable table).
@@ -882,6 +933,118 @@
     clear($('file-msg'));
     dropSession(id);
   }
+  // Delete a trace from the server (DELETE /v1/traces/:id, which needs the locate scope): the row's Delete asks first, in the
+  // row itself, and only "Delete it" sends the request. Then the row leaves the list, the count of traces kept is read again,
+  // and when it was the open trace the next one in the list opens (none left: nothing is open).
+  var delAsk = null;
+  // Delete is offered only when the server says this credential may delete (the locate scope in /v1/status)
+  function mayDelete() {
+    var a = state.status && state.status.auth;
+    return !!(a && Array.isArray(a.scopes) && a.scopes.indexOf('locate') >= 0);
+  }
+  function askDelete(id) { delAsk = id; renderSession(); }
+  function keepTrace() { delAsk = null; renderSession(); }
+  function deleteTrace(id) {
+    var ent = sessionEntry(id);
+    delAsk = null;
+    if (!ent || ent.deleting) { renderSession(); return Promise.resolve(); }
+    // the name and the place in the list, read now: a 404 marks the row gone (noteGone) before the answer comes back
+    var name = ent.fileName, list = realSession(), at = -1;
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) at = i;
+    ent.deleting = true;
+    clear($('file-msg'));
+    renderSession();
+    return api('/v1/traces/' + id, { method: 'DELETE' }).then(function () { return deleted(id, name, at); }, function (err) {
+      ent.deleting = false;
+      // already gone from the server: the same end as a delete
+      if (err && err.code === 'trace_not_found') return deleted(id, name, at);
+      renderSession();
+      // a key or a sign-in is needed: asked for as every other action asks
+      if (needKey(err)) return;
+      showFileError('Not deleted: ' + err.message, function () { deleteTrace(id); });
+    });
+  }
+  // `at`: the row's place in the list before the delete, so the neighbour opens (the row after it, else the one before)
+  function deleted(id, name, at) {
+    var wasOpen = state.traceId === id;
+    if (state.cable && state.cable.body && (state.cable.body.trace_ids || []).indexOf(id) >= 0) { state.cable = null; renderCable(); }
+    if (state.overlay && state.overlay.id === id) { state.overlay = null; draw(); }
+    // a comparison with the deleted trace, and a re-upload's Restored callout (its Undo would act on a trace that is gone)
+    if ((state.compare && state.compare.other === id) || (state.compareErr && state.compareOther === id)) { state.compare = null; state.compareErr = null; state.overlay = null; renderCompare(); renderLegend(); draw(); }
+    if (state.restored[id] || state.dropped[id]) { delete state.restored[id]; delete state.dropped[id]; renderRestored(); }
+    delete state.forms[id];
+    // (its unsent length goes with it, and with it the leave-page prompt when it was the last one)
+    setUnsent(id, undefined);
+    dropSession(id);
+    renderDrop();
+    api('/v1/status').then(function (s) { setStatus(s); renderDrop(); }, function () { });
+    showDeleted(name);
+    if (!wasOpen) return;
+    // nothing of the deleted trace stays on screen, even when the next one fails to open
+    closeTrace();
+    var rest = realSession();
+    var next = rest.length ? rest[Math.min(Math.max(at, 0), rest.length - 1)] : null;
+    if (next) return openTrace(next.id).then(function () { showDeleted(name); });
+  }
+  // Said in the message box, beside whatever else is there (an error opening the next trace stays): once.
+  function showDeleted(name) {
+    var box = $('file-msg'), text = 'Deleted ' + (name || 'the trace') + ' from the server.';
+    var old = box.querySelector('[data-deleted]');
+    if (old) old.parentNode.removeChild(old);
+    box.appendChild(h('div', { class: 'callout', role: 'status', 'data-deleted': '' }, h('p', { text: text })));
+  }
+  // The open trace was deleted and no other is left: the page as it starts, with nothing open.
+  function closeTrace() {
+    state.traceId = null;
+    state.trace = null;
+    state.source = null;
+    state.selEvent = null;
+    state.finding = null;
+    state.findingStale = false;
+    state.gradeStale = false;
+    state.grade = null;
+    state.gradeErr = null;
+    state.quality = null;
+    state.qualityGet = null;
+    state.cur = { a: null, b: null, active: 'a' };
+    state.meas = {};
+    state.added = null;
+    state.overlay = null;
+    state.compare = null;
+    state.compareErr = null;
+    state.samples = null;
+    state.ask = null;
+    clearReview();
+    $('trace-file').textContent = '';
+    clear($('trace-meta'));
+    clear($('file-meta'));
+    $('file-details').hidden = true;
+    $('ask').disabled = true;
+    clear($('ai-out')).appendChild(h('p', { class: 'muted', text: 'Load a trace to see where the fault is along the fiber: the event, how far past the launch cable it is, the verdict and what to do next.' }));
+    clear($('ev-msg'));
+    clear($('dl-msg'));
+    // the boxes, the plot's spoken label and the table's hint as the page starts
+    $('note').value = '';
+    var ex = $('expected');
+    ex.value = '';
+    delete ex.dataset.m;
+    delete ex.dataset.shown;
+    $('screen').setAttribute('aria-label', 'OTDR trace plot. Load a .sor file to see it.');
+    $('ev-hint').textContent = 'Select a row to zoom to that event';
+    setPlot('idle');
+    draw();
+    renderLegend();
+    renderDownloads();
+    renderEvents();
+    renderSession();
+    renderGradeForm();
+    renderGrade();
+    renderCompareForm();
+    renderCompare();
+    renderCursors();
+    renderMeasure();
+    renderQuality();
+  }
   function refreshTrace() {
     var id = state.traceId;
     api('/v1/traces/' + id).then(function (r) {
@@ -894,7 +1057,11 @@
 
   $('file').addEventListener('change', function (e) { handleFiles(e.target.files); e.target.value = ''; });
   ['dragenter', 'dragover'].forEach(function (t) {
-    document.addEventListener(t, function (e) { e.preventDefault(); drop.classList.add('over'); });
+    document.addEventListener(t, function (e) {
+      e.preventDefault(); // also keeps the browser from opening a dropped file in place of the page
+      if (!termsOk) { if (e.dataTransfer) e.dataTransfer.dropEffect = 'none'; return; } // no drop cursor behind the terms dialog
+      drop.classList.add('over');
+    });
   });
   ['dragleave', 'dragend'].forEach(function (t) {
     document.addEventListener(t, function (e) { if (!e.relatedTarget) drop.classList.remove('over'); });
@@ -939,7 +1106,7 @@
   function realSession() { return state.session.filter(function (x) { return !!x.id && x.state === 'ok' && !x.gone; }); }
   function addSession(r, source, pending) {
     var t = r.trace, m = t.meta, old = sessionEntry(r.id);
-    var ent = { id: r.id, state: 'ok', fileName: t.fileName, nm: m.wavelengthNm, n: m.n, endM: t.endM, lengthM: typeof t.endM === 'number' ? Math.max(0, t.endM - launchOffsetM(t)) : null, cableId: m.cableId, fiberId: m.fiberId, locationA: m.locationA, locationB: m.locationB, source: source || (old && old.source) || null, pf: old ? old.pf : null, file: (pending && pending.file) || (old && old.file) || null, gone: false };
+    var ent = { id: r.id, state: 'ok', fileName: t.fileName, nm: m.wavelengthNm, n: m.n, endM: t.endM, lengthM: typeof t.endM === 'number' ? Math.max(0, t.endM - launchOffsetM(t)) : null, cableId: m.cableId, fiberId: m.fiberId, locationA: m.locationA, locationB: m.locationB, source: source || (old && old.source) || null, pf: old ? old.pf : null, gp: old ? old.gp : null, brk: old ? !!old.brk : false, file: (pending && pending.file) || (old && old.file) || null, gone: false };
     var at = pending ? state.session.indexOf(pending) : -1;
     if (at >= 0) { if (old) state.session.splice(state.session.indexOf(old), 1); state.session[state.session.indexOf(pending)] = ent; }
     else if (old) state.session[state.session.indexOf(old)] = ent;
@@ -952,12 +1119,70 @@
     renderSession();
     renderCompareForm();
   }
-  function setTracePf(id, pass) {
-    var ent = sessionEntry(id);
+  // <verdict>
+  var BREAK_WHY = 'No continuity: the fiber ends before its expected length.';
+  // The one decision of pass or fail for a trace, from its grade (true, false or null: not graded) and whether its fault
+  // finding is a break (the light ends short of the expected length). A break fails the trace whatever the events grade as,
+  // and with no grade at all. Everything on the page that shows pass or fail goes through here: the result bar, the trace
+  // list and its tally, the Grade settings hint and the cable rows.
+  // notGraded: the grade came back with no graded check at all (no limit applies at this wavelength or profile); it is neither
+  // pass nor fail, and a grade that says notGraded carries pass: false that must not be read as Fail.
+  // cannotTell: the trace cannot separate a break from a healthy far end (it fades into the noise before an angled far end, or
+  // past a splitter). It takes the place of a Pass only: a grade whose checks fail stays Fail (and the page also says the far
+  // end is not confirmed); with nothing failing there is no verdict. A break fails above all of it.
+  function effectivePass(gradePass, broke, notGraded, cannotTell) {
+    if (broke) return false;
+    if (gradePass === false && !notGraded) return false;
+    if (cannotTell) return null;
+    if (notGraded) return null;
+    return gradePass === true ? true : gradePass === false ? false : null;
+  }
+  // The server's not-graded mark on a grade (POST /grade, the trace list's graded value, a cable row); missing means false.
+  function isNotGraded(gr) { return !!(gr && gr.notGraded === true); }
+  // The server's "cannot tell" on the length (continuity: reaches | break | cannot_tell) on a finding or a grade, and on a cable
+  // row its status unknown with the far-end-not-confirmed flag. A missing field means the old behaviour.
+  function isCannotTell(x) { return !!(x && x.continuity === 'cannot_tell'); }
+  function rowCannotTell(row) { return !!(row && row.status === 'unknown' && Array.isArray(row.flags) && row.flags.indexOf('far-end-not-confirmed') >= 0); }
+  // The open trace, as the result bar reads it. A finding that is out of date (labels, events or the expected length changed
+  // after it) or belongs to another trace is not a break here; a grade out of date still counts, with the bar's cue.
+  function openVerdict() {
+    var g = gradeNow(), f = findingEvent() ? state.finding : null;
+    var broke = !!f && f.outcome === 'break' && !state.findingStale;
+    var ng = !!g && isNotGraded(g.grade);
+    var ct = (!!f && !state.findingStale && isCannotTell(f)) || (!!g && isCannotTell(g.grade));
+    return { g: g, f: f, broke: broke, pass: effectivePass(g ? !!g.grade.pass : null, broke, ng, ct), notGraded: ng, cannotTell: ct };
+  }
+  // The words and the tone for what effectivePass decided. Cannot tell and Not graded are neither pass nor fail, each in its own
+  // words. Tones: ok, bad, neutral.
+  function verdictLabel(v) {
+    if (v.pass === false && v.broke) return { word: 'Fail', tone: 'bad' };
+    if (v.pass === false && v.cannotTell && !v.notGraded) return { word: 'Fail, far end not confirmed', tone: 'bad' };
+    if (v.cannotTell) return { word: 'Cannot tell', tone: 'neutral' };
+    if (v.notGraded) return { word: 'Not graded', tone: 'neutral' };
+    if (v.pass === false) return { word: 'Fail', tone: 'bad' };
+    if (v.pass === true) return { word: 'Pass', tone: 'ok' };
+    return { word: 'Not graded', tone: 'neutral' };
+  }
+  // A list entry ({ pf, brk, ng, ct }) read the same way as the bar.
+  function entryLabel(x) { return verdictLabel({ pass: x.pf, broke: !!x.brk, notGraded: !!x.ng, cannotTell: !!x.ct }); }
+  var TONE_BADGE = { ok: 'b-ok', bad: 'b-bad', neutral: 'b-neutral' };
+  // The list entry of the open trace follows the bar, so the badge and the tally never say what the bar does not. While the
+  // trace is still loading (nothing graded, no finding yet) the entry keeps its last result.
+  function syncOpenPf() {
+    var ent = sessionEntry(state.traceId);
     if (!ent) return;
-    ent.pf = pass;
+    var v = openVerdict();
+    if (v.pass === null && !state.gradeErr && !v.notGraded && !v.cannotTell) return;
+    var gp = v.g ? !!v.g.grade.pass : ent.gp;
+    if (ent.pf === v.pass && ent.gp === gp && ent.brk === v.broke && ent.ng === v.notGraded && ent.ct === v.cannotTell) return;
+    ent.ng = v.notGraded;
+    ent.ct = v.cannotTell;
+    ent.gp = gp;
+    ent.brk = v.broke;
+    ent.pf = v.pass;
     renderSession();
   }
+  // </verdict>
   function sameFiber(x, y) { return !!x && !!y && norm(x.cableId) !== '' && norm(x.cableId) === norm(y.cableId) && norm(x.fiberId) === norm(y.fiberId); }
   function otherWavelengths() {
     var me = sessionEntry(state.traceId), out = [];
@@ -974,7 +1199,7 @@
     var ul = $('session-list'), keepTop = ul.scrollTop;
     clear(ul);
     if (!state.session.length) ul.appendChild(h('li', { class: 'tlist-empty muted', text: 'No traces yet. Add .sor files above.' }));
-    var n = { pass: 0, fail: 0, ok: 0, busy: 0, error: 0, gone: 0 };
+    var n = { pass: 0, ct: 0, fail: 0, ok: 0, busy: 0, error: 0, gone: 0 };
     state.session.forEach(function (x) {
       var cur = !!x.id && x.id === state.traceId, pending = !x.id;
       var live = x.state === 'queued' || x.state === 'uploading' || x.state === 'analyzing';
@@ -998,14 +1223,20 @@
         else if (x.state === 'canceled') sub = x.sent && cancelBusy ? 'Canceled. Checking whether the server kept it.' : 'Canceled. Nothing was kept.';
         else sub = x.err;
       } else {
-        if (x.pf === true) { n.pass++; badge = h('span', { class: 'badge b-ok', text: 'Pass' }); }
-        else if (x.pf === false) { n.fail++; badge = h('span', { class: 'badge b-bad', text: 'Fail' }); }
-        else { n.ok++; badge = h('span', { class: 'badge b-neutral', text: 'Not graded' }); }
+        // The same words as the result bar: Cannot tell and Not graded are never Pass or Fail.
+        var vl = entryLabel(x);
+        if (vl.word === 'Cannot tell') n.ct++;
+        else if (x.pf === true) n.pass++;
+        else if (x.pf === false) n.fail++;
+        else n.ok++;
+        badge = h('span', { class: 'badge ' + TONE_BADGE[vl.tone], text: vl.word });
         sub = [x.nm + ' nm', [x.cableId, x.fiberId].filter(Boolean).join(' / '), traceRowEnds(x.endM, x.lengthM)].filter(Boolean).join(', ');
       }
+      var unsent = x.id && x.id in state.expUnsent ? state.expUnsent[x.id] : undefined;
       var b = h('button', { type: 'button', class: 'trow', 'aria-current': cur ? 'true' : null, disabled: pending },
         h('span', { class: 'tname', text: x.fileName, title: x.fileName }), badge,
         sub ? h('span', { class: 'tsub' + (x.state === 'error' ? ' t-bad' : ''), text: sub }) : null,
+        unsent !== undefined ? h('span', { class: 'tsub t-bad t-unsaved', text: (unsent === null ? 'Length cleared' : 'Length ' + D(unsent)) + ' not saved: sent again before the next action' }) : null,
         bar);
       if (!pending) b.addEventListener('click', function () { if (x.gone) showGone(x.id); else if (x.id !== state.traceId) openTrace(x.id); });
       var li = h('li', null, b);
@@ -1013,6 +1244,18 @@
         li.appendChild(h('div', { class: 'tlist-act btn-row' },
           h('button', { type: 'button', class: 'btn small', text: 'Upload it again', 'data-k': 'u' + x.id, 'aria-label': 'Upload ' + x.fileName + ' again', onclick: function () { uploadAgain(x.id); } }),
           h('button', { type: 'button', class: 'btn small', text: 'Remove from the list', 'data-k': 'g' + x.id, 'aria-label': 'Remove ' + x.fileName + ' from the list', onclick: function () { removeGone(x.id); } })));
+      }
+      // Delete, asked in the row: "Keep it" takes the focus (the Delete button's key), so a second Enter keeps the trace.
+      if (!pending && !x.gone && mayDelete()) {
+        if (delAsk === x.id) {
+          li.appendChild(h('div', { class: 'tlist-act btn-row', role: 'group', 'aria-label': 'Delete ' + x.fileName + '?' },
+            h('span', { class: 'tsub t-bad', text: 'Delete it from the server, with its labels, events and length? This cannot be undone.' }),
+            h('button', { type: 'button', class: 'btn btn-primary small', text: 'Delete it', 'data-k': 'dy' + x.id, 'aria-label': 'Delete ' + x.fileName + ' now', onclick: function () { deleteTrace(x.id); } }),
+            h('button', { type: 'button', class: 'btn small', text: 'Keep it', 'data-k': 'd' + x.id, 'aria-label': 'Keep ' + x.fileName, onclick: keepTrace })));
+        } else {
+          li.appendChild(h('div', { class: 'tlist-act btn-row' },
+            h('button', { type: 'button', class: 'btn small', text: x.deleting ? 'Deleting' : 'Delete', disabled: !!x.deleting, 'data-k': 'd' + x.id, 'aria-label': 'Delete ' + x.fileName + ' from the server', onclick: function () { askDelete(x.id); } })));
+        }
       }
       if (pending) {
         li.appendChild(h('div', { class: 'tlist-act btn-row' },
@@ -1039,6 +1282,7 @@
     else {
       if (n.pass) tally.appendChild(h('span', null, h('b', { class: 't-ok', text: n.pass }), ' pass'));
       if (n.fail) tally.appendChild(h('span', null, h('b', { class: 't-bad', text: n.fail }), ' fail'));
+      if (n.ct) tally.appendChild(h('span', null, h('b', { text: n.ct }), ' cannot tell'));
       if (n.ok) tally.appendChild(h('span', null, h('b', { text: n.ok }), ' not graded'));
       if (n.busy) tally.appendChild(h('span', null, h('b', { text: n.busy }), ' in progress'));
       if (n.error) tally.appendChild(h('span', null, h('b', { class: 't-bad', text: n.error }), ' with errors'));
@@ -1083,7 +1327,7 @@
           if (i === 2) cancelBusy = false;
           if (all || cancelKept) showCancelNote(all, i === 2);
           renderSession();
-          api('/v1/status').then(function (st) { state.status = st; renderDrop(); }, function () { /* keep the numbers from the last look */ });
+          api('/v1/status').then(function (st) { setStatus(st); renderDrop(); }, function () { /* keep the numbers from the last look */ });
         }).catch(function (err) { if (i === 2 && round === cancelSyncs) { cancelBusy = false; renderSession(); } needKey(err); });
       }, ms);
     });
@@ -1139,8 +1383,30 @@
     if (x.labels) parts.push(plural(x.labels, 'label') + ' you set');
     return 'Restored ' + parts.join(' and ') + ' earlier on ' + x.fileName + '.';
   }
+  // <carried>
+  // What to tell the person when storing a file again could not keep some of their labels: the file, and each label by event id
+  // and role. Null when nothing was dropped. Built from ids and role names only (the server's reason text is not shown).
+  function carriedNote(r, roleWord) {
+    var c = r && r.carried, d = c && Array.isArray(c.labels_dropped) ? c.labels_dropped : [];
+    if (!d.length) return null;
+    var what = d.slice(0, 20).map(function (x) { return x.event_id + ' (' + ((roleWord && roleWord[x.role]) || x.role) + ')'; }).join(', ');
+    return (r.trace && r.trace.fileName ? r.trace.fileName + ': ' : '') + d.length + (d.length === 1 ? ' label was' : ' labels were') + ' not kept when this file was stored again: ' + what + (d.length > 20 ? ', and more' : '') + '. The rest were kept. Set ' + (d.length === 1 ? 'it' : 'them') + ' again if still needed.';
+  }
+  // </carried>
+  function noteDropped(r) {
+    if (!r || !r.id) return;
+    delete state.dropped[r.id];
+    var text = carriedNote(r, ROLE_WORD);
+    if (text) state.dropped[r.id] = text;
+    renderRestored();
+  }
   function renderRestored() {
     var box = clear($('restore-msg'));
+    Object.keys(state.dropped).forEach(function (id) {
+      box.appendChild(h('div', { class: 'callout warn', role: 'status' },
+        h('p', { text: state.dropped[id] }),
+        h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn btn-quiet small', text: 'Dismiss', onclick: function () { delete state.dropped[id]; renderRestored(); } }))));
+    });
     Object.keys(state.restored).forEach(function (id) {
       var x = state.restored[id];
       box.appendChild(h('div', { class: 'callout restore', role: 'status' },
@@ -1196,10 +1462,13 @@
     return q.length ? '?' + q.join('&') : '';
   }
   // </export>
+  // The files carry a length only for an edit the server does not hold yet (a file is saved after the edit is sent, so in
+  // practice none): otherwise the server's length is used, and the file's header says which, so a box that shows a length another
+  // tab has since replaced never puts that old length in a file.
   function reportQuery() {
     var b = {}, exp;
     try { b = gradeBody(); } catch (e) { b = { profile: $('gr-profile').value || undefined, connector_kind: $('gr-conn').value }; }
-    try { exp = expectedValue(); } catch (e) { exp = undefined; }
+    try { exp = state.expDirty[state.traceId] ? expectedValue() : undefined; } catch (e) { exp = undefined; }
     return exportQuery(b, exp);
   }
   function fiberDownload(suffix, btn) {
@@ -1207,7 +1476,12 @@
     var msg = clear($('dl-msg'));
     btn.disabled = true;
     btn.classList.add('busy');
-    download('/v1/traces/' + state.traceId + '/' + suffix + (suffix === 'labeled.sor' ? '' : reportQuery()), {}, suffix)
+    var id = state.traceId;
+    var onReply = function (res) {
+      var v = res.headers.get('x-expected-length-m');
+      if (v !== null && v !== undefined) adoptExpected(id, v === 'none' ? null : Number(v), true);
+    };
+    syncExpected().then(function () { return download('/v1/traces/' + id + '/' + suffix + (suffix === 'labeled.sor' ? '' : reportQuery()), { onReply: onReply }, suffix); })
       .then(function (name) { msg.appendChild(h('span', { class: 'muted', text: 'Saved ' + name })); })
       .catch(function (err) { if (!needKey(err)) msg.appendChild(errBox(err.message, function () { fiberDownload(suffix, btn); })); })
       .then(function () { btn.disabled = false; btn.classList.remove('busy'); });
@@ -1422,11 +1696,15 @@
   function autoFind(again) {
     if (!state.traceId || aiOn() || !canAsk()) return Promise.resolve();
     if (again && !state.finding) return Promise.resolve();
-    return runAsk(true);
+    // always deterministic: a find nobody pressed never reaches a model, even when the server turned the AI on since
+    // this tab read its status (the Privacy text: data goes to the AI service only when you click Find the fault)
+    return runAsk(true, true);
   }
   function expectedValue() {
-    var v = $('expected').value.trim();
+    var el = $('expected'), v = el.value.trim();
     if (!v) return undefined;
+    // Filled from meters (the server's length, or a unit switch) and not edited since: those meters, with no rounding drift.
+    if (el.dataset.m && el.dataset.shown === el.value) return Number(el.dataset.m);
     var n = Number(v);
     var m = fromDisp(n);
     if (!isFinite(n) || m < 1 || m > 400000) throw new Error('Fiber length must be ' + D(1) + ' to ' + D(400000) + ', or empty.');
@@ -1438,8 +1716,8 @@
     var out = clear($('ai-out'));
     var body = { trace_id: state.traceId, note: $('note').value };
     if (detOnly) body.deterministic_only = true;
-    try { var exp = expectedValue(); if (exp !== undefined) body.expected_length_m = exp; } catch (e) { out.appendChild(errBox(e.message)); return Promise.resolve(); }
-    var askedExpected = body.expected_length_m;
+    try { var exp = expectedField(state.traceId); if (exp !== undefined) body.expected_length_m = exp; } catch (e) { out.appendChild(errBox(e.message)); return Promise.resolve(); }
+    var asked = 'expected_length_m' in body, askEdits = editsOf(state.traceId), askSuperseded = false;
     state.busy = true;
     var id = state.traceId, btn = $('ask'), askedIn = state.unit;
     btn.disabled = true;
@@ -1447,17 +1725,22 @@
     $('ai-hint').classList.add('busy');
     out.appendChild(h('div', { class: 'wait-block', role: 'status' }, waitLine(aiOn() ? 'Asking the AI. This can take a few seconds' : 'Finding the fault'), h('div', { class: 'skel-lines', 'aria-hidden': 'true' }, h('span', { class: 'skel w60' }), h('span', { class: 'skel w100' }), h('span', { class: 'skel w80' }))));
     return api('/v1/ask', { json: body }).then(function (r) {
-      if (id !== state.traceId) return;
+      var used = r.expected_length_m !== undefined ? r.expected_length_m : asked ? body.expected_length_m : undefined;
+      if (asked && editsOf(id) === askEdits) { state.expDirty[id] = false; setUnsent(id, undefined); }
+      if (id !== state.traceId) { adoptExpected(id, used, false); return; }
+      // The person edited the length while the question was on its way: the answer is for inputs no longer on screen. Drop it.
+      if (editsOf(id) !== askEdits) { askSuperseded = true; return; }
+      adoptExpected(id, used, false);
       state.askUnit = askedIn;
       state.askDetUnit = null;
-      state.askExpected = askedExpected;
+      state.askExpected = used === null ? undefined : used;
       renderAsk(r, false, !quiet);
     }).catch(function (err) {
       if (id !== state.traceId) return;
       if (needKey(err)) return;
       if (quiet && err.status === 403) { clear(out).appendChild(h('p', { class: 'muted', text: 'This key cannot ask for the fault (it needs the "ask" scope).' })); return; }
       clear(out).appendChild(errBox(err.message, function () { runAsk(); }));
-    }).then(function () { state.busy = false; btn.disabled = false; btn.classList.remove('busy'); $('ai-hint').classList.remove('busy'); });
+    }).then(function () { state.busy = false; btn.disabled = false; btn.classList.remove('busy'); $('ai-hint').classList.remove('busy'); if (askSuperseded && id === state.traceId) { if (!aiOn()) runAsk(true, true); else markFindingStale(); } });
   }
   var TYPE_WORD = { end: 'End of the light', reflective: 'Reflective event', nonreflective: 'Loss (splice or bend)', launch: 'Launch-end connector', gain: 'Gain (gainer)', splitter: 'Splitter', front: 'OTDR port', unknown: 'Event' };
   var CONF_BADGE = { high: 'b-ok', medium: 'b-neutral', low: 'b-warn' };
@@ -1500,21 +1783,35 @@
   function cardVerdict(f) {
     var g = gradeNow();
     if (f.outcome === 'break') return h('span', null, pfBadge(false), ' the light ends short of the expected length (no continuity)' + (g && !g.grade.pass ? '; the grade fails too' : ''));
-    if (g) return h('span', null, pfBadge(!!g.grade.pass), ' ' + g.grade.profile.name + (state.gradeStale ? ' (out of date)' : ''));
+    if (isCannotTell(f) && !state.findingStale && !g) return h('span', null, h('span', { class: 'badge b-neutral', text: 'Cannot tell' }), ' ' + CANNOT_TELL_DETAIL);
+    if (g) { var vl = verdictLabel(openVerdict()); return h('span', null, h('span', { class: 'badge ' + TONE_BADGE[vl.tone], text: vl.word }), ' ' + g.grade.profile.name + (state.gradeStale ? ' (out of date)' : '')); }
     return h('span', null, pfBadge(null), ' press Grade to check it against the limits');
   }
-  // The tech note and expected length belong to the trace they were typed for.
+  // A tab seen again (shown, or focused) reads the open trace once more, so a length another tab set is shown before anything is
+  // done here. One read at a time; nothing when no trace is open; held back like every request until the terms are agreed.
+  // At most one read at a time, and none sooner than REREAD_GAP_MS (3 s) after the last one finished: a burst of focus and
+  // visibility events (a window manager, a tab flicked back and forth) costs one rate token, not one per event.
+  var REREAD_GAP_MS = 3000, rereading = false, rereadDone = 0;
+  function rereadOpen() {
+    var id = state.traceId;
+    if (!id || rereading || Date.now() - rereadDone < REREAD_GAP_MS) return;
+    rereading = true;
+    api('/v1/traces/' + id).then(function (r) {
+      if (id === state.traceId) adoptExpected(id, typeof r.expected_length_m === 'number' ? r.expected_length_m : null, true);
+    }, function (err) { needKey(err); }).then(function () { rereading = false; rereadDone = Date.now(); });
+  }
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState !== 'hidden') rereadOpen(); });
+  window.addEventListener('focus', rereadOpen);
+  // The tech note belongs to the trace it was typed for (in this tab); the expected length is the one the server keeps.
   function saveForm(id) {
     if (!id) return;
-    var expM;
-    try { expM = expectedValue(); } catch (e) { expM = undefined; }
-    state.forms[id] = { note: $('note').value, expM: expM };
+    state.forms[id] = { note: $('note').value };
   }
-  function restoreForm(id) {
-    var f = state.forms[id] || { note: '', expM: undefined };
-    $('note').value = f.note || '';
+  // The box always shows the length the server keeps for the open trace (each change of the box was sent there first).
+  function restoreForm(id, keptM, keepNote) {
+    if (!keepNote) $('note').value = (state.forms[id] || {}).note || '';
     var el = $('expected');
-    if (typeof f.expM === 'number') { el.value = inputValue(f.expM, state.unit); el.dataset.m = String(f.expM); el.dataset.shown = el.value; }
+    if (typeof keptM === 'number') { el.value = inputValue(keptM, state.unit); el.dataset.m = String(keptM); el.dataset.shown = el.value; }
     else { el.value = ''; delete el.dataset.m; delete el.dataset.shown; }
   }
   function markFindingStale() {
@@ -1525,6 +1822,103 @@
     draw();
   }
   $('expected').addEventListener('input', markFindingStale);
+  $('expected').addEventListener('input', markGradeStale);
+  $('expected').addEventListener('input', function () {
+    var id = state.traceId;
+    if (!id) return;
+    state.expDirty[id] = true;
+    state.expEdits[id] = editsOf(id) + 1;
+  });
+  // The grade uses the expected length too: a new one (Enter or leaving the box) grades again.
+  $('expected').addEventListener('change', function () {
+    syncExpected().then(function () {
+      // The same length typed again: a grade marked out of date while typing is graded again all the same.
+      if (gradeNow() && state.gradeStale && !state.grading) runGrade();
+    }, function (err) { if (!needKey(err)) { $('gr-hint').textContent = err.message; $('gr-hint').className = 'hint bad'; } });
+  });
+  // An edit the server has not accepted, remembered per trace across trace switches (m: the length, or null for an emptied box;
+  // undefined forgets it once the server holds it). The trace's list row says so.
+  function setUnsent(id, m) {
+    if (m === undefined) { if (!(id in state.expUnsent)) return; delete state.expUnsent[id]; }
+    else state.expUnsent[id] = m;
+    leaveGuard(Object.keys(state.expUnsent).length > 0);
+    renderSession();
+  }
+  // While a length is not saved, the browser asks before the page is left or reloaded (the length lives only in this page: it
+  // is kept in no browser storage, which the Legal dialog lists key by key). The handler is there only while it is needed.
+  function askBeforeLeaving(e) { e.preventDefault(); e.returnValue = ''; return ''; }
+  var leaveGuarded = false;
+  function leaveGuard(on) {
+    if (on === leaveGuarded) return;
+    leaveGuarded = on;
+    if (on) window.addEventListener('beforeunload', askBeforeLeaving);
+    else window.removeEventListener('beforeunload', askBeforeLeaving);
+  }
+  function fileOf(id) { var ent = sessionEntry(id); return ent && ent.fileName ? ent.fileName : 'trace ' + id; }
+  // Before an action that reads several traces (the cable summary and its files): every unsent edit of those traces is sent
+  // (the open trace's box through syncExpected), so no result leaves out a length the person typed. Resolves to how many
+  // lengths of other traces it sent; rejects, naming the traces whose length is still not saved, when one fails, and the
+  // action then does not run.
+  function flushUnsent(ids) {
+    var sent = 0;
+    var wait = state.expSync && ids.indexOf(state.expSync.id) >= 0 ? state.expSync.p.catch(function () { /* remembered below */ }) : Promise.resolve();
+    return wait.then(function () { return syncExpected().catch(function () { /* named below */ }); }).then(function () {
+      var others = ids.filter(function (id) { return id !== state.traceId && id in state.expUnsent; });
+      return Promise.all(others.map(function (id) {
+        var m = state.expUnsent[id];
+        return api('/v1/traces/' + id + '/expected-length', { method: 'PUT', json: { expected_length_m: m } }).then(function (r) {
+          state.expDirty[id] = false;
+          setUnsent(id, undefined);
+          sent++;
+          adoptExpected(id, r && r.expected_length_m !== undefined ? r.expected_length_m : m, false);
+        }, function (err) { if (needKey(err)) throw err; });
+      }));
+    }).then(function () {
+      var left = ids.filter(function (id) { return id in state.expUnsent || (id === state.traceId && state.expDirty[id]); });
+      if (left.length) throw new Error('The expected length of ' + left.map(fileOf).join(', ') + ' is not saved, so the cable is not summarized. Try again when the server answers.');
+      return sent;
+    });
+  }
+  // The server forgets the grade made at an old length: the list entry forgets its verdict (and a break found there) too.
+  function forgetVerdict(id) {
+    var ent = sessionEntry(id);
+    if (!ent) return;
+    ent.pf = null; ent.gp = null; ent.ng = false; ent.ct = false; ent.brk = false;
+    renderSession();
+  }
+  // One expected length per trace, kept by the server: an edit of the box is sent there now, before anything else is computed
+  // from the old one. With a grade on screen it is graded again with the new length; otherwise the length alone is written
+  // (PUT /v1/traces/:id/expected-length: no grade, no ask, one audit record). Empty means null: the server forgets it. Resolves
+  // once the server holds the box's length; rejects on a length out of range (nothing is sent) or a failed request, and the
+  // edit is then sent again at the next action.
+  function syncExpected() {
+    var id = state.traceId;
+    if (!id) return Promise.resolve();
+    var pending = state.expSync && state.expSync.id === id ? state.expSync.p : Promise.resolve();
+    if (!state.expDirty[id]) return pending;
+    var m;
+    try { m = expectedField(id); } catch (e) { return Promise.reject(e); }
+    if (state.expSync && state.expSync.id === id && state.expSync.m === m) return pending;
+    if (m === state.expKept[id] && !(state.expSync && state.expSync.id === id)) { state.expDirty[id] = false; setUnsent(id, undefined); return pending; }
+    var edits = editsOf(id), mine = { id: id, m: m, p: null };
+    var send = gradeNow() ? runGrade() : api('/v1/traces/' + id + '/expected-length', { method: 'PUT', json: { expected_length_m: m } }).then(function (r) {
+      if (editsOf(id) === edits) { state.expDirty[id] = false; setUnsent(id, undefined); }
+      adoptExpected(id, r && r.expected_length_m !== undefined ? r.expected_length_m : m, false);
+    });
+    mine.p = send.then(function () {
+      if (state.expSync === mine) state.expSync = null;
+      if (state.expDirty[id] && editsOf(id) === edits) throw new Error('The new length did not reach the server. It is sent again at your next action.');
+      setUnsent(id, undefined);
+      // A cable summary on screen was made at the old length: summarize it again.
+      if (state.cable && state.cable.res && state.cable.body.trace_ids.indexOf(id) >= 0) return runCable(state.cable.body.trace_ids, state.cable.bad).then(function () {});
+    }).catch(function (err) {
+      if (state.expSync === mine) state.expSync = null;
+      if (state.expDirty[id]) setUnsent(id, m);
+      throw err;
+    });
+    state.expSync = mine;
+    return mine.p;
+  }
   function markGradeStale() {
     if (!gradeNow() || state.gradeStale) return;
     state.gradeStale = true;
@@ -1735,12 +2129,48 @@
     if ($('gr-ref').checked) b.reference_grade_cords = true;
     return b;
   }
+  // The expected length a request carries. A box the person has not edited carries none: the server answers at the length it
+  // keeps, and the reply's length is shown (so a stored length the person has not seen is never dropped). An edited box carries
+  // its number, or null when the person emptied it (the server forgets the length). Throws on a number out of range.
+  function expectedField(id) {
+    if (!state.expDirty[id]) return undefined;
+    var exp = expectedValue();
+    return exp === undefined ? null : exp;
+  }
+  // The box in meters (null when empty, NaN when not a valid length).
+  function boxMeters() { try { var v = expectedValue(); return v === undefined ? null : v; } catch (e) { return NaN; } }
+  function editsOf(id) { return state.expEdits[id] || 0; }
+  // A reply says which expected length it used (m, or null for none; undefined from a server that does not say). The page takes
+  // it as the server's: the box shows it unless the person is editing, the list forgets a verdict made at another length, and,
+  // when asked to (rerun), a grade or answer on screen made at another length is made again at this one.
+  function adoptExpected(id, m, rerun) {
+    if (m === undefined || !id) return false;
+    var prev = state.expKept[id];
+    state.expKept[id] = m;
+    var changed = prev !== undefined && prev !== m;
+    if (changed) forgetVerdict(id);
+    if (id !== state.traceId || state.expDirty[id] || (state.expSync && state.expSync.id === id)) return changed;
+    if (boxMeters() !== m) restoreForm(id, m, true);
+    if (changed) {
+      // A grade on screen made at the old length is made again (unless this reply is that grade); an answer made at the old
+      // length is found again when that is quick and free (AI off), and is marked out of date otherwise.
+      if (rerun && gradeNow()) { state.grade = null; runGrade(); }
+      if (state.finding) { if (!aiOn() && canAsk()) autoFind(true); else markFindingStale(); }
+      renderResult();
+    }
+    return changed;
+  }
+  function gradeRequest() {
+    var b = gradeBody(), exp = expectedField(state.traceId);
+    if (exp !== undefined) b.expected_length_m = exp;
+    return b;
+  }
   $('grade-form').addEventListener('submit', function (e) { e.preventDefault(); runGrade(); });
   function runGrade() {
     var id = state.traceId;
     if (!id) return;
     var body;
-    try { body = gradeBody(); } catch (err) { state.gradeErr = err.message; renderGrade(); return; }
+    try { body = gradeRequest(); } catch (err) { state.gradeErr = err.message; renderGrade(); return Promise.resolve(); }
     state.grading = true;
     var btn = $('gr-go');
     btn.disabled = true;
@@ -1748,13 +2178,23 @@
     $('gr-hint').textContent = 'Grading';
     $('gr-hint').className = 'hint';
     renderResult();
-    api('/v1/traces/' + id + '/grade', { json: body }).then(function (r) {
-      if (id !== state.traceId) return;
+    var post = function (b) { return api('/v1/traces/' + id + '/grade', { json: b }); };
+    var sent = 'expected_length_m' in body, edits = editsOf(id), superseded = false;
+    // A server from before the expected length was a grade field answers 400 to it: grade again without it, as before.
+    return post(body).catch(function (err) {
+      if (err && err.status === 400 && body.expected_length_m !== undefined) { var b2 = {}; Object.keys(body).forEach(function (k) { if (k !== 'expected_length_m') b2[k] = body[k]; }); return post(b2); }
+      throw err;
+    }).then(function (r) {
+      var used = r.expected_length_m !== undefined ? r.expected_length_m : sent ? body.expected_length_m : undefined;
+      if (sent && editsOf(id) === edits) { state.expDirty[id] = false; setUnsent(id, undefined); }
+      if (id !== state.traceId) { adoptExpected(id, used, false); return; }
+      // The person edited the length while this grade was on its way: it answers inputs no longer on screen. Grade again.
+      if (editsOf(id) !== edits) { superseded = true; return; }
+      adoptExpected(id, used, false);
       state.grade = r;
       state.gradeErr = null;
       state.gradeStale = false;
       state.quality = mergeQuality();
-      setTracePf(id, !!r.grade.pass);
     }).catch(function (err) {
       if (id !== state.traceId) return;
       if (needKey(err)) return;
@@ -1766,6 +2206,7 @@
       btn.classList.remove('busy');
       btn.disabled = !state.traceId;
       if (id !== state.traceId) return;
+      if (superseded) { runGrade(); return; }
       renderGrade();
       renderEvents();
       renderQuality();
@@ -1819,9 +2260,17 @@
     });
   }
   var GRADE_CHECK_CLASS = { pass: 'b-ok', fail: 'b-bad', check: 'b-warn' };
+  // Two states with no pass or fail, each with its own sentence: not graded (no check applies) and cannot tell (the trace
+  // cannot show whether the fiber reaches its far end).
+  var NOT_GRADED_WHY = 'No graded check applies at this wavelength with these limits, so there is no pass or fail.';
+  function notGradedWhy(gr) { return gr && gr.profile && gr.wavelengthNm ? 'No check in ' + gr.profile.name + ' applies at ' + gr.wavelengthNm + ' nm, so there is no pass or fail.' : NOT_GRADED_WHY; }
+  var CANNOT_TELL_DETAIL = 'this trace cannot separate a break from a healthy far end, so there is no pass or fail. Confirm the far end before calling it either.';
+  var CANNOT_TELL_WHY = 'Cannot tell: ' + CANNOT_TELL_DETAIL;
+  // Said beside a Fail when the trace also cannot show the far end: neither is hidden.
+  var FAR_END_WHY = 'The far end is not confirmed: this trace cannot show whether the fiber reaches its expected length.';
   // The result bar: the overall verdict, why, each check, the length and the fault position. Empty until there is data.
   function renderResult() {
-    var bar = $('result'), t = state.trace, g = gradeNow(), f = findingEvent() ? state.finding : null, ask = state.ask;
+    var bar = $('result'), t = state.trace, v = openVerdict(), g = v.g, f = v.f, ask = state.ask;
     var word = $('res-word'), h2 = $('result-h'), why = $('res-why'), checks = clear($('res-checks'));
     bar.classList.remove('is-pass', 'is-fail', 'is-stale');
     word.className = 'verdict-word';
@@ -1830,13 +2279,18 @@
     $('res-grade').textContent = g && state.gradeStale ? 'Grade again' : 'Grade this trace';
     $('res-grade').disabled = state.grading;
     // A break (the light ends short of the expected length) fails whatever the events grade as.
-    var broke = !!f && f.outcome === 'break' && !state.findingStale;
+    var broke = v.broke;
     var items = [];
     if (ask && (ask.warnings || []).some(isGainerWarning)) items.push({ label: 'Gainer', status: 'check', val: 'shoot the other end' });
     if (!t) {
       word.textContent = 'Not graded yet'; word.classList.add('v-none');
       h2.textContent = 'No trace loaded';
       why.textContent = 'Add a .sor file and the verdict, the checks, the length and the fault position appear here.';
+    } else if (v.cannotTell && !broke && v.pass !== false) {
+      word.textContent = 'Cannot tell'; word.classList.add('v-none');
+      h2.textContent = 'Cannot tell whether the fiber reaches its far end';
+      why.textContent = CANNOT_TELL_WHY;
+      if (g) items = groupChecks(g.grade.checks || []).concat(items);
     } else if (!g) {
       if (broke) {
         word.textContent = 'Fail'; word.classList.add('v-fail'); bar.classList.add('is-fail');
@@ -1850,11 +2304,17 @@
     } else {
       var gr = g.grade, cs = gr.checks || [];
       var graded = cs.filter(function (c) { return c.pass !== null; }), failed = graded.filter(function (c) { return c.pass === false; });
-      var pass = gr.pass && !broke;
-      word.textContent = pass ? 'Pass' : 'Fail';
-      word.classList.add(pass ? 'v-pass' : 'v-fail');
-      bar.classList.add(pass ? 'is-pass' : 'is-fail');
-      if (broke) {
+      var pass = v.pass;
+      if (pass === null) { word.textContent = 'Not graded'; word.classList.add('v-none'); }
+      else {
+        word.textContent = verdictLabel(v).word;
+        word.classList.add(pass ? 'v-pass' : 'v-fail');
+        bar.classList.add(pass ? 'is-pass' : 'is-fail');
+      }
+      if (v.notGraded && !broke) {
+        h2.textContent = 'Not graded: no graded check applies';
+        why.textContent = notGradedWhy(gr);
+      } else if (broke) {
         h2.textContent = findingLine(f);
         why.textContent = 'No continuity: the fiber ends before its expected length. ' + (failed.length ? failed.length + ' of ' + graded.length + ' graded checks fail too.' : 'The graded checks pass up to where the light ends.');
       } else if (gr.pass) {
@@ -1862,12 +2322,12 @@
         why.textContent = 'Graded against ' + gr.profile.name + ' at ' + gr.wavelengthNm + ' nm, ' + gr.connectorKind.toUpperCase() + ' connectors.';
       } else {
         h2.textContent = failed.length ? failSentence(failed[0]) : 'The trace fails';
-        why.textContent = failed.length + ' of ' + graded.length + ' graded checks fail against ' + gr.profile.name + '. Open Grade settings for every reason.';
+        why.textContent = failed.length + ' of ' + graded.length + ' graded checks fail against ' + gr.profile.name + '. Open Grade settings for every reason.' + (v.cannotTell ? ' ' + FAR_END_WHY : '');
       }
       items = groupChecks(cs).concat(items);
     }
     // After a label or event change the headline stays the last answer's (with the Out of date cue below), not another reason.
-    if (t && f && state.findingStale) h2.textContent = findingLine(f);
+    if (t && f && state.findingStale && !v.cannotTell) h2.textContent = findingLine(f);
     items.forEach(function (it) {
       checks.appendChild(h('li', null, h('span', { text: it.label }), h('span', { class: 'badge ' + GRADE_CHECK_CLASS[it.status], text: it.status === 'pass' ? 'Pass' : it.status === 'fail' ? 'Fail' : 'Check' }), it.val ? h('span', { class: 'val', text: it.val }) : null));
     });
@@ -1888,14 +2348,22 @@
     if (f) { ff.appendChild(document.createTextNode(DM(f.past_launch_m))); ff.appendChild(h('span', { class: 'rf-basis', text: basisWord(f) + ' (' + f.event_id + ')' })); }
     else ff.textContent = '-';
     $('rf-prof').textContent = g ? g.grade.profile.name : '-';
+    renderGradeHint();
+    syncOpenPf();
   }
   $('res-grade').addEventListener('click', function () { runGrade(); });
+  // The Grade settings hint says what the bar says (a break fails a trace the events grade as passing), so the result bar redraws it too.
+  function renderGradeHint() {
+    if (state.grading) return;
+    var v = openVerdict(), g = v.g, vl = verdictLabel(v);
+    $('gr-hint').textContent = g ? vl.word + (state.gradeStale ? ', out of date: grade again' : '') : state.gradeErr ? 'Error' : 'Not graded yet';
+    $('gr-hint').className = 'hint' + (g ? (vl.tone === 'ok' ? ' t-ok' : vl.tone === 'bad' ? ' t-bad' : '') : state.gradeErr ? ' t-bad' : '');
+  }
   function renderGrade() {
     renderResult();
     var out = clear($('grade-out'));
     var g = gradeNow();
-    $('gr-hint').textContent = g ? (g.grade.pass ? 'Pass' : 'Fail') + (state.gradeStale ? ', out of date: grade again' : '') : state.gradeErr ? 'Error' : 'Not graded yet';
-    $('gr-hint').className = 'hint' + (g ? (g.grade.pass ? ' t-ok' : ' t-bad') : state.gradeErr ? ' t-bad' : '');
+    renderGradeHint();
     if (state.gradeErr) { out.appendChild(errBox(state.gradeErr, runGrade)); return; }
     if (!g) {
       out.appendChild(h('p', { class: 'muted', text: state.traceId ? 'Pick the limits and press Grade: every event, section and the span loss against the profile, with the reason for each fail.' : 'Load a trace to grade it.' }));
@@ -1904,8 +2372,12 @@
     var gr = g.grade, checks = gr.checks || [];
     var graded = checks.filter(function (c) { return c.pass !== null; });
     var failed = graded.filter(function (c) { return c.pass === false; });
-    out.appendChild(h('p', { class: 'answer-text', role: 'status' }, h('strong', { text: (gr.pass ? 'Pass: all ' + graded.length + ' graded checks pass' : 'Fail: ' + failed.length + ' of ' + graded.length + ' checks fail') }), ' (' + gr.profile.name + ' at ' + gr.wavelengthNm + ' nm, ' + gr.connectorKind.toUpperCase() + ' connectors)'));
-    if (!gr.pass) {
+    var ng = isNotGraded(gr), ctg = isCannotTell(gr);
+    var ctFails = ctg && gr.pass === false && !ng;
+    if (ctg && !ctFails) out.appendChild(h('p', { class: 'answer-text', role: 'status' }, h('strong', { text: 'Cannot tell' }), ': ' + CANNOT_TELL_DETAIL));
+    else out.appendChild(h('p', { class: 'answer-text', role: 'status' }, h('strong', { text: (ng ? 'Not graded' : gr.pass ? 'Pass: all ' + graded.length + ' graded checks pass' : 'Fail: ' + failed.length + ' of ' + graded.length + ' checks fail') }), ng ? '. ' + notGradedWhy(gr) : ' (' + gr.profile.name + ' at ' + gr.wavelengthNm + ' nm, ' + gr.connectorKind.toUpperCase() + ' connectors)'));
+    if (ctFails) out.appendChild(h('p', { class: 'answer-text' }, FAR_END_WHY));
+    if (!gr.pass && !ng && (!ctg || ctFails)) {
       out.appendChild(h('h3', { class: 'sub-h', text: 'Why it fails' }));
       var ol = h('ol', { class: 'fails' });
       failed.forEach(function (c) {
@@ -1958,13 +2430,16 @@
   }
 
   // ───────────────────────── cursors ─────────────────────────
-  var measTimer = null, measSeq = 0, measCache = {};
+  var measTimer = null, measSeq = 0, measCache = {}, measCtl = null;
   var TOOLS = [['two_point', '2-point loss A to B'], ['section', 'Section A to B (LSA)'], ['splice', 'Splice loss at A (5-point)'], ['reflectance', 'Reflectance at A'], ['orl', 'ORL A to B']];
   // <samples>
   // Where the samples sit on the OTDR scale. GET /v1/traces/:id/samples gives offset_m, the distance of sample 0 (negative when the
   // record starts before the port, as on some units); a response without it starts at 0. Sample k is at offset_m + k * spacing_m.
   function sampleOffset(s) { return s && typeof s.offset_m === 'number' && isFinite(s.offset_m) ? s.offset_m : 0; }
+  // The page itself does not call sampleX and sampleIndexAt; test/web-samples.test.ts loads and checks them (the sample position rules).
+  // eslint-disable-next-line no-unused-vars
   function sampleX(s, k) { return sampleOffset(s) + k * s.spacing_m; }
+  // eslint-disable-next-line no-unused-vars
   function sampleIndexAt(s, x) { return Math.round((x - sampleOffset(s)) / s.spacing_m); }
   function binIndexAt(s, x) { return Math.floor((x - sampleOffset(s)) / s.bin_m); }
   function samplesMinX(s) { return Math.min(0, sampleOffset(s)); }
@@ -2081,8 +2556,12 @@
       state.meas[j[0]] = { pending: true };
       todo.push({ name: j[0], key: key, body: j[1] });
     });
+    // A new readout replaces the one still on its way: cancel it, so the server drops its measurements not yet started.
+    if (measCtl) measCtl.abort();
+    measCtl = null;
     if (todo.length) {
-      api('/v1/traces/' + id + '/measure', { json: { tools: todo.map(function (x) { return x.body; }) } }).then(function (r) {
+      measCtl = typeof AbortController === 'function' ? new AbortController() : null;
+      api('/v1/traces/' + id + '/measure', { json: { tools: todo.map(function (x) { return x.body; }) }, signal: measCtl ? measCtl.signal : undefined }).then(function (r) {
         (r.results || []).forEach(function (res, i) {
           var t = todo[i];
           if (!t) return;
@@ -2237,6 +2716,8 @@
     btn.disabled = true;
     btn.classList.add('busy');
     state.compareErr = null;
+    // which trace the shown comparison (or its error) is with
+    state.compareOther = other;
     api('/v1/compare', { json: body }).then(function (r) {
       if (id !== state.traceId) return;
       state.compare = { res: r, other: other };
@@ -2390,6 +2871,13 @@
 
   // ───────────────────────── whole cable ─────────────────────────
   function runCable(ids, bad) {
+    return flushUnsent(ids).then(function () { return cableNow(ids, bad); }, function (err) {
+      state.cable = { body: { trace_ids: ids }, res: null, err: err.message, bad: bad || [], busy: false };
+      renderCable();
+      return ids[0];
+    });
+  }
+  function cableNow(ids, bad) {
     var body = { trace_ids: ids };
     var p = $('gr-profile').value;
     if (p) body.profile = p;
@@ -2398,6 +2886,7 @@
     return withRetry(function () { return api('/v1/cable', { json: body }); }, 2).then(function (r) {
       state.cable.res = r;
       state.cable.busy = false;
+      Object.keys(r.grades || {}).forEach(function (tid) { var g = r.grades[tid]; if (g && !g.error) adoptExpected(tid, g.expected_length_m, true); });
       renderCable();
       var c = r.summary && r.summary.clusters && r.summary.clusters[0];
       return c && c.fibers && c.fibers[0] ? c.fibers[0].traceId : ids[0];
@@ -2444,18 +2933,31 @@
     var trs = rows.map(function (row) {
       var g = r.grades ? r.grades[row.traceId] : null;
       var k = inCluster[row.traceId];
-      var pf = !g ? h('span', { class: 'badge b-neutral', text: 'Not graded' }) : g.error ? h('span', { class: 'badge b-neutral', text: 'Not graded', title: g.error }) : h('span', { class: 'badge ' + (g.pass ? 'b-ok' : 'b-bad'), text: g.pass ? 'Pass' : 'Fail', title: (g.reasons || []).join(' ') });
-      if (g && !g.error && row.traceId) { var ce = sessionEntry(row.traceId); if (ce) ce.pf = !!g.pass; }
-      if (g && g.pass === false) fails.push(row.fiberId + ': ' + (g.reasons || []).join(' '));
+      // A trace whose fault finding is a break in this tab fails here too (the cable call does not know the expected length).
+      // The open trace shows what the result bar shows.
+      var ce = g && !g.error && row.traceId ? sessionEntry(row.traceId) : null;
+      var ovv = row.traceId === state.traceId ? openVerdict() : null;
+      var ov = ovv ? ovv.pass : null;
+      // Cannot tell: the batch could not confirm the far end (status unknown, far-end-not-confirmed), or the open trace says so.
+      var rct = ovv ? !!ovv.cannotTell : rowCannotTell(row) || isCannotTell(g);
+      var rowPass = !g || g.error ? null : ov !== null ? ov : effectivePass(!!g.pass, ce && ce.brk, isNotGraded(g), rct);
+      var rowWhy = (g && g.reasons || []).join(' ');
+      if (rowPass === false && g.pass) rowWhy = BREAK_WHY + (rowWhy ? ' ' + rowWhy : '');
+      // The same words as the bar and the list, from the same label.
+      var rvl = !g || g.error ? { word: 'Not graded', tone: 'neutral' } : ov !== null ? verdictLabel(ovv) : verdictLabel({ pass: rowPass, broke: !!(ce && ce.brk), notGraded: isNotGraded(g), cannotTell: rct });
+      var pf = h('span', { class: 'badge ' + TONE_BADGE[rvl.tone], text: rvl.word, title: g && g.error ? g.error : rvl.word === 'Cannot tell' ? CANNOT_TELL_WHY : rvl.word === 'Not graded' && isNotGraded(g) ? NOT_GRADED_WHY : rct ? FAR_END_WHY : rowWhy || null });
+      if (ce && ov === null) { ce.gp = !!g.pass; ce.pf = rowPass; }
+      if (rowPass === false) fails.push(row.fiberId + ': ' + rowWhy);
+      if (ce && ov === null) ce.ct = rct;
       var cur = row.traceId === state.traceId;
-      var said = 'Fiber ' + row.fiberId + ', ' + row.wavelengthNm + ' nm, ' + (STATUS_WORD[row.status] || row.status) + (k ? ', in the group that ends at about ' + D(k.fiberM) : '') + (g && !g.error ? ', ' + (g.pass ? 'pass' : 'fail') : '') + '. Press Enter to open it.';
+      var said = 'Fiber ' + row.fiberId + ', ' + row.wavelengthNm + ' nm, ' + (rct ? 'far end not confirmed' : STATUS_WORD[row.status] || row.status) + (k ? ', in the group that ends at about ' + D(k.fiberM) : '') + (rowPass !== null ? ', ' + (rowPass ? 'pass' : 'fail') : '') + '. Press Enter to open it.';
       var tr = h('tr', { tabindex: '0', class: [k ? 'in-cluster' : '', cur ? 'is-sel' : ''].join(' ').trim() || null, 'aria-label': said, 'aria-current': cur ? 'true' : null },
         h('td', { class: 'k-f' }, row.fiberId, cur ? h('span', { class: 'tag open', text: 'open' }) : null),
         h('td', { class: 'num k-nm', 'data-label': 'nm ', text: String(row.wavelengthNm) }),
         h('td', { class: 'num k-len' + (row.lengthM === null ? ' nil' : ''), 'data-label': 'length ', text: row.lengthM === null ? '-' : D(row.lengthM) }),
         h('td', { class: 'num k-loss' + (row.totalLossDb === null ? ' nil' : ''), 'data-label': 'loss ', text: fmt(row.totalLossDb, 2) }),
         h('td', { class: 'k-worst', 'data-label': 'worst ', text: row.worstEvent ? fmt(row.worstEvent.lossDb, 2) + ' dB at ' + D(row.worstEvent.xM) : '-' }),
-        h('td', { class: 'k-end' }, STATUS_WORD[row.status] || row.status, k ? h('span', { class: 'tag cut', text: (k.kind === 'cut' ? 'cut' : 'damage') + ' ~' + D(k.fiberM) }) : null),
+        h('td', { class: 'k-end' }, rct ? 'far end not confirmed' : STATUS_WORD[row.status] || row.status, k ? h('span', { class: 'tag cut', text: (k.kind === 'cut' ? 'cut' : 'damage') + ' ~' + D(k.fiberM) }) : null),
         h('td', { class: 'k-pf' }, pf));
       var open = function () { openTrace(row.traceId); };
       tr.addEventListener('click', open);
@@ -2480,7 +2982,8 @@
         clear(msg);
         b.disabled = true;
         b.classList.add('busy');
-        download('/v1/cable/' + x[1], { json: c.body }, 'cable-' + x[1]).then(function (name) { msg.appendChild(h('span', { class: 'muted', text: 'Saved ' + name })); })
+        // A length sent just now changes the rows on screen too: the summary is made again, so it says what the file says.
+        flushUnsent(c.body.trace_ids).then(function (n) { if (n) runCable(c.body.trace_ids, state.cable.bad); return download('/v1/cable/' + x[1], { json: c.body }, 'cable-' + x[1]); }).then(function (name) { msg.appendChild(h('span', { class: 'muted', text: 'Saved ' + name })); })
           .catch(function (err) { if (!needKey(err)) msg.appendChild(errBox(err.message, function () { b.click(); })); })
           .then(function () { b.disabled = false; b.classList.remove('busy'); });
       });
@@ -2579,6 +3082,9 @@
       return;
     }
     out.appendChild(h('h4', { class: 'rv-title', id: 'review-res-h', tabindex: '-1', text: resultTitle(r, obs) }));
+    // The code's own warnings (for example: the trace changed while the review was prepared), never the model's words.
+    var rvWarn = Array.isArray(r.warnings) ? r.warnings.filter(function (w) { return typeof w === 'string' && w; }).slice(0, 4) : [];
+    if (rvWarn.length) out.appendChild(warnList(rvWarn));
     if (r.status === 'ok' && obs.length) {
       var ol = h('ol', { class: 'rv-list', 'aria-label': 'Second opinion observations' });
       obs.forEach(function (o, i) { ol.appendChild(reviewCard(o, i)); });
@@ -3215,7 +3721,7 @@
 $('t-ai').addEventListener('change', function () { state.showAi = $('t-ai').checked; renderLegend(); draw(); });
   function renderLegend() {
     var t = state.trace, ov = ovNow();
-    if (t) $('lg-trace').textContent = t.meta.wavelengthNm + ' nm';
+    $('lg-trace').textContent = t ? t.meta.wavelengthNm + ' nm' : 'Trace';
     $('lg-ovl').hidden = !ov;
     if (ov) { $('lg-ovl').style.color = ov.color; $('lg-ovl').textContent = ov.label; $('lg-ovl').classList.toggle('dashed', !!ov.dash); }
     $('lg-man').hidden = !(t && (t.events || []).some(function (e) { return e.source === 'manual'; }));
@@ -3327,10 +3833,13 @@ $('t-ai').addEventListener('change', function () { state.showAi = $('t-ai').chec
     // Only a clean agreement carries nothing but the deterministic wording: after a disagreement, a fallback, a withheld note or a
     // failed cross-check the answer has code-written caveats of its own, so it is only converted for display.
     if (was.disagreement || was.fallback || was.modelNoteWithheld || was.finding.source !== 'model') return;
+    // No length is sent: re-reading words must never write one (another tab may have set a newer one).
     var body = { trace_id: id, deterministic_only: true };
-    if (state.askExpected !== undefined) body.expected_length_m = state.askExpected;
     api('/v1/ask', { json: body }).then(function (fresh) {
       if (id !== state.traceId || state.ask !== was || unit !== state.unit) return;
+      // The server's length moved since that answer: show it and find the fault again, rather than mix the two.
+      var usedNow = fresh.expected_length_m === undefined ? undefined : fresh.expected_length_m === null ? undefined : fresh.expected_length_m;
+      if (fresh.expected_length_m !== undefined && usedNow !== state.askExpected) { adoptExpected(id, fresh.expected_length_m, true); return; }
       if (!fresh.finding || fresh.finding.event_id !== was.finding.event_id) return;
       state.askDetUnit = unit;
       var merged = {};
@@ -3396,6 +3905,116 @@ $('t-ai').addEventListener('change', function () { state.showAi = $('t-ai').chec
     else if (location.hash === '#security') openLegal('legal-security');
   }
   window.addEventListener('hashchange', legalFromHash);
+
+  /* ───────────── Terms and browser storage: the click to accept the terms, the storage notice, Reset saved choices ─────────────
+     Until this browser has agreed to the current terms version (shown in #tg-ver, set from src/web/terms.ts), a modal dialog
+     covers the page: the rest is inert, Escape does not close it, and "I agree" records the agreement with POST /v1/terms/accept
+     (any credential with the read scope; audited as terms_accept) before bs-terms is saved. Then the storage notice bar shows,
+     until "Got it" saves bs-notice. Reset clears bs-units, bs-theme and bs-notice and applies the defaults at once. */
+  function forget(key) { try { localStorage.removeItem(key); } catch (e) { /* blocked storage: nothing was kept */ } }
+  // Until the terms are agreed, the page sends nothing but these: the status and the limit profiles (reads that draw the page
+  // behind the dialog) and the agreement itself. Every request goes through send() or postFile(), and both ask here first, so a
+  // file dropped on the dialog, a deep link or a key press cannot upload, ask, grade or export before I agree.
+  function termsHold(method, path) {
+    var free = { 'GET /v1/status': 1, 'GET /v1/profiles': 1, 'POST /v1/terms/accept': 1 };
+    return !termsOk && !free[String(method).toUpperCase() + ' ' + String(path).split('?')[0]];
+  }
+  function termsError() {
+    var e = new Error('Agree to the terms of use first.');
+    e.code = 'terms_required';
+    return e;
+  }
+  var termsGate = $('terms-gate');
+  var termsOk = false, termsFrom = null, termsBusy = false;
+  function termsVersion() { return String($('tg-ver').textContent || '').trim(); }
+  // The terms version the server reports (/v1/status terms_version, and the X-Terms-Version header of every answer) against
+  // the version this page shows: another one means the server's terms or its Privacy text changed after this page was
+  // loaded: the agreement no longer stands, and this page carries the old text, so the person is asked to reload and agree.
+  function noteTermsOnServer(v) {
+    if (typeof v !== 'string' || !v || !termsVersion() || v === termsVersion() || !termsOk) return;
+    termsOk = false;
+    showStoreNote();
+    termsSay('The terms of use or the privacy text on this server changed while this page was open. Reload the page to read the new terms, then agree again.');
+    openTermsGate();
+  }
+  function openTermsGate() {
+    if (termsGate.open) return;
+    if (!termsFrom) termsFrom = document.activeElement;
+    termsGate.showModal();
+    $('tg-h').focus();
+  }
+  function termsSay(msg) { $('tg-msg').textContent = msg || ''; }
+  function termsAskKey(msg, focus) {
+    $('tg-key').hidden = false;
+    termsSay(msg);
+    if (focus) $('tg-apikey').focus();
+  }
+  // needKey(): while the terms dialog is up, the key is asked for there (the header's key box is behind it).
+  function termsGateTakesKey() {
+    if (termsOk || !termsGate || !termsGate.open) return false;
+    if ($('tg-key').hidden) termsAskKey('', false); // the box's own help line says why; no error before anything went wrong
+    return true;
+  }
+  termsGate.addEventListener('cancel', function (e) { if (!termsOk) e.preventDefault(); });
+  termsGate.addEventListener('close', function () {
+    // A browser may still close a modal on a second Escape: without an agreement it opens again at once.
+    if (!termsOk) { openTermsGate(); return; }
+    var back = termsFrom;
+    termsFrom = null;
+    if (back && back !== document.body && back.focus) back.focus();
+  });
+  $('tg-read').addEventListener('click', function () { openLegal('legal-terms'); });
+  $('tg-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    if (termsBusy) return;
+    var v = termsVersion(), asking = !$('tg-key').hidden, typed = asking ? $('tg-apikey').value.trim() : '';
+    if (asking && !typed) { termsAskKey('Paste your access key, then press I agree.', true); return; }
+    if (typed) state.key = typed;
+    termsBusy = true;
+    $('tg-agree').disabled = true;
+    termsSay('');
+    api('/v1/terms/accept', { json: { version: v } }).then(function () {
+      store('bs-terms', v);
+      termsOk = true;
+      termsGate.close();
+      showStoreNote();
+      // Read the status again (it may have needed the key typed here) and list this key's traces, held back until now.
+      loadStatus().then(function () { if (state.traceId) refreshTrace(); });
+    }, function (err) {
+      if (err.code === 'signin_required') termsSay('Your sign-in has ended. Reload the page to sign in again, then agree.');
+      else if (err.status === 401) termsAskKey(typed ? 'That key was not accepted. Check it and press I agree again.' : 'This server needs your access key to record your agreement. Paste it and press I agree.', true);
+      else if (err.code === 'terms_outdated') termsSay('The terms changed after this page loaded. Reload the page to read the current terms.');
+      else termsSay('Your agreement could not be recorded (' + String(err.message || 'no answer').replace(/[.\s]+$/, '') + '). Try again.');
+    }).then(function () {
+      termsBusy = false;
+      $('tg-agree').disabled = false;
+    });
+  });
+
+  var storeNote = $('store-note');
+  function showStoreNote() { storeNote.hidden = !termsOk || recall('bs-notice') === 'seen'; }
+  $('store-note-ok').addEventListener('click', function () {
+    store('bs-notice', 'seen');
+    storeNote.hidden = true;
+    // The button is gone: keep the keyboard where it was, on the next thing in the page order.
+    $('legal-open').focus({ preventScroll: true });
+  });
+  $('store-note-details').addEventListener('click', function () { openLegal('legal-storage'); });
+  $('reset-choices').addEventListener('click', function () {
+    forget('bs-units');
+    forget('bs-theme');
+    forget('bs-notice');
+    var st = state.status, def = st && st.config && st.config.defaultUnits === 'm' ? 'm' : 'ft';
+    setUnit(def, true);
+    setTheme('system', false);
+    showStoreNote();
+    $('reset-msg').textContent = 'Saved choices cleared. The unit, the theme and the notice are back to their defaults.';
+  });
+
+  termsOk = termsVersion() !== '' && recall('bs-terms') === termsVersion();
+  if (!termsOk) openTermsGate();
+  showStoreNote();
+  /* ───────────── end of terms and browser storage ───────────── */
   legalFromHash();
 
   renderCursors();
