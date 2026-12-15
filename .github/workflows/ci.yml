@@ -51,10 +51,10 @@ jobs:
         run: npm run typecheck
       - name: Lint
         run: npm run lint
-      # Every test file except the three that check wall-clock budgets.
+      # Every test file except the four that check wall-clock budgets.
       - name: Tests
         run: npm run test:main
-      # Three files time their work (trace-perf, measure-limits, regex-sonar-pins). They run here one at a time, after the
+      # Four files time their work (trace-perf, measure-limits, main-thread-1m, regex-sonar-pins). They run here one at a time, after the
       # main suite, so a red here is a timing problem first: rerun the job before looking for a regression. They still fail
       # the build.
       - name: Timing checks (one file at a time)
