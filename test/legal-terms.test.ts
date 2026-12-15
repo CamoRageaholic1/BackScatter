@@ -30,7 +30,10 @@ const PINNED_TERMS: Record<string, string> = {
   // under the earlier text, so the version stays)
   // re-pinned before any release (wd-fixes follow-ups): the dialog's key help no longer says the key is never saved, and
   // the Privacy section names the measuring threads' sample cache (nothing was released, so the version stays)
-  '2026-11-27': '1e09483604fb1fdd6ddd42e9ffe9eeb9ee2361aaf811730551a031ecc6d9d022',
+  // re-pinned before any release (owner, 2026-12-15): the party to the terms and the contact are the operator's LEGAL_NAME and
+  // CONTACT_EMAIL slots, no person is named, and a paragraph says what the terms allow (use of this copy, no right to the
+  // source). Nothing was released under the earlier text, so the version stays; it moves to the release date at release
+  '2026-11-27': '89ff2d1a813db94f3909f538e5b96b583e4667ec54886c75954be7cfd0ae75c9',
 };
 
 /**
@@ -98,7 +101,7 @@ const KEPT: Array<[string, Pick<LegalFacts, 'ttlMin' | 'onDisk' | 'db' | 'quota'
 function privacyCases(): Array<[string, LegalFacts]> {
   const out: Array<[string, LegalFacts]> = [];
   for (const [aiLabel, ai, review] of AI_MODES) {
-    for (const [keptLabel, kept] of KEPT) out.push([`${aiLabel}, traces ${keptLabel}`, { ...kept, ai, review, auth: 'apikey', gate: null, idp: [] }]);
+    for (const [keptLabel, kept] of KEPT) out.push([`${aiLabel}, traces ${keptLabel}`, { ...kept, ai, review, auth: 'apikey', gate: null, idp: [], vendor: 'CamoZeroDay', contact: 'security@osisekfamily.com' }]);
   }
   return out;
 }
@@ -211,10 +214,10 @@ describe('terms of use: a click to accept', () => {
     assert.ok(w.startsWith('NO WARRANTY. To the extent the law allows, BackScatteR is provided "as is"'), 'claims no more than the law permits');
     for (const p of ['"as is" and "as available"', 'express or implied', 'All warranties are disclaimed', 'implied warranty of merchantability', 'implied warranty of fitness for a particular purpose', 'warranty of accuracy or of non-infringement']) assert.ok(w.includes(p), p);
     for (const p of [
-      'To the fullest extent the law allows, David Osisek is not liable', 'indirect, incidental, special, consequential or punitive damages',
+      'To the fullest extent the law allows, CamoZeroDay is not liable', 'indirect, incidental, special, consequential or punitive damages',
       'lost profits, lost data, repair or excavation costs, truck rolls or service outages', 'arising from your use of BackScatteR or your reliance on its results',
       'including for direct damages, it is limited in total to the amount you paid to use BackScatteR, if any', 'contract, warranty, strict liability or negligence',
-      'the negligence (carelessness) of David Osisek himself', 'Nothing in these terms limits or excludes any liability that the law does not allow to be limited or excluded', 'gross negligence',
+      'the negligence (carelessness) of CamoZeroDay', 'Nothing in these terms limits or excludes any liability that the law does not allow to be limited or excluded', 'gross negligence',
     ]) assert.ok(l.includes(p), p);
     const css = readFileSync(join(process.cwd(), 'src/web/static/app.css'), 'utf8');
     assert.match(css, /\.legal-body \.legal-conspicuous \{ font-size: var\(--fs-4\);[^}]*border: 2px solid/, 'larger type than the text around it, set off in a box');
@@ -508,7 +511,7 @@ describe('cookies and the storage notice, by auth mode', () => {
     assert.deepEqual(legalFacts(testConfig(GATE)).idp, []);
     assert.equal(legalFacts(testConfig(GATE)).gate, 'cloudflare');
     const f = { ...legalFacts(testConfig()), auth: 'proxy' as const, gate: 'oidc' as const, idp: ['Microsoft' as const] };
-    const all = '<!--legal:retention--><!--legal:ai--><!--legal:access--><!--legal:cookies--><!--legal:notice--><!--legal:version-->';
+    const all = '<!--legal:retention--><!--legal:ai--><!--legal:access--><!--legal:cookies--><!--legal:notice--><!--legal:vendor--><!--legal:contact--><!--legal:version-->';
     assert.match(fillLegal(all, f), /through a sign-in service, the sign-in proxy, which sets its own cookie[^.]*\. While you sign in, Microsoft sets its own cookies too\./);
     assert.match(fillLegal(all, { ...f, gate: 'iap', idp: ['Google'] }), /Google Identity-Aware Proxy, which sets its own cookie[^.]*\. While you sign in, Google sets its own cookies too\./);
   });

@@ -42,7 +42,7 @@ describe('Legal dialog', () => {
   it('carries the disclaimer, the verify-first rule and the copyright', async () => {
     const d = dialogOf(await pageWith());
     assert.match(d, /<p class="legal-conspicuous"><strong>NO WARRANTY\. To the extent the law allows, BackScatteR is provided "as is" and "as available", without warranties of any kind, express or implied\./);
-    assert.match(d, /<p class="legal-conspicuous"><strong>LIMIT OF LIABILITY\. To the fullest extent the law allows, David Osisek is not liable/);
+    assert.match(d, /<p class="legal-conspicuous"><strong>LIMIT OF LIABILITY\. To the fullest extent the law allows, CamoZeroDay is not liable/);
     assert.match(d, /Verify before you dig, cut or dispatch\./);
     assert.match(d, /&copy; 2026 David Osisek\. All rights reserved\./);
     assert.match(d, /governed by the laws of the State of Maine/);
@@ -64,8 +64,10 @@ describe('Legal dialog', () => {
     assert.match(sig, /<g class="sig-letters" fill-rule="evenodd">/, 'the letters take their colour from the stylesheet');
     // Inline, so no new public path: the allowlisted asset set is unchanged.
     assert.ok(!/src="[^"]*[Ss]ignature/.test(html));
-    // The legal party stays a named person where the terms need one.
-    assert.match(dialogOf(html), /David Osisek is not liable/);
+    // The party to the terms is the operator's LEGAL_NAME, the maker's handle by default: no person is named there (owner,
+    // 2026-12-15). The copyright line still names the copyright holder.
+    assert.match(dialogOf(html), /CamoZeroDay is not liable/);
+    assert.ok(!/David Osisek (is not liable|himself)|liability of David Osisek/.test(html), 'the terms name no person');
   });
 
   it('says what the browser stores, key by key, and the page stores exactly those', async () => {
@@ -223,7 +225,8 @@ describe('Legal dialog', () => {
   });
 
   it('reads the facts from the configuration', () => {
-    assert.deepEqual(legalFacts(testConfig()), { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null, ai: 'off', review: false, auth: 'apikey', gate: null, idp: [] });
+    assert.deepEqual(legalFacts(testConfig()), { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null, ai: 'off', review: false, auth: 'apikey', gate: null, idp: [], vendor: 'CamoZeroDay', contact: 'security@osisekfamily.com' });
+    assert.deepEqual(legalFacts(testConfig({ LEGAL_NAME: 'Northline Fiber', CONTACT_EMAIL: 'noc@northline.example' })).vendor, 'Northline Fiber');
     assert.equal(legalFacts(testConfig(GATE)).gate, 'cloudflare');
     assert.equal(legalFacts(testConfig({ AUTH_MODE: 'local' })).auth, 'local');
     assert.equal(legalFacts(testConfig(ANTHROPIC)).ai, 'anthropic');
@@ -243,12 +246,14 @@ describe('Legal dialog', () => {
   });
 
   it('refuses a template that lost a slot', () => {
-    const f: LegalFacts = { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null, ai: 'off', review: false, auth: 'apikey', gate: null, idp: [] };
+    const f: LegalFacts = { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null, ai: 'off', review: false, auth: 'apikey', gate: null, idp: [], vendor: 'CamoZeroDay', contact: 'security@osisekfamily.com' };
     assert.throws(() => fillLegal('<!--legal:retention-->', f), /missing <!--legal:ai-->/);
     assert.throws(() => fillLegal('<!--legal:ai-->', f), /missing <!--legal:retention-->/);
     assert.throws(() => fillLegal('<!--legal:retention--><!--legal:ai-->', f), /missing <!--legal:access-->/);
     assert.throws(() => fillLegal('<!--legal:retention--><!--legal:ai--><!--legal:access-->', f), /missing <!--legal:cookies-->/);
-    assert.throws(() => fillLegal('<!--legal:retention--><!--legal:ai--><!--legal:access--><!--legal:cookies--><!--legal:notice-->', f), /missing <!--legal:version-->/);
+    assert.throws(() => fillLegal('<!--legal:retention--><!--legal:ai--><!--legal:access--><!--legal:cookies--><!--legal:notice-->', f), /missing <!--legal:vendor-->/);
+    assert.throws(() => fillLegal('<!--legal:retention--><!--legal:ai--><!--legal:access--><!--legal:cookies--><!--legal:notice--><!--legal:vendor-->', f), /missing <!--legal:contact-->/);
+    assert.throws(() => fillLegal('<!--legal:retention--><!--legal:ai--><!--legal:access--><!--legal:cookies--><!--legal:notice--><!--legal:vendor--><!--legal:contact-->', f), /missing <!--legal:version-->/);
   });
 
   it('has no em dashes in any version of the text', async () => {
@@ -303,7 +308,7 @@ describe('the Privacy text names what else is kept (whole-branch audit, web find
     const a = s.indexOf('<section aria-labelledby="legal-privacy">');
     return s.slice(a, s.indexOf('</section>', a));
   };
-  const base: LegalFacts = { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null, ai: 'off', review: false, auth: 'apikey', gate: null, idp: [] };
+  const base: LegalFacts = { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null, ai: 'off', review: false, auth: 'apikey', gate: null, idp: [], vendor: 'CamoZeroDay', contact: 'security@osisekfamily.com' };
   it('the cached pictures after a delete, and the account printed as the technician behind a sign-in', () => {
     for (const f of [base, { ...base, onDisk: true }, { ...base, db: true, ttlMin: 365 * 1440, quota: 2000, bytesQuota: 2 * 1024 ** 3 }]) {
       const p = privacy(f);
