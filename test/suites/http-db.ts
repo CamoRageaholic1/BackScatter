@@ -13,7 +13,9 @@
  *  - retention (TRACE_RETENTION_DAYS) and the per-person limit (TRACE_QUOTA_PER_PERSON: refused, nothing dropped);
  *  - the retention sweep: expired rows and the files only they used are gone, a file another trace uses stays, and an
  *    instance without the lock sweeps nothing;
- *  - a database error answers 503 store_unavailable, never a fallback.
+ *  - a database error answers 503 store_unavailable, never a fallback;
+ *  - readiness (GET /healthz?ready=1) answers 503 while the database cannot be reached, asking it at most once per
+ *    READY_DB_CACHE_MS, one SELECT at a time, for at most READY_DB_TIMEOUT_MS; liveness stays 200.
  * Simulated plant (src/multi/sim.ts) and fake SOR doubles only.
  */
 import assert from 'node:assert/strict';
@@ -29,7 +31,7 @@ import { FolderBlobStore, sha256Of, type BlobStore } from '../../src/blob-store.
 import { DbError, type Db, type QueryResult, type Queryable } from '../../src/db/db.js';
 import { MigrationError } from '../../src/db/migrate.js';
 import { startAnthropicMockServer } from '../../src/agent/anthropicMockServer.js';
-import { buildApp, LIST_MAX_DB } from '../../src/http/app.js';
+import { buildApp, LIST_MAX_DB, READY_DB_CACHE_MS, READY_DB_TIMEOUT_MS } from '../../src/http/app.js';
 import { MemoryTraceRepo } from '../../src/trace-repo.js';
 import { TraceStore } from '../../src/store.js';
 import { buildOpenApi } from '../../src/http/openapi.js';
@@ -87,13 +89,13 @@ export function httpDbSuite(tdb: TestDb): void {
   });
 
   /** An app on the test database with DATABASE_URL set (the URL is never dialed: the database is handed in). */
-  async function rig(env: Record<string, string> = {}, o: { deps?: Deps; db?: Db; root?: string; auditStream?: { write(s: string): void }; blobs?: BlobStore } = {}) {
+  async function rig(env: Record<string, string> = {}, o: { deps?: Deps; db?: Db; root?: string; auditStream?: { write(s: string): void }; blobs?: BlobStore; logStream?: { write(s: string): void } } = {}) {
     const db = o.db ?? (await tdb.scratch());
     const root = o.root ?? mkdtempSync(join(tmpdir(), 'bsx-httpdb-'));
     if (!o.root) cleanups.push(() => rmSync(root, { recursive: true, force: true }));
     const config = testConfig({ API_KEYS, DATABASE_URL: 'postgres://bsx@localhost/bsx_test', BLOB_DIR: root, DB_MIGRATE: 'auto', RATE_LIMIT_BURST: '100000', RATE_LIMIT_PER_MIN: '100000', ...env });
     const deps = o.deps ?? fakeDeps();
-    const app = await buildApp({ config, deps, db, logger: false, gateFetch: fetchText, ...(o.auditStream ? { auditStream: o.auditStream } : {}), ...(o.blobs ? { blobs: o.blobs } : {}) });
+    const app = await buildApp({ config, deps, db, gateFetch: fetchText, ...(o.logStream ? { logStream: o.logStream, auditStream: o.auditStream ?? null } : { logger: false }), ...(o.auditStream ? { auditStream: o.auditStream } : {}), ...(o.blobs ? { blobs: o.blobs } : {}) });
     cleanups.push(() => app.close());
     const keyId = (k: string) => config.auth.keyIds[[KEY, KEY2, ADMIN_KEY].indexOf(k)];
     return { app, db, root, config, deps, keyId };
@@ -632,6 +634,74 @@ export function httpDbSuite(tdb: TestDb): void {
       db.fail = null;
       db.failOn = null;
       assert.equal((await app.inject({ method: 'GET', url: `/v1/traces/${ok.json().id}`, headers: bearer(KEY) })).statusCode, 200, 'back when the database is');
+    });
+
+    it('readiness: 503 while the database cannot be reached or does not answer, asked at most once a cache period and one SELECT at a time; liveness stays 200', async () => {
+      const inner = await tdb.scratch();
+      const sw = switchable(inner);
+      // The readiness SELECT, counted, and held unanswered while `hang` is set (a database that takes the connection and
+      // never answers); every other statement goes through as usual.
+      const ping = { calls: 0, hang: false, release: null as (() => void) | null };
+      const db: Db = {
+        ...sw,
+        query: async <R,>(sql: string, params?: readonly unknown[]): Promise<QueryResult<R>> => {
+          if (sql === SQL.PING) {
+            ping.calls++;
+            if (ping.hang) await new Promise<void>((r) => (ping.release = r));
+          }
+          return sw.query<R>(sql, params);
+        },
+      };
+      let logs = '';
+      const { app } = await rig({ LOG_LEVEL: 'info' }, { db, logStream: { write: (s) => void (logs += s) } });
+      await app.listen({ port: 0, host: '127.0.0.1' });
+      const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
+      const ready = async () => {
+        const r = await fetch(`${base}/healthz?ready=1`);
+        return { status: r.status, body: await r.text() };
+      };
+      const live = async () => (await fetch(`${base}/healthz`)).status;
+      const nextPeriod = () => new Promise((r) => setTimeout(r, READY_DB_CACHE_MS + 100));
+
+      assert.deepEqual(await ready(), { status: 200, body: '{"ready":true}' });
+      assert.equal(ping.calls, 1);
+      // within the cache period: answered from the last reading, no new SELECT, however many probes
+      await Promise.all([ready(), ready(), ready(), ready()]);
+      assert.equal(ping.calls, 1, 'the cached reading answered');
+
+      // the database goes away (a connection failure): not ready once the cached reading is older than the period
+      sw.fail = '08006';
+      await nextPeriod();
+      const down = await Promise.all([ready(), ready(), ready()]);
+      for (const d of down) assert.deepEqual(d, { status: 503, body: '{"ready":false}' }, 'a fixed body: no SQLSTATE, no host, no error text');
+      assert.equal(ping.calls, 2, 'three probes ran one SELECT between them');
+      assert.equal(await live(), 200, 'liveness does not ask the database');
+      assert.match(logs, /readiness: not ready: database error \(SQLSTATE 08006\)/);
+      assert.equal((logs.match(/readiness: not ready: database error/g) ?? []).length, 1, 'logged once per change, not once per probe');
+
+      // back: ready again after the next period
+      sw.fail = null;
+      await nextPeriod();
+      assert.deepEqual(await ready(), { status: 200, body: '{"ready":true}' });
+      assert.match(logs, /readiness: ready/);
+
+      // a database that never answers: not ready after READY_DB_TIMEOUT_MS, and the hung SELECT is never doubled
+      ping.hang = true;
+      await nextPeriod();
+      const t0 = Date.now();
+      assert.deepEqual(await ready(), { status: 503, body: '{"ready":false}' });
+      const waited = Date.now() - t0;
+      assert.ok(waited >= READY_DB_TIMEOUT_MS - 50 && waited < READY_DB_TIMEOUT_MS + 1000, `waited ${waited} ms`);
+      assert.match(logs, new RegExp(`readiness: not ready: the database did not answer within ${READY_DB_TIMEOUT_MS} ms`));
+      const calls = ping.calls;
+      await nextPeriod();
+      assert.equal((await ready()).status, 503, 'still hung: still not ready');
+      assert.equal(ping.calls, calls, 'the SELECT still waiting is waited on again, not sent twice');
+      assert.equal(await live(), 200);
+      ping.hang = false;
+      ping.release?.();
+      await new Promise((r) => setTimeout(r, 100));
+      assert.deepEqual(await ready(), { status: 200, body: '{"ready":true}' }, 'the late answer counts');
     });
 
     it(

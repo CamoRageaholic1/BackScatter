@@ -2,7 +2,7 @@
 
 How to run BackScatteR day to day: check it is alive, read its logs and audit records, size it, rotate keys, upgrade and roll back, renew the security contact, and find out what an error means. It is written for the person on call.
 
-The short version of what is **not** here yet, so you do not look for it: there is no metrics endpoint, no readiness endpoint, no image signing, and no support for more than one instance. A Forgejo Actions workflow is in the repository, but nothing runs it until the owner switches Actions on (see [architecture.md](architecture.md#what-is-not-here-yet)); it checks, it does not release. Until then the [release checklist](#before-a-release) is the check. Health is one liveness URL. Everything else below is what exists today.
+The short version of what is **not** here yet, so you do not look for it: there is no metrics endpoint, no image signing, and no support for more than one instance (see [architecture.md](architecture.md#what-is-not-here-yet)). Continuous integration (CI, the checks that run on every change) is one GitHub workflow, `.github/workflows/ci.yml`, run on every pull request and every push to `master`; it checks, it does not release, so the [release checklist](#before-a-release) is still the check before a release. Health is one URL: `/healthz` answers the liveness check and `/healthz?ready=1` the readiness check. Everything else below is what exists today.
 
 Configuration names are explained in [configuration.md](configuration.md). The design is in [architecture.md](architecture.md).
 
@@ -10,20 +10,22 @@ Configuration names are explained in [configuration.md](configuration.md). The d
 
 | Check | What it tells you | What it does not |
 |---|---|---|
-| `GET /healthz` (no credential) | The process is running and answers HTTP. Always `200` with `{"ok":true}`. | Nothing else: not the worker threads, not the disk, not the AI provider, not whether the sign-in gate's keys can be fetched. |
+| `GET /healthz` (no credential): the **liveness** check | The process is running and answers HTTP. Always `200` with `{"ok":true}`, also while it shuts down. | Nothing else: not the worker threads, not the disk, not the database, not the AI provider, not whether the sign-in gate's keys can be fetched. |
+| `GET /healthz?ready=1` (no credential): the **readiness** check, whether new work should be sent here | `200` with `{"ready":true}` when the service has finished starting, is not shutting down and, with `DATABASE_URL`, the database answers a `SELECT 1`. Otherwise `503` with `{"ready":false}` and `Retry-After: 5`. The answer never says why (it is public); the log does, once each time the answer changes: `readiness: not ready: still starting`, `... shutting down`, `... database error (SQLSTATE 08006)` or `... the database did not answer within 1500 ms`, and `readiness: ready`. The database is asked at most once every 2 s, one `SELECT` at a time, waiting 1.5 s at most, so probes cannot load it. Any other value of `ready` is a `400`. | The same things liveness does not check, apart from the database. A pod that is ready can still fail an upload. |
 | `GET /v1/status` (needs a credential) | The version, the auth mode, whether an AI provider and the second opinion are set up, how many traces are stored and how many the caller holds, the limits, and the settings with secrets left out. | It does not call the AI provider. `ai.keySet` says only that a key is present. |
 | A real upload and ask | The whole path: worker pool, analysis, answer. | Costs a trace slot. Delete the trace afterwards. |
 
 Where the probes are wired:
 
-- **Docker image and Compose:** `wget` against `/healthz` every 30 s, 3 s timeout, 3 retries (the image's own check also allows a 10 s start period; the Compose one has none). `docker compose ps` shows `healthy`.
-- **EKS template:** readiness (every 10 s) and liveness (every 30 s, start after 10 s, three failures) both use `/healthz`. Because the same URL serves both, a pod that is alive but cannot analyze files still counts as ready.
-- **Behind a gate:** let `/healthz` through without sign-in, or the probes fail. `/mcp` too if MCP clients use API keys ([auth.md](auth.md)).
+- **Docker image and Compose:** `wget` against `/healthz` (liveness) every 30 s, 3 s timeout, 3 retries (the image's own check also allows a 10 s start period; the Compose one has none). `docker compose ps` shows `healthy`. Both stay on liveness, so a database outage does not mark the container unhealthy.
+- **EKS template:** readiness on `/healthz?ready=1` (every 10 s, 3 s timeout) and liveness on `/healthz` (every 30 s, start after 10 s, three failures). A pod that cannot reach its database, or is shutting down, leaves the load balancer but is not restarted. A pod that is alive but cannot analyze files still counts as ready.
+- **Behind a gate:** let `/healthz` through without sign-in (with its query string, `?ready=1`), or the probes fail. `/mcp` too if MCP clients use API keys ([auth.md](auth.md)).
 
 A useful smoke test after any change, from the machine running it (auth mode `local`; add a key header otherwise):
 
 ```sh
 curl -s http://127.0.0.1:8080/healthz
+curl -s 'http://127.0.0.1:8080/healthz?ready=1'
 curl -s http://127.0.0.1:8080/v1/status | jq '{version, ai, store}'
 ```
 
@@ -33,7 +35,7 @@ For a full end-to-end check, upload a sample and ask, as in the [quickstart](qui
 
 On `SIGTERM` or `SIGINT` the service shuts down in steps:
 
-1. It stops taking requests. The server stops listening: **a new connection is refused outright** (the caller sees a connection error, not an HTTP answer, and so does a probe of `/healthz`). A request that still arrives on a connection that is already open gets `503 shutting_down` with `Retry-After: 5` and `Connection: close`, and `GET /healthz` on such a connection keeps answering `{"ok":true}`. Idle connections are closed.
+1. It stops taking requests. The server stops listening: **a new connection is refused outright** (the caller sees a connection error, not an HTTP answer, and so does a probe of `/healthz`). A request that still arrives on a connection that is already open gets `503 shutting_down` with `Retry-After: 5` and `Connection: close`; `GET /healthz` on such a connection keeps answering `{"ok":true}`, and `GET /healthz?ready=1` answers `503 {"ready":false}` from this moment. Idle connections are closed.
 2. Requests already running carry on and finish normally, and their audit records are written. As soon as none is running, every connection is cut, so a client that has sent half a request's headers cannot hold the process up.
 3. If some are still running after `SHUTDOWN_DEADLINE_MS` (default: the longest request plus 20 s, 200 s), the service ends them: every open ask and review is aborted through its abort path and answered `503 shutting_down` (the caller sends it again and another instance takes it) and its audit record says `"status":"shutting_down"`, the worker pools are closed (an analysis or a measurement still running is answered `503 shutting_down` too), and after a short grace (5 s for the aborted requests to answer, then 2 s) the connections that are left are cut.
 4. The process exits: status 0 when every running request finished or was answered, status 1 when connections had to be cut.
@@ -320,7 +322,8 @@ Every error is JSON: `{"error": {"code", "message", "request_id"}}`, and validat
 |---|---|---|
 | Container restarts in a loop; the log says `Invalid configuration:` | A setting is wrong. The service exits with status 2. | Fix the variable the message names ([configuration.md](configuration.md)). |
 | `failed to start:` then exit status 1 | A runtime problem such as a busy port or an unwritable `PERSIST_DIR` or `AUDIT_LOG` path. | Read the message; fix the path or port. |
-| `/healthz` is fine but uploads fail | `/healthz` checks nothing else. | Check the logs and `GET /v1/status`; do an upload. |
+| `/healthz` is fine but uploads fail | `/healthz` checks nothing else; `/healthz?ready=1` adds only the start, the shutdown and the database. | Check the logs and `GET /v1/status`; do an upload. |
+| `/healthz?ready=1` answers `503` but `/healthz` answers `200` | The service is starting, shutting down, or cannot reach its database. | The log line `readiness: not ready: ...` says which. For the database, check the network path, the credentials and `DB_SSL`. |
 | Traces vanish | TTL passed, the service restarted without `PERSIST_DIR`, or a rollout happened. | Expected. Set `PERSIST_DIR` on a volume if you need them to survive a restart. |
 | Answers carry `fallback: true` | The AI step did not finish or disagreed; the code's answer is returned. | Read `fallbackReason`. Fix the key, the network or the model setting. The answer itself is still valid. |
 | Audit records are missing | The action is not audited (see above), a rotated file was not reopened (send `SIGHUP`), or the file failed and the records went to standard output marked `audit_degraded` (look for `audit write failed` in the log). | Send `SIGHUP` after a rotation; check the audit volume. `LOG_LEVEL` does not matter. |
