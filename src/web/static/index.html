@@ -28,6 +28,10 @@
       <span>OTDR analysis and reporting</span>
     </div>
     <div class="bar-tools">
+      <button type="button" class="btn prefs-btn" id="prefs-btn" aria-expanded="false" aria-controls="prefs">Settings
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 3.5 5 7l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+      </button>
+      <div class="prefs" id="prefs" role="group" aria-label="Units and theme">
       <div class="bar-group">
         <span class="bar-label" id="units-label">Units</span>
         <div class="seg" role="group" aria-labelledby="units-label">
@@ -43,8 +47,9 @@
           <button type="button" id="t-dark" data-theme-choice="dark" aria-pressed="false">Dark</button>
         </div>
       </div>
+      </div>
       <details class="status" id="status">
-        <summary id="status-sum" aria-label="Status: checking">Status: <span class="state" id="status-text">Checking</span>
+        <summary id="status-sum"><span class="st-k">Status: </span><span class="state" id="status-text">Checking</span>
           <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 3.5 5 7l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
         </summary>
         <div class="status-panel" id="status-panel" role="group" aria-label="Service status"><p class="note-line">Checking the server...</p></div>
@@ -62,21 +67,38 @@
 </header>
 
 <main class="workspace" id="main">
-  <div class="col col-main">
     <section class="verdict" id="result" aria-labelledby="result-h">
-      <div class="verdict-word v-none" id="res-word">Not graded yet</div>
-      <div class="verdict-main">
+      <div class="ans-head">
         <span class="file" id="res-file"></span>
-        <h2 id="result-h">No trace loaded</h2>
-        <p class="verdict-why" id="res-why">Add a .sor file and the verdict, the checks, the length and the fault position appear here.</p>
+        <div class="ans-line">
+          <span class="verdict-word v-none" id="res-word" hidden>Not graded</span>
+          <h2 id="result-h">No trace loaded</h2>
+        </div>
+      </div>
+      <div class="ans-fig" id="res-fig" hidden>
+        <p class="ans-dist"><span class="ans-num" id="res-dist"></span> <span class="ans-frame" id="res-frame"></span></p>
+        <p class="ans-sub" id="res-sub"></p>
+        <dl class="ans-facts" id="res-facts"></dl>
+      </div>
+      <div class="ans-next" id="res-next" hidden>
+        <h3 class="ans-k" id="res-next-h">Next step</h3>
+        <p class="ans-step" id="res-step"></p>
+        <button type="button" class="btn btn-quiet small" id="res-steps" hidden>All next steps</button>
+      </div>
+      <div class="ans-warn" id="res-warn"></div>
+      <div class="ans-more">
+        <p class="verdict-why" id="res-why">Add a .sor file and the fault position, the verdict and what to do next appear here.</p>
         <p class="stale-note" id="res-stale" role="status" hidden></p>
         <ul class="vchecks" id="res-checks" aria-label="Checks"></ul>
-        <div class="btn-row" id="res-act" hidden><button type="button" class="btn btn-primary" id="res-grade">Grade this trace</button></div>
+        <div class="btn-row" id="res-act" hidden>
+          <button type="button" class="btn btn-primary" id="res-find" hidden>Find the fault</button>
+          <button type="button" class="btn" id="res-exp" hidden>Enter the expected length</button>
+          <button type="button" class="btn" id="res-grade">Grade this trace</button>
+        </div>
         <p class="dig-note">BackScatteR does not locate buried utilities and does not replace calling 811 before you dig.</p>
       </div>
       <dl class="vfigs" id="res-figs">
         <dt>Measured length</dt><dd id="rf-len">-</dd>
-        <dt id="rf-fault-k">Fault at</dt><dd id="rf-fault">-</dd>
         <dt>Graded against</dt><dd id="rf-prof">-</dd>
       </dl>
     </section>
@@ -112,7 +134,7 @@
           <span class="lg lg-eng">Engine event (E1)</span>
           <span class="lg lg-man" id="lg-man" hidden>Added event (M1)</span>
           <span class="lg lg-ai" id="lg-ai" hidden>AI second opinion (AI-1)</span>
-          <span class="lg lg-fault">Fault finding</span>
+          <span class="lg lg-fault" id="lg-fault" hidden>The fault</span>
           <span class="lg lg-cur" id="lg-cur" hidden>Cursors A / B</span>
           <span class="lg lg-span" id="lg-span" hidden>Graded span</span>
         </div>
@@ -182,32 +204,10 @@
       </details>
     </section>
 
-    <section class="panel events" aria-labelledby="ev-h">
-      <div class="panel-head"><h2 id="ev-h">Events</h2><span class="aside" id="ev-hint">Select a row to zoom to that event</span><button class="btn btn-quiet" type="button" id="ev-reset" disabled>Reset labels</button></div>
-      <div id="ev-msg"></div>
-      <div class="table-wrap">
-        <table class="ev-table" id="ev-table">
-          <caption class="sr-only">Trace events. Press Enter on a row to zoom the trace to that event. The table is one tab stop: use the up and down arrow keys to move between rows. Use the What it is list to say what an event is.</caption>
-          <thead><tr><th scope="col">Event</th><th scope="col" class="c-src">Source</th><th scope="col">What it is</th><th scope="col" class="num-h">Distance from the OTDR port</th><th scope="col" class="num-h">Loss (dB)</th><th scope="col" class="num-h">Reflectance (dB)</th><th scope="col" class="c-grade">Result</th><th scope="col" class="c-flags">Flags</th><th scope="col" class="c-act"><span class="sr-only">Actions</span></th></tr></thead>
-          <tbody id="ev-body"><tr><td class="muted" colspan="9">No trace loaded. Load a .sor file and its events are listed here.</td></tr></tbody>
-        </table>
-      </div>
-    </section>
-
-    <section class="panel exports" id="downloads" aria-labelledby="export-h">
-      <div class="export-row">
-        <h2 id="export-h">Export</h2>
-        <button type="button" class="btn" id="dl-pdf" disabled>PDF report</button>
-        <button type="button" class="btn" id="dl-csv" disabled>Events CSV</button>
-        <button type="button" class="btn" id="dl-sor" hidden>Labeled .sor</button>
-        <div class="dl-msg" id="dl-msg" role="status"></div>
-      </div>
-    </section>
-  </div>
-
-  <aside class="col side" aria-label="Traces and tools">
+    <!-- Beside the trace on a wide screen, under it on a narrow one: the document order is the reading order at every width. -->
+    <aside class="side" aria-label="Traces and tools">
     <section class="panel traces" aria-labelledby="traces-h">
-      <div class="panel-head"><h2 id="traces-h" tabindex="-1">Traces</h2><span class="aside" id="file-hint"></span><button type="button" class="btn btn-primary" id="add-files">Add .sor files</button></div>
+      <div class="panel-head"><h2 id="traces-h" tabindex="-1">Traces</h2><span class="aside" id="file-hint"></span><button type="button" class="btn" id="add-files">Add .sor files</button></div>
       <label class="drop" id="drop">
         <input type="file" id="file" accept=".sor,application/octet-stream" multiple tabindex="-1">
         <span class="spinner" id="drop-spin" aria-hidden="true" hidden></span>
@@ -232,15 +232,15 @@
 
       <div class="panel-body" role="tabpanel" id="pane-fault" aria-labelledby="tab-fault" tabindex="0">
         <div class="field">
-          <label for="note">Tech note</label>
-          <textarea id="note" maxlength="4000" placeholder="What you know: ticket, strand, where you shot from. e.g. Customers down on Rt 186 past Prospect Harbor, shot strand 1 from the Gouldsboro hut."></textarea>
+          <label for="note">Tech note <span class="opt">(optional)</span></label>
+          <textarea id="note" maxlength="4000" rows="4" placeholder="Ticket, strand, where you shot from"></textarea>
         </div>
         <div class="field">
           <label for="expected">Expected fiber length</label>
-          <div class="unit-input"><input id="expected" type="number" inputmode="decimal" min="0" step="any" placeholder="optional" aria-describedby="exp-help"><span class="unit-suffix" aria-hidden="true">ft</span></div>
-          <span class="hint" id="exp-help">The expected length past the launch cable, from the records, if you know it. With it a fiber that ends short is a break and a loss is checked against the far end; without it the end of the light is only where the light stops, not proof of a break.</span>
+          <div class="unit-input"><input id="expected" type="number" inputmode="decimal" min="0" step="any" aria-describedby="exp-help"><span class="unit-suffix" aria-hidden="true">ft</span></div>
+          <span class="hint" id="exp-help">Past the launch cable, from the records. With it, a fiber that ends short is called a break and the verdict checks the length. Without it, the page can only say where the light stops.</span>
         </div>
-        <p class="hint" id="ask-note">The AI only calls the same tools; every distance comes from the trace analysis.</p>
+        <p class="hint" id="ask-note" hidden>The AI reads your note and picks among the trace analysis's findings. Every distance comes from the trace analysis, never the AI.</p>
         <div class="btn-row"><button type="button" class="btn btn-primary" id="ask" disabled>Find the fault</button><span class="hint" id="ai-hint"></span></div>
         <div class="result" id="ai-out" aria-live="polite"><p class="muted">Load a trace to see where the fault is along the fiber: the event, how far past the launch cable it is, the verdict and what to do next.</p></div>
         <p class="dig-note">BackScatteR does not locate buried utilities and does not replace calling 811 before you dig.</p>
@@ -295,7 +295,29 @@
         <div id="cmp-out" aria-live="polite"></div>
       </div>
     </section>
-  </aside>
+    </aside>
+
+    <section class="panel events" aria-labelledby="ev-h">
+      <div class="panel-head"><h2 id="ev-h">Events</h2><span class="aside" id="ev-hint">Select a row to zoom to that event</span><button class="btn btn-quiet" type="button" id="ev-reset" disabled>Reset labels</button></div>
+      <div id="ev-msg"></div>
+      <div class="table-wrap">
+        <table class="ev-table" id="ev-table">
+          <caption class="sr-only">Trace events. Press Enter on a row to zoom the trace to that event. The table is one tab stop: use the up and down arrow keys to move between rows. Use the What it is list to say what an event is.</caption>
+          <thead><tr><th scope="col">Event</th><th scope="col" class="c-src">Source</th><th scope="col">What it is</th><th scope="col" class="num-h">Distance from the OTDR port</th><th scope="col" class="num-h">Loss (dB)</th><th scope="col" class="num-h">Reflectance (dB)</th><th scope="col" class="c-grade">Result</th><th scope="col" class="c-flags">Flags</th><th scope="col" class="c-act"><span class="sr-only">Actions</span></th></tr></thead>
+          <tbody id="ev-body"><tr><td class="muted" colspan="9">No trace loaded. Load a .sor file and its events are listed here.</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel exports" id="downloads" aria-labelledby="export-h">
+      <div class="export-row">
+        <h2 id="export-h">Export</h2>
+        <button type="button" class="btn" id="dl-pdf" disabled>PDF report</button>
+        <button type="button" class="btn" id="dl-csv" disabled>Events CSV</button>
+        <button type="button" class="btn" id="dl-sor" hidden>Labeled .sor</button>
+        <div class="dl-msg" id="dl-msg" role="status"></div>
+      </div>
+    </section>
 </main>
 <!-- Storage notice: an honest notice, not a consent form. It never blocks the page, and once dismissed it is gone. -->
 <div class="store-note" id="store-note" role="region" aria-label="Browser storage notice" hidden>
@@ -307,18 +329,19 @@
 <dialog class="legal" id="legal" aria-labelledby="legal-h">
   <div class="legal-head"><h2 id="legal-h">Legal</h2><button type="button" class="btn" id="legal-close">Close</button></div>
   <div class="legal-body">
-    <p class="muted">Last updated November 27, 2026 (terms version <span class="terms-ver"><!--legal:version--></span>). Questions about these terms or your data: <a href="mailto:security@osisekfamily.com">security@osisekfamily.com</a>.</p>
+    <p class="muted">Last updated November 27, 2026 (terms version <span class="terms-ver"><!--legal:version--></span>). BackScatteR here is offered by <!--legal:vendor-->. Questions about these terms or your data: <!--legal:contact-->.</p>
 
     <section aria-labelledby="legal-terms">
       <h3 id="legal-terms">1. Terms of use</h3>
       <p>The page asks you to agree to these terms before you use BackScatteR: you agree by pressing <b>I agree</b>. It asks again whenever the terms change. If you do not agree, do not use BackScatteR.</p>
+      <p><b>What these terms allow.</b> They let you use the copy of BackScatteR that <!--legal:vendor--> runs here, through this page and its API, for your own work. They give you no right to copy, change or share BackScatteR itself or its source code (section 6).</p>
       <p><b>A tool, not a technician.</b> BackScatteR reads OTDR trace files (.sor) and helps you find events, measure them and grade a fiber. Its results support the judgment of a trained fiber technician; they do not replace it.</p>
       <p><b>Verify before you dig, cut or dispatch.</b> Confirm every fault location, loss and pass or fail result with your own test equipment, records and site checks before any excavation, repair, splice, cut or truck roll (sending a crew). Distances depend on settings in the file, such as the index of refraction (the fiber setting that turns the light's travel time into distance), on the launch cable, and on cable slack (extra cable stored in loops), so the spot on the ground can differ from the distance on the screen. BackScatteR does not locate buried utilities and does not replace calling 811 before you dig.</p>
       <p><b>The AI is advisory.</b> Text marked AI is written by an AI model and can be wrong. It never changes the fault, the verdict or the next steps, which the code works out.</p>
       <p><b>Your files.</b> Upload only files you have the right to use, and only information you may share with the services listed under Privacy. You are responsible for the files you upload and for how you use the results.</p>
       <p><b>Access.</b> Use only the access you were given. Do not try to get around the sign-in, the rate limits or other security controls, and do not overload the service.</p>
       <p class="legal-conspicuous"><strong>NO WARRANTY. To the extent the law allows, BackScatteR is provided "as is" and "as available", without warranties of any kind, express or implied. All warranties are disclaimed, including the implied warranty of merchantability, the implied warranty of fitness for a particular purpose, and any warranty of accuracy or of non-infringement. You use BackScatteR and rely on its results at your own risk.</strong></p>
-      <p class="legal-conspicuous"><strong>LIMIT OF LIABILITY. To the fullest extent the law allows, David Osisek is not liable for any indirect, incidental, special, consequential or punitive damages, or for lost profits, lost data, repair or excavation costs, truck rolls or service outages, arising from your use of BackScatteR or your reliance on its results. Where liability cannot be excluded, including for direct damages, it is limited in total to the amount you paid to use BackScatteR, if any. These limits apply to every claim, whatever it is based on: contract, warranty, strict liability or negligence, including a claim that the loss was caused by the negligence (carelessness) of David Osisek himself. They apply even if David Osisek was told that the loss could happen. Nothing in these terms limits or excludes any liability that the law does not allow to be limited or excluded, such as liability for gross negligence, for harm caused on purpose or recklessly, or for fraud.</strong></p>
+      <p class="legal-conspicuous"><strong>LIMIT OF LIABILITY. To the fullest extent the law allows, <!--legal:vendor--> is not liable for any indirect, incidental, special, consequential or punitive damages, or for lost profits, lost data, repair or excavation costs, truck rolls or service outages, arising from your use of BackScatteR or your reliance on its results. Where liability cannot be excluded, including for direct damages, it is limited in total to the amount you paid to use BackScatteR, if any. These limits apply to every claim, whatever it is based on: contract, warranty, strict liability or negligence, including a claim that the loss was caused by the negligence (carelessness) of <!--legal:vendor-->. They apply even if David Osisek was told that the loss could happen. Nothing in these terms limits or excludes any liability that the law does not allow to be limited or excluded, such as liability for gross negligence, for harm caused on purpose or recklessly, or for fraud.</strong></p>
       <p><b>Changes and governing law.</b> These terms may change. When they do, the version above changes and the page asks you to agree again. They are governed by the laws of the State of Maine, USA. If any part of them cannot be enforced, the rest still applies.</p>
     </section>
 
@@ -334,7 +357,7 @@
       <h4>AI service</h4>
       <!--legal:ai-->
       <h4>Questions and requests</h4>
-      <p>To ask what is held about you, or to have it removed sooner, email <a href="mailto:security@osisekfamily.com">security@osisekfamily.com</a>. BackScatteR is a work tool and is not meant for children under 13.</p>
+      <p>To ask what is held about you, or to have it removed sooner, email <!--legal:contact-->. BackScatteR is a work tool and is not meant for children under 13.</p>
     </section>
 
     <section aria-labelledby="legal-storage">
@@ -359,7 +382,7 @@
     <section aria-labelledby="legal-security">
       <h3 id="legal-security">4. Security</h3>
       <h4>Report a problem privately</h4>
-      <p>If you find a security problem, email <a href="mailto:security@osisekfamily.com">security@osisekfamily.com</a> with what you found, the steps to reproduce it, and what an attacker could do with it. Please do not post it publicly before it is fixed, and do not attach real trace files from a fiber plant: a made-up file is enough. Stay within the access you were given while you look. The same contact is published at <a href="/.well-known/security.txt">/.well-known/security.txt</a>, the standard place security researchers check.</p>
+      <p>If you find a security problem, email <!--legal:contact--> with what you found, the steps to reproduce it, and what an attacker could do with it. Please do not post it publicly before it is fixed, and do not attach real trace files from a fiber plant: a made-up file is enough. Stay within the access you were given while you look. The same contact is published at <a href="/.well-known/security.txt">/.well-known/security.txt</a>, the standard place security researchers check.</p>
       <h4>How BackScatteR is protected</h4>
       <ul>
         <!--legal:access-->
@@ -411,7 +434,7 @@
           <li>It does not locate buried utilities and does not replace calling 811 before you dig.</li>
           <li>Text marked AI can be wrong. It never changes the fault, the verdict or the next steps.</li>
           <li>Upload only files you have the right to use.</li>
-          <li>BackScatteR comes with no warranty, and the liability of David Osisek is limited, as the full terms say.</li>
+          <li>BackScatteR comes with no warranty, and the liability of <!--legal:vendor--> is limited, as the full terms say.</li>
         </ul>
         <p>Pressing <b>I agree</b> means you agree to the full terms of use.</p>
       </div>

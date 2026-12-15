@@ -4,7 +4,8 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildApp } from '../src/http/app.js';
-import { bytesText, fillLegal, legalFacts, ttlText, type LegalFacts } from '../src/web/legal.js';
+import { loadConfig } from '../src/config.js';
+import { bytesText, fillLegal, legalFacts, termsVersionOf, ttlText, type LegalFacts } from '../src/web/legal.js';
 import { runtimePackages } from '../scripts/third-party-notices.js';
 import { fakeDeps, fakeSor, KEY, testConfig } from './service-doubles.js';
 import { loadPage } from './page-dom.js';
@@ -42,7 +43,7 @@ describe('Legal dialog', () => {
   it('carries the disclaimer, the verify-first rule and the copyright', async () => {
     const d = dialogOf(await pageWith());
     assert.match(d, /<p class="legal-conspicuous"><strong>NO WARRANTY\. To the extent the law allows, BackScatteR is provided "as is" and "as available", without warranties of any kind, express or implied\./);
-    assert.match(d, /<p class="legal-conspicuous"><strong>LIMIT OF LIABILITY\. To the fullest extent the law allows, David Osisek is not liable/);
+    assert.match(d, /<p class="legal-conspicuous"><strong>LIMIT OF LIABILITY\. To the fullest extent the law allows, CamoZeroDay is not liable/);
     assert.match(d, /Verify before you dig, cut or dispatch\./);
     assert.match(d, /&copy; 2026 David Osisek\. All rights reserved\./);
     assert.match(d, /governed by the laws of the State of Maine/);
@@ -64,8 +65,10 @@ describe('Legal dialog', () => {
     assert.match(sig, /<g class="sig-letters" fill-rule="evenodd">/, 'the letters take their colour from the stylesheet');
     // Inline, so no new public path: the allowlisted asset set is unchanged.
     assert.ok(!/src="[^"]*[Ss]ignature/.test(html));
-    // The legal party stays a named person where the terms need one.
-    assert.match(dialogOf(html), /David Osisek is not liable/);
+    // The party to the terms is the operator's LEGAL_NAME, the maker's handle by default: no person is named there (owner,
+    // 2026-12-15). The copyright line still names the copyright holder.
+    assert.match(dialogOf(html), /CamoZeroDay is not liable/);
+    assert.ok(!/David Osisek (is not liable|himself)|liability of David Osisek/.test(html), 'the terms name no person');
   });
 
   it('says what the browser stores, key by key, and the page stores exactly those', async () => {
@@ -223,7 +226,8 @@ describe('Legal dialog', () => {
   });
 
   it('reads the facts from the configuration', () => {
-    assert.deepEqual(legalFacts(testConfig()), { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null, ai: 'off', review: false, auth: 'apikey', gate: null, idp: [] });
+    assert.deepEqual(legalFacts(testConfig()), { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null, ai: 'off', aiVia: null, review: false, auth: 'apikey', gate: null, idp: [], vendor: 'CamoZeroDay', contact: 'security@osisekfamily.com' });
+    assert.deepEqual(legalFacts(testConfig({ LEGAL_NAME: 'Northline Fiber', CONTACT_EMAIL: 'noc@northline.example' })).vendor, 'Northline Fiber');
     assert.equal(legalFacts(testConfig(GATE)).gate, 'cloudflare');
     assert.equal(legalFacts(testConfig({ AUTH_MODE: 'local' })).auth, 'local');
     assert.equal(legalFacts(testConfig(ANTHROPIC)).ai, 'anthropic');
@@ -243,12 +247,14 @@ describe('Legal dialog', () => {
   });
 
   it('refuses a template that lost a slot', () => {
-    const f: LegalFacts = { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null, ai: 'off', review: false, auth: 'apikey', gate: null, idp: [] };
+    const f: LegalFacts = { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null, ai: 'off', aiVia: null, review: false, auth: 'apikey', gate: null, idp: [], vendor: 'CamoZeroDay', contact: 'security@osisekfamily.com' };
     assert.throws(() => fillLegal('<!--legal:retention-->', f), /missing <!--legal:ai-->/);
     assert.throws(() => fillLegal('<!--legal:ai-->', f), /missing <!--legal:retention-->/);
     assert.throws(() => fillLegal('<!--legal:retention--><!--legal:ai-->', f), /missing <!--legal:access-->/);
     assert.throws(() => fillLegal('<!--legal:retention--><!--legal:ai--><!--legal:access-->', f), /missing <!--legal:cookies-->/);
-    assert.throws(() => fillLegal('<!--legal:retention--><!--legal:ai--><!--legal:access--><!--legal:cookies--><!--legal:notice-->', f), /missing <!--legal:version-->/);
+    assert.throws(() => fillLegal('<!--legal:retention--><!--legal:ai--><!--legal:access--><!--legal:cookies--><!--legal:notice-->', f), /missing <!--legal:vendor-->/);
+    assert.throws(() => fillLegal('<!--legal:retention--><!--legal:ai--><!--legal:access--><!--legal:cookies--><!--legal:notice--><!--legal:vendor-->', f), /missing <!--legal:contact-->/);
+    assert.throws(() => fillLegal('<!--legal:retention--><!--legal:ai--><!--legal:access--><!--legal:cookies--><!--legal:notice--><!--legal:vendor--><!--legal:contact-->', f), /missing <!--legal:version-->/);
   });
 
   it('has no em dashes in any version of the text', async () => {
@@ -303,7 +309,7 @@ describe('the Privacy text names what else is kept (whole-branch audit, web find
     const a = s.indexOf('<section aria-labelledby="legal-privacy">');
     return s.slice(a, s.indexOf('</section>', a));
   };
-  const base: LegalFacts = { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null, ai: 'off', review: false, auth: 'apikey', gate: null, idp: [] };
+  const base: LegalFacts = { ttlMin: 60, onDisk: false, db: false, quota: null, bytesQuota: null, ai: 'off', aiVia: null, review: false, auth: 'apikey', gate: null, idp: [], vendor: 'CamoZeroDay', contact: 'security@osisekfamily.com' };
   it('the cached pictures after a delete, and the account printed as the technician behind a sign-in', () => {
     for (const f of [base, { ...base, onDisk: true }, { ...base, db: true, ttlMin: 365 * 1440, quota: 2000, bytesQuota: 2 * 1024 ** 3 }]) {
       const p = privacy(f);
@@ -349,5 +355,55 @@ describe('the Privacy text names what else is kept (whole-branch audit, web find
     assert.equal(bytesText(20 * 1024 ** 2), '20 MiB');
     assert.equal(bytesText(1_500_000_000), '1,500,000,000 bytes');
     assert.equal(bytesText(20_971_521), '20,971,521 bytes');
+  });
+});
+
+// AI_ALLOWED_HOSTS: in production the model client may reach a host named there besides the provider's own. The Privacy
+// section says the requests go through a service in between when the address really used is not the provider's own, and
+// says nothing more otherwise. It does not print that host: the Legal dialog is readable before sign-in, and an internal
+// gateway's name is not for anyone who loads the page (lead, 2026-12-15).
+describe('the Privacy text says when the AI requests go through a gateway, without naming it', () => {
+  const prod = { LOG_LEVEL: 'silent', ENVIRONMENT: 'production', AUTH_MODE: 'apikey', API_KEYS: KEY };
+  const GW = 'ai-gw.northline.example:8443';
+  const html = readFileSync(join(process.cwd(), 'src/web/static/index.html'), 'utf8');
+  const privacy = (f: LegalFacts) => {
+    const s = fillLegal(html, f);
+    const a = s.indexOf('<section aria-labelledby="legal-privacy">');
+    return s.slice(a, s.indexOf('</section>', a));
+  };
+  const via = (env: Record<string, string>) => legalFacts(loadConfig({ ...prod, ...env })).aiVia;
+
+  it('reads the host from the base URL the model client uses, never from a list entry it does not use', () => {
+    assert.equal(via(ANTHROPIC), null, 'api.anthropic.com is the provider\'s own');
+    assert.equal(via({ ...ANTHROPIC, AI_ALLOWED_HOSTS: GW }), null, 'named in AI_ALLOWED_HOSTS but not used: nothing goes there');
+    assert.equal(via({ ...ANTHROPIC, AI_ALLOWED_HOSTS: `AI-GW.northline.example:8443,other.northline.example`, ANTHROPIC_BASE_URL: `https://${GW}/anthropic` }), GW, 'a gateway in production');
+    assert.equal(via(BEDROCK), null, 'the Bedrock Mantle address is the provider\'s own');
+    assert.equal(via({ ...BEDROCK, BEDROCK_MANTLE_BASE_URL: 'https://bedrock-mantle.us-west-2.api.aws/v1' }), null, 'in any region');
+    assert.equal(via({ ...BEDROCK, AI_ALLOWED_HOSTS: GW, BEDROCK_MANTLE_BASE_URL: `https://${GW}/v1` }), GW);
+    assert.equal(via({ AI_ALLOWED_HOSTS: GW, ANTHROPIC_BASE_URL: `https://${GW}` }), null, 'no AI service: nothing is sent anywhere');
+    assert.equal(legalFacts(testConfig({ ...ANTHROPIC, ANTHROPIC_BASE_URL: 'https://llm.northline.example' })).aiVia, 'llm.northline.example', 'outside production any https host the base URL names');
+  });
+
+  it('says so in one more sentence that names no host; without a gateway the text is as before', () => {
+    const base: LegalFacts = { ...legalFacts(testConfig(ANTHROPIC)), aiVia: null };
+    const plain = privacy(base);
+    assert.doesNotMatch(plain, /own address|in between/);
+    const p = privacy({ ...base, aiVia: GW });
+    assert.match(p, /<p>The server does not send this data to Anthropic's own address: it sends it to a service this server's operator set up in between \(such as a gateway that passes it on to Anthropic\)\. That service receives the same data\. Ask whoever runs this server who runs that service and what it keeps\.<\/p><p>Anthropic handles that data under its own/);
+    assert.match(privacy({ ...base, ai: 'bedrock_mantle', aiVia: GW }), /does not send this data to AWS's own address: it sends it to a service this server's operator set up in between/);
+    assert.doesNotMatch(p, /ai-gw|northline|<code>/, 'the gateway is not named on the public page');
+    assert.equal(p.replace(/<p>The server does not send this data[^]*?<\/p>/, ''), plain, 'the one sentence is all that changes');
+    assert.doesNotMatch(privacy({ ...base, aiVia: 'a<b>"&\'' }), /a<b>|a&lt;b/, 'nothing of the host reaches the page, whatever it is');
+    assert.doesNotMatch(privacy({ ...base, ai: 'off', aiVia: GW }), /ai-gw/, 'no AI service, no host');
+  });
+
+  it('is in the page a server with a gateway serves, and is a new terms version, so the page asks again', async () => {
+    const gw = { ...ANTHROPIC, ANTHROPIC_BASE_URL: `https://${GW}` };
+    const d = dialogOf(await pageWith(gw));
+    assert.match(d, /it sends it to a service this server's operator set up in between/);
+    assert.ok(!d.includes('ai-gw.northline.example'), 'the public page does not print the gateway host');
+    assert.doesNotMatch(dialogOf(await pageWith(ANTHROPIC)), /own address/);
+    assert.notEqual(termsVersionOf(legalFacts(testConfig(gw))), termsVersionOf(legalFacts(testConfig(ANTHROPIC))));
+    assert.equal(termsVersionOf(legalFacts(testConfig({ ...ANTHROPIC, AI_ALLOWED_HOSTS: GW }))), termsVersionOf(legalFacts(testConfig(ANTHROPIC))), 'a list entry nothing uses changes nothing');
   });
 });
