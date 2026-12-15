@@ -27,7 +27,12 @@ The measure pool (`measure_busy` 503, `too_many_measurements` 429, `rate_limited
 
 ### GET /healthz
 
-`{ "ok": true }`. No auth. For load balancers and the container health check.
+No auth. Two checks on one path:
+
+- `GET /healthz`, the **liveness** check: `200 { "ok": true }` while the process answers, also while it shuts down. For the container health check and the liveness probe.
+- `GET /healthz?ready=1`, the **readiness** check (should new work be sent here?): `200 { "ready": true }`, or `503 { "ready": false }` with `Retry-After: 5` while the service is starting, from the moment it begins to shut down, and, with `DATABASE_URL`, while the database does not answer a `SELECT 1` within 1.5 s (asked at most once every 2 s, so probes cannot load it). The body is fixed and never says why; the service log does. For load balancers and the readiness probe. Any other value of `ready` is `400 invalid_request`.
+
+Both answers carry `Cache-Control: no-store`. After `SIGTERM` the server stops listening, so a probe on a new connection gets a connection error rather than either answer ([operations.md](operations.md#stopping)).
 
 ### GET /v1/status
 

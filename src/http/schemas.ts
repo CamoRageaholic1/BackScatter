@@ -8,6 +8,14 @@ export const UnitsQuery = z.object({ units: UnitsField.optional() });
 
 export const TraceIdParam = z.object({ id: z.string().regex(/^[a-f0-9]{16}$/).describe('Trace id (16 hex characters)') });
 
+/** GET /healthz: liveness with no query, readiness with ?ready=1 (one public path for both, non-negotiable 6). */
+export const HealthzQuery = z.object({
+  ready: z
+    .literal('1')
+    .optional()
+    .describe('1: the readiness check, 200 { ready: true }, or 503 { ready: false } while the service is starting, shutting down, or cannot reach its configured database. Leave it out for the liveness check: 200 { ok: true } while the process answers.'),
+});
+
 export const SamplesQuery = z.object({
   max: z.coerce.number().int().min(100).max(20000).optional().default(4000).describe('Maximum number of min/max bins'),
 });

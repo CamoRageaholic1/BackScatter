@@ -1,7 +1,7 @@
 /**
  * Fastify app: REST API, the web page, OpenAPI, and the MCP Streamable HTTP endpoint.
- * Auth (API key, sign-in gate, or local only) on everything except GET /healthz, the page shell and the
- * favicon: there is no other unauthenticated path. Consistent JSON errors,
+ * Auth (API key, sign-in gate, or local only) on everything except GET /healthz (liveness, and readiness with ?ready=1),
+ * the page shell and the favicon: there is no other unauthenticated path. Consistent JSON errors,
  * request ids, security headers, per-key rate limit, and no secrets or file contents in logs.
  */
 import { randomUUID } from 'node:crypto';
@@ -22,7 +22,7 @@ import { DEFAULT_ORG_ID, personIdentity, personPrincipal, principalFor, type Pri
 import { ADMIN_SCOPE, roleAndSource, scopesForRole } from '../roles.js';
 import { isStorageFull, type BlobStore } from '../blob-store.js';
 import { openBackbone, type Backbone, type SweepResult } from '../db/backbone.js';
-import { DbError, type Db } from '../db/db.js';
+import { DbError, toDbError, type Db } from '../db/db.js';
 import type { AdmitInfo } from '../db/principals.js';
 import { TraceStore, type StoredTrace } from '../store.js';
 import { MemoryTraceRepo, type TraceRepo } from '../trace-repo.js';
@@ -54,7 +54,7 @@ import { fillLegal, legalFacts, termsVersionOf } from '../web/legal.js';
 import { SECURITY_TXT_EXPIRES, SECURITY_TXT_PATH, securityTxt, securityTxtNeedsRenewal } from '../web/security-txt.js';
 import { PUBLIC_ASSET_ROUTES, registerAssets } from '../web/assets.js';
 import { buildOpenApi } from './openapi.js';
-import { AskJsonBody, PlotQuery, ReviewBody, CableBody, CableReportBody, ExpectedLengthBody, CompareBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, QualityQuery, ReportQuery, SamplesQuery, TermsAcceptBody, TraceIdParam, UploadQuery } from './schemas.js';
+import { AskJsonBody, HealthzQuery, PlotQuery, ReviewBody, CableBody, CableReportBody, ExpectedLengthBody, CompareBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, QualityQuery, ReportQuery, SamplesQuery, TermsAcceptBody, TraceIdParam, UploadQuery } from './schemas.js';
 import { addressKey, BodyBudget, corsHeaders, crossSiteWrite, hostAllowed, JSON_CSP, peerIsLocal, presentedKey, RateLimiter, securityHeaders } from './security.js';
 import { Gate, looksLikeJwt, type FetchText } from './gate.js';
 
@@ -113,7 +113,7 @@ declare module 'fastify' {
 }
 
 export interface Lifecycle {
-  /** Stop taking requests (they get 503 shutting_down, except GET /healthz). */
+  /** Stop taking requests (they get 503 shutting_down, except GET /healthz, whose readiness check answers 503 from now on). */
   beginDrain(): void;
   isDraining(): boolean;
   /** Abort every open ask and review through its abort path: each is answered 503 shutting_down. Returns how many. */
@@ -130,6 +130,14 @@ export interface Lifecycle {
   /** Bytes of request bodies counted as being received now (the BODY_IN_FLIGHT budget), for tests and diagnostics. */
   bodiesHeld(): number;
 }
+
+/**
+ * The readiness check (GET /healthz?ready=1) asks a configured database at most once per READY_DB_CACHE_MS: probes, or
+ * anyone (the path is public), cannot make it run more than one SELECT in that time, and only one runs at once. It waits at
+ * most READY_DB_TIMEOUT_MS for the answer, then says not ready: under the 3 s probe timeout of the EKS template.
+ */
+export const READY_DB_CACHE_MS = 2000;
+export const READY_DB_TIMEOUT_MS = 1500;
 
 /** The reason an open ask or review is aborted with at shutdown, so its handler can tell it from a client that left. */
 const SHUTDOWN_REASON = new Error('shutting_down');
@@ -453,6 +461,56 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     if (!req.principal) throw new Error('no principal on an authenticated route');
     return req.principal;
   };
+  // ── readiness (GET /healthz?ready=1): not while starting (until the server listens; buildApp has opened the database and
+  // checked its migrations before that), not while draining (from the moment shutdown begins), and not while a configured
+  // database cannot be reached (asked at most once per READY_DB_CACHE_MS, one SELECT at a time, bounded) ──
+  let listening = false;
+  app.addHook('onListen', async () => {
+    listening = true;
+  });
+  type DbReading = { at: number; ok: boolean; why: string };
+  let dbReading: DbReading | null = null;
+  let dbPing: Promise<void> | null = null;
+  const databaseAnswers = async (db: Backbone): Promise<DbReading> => {
+    if (dbReading && Date.now() - dbReading.at < READY_DB_CACHE_MS) return dbReading;
+    // One SELECT at a time: a check that is still waiting on the database is waited on again, never doubled.
+    dbPing ??= db
+      .ping()
+      .then(
+        () => void (dbReading = { at: Date.now(), ok: true, why: '' }),
+        (err: unknown) => void (dbReading = { at: Date.now(), ok: false, why: `database error (SQLSTATE ${toDbError(err).code})` }),
+      )
+      .finally(() => {
+        dbPing = null;
+      });
+    let timer: NodeJS.Timeout | undefined;
+    const answered = await Promise.race([dbPing.then(() => true), new Promise<false>((r) => (timer = setTimeout(() => r(false), READY_DB_TIMEOUT_MS)))]);
+    clearTimeout(timer);
+    if (!answered) dbReading = { at: Date.now(), ok: false, why: `the database did not answer within ${READY_DB_TIMEOUT_MS} ms` };
+    return dbReading!;
+  };
+  type Readiness = { ready: true } | { ready: false; reason: 'starting' | 'draining' | 'database'; why?: string };
+  const readiness = async (): Promise<Readiness> => {
+    if (draining) return { ready: false, reason: 'draining' };
+    if (!listening) return { ready: false, reason: 'starting' };
+    if (backbone) {
+      const d = await databaseAnswers(backbone);
+      if (!d.ok) return { ready: false, reason: 'database', why: d.why };
+    }
+    // Shutdown may have begun while the database was asked.
+    return draining ? { ready: false, reason: 'draining' } : { ready: true };
+  };
+  /** Why the service is not ready goes to the log (once per change), never to the caller. */
+  let saidReadiness = '';
+  const logReadiness = (r: Readiness) => {
+    const said = r.ready ? 'ready' : `${r.reason}:${r.why ?? ''}`;
+    if (said === saidReadiness) return;
+    saidReadiness = said;
+    if (r.ready) app.log.info({ ready: true }, 'readiness: ready');
+    else if (r.reason === 'database') app.log.warn({ ready: false, reason: r.reason }, `readiness: not ready: ${r.why}`);
+    else app.log.info({ ready: false, reason: r.reason }, `readiness: not ready: ${r.reason === 'starting' ? 'still starting' : 'shutting down'}`);
+  };
+
   // Every request's abort signal: it aborts when the client closes the connection before the answer is written, so the
   // measurements its tools queued and have not started leave the queue (src/tools/measure-pool.ts)
   const clientGone = new WeakMap<FastifyRequest, AbortSignal>();
@@ -803,7 +861,19 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   });
 
   // ── public ──
-  app.get('/healthz', async () => ({ ok: true }));
+  // Liveness (no query: 200 { ok: true } while the process can answer, draining or not) and readiness (?ready=1: 200
+  // { ready: true }, or 503 { ready: false }) on one public path, so the set of paths that answer without a credential is
+  // unchanged. The readiness body is fixed: the reason is logged, never sent.
+  app.get('/healthz', async (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    // Any other value of `ready` is a 400, so a mistyped probe cannot pass as the liveness check.
+    if (parse(HealthzQuery, req.query).ready === undefined) return { ok: true };
+    const r = await readiness();
+    logReadiness(r);
+    if (r.ready) return { ready: true };
+    reply.header('retry-after', '5');
+    return reply.code(503).send({ ready: false });
+  });
 
   app.get('/', async (_req, reply) => {
     reply.header('content-security-policy', page.csp);
