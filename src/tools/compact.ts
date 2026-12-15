@@ -7,7 +7,7 @@ import type { StoredTrace } from '../store.js';
 import { farRangeWords, pointRange, type FaultFinding } from './finding.js';
 import { fmtDist, reunitText } from '../units.js';
 import { cleanList, cleanText, round, untrustedBlock } from './sanitize.js';
-import { endAllowance, hiddenShortfall, lightEndOf, notSeenOnTrace, proofShortfall, seenToM, unresolvedShortfall, reachesByReflectionAlone } from '../trace/continuity.js';
+import { endAllowance, hiddenShortfall, lightEndOf, notSeenOnTrace, proofShortfall, recordEndsLit, seenToM, unresolvedShortfall, reachesByReflectionAlone } from '../trace/continuity.js';
 
 export const MAX_EVENTS = 24;
 
@@ -181,6 +181,8 @@ export function compactFinding(f: FaultFinding): { summary: string; data: Record
     }
   }
   if (f.continuity === 'cannot_tell' && le && (notSeenOnTrace(le) || le.flags.includes('end-unconfirmed'))) data.far_end_not_confirmed = true;
+  // (and the light is seen to the end of the record, which ends before the trace reaches the noise floor: the words say so)
+  if (data.far_end_not_confirmed === true && recordEndsLit(t)) data.end_of_record = true;
   if (f.alternatives.length) {
     data.alternatives = f.alternatives.map((a) => ({ event_id: a.event.id, type: a.event.type, display_m: round(a.event.xM, 1), past_launch_m: round(a.pastLaunchM, 1), why: cleanText(a.why, 160) }));
   }
