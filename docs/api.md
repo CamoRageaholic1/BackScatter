@@ -547,7 +547,7 @@ Body `{ "status": "disabled" }` turns the account off: every request it makes is
 
 ### POST /v1/admin/people/{id}/erase
 
-Erases the account (no body): refused for good (`erased`: no `PATCH` turns it back); its email, name, last day seen and terms agreement cleared; every trace it kept and every file under `BLOB_DIR` only it used deleted; its raw usage events deleted (with `STATS_PER_PERSON=true`; the daily counts stay under its id alone). The row stays with the sign-in's issuer and subject (or the key's id) and nothing else, so the same sign-in is refused and is not recorded again as someone new. Audited as `erase` with the account's id and the number of traces.
+Erases the account (no body): refused for good (`erased`: no `PATCH` turns it back); its email, name and last day seen cleared; every trace it kept and every file under `BLOB_DIR` only it used deleted; its raw usage events deleted (with `STATS_PER_PERSON=true`; the daily counts stay under its id alone). The row stays with the sign-in's issuer and subject (or the key's id) and nothing else, so the same sign-in is refused and is not recorded again as someone new. Audited as `erase` with the account's id and the number of traces.
 
 ```json
 { "person": { "id": "0b7c2d4e-...", "kind": "person", "status": "erased", "email": null, "name": null, "issuer": null, "subject": null, "...": "..." },
