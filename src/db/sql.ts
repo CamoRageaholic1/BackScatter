@@ -12,6 +12,11 @@
  */
 export const TX_BEGIN = `BEGIN ISOLATION LEVEL READ COMMITTED`;
 
+// ── readiness (GET /healthz?ready=1, src/db/backbone.ts ping) ──
+
+/** The cheapest statement the database can answer: the readiness check runs it, at most once a cache period. */
+export const PING = `SELECT 1 AS ok`;
+
 // ── migrations (src/db/migrate.ts) ──
 
 /** One lock for every migration step, whichever instance runs it. Held until the end of the step's transaction. */

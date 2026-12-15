@@ -1,7 +1,7 @@
 /** OpenAPI 3.1 document generated from the zod request schemas. */
 import { z } from 'zod';
 import type { Config } from '../config.js';
-import { UnitsQuery, AskJsonBody, PlotQuery, ReviewBody, CableBody, CableReportBody, CompareBody, ErrorBody, ExpectedLengthBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, QualityQuery, ReportQuery, SamplesQuery, TermsAcceptBody, TraceIdParam, UploadQuery } from './schemas.js';
+import { UnitsQuery, AskJsonBody, HealthzQuery, PlotQuery, ReviewBody, CableBody, CableReportBody, CompareBody, ErrorBody, ExpectedLengthBody, EventAddBody, EventParam, GradeBody, LabelBody, MeasureBody, QualityQuery, ReportQuery, SamplesQuery, TermsAcceptBody, TraceIdParam, UploadQuery } from './schemas.js';
 
 interface Op {
   method: 'get' | 'post' | 'put' | 'delete';
@@ -18,7 +18,7 @@ interface Op {
 }
 
 const OPS: Op[] = [
-  { method: 'get', path: '/healthz', summary: 'Liveness check', auth: false, ok: { status: 200, description: '{ ok: true }' } },
+  { method: 'get', path: '/healthz', summary: 'Liveness check; with ?ready=1 the readiness check (503 { ready: false } while starting, shutting down, or the configured database cannot be reached)', auth: false, query: HealthzQuery, ok: { status: 200, description: '{ ok: true }, or with ?ready=1 { ready: true }' } },
   { method: 'get', path: '/', summary: 'Web page (drop a .sor file)', auth: false, ok: { status: 200, description: 'HTML page', contentType: 'text/html' } },
   { method: 'get', path: '/v1/status', summary: 'Service and AI status', auth: true, ok: { status: 200, description: 'Status' } },
   { method: 'post', path: '/v1/terms/accept', summary: 'Record that the person at the web page agreed to the terms of use (the current version only; 409 terms_outdated otherwise). Audited as terms_accept. API and MCP clients are not asked', auth: true, json: TermsAcceptBody, ok: { status: 200, description: '{ accepted: true, version, accepted_at }' } },

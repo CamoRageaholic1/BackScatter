@@ -147,7 +147,6 @@ In the no-key modes (`local`, `lan`, `disabled`) every client is the same owner,
 Readers from larger operations often look for these. They do not exist at this version:
 
 - a metrics endpoint (nothing in Prometheus or OpenTelemetry form);
-- a readiness endpoint (`GET /healthz` is a liveness check that always answers `{"ok":true}`);
 - signed images or a published scan report (the scan is a script you run, see below);
 - a shared trace store, and so more than one instance.
 

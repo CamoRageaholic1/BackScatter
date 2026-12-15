@@ -17,6 +17,7 @@ import { DbError, openPgDb, type Db } from './db.js';
 import { migrate, MigrationError, pendingMigrations } from './migrate.js';
 import { ensureOrg, PgTraceRepo } from './pg-trace-repo.js';
 import { PrincipalDirectory } from './principals.js';
+import * as SQL from './sql.js';
 
 /** How often each instance tries the retention sweep (only the one holding the lock sweeps). */
 export const SWEEP_INTERVAL_MS = 10 * 60_000;
@@ -104,6 +105,11 @@ export interface Backbone {
   sweeper: RetentionSweeper;
   /** The organization's slug: every principal of this deployment carries it as its orgId (src/principal.ts). */
   orgSlug: string;
+  /**
+   * One cheap statement on the service's pool (SQL.PING): resolves when the database answers, rejects with a DbError (its
+   * SQLSTATE only) when it cannot. The readiness check (GET /healthz?ready=1) bounds and caches it.
+   */
+  ping(): Promise<void>;
   /** Stop the sweeper, empty the analysis cache, and close the pool when this module opened it. */
   close(): Promise<void>;
 }
@@ -164,6 +170,9 @@ export async function openBackbone(config: Config, deps: Deps, o: BackboneOption
       directory,
       sweeper,
       orgSlug: s.orgSlug,
+      async ping() {
+        await db.query(SQL.PING);
+      },
       async close() {
         await sweeper.stop();
         await repo.close();
