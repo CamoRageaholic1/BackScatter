@@ -318,7 +318,7 @@ describe('the Privacy text names what else is kept (whole-branch audit, web find
   it('with a database: when each trace was last opened, and the person record\'s role source, status and first-seen time', () => {
     const p = privacy({ ...base, db: true, ttlMin: 365 * 1440, quota: 2000, bytesQuota: 2 * 1024 ** 3 });
     assert.match(p, /Each trace's record also holds when it was last opened\./);
-    assert.match(p, /the role worked out from them and where that role came from, the account's status \(in use, or turned off by an administrator\), when it was first seen and the last day it was used\./);
+    assert.match(p, /the role worked out from them and where that role came from, the account's status \(in use, or turned off or erased by an administrator\), when it was first seen and the last day it was used\./);
   });
   it('with a database: the most traces and the most bytes one person keeps, and the reading with no byte limit', () => {
     const db = { ...base, db: true, ttlMin: 365 * 1440, quota: 2000 };
@@ -341,16 +341,40 @@ describe('the Privacy text names what else is kept (whole-branch audit, web find
     assert.match(each, /deleted after 1 day, and the daily totals after 30 days\./);
     for (const f of [base, { ...base, onDisk: true }]) assert.doesNotMatch(privacy(f), /counts how it is used/, 'nothing is counted without a database');
   });
-  it('with a database: deleting all of one\'s traces leaves the person record; an administrator can turn it off or erase it, and what an erase removes (backbone step I9)', () => {
+  it('with a database: how long traces are kept, what is kept about a person, what administrators see, how to delete it and get erased, and the backups (ISC-59)', () => {
     const db = { ...base, db: true, ttlMin: 365 * 1440, quota: 2000, bytesQuota: 2 * 1024 ** 3 };
-    for (const stats of [null, STATS, { ...STATS, perPerson: true }]) {
-      const p = privacy({ ...db, stats });
-      assert.doesNotMatch(p, /not deleted yet/, 'the old sentence is gone');
-      assert.match(p, /Deleting all your traces leaves this record\. An administrator can turn an account off, or erase it: that deletes its traces, the files only it used(?: and the record of each of its requests)?, and forgets its email, name, last day used and agreement to the terms; the account id stays, so the same sign-in is still refused\./);
-      assert.match(p, /The audit log records each time an administrator looks at the list of people or changes an account, by the account's id\./);
-      assert.equal(/and the record of each of its requests/.test(p), !!stats?.perPerson, 'the per-request records name someone only per person');
+    const org = privacy({ ...db, stats: STATS });
+    // how long traces are kept, from TRACE_RETENTION_DAYS
+    assert.match(org, /Each one is deleted 365 days after it was last uploaded \(uploading the same file again restarts the clock\), or when you delete it\./);
+    assert.match(privacy({ ...db, ttlMin: 30 * 1440, stats: STATS }), /Each one is deleted 30 days after it was last uploaded/);
+    // what is kept about a person, and for how long
+    assert.match(org, /For each person who signs in, the database also keeps the account id the sign-in service gives \(its issuer and subject\), the email and name it states, the role worked out from them/);
+    assert.match(org, /This record is kept until an administrator erases the account, even after all its traces are deleted\./);
+    assert.match(org, /The server also counts how it is used\./, 'the usage counts are part of what is kept');
+    // what administrators see, and what they cannot
+    assert.match(org, /<b>What administrators see\.<\/b> The server's administrators see the usage counts above, which hold no file content, and a list of the people and access keys that have used this server, with the account id, email, name, role, status and last day used of each\./);
+    assert.match(org, /They can turn an account off or erase it, but they cannot open, read or download your traces through the service\./);
+    assert.match(org, /The audit log records each time an administrator looks at the list of people or changes an account, by the account's id\./);
+    // how to delete one's own traces, and get the account erased
+    assert.match(org, /You can delete one trace from the list of your traces, or all of your traces at once with the API's delete-all call \(<code>DELETE \/v1\/me\/traces<\/code>\), if your access key or account may delete traces\./);
+    assert.match(org, /Either way the stored file is deleted too, unless another person uploaded the same file, and your account record stays\./);
+    assert.match(org, /To have your account erased as well, ask this server's administrator, normally through your employer\./);
+    assert.match(org, /Erasing deletes your traces, the files only you used, and forgets your email, name and last day used\. The account id stays, so the same sign-in is still refused\./);
+    assert.match(org, /The audit log keeps its records, which can name your account by its email, for as long as this server keeps its logs\./);
+    // the backups, and who holds the data for whom
+    assert.match(org, /Deleted traces, files and account details can stay in backups of the database and its file storage until those backups expire; how long that is depends on how this server is run\./);
+    assert.match(org, /This server is run for an organization, normally your employer, which decides who may use it and how long data is kept\./);
+    assert.match(org, /If another company runs or hosts it for that organization \(the database and file storage can be on a cloud provider's servers\), that company holds this data for the organization and under its instructions, not for its own use\./);
+    assert.doesNotMatch(org, /not deleted yet|last day used and agreement/, 'no record the server does not keep, and no "not deleted yet"');
+    assert.doesNotMatch(org, /record of each of your requests|daily totals keep only that id/, 'with counts that name no one, an erase has no per-person counts to mention');
+    // counting per person: an erase also deletes the per-request records, and the daily totals keep only the id
+    const each = privacy({ ...db, stats: { ...STATS, perPerson: true } });
+    assert.match(each, /Erasing deletes your traces, the files only you used and the record of each of your requests, and forgets your email, name and last day used\. The account id stays, so the same sign-in is still refused, and the daily totals keep only that id\./);
+    // none of this without a database
+    for (const f of [base, { ...base, onDisk: true }]) {
+      const p = privacy(f);
+      assert.doesNotMatch(p, /What administrators see|DELETE \/v1\/me\/traces|erase|backups of the database|run for an organization/, 'no accounts, administrators or database backups without a database');
     }
-    for (const f of [base, { ...base, onDisk: true }]) assert.doesNotMatch(privacy(f), /An administrator can turn an account off/, 'no accounts without a database');
   });
   it('reads the statistics settings from the configuration, with a database only', () => {
     const dir = mkdtempSync(join(tmpdir(), 'bsx-legal-stats-'));
