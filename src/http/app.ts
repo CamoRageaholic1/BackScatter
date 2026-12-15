@@ -1250,8 +1250,16 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   });
   // Every trace this key or person keeps, expired or not, and (with a database) the stored files only they used; another
   // key's or person's traces, and a file another still uses, stay. Audited as delete with the count (ISC-56).
+  // A failure is audited too (ok false, how it failed), like the erase: with a database the deletion commits in batches of
+  // 500, so some traces may be gone already (review finding, 2026-12-15).
   app.delete('/v1/me/traces', async (req) => {
-    const n = await repo.deleteAll(principalOf(req));
+    let n: number;
+    try {
+      n = await repo.deleteAll(principalOf(req));
+    } catch (err) {
+      auditFor(req)({ action: 'delete', ok: false, status: failedAs(err) });
+      throw err;
+    }
     auditFor(req)({ action: 'delete', count: n });
     return { deleted: n };
   });

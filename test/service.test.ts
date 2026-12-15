@@ -513,6 +513,8 @@ describe('HTTP API', () => {
     const ok = await app.inject({ method: 'OPTIONS', url: '/v1/status', headers: { origin: 'https://ops.example.net', 'access-control-request-method': 'GET' } });
     assert.equal(ok.statusCode, 204);
     assert.equal(ok.headers['access-control-allow-origin'], 'https://ops.example.net');
+    // every method a route uses, PATCH included (PATCH /v1/admin/people/:personId; review finding, 2026-12-15)
+    assert.deepEqual(String(ok.headers['access-control-allow-methods']).split(/,\s*/).sort(), ['DELETE', 'GET', 'OPTIONS', 'PATCH', 'POST', 'PUT']);
     const no = await app.inject({ method: 'OPTIONS', url: '/v1/status', headers: { origin: 'https://evil.example', 'access-control-request-method': 'GET' } });
     assert.equal(no.statusCode, 403);
     assert.equal(no.headers['access-control-allow-origin'], undefined);

@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { ConfigError, loadConfig } from '../src/config.js';
 import { buildApp } from '../src/http/app.js';
-import { looksLikeJwt } from '../src/http/gate.js';
+import { FIRST_FETCH_RETRY_MS, Gate, looksLikeJwt } from '../src/http/gate.js';
 import { crossSiteWrite, peerIsLocal } from '../src/http/security.js';
 import { fakeDeps, fakeSor, KEY, testConfig } from './service-doubles.js';
 
@@ -345,6 +345,28 @@ describe('sign-in gate (AUTH_MODE=proxy)', () => {
     } finally {
       await app2.close();
     }
+  });
+
+  it('key server down at startup: tried at most every 5 s, not once per request; works once it is back (review finding, 2026-12-15)', async () => {
+    const ks = keyServer();
+    ks.setDown(true);
+    let t = 1_000_000;
+    const gate = new Gate(testConfig(PRESETS.iap).auth.gate!, { fetchText: ks.fetch, now: () => t });
+    const url = 'https://www.gstatic.com/iap/verify/public_key-jwk';
+    for (let i = 0; i < 20; i++) {
+      const r = await gate.verify({ 'x-goog-iap-jwt-assertion': iap() });
+      assert.equal(r.ok, false);
+      assert.equal(!r.ok && r.status, 503);
+    }
+    assert.equal(ks.hits.get(url), 1, 'one fetch for twenty requests without a key');
+    ks.setDown(false);
+    t += FIRST_FETCH_RETRY_MS - 1;
+    assert.equal(!(await gate.verify({ 'x-goog-iap-jwt-assertion': iap() })).ok, true, 'still waiting');
+    assert.equal(ks.hits.get(url), 1);
+    t += 1;
+    const ok = await gate.verify({ 'x-goog-iap-jwt-assertion': iap({ iat: Math.floor(t / 1000), exp: Math.floor(t / 1000) + 600 }) });
+    assert.equal(ks.hits.get(url), 2, 'tried again after the wait');
+    assert.equal(ok.ok, true, JSON.stringify(ok));
   });
 
   it('over real HTTP: keys from AUTH_KEYS_URL (test double) with the default fetch', async () => {

@@ -116,7 +116,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -X DELETE \
 curl -s -X DELETE -H "Authorization: Bearer $KEY" http://127.0.0.1:8080/v1/me/traces
 ```
 
-`DELETE /v1/me/traces` deletes every trace the key or signed-in person keeps, an expired one not yet swept included, and answers `{ "deleted": n }` (0 when there was none). Another key's or person's traces stay, and so does a file another one uploaded too: with `DATABASE_URL` the file under `BLOB_DIR` goes only when no other trace uses it; with `PERSIST_DIR` every file in the caller's folder goes. It needs the `locate` scope, as deleting one trace does, and writes one `delete` audit record with the count and the client's address. Like deleting one trace, it leaves the person or key row ([Erase a person](#erase-a-person) clears what that row holds).
+`DELETE /v1/me/traces` deletes every trace the key or signed-in person keeps, an expired one not yet swept included, and answers `{ "deleted": n }` (0 when there was none). Another key's or person's traces stay, and so does a file another one uploaded too: with `DATABASE_URL` the file under `BLOB_DIR` goes only when no other trace uses it; with `PERSIST_DIR` every file in the caller's folder goes. It needs the `locate` scope, as deleting one trace does, and writes one `delete` audit record with the count and the client's address. A delete-all that fails part way (with `DATABASE_URL` it commits in batches of 500, so some traces may already be gone) is recorded too, with `ok: false` and how it failed. Like deleting one trace, it leaves the person or key row ([Erase a person](#erase-a-person) clears what that row holds).
 
 ### Erase a person
 

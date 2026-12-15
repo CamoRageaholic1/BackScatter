@@ -17,6 +17,7 @@ const ev = (over: Partial<UsageEvent> = {}): UsageEvent => ({ action: 'upload', 
 function fakeDb(o: { fail?: string } = {}): Db & { flushes: unknown[][] } {
   const flushes: unknown[][] = [];
   const query = async <R>(sql: string, params?: readonly unknown[]): Promise<QueryResult<R>> => {
+    if (sql === SQL.USAGE_FLUSH_LOCK) return { rows: [], rowCount: 1 } as unknown as QueryResult<R>; // the flush's shared lock
     assert.equal(sql, SQL.USAGE_FLUSH);
     if (o.fail) throw new DbError(o.fail);
     flushes.push([...(params ?? [])]);
@@ -105,7 +106,8 @@ describe('the queue: bounded, fails open, drops counted', () => {
     const gate = new Promise<void>((r) => (release = r));
     const written: number[] = [];
     let calls = 0;
-    const query = async <R>(_sql: string, params?: readonly unknown[]): Promise<QueryResult<R>> => {
+    const query = async <R>(sql: string, params?: readonly unknown[]): Promise<QueryResult<R>> => {
+      if (sql === SQL.USAGE_FLUSH_LOCK) return { rows: [], rowCount: 1 } as unknown as QueryResult<R>;
       calls++;
       if (calls === 1) await gate;
       written.push((params?.[1] as unknown[]).length);
@@ -128,7 +130,8 @@ describe('the queue: bounded, fails open, drops counted', () => {
 
   it('close tries once more when the running flush stopped on a failed write with events queued behind it', async () => {
     let fail = true;
-    const query = async <R>(): Promise<QueryResult<R>> => {
+    const query = async <R>(sql: string): Promise<QueryResult<R>> => {
+      if (sql === SQL.USAGE_FLUSH_LOCK) return { rows: [], rowCount: 1 } as unknown as QueryResult<R>;
       if (fail) {
         fail = false;
         await new Promise((r) => setTimeout(r, 5));

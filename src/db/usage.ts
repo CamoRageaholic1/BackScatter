@@ -199,7 +199,11 @@ export class UsageWriter {
       while (this.queue.length) {
         const batch = this.queue.splice(0, this.max);
         try {
-          await this.db.query(SQL.USAGE_FLUSH, flushParams(this.orgId, batch));
+          // under the shared lock an erase waits on (src/db/sql.ts USAGE_FLUSH_LOCK), so no raw event outlives an erase
+          await this.db.transaction(async (tx) => {
+            await tx.query(SQL.USAGE_FLUSH_LOCK, [this.orgId]);
+            await tx.query(SQL.USAGE_FLUSH, flushParams(this.orgId, batch));
+          });
           this.written += batch.length;
         } catch (err) {
           this.dropped += batch.length;
