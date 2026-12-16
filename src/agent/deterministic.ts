@@ -113,19 +113,10 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
   const byReflection = reflAt !== null
     ? ` ${bsTo !== null ? `The backscatter is seen to ${dist(bsTo, true)}${lc} and is lost in the noise after it; a` : 'No backscatter is seen to the far end; a'} reflection at ${dist(reflAt, true)}${lc} shows the light reaching the far end${reflRecords}.` : '';
   // (a fiber that reaches only by the records allowance says so whatever the picked event is)
-  // cannot tell because the light is seen to the end of the record, which ends before the trace reaches the noise floor
-  // (src/trace/analyze.ts: the range set shorter than the fiber): where the record ends is where the light is last seen
-  const endOfRecord = cannot && d.end_of_record === true;
-  // (a record that runs past the expected length still proves no light against a floor, and its end is not the fiber's)
-  const recordPast = endOfRecord && typeof d.fiber_end_past_launch_m === 'number' && exp !== null && d.fiber_end_past_launch_m > exp;
-  const recordText = (where: string) => recordPast
-    ? `The far end is not confirmed: the record ends at ${where}, past the expected length (${dist(exp, true)}), before the trace reaches the noise floor, so this trace cannot prove the light against the floor or show where the fiber ends. Shoot again with a longer range.`
-    : `The far end is not confirmed: the record ends at ${where}, before the trace reaches the noise floor, so this trace cannot show whether the fiber goes on to its expected length (${dist(exp, true)}) or breaks before it. This is not proof of a break. Shoot again with a longer range.`;
   const reached = reached0 && byRecords && seenM !== null && !byReflection ? `No break found: the fiber reaches its expected length (${dist(exp, true)}); the light ends at ${seenAt}${named}${byRecords}. ` : reached0;
   const notConfirmed = hiddenText ? `The far end is not confirmed: ${hiddenText} `
     : provenTo !== null ? `The far end is not confirmed: ${proofText(seenM !== null ? 'at ' + dist(seenM, true) + lc : 'where the light ends')}${farOnlyText} Shoot a shorter pulse or from the far end. `
     : unresolved && fe ? `The light ends at ${seenAt}${named}, ${unresolved} `
-    : endOfRecord && fe ? `${recordText(fe)} `
     : cannot && fe ? `The far end is not confirmed: this trace shows no light past ${fe}, short of the expected length (${dist(exp, true)}), and that is not proof of a break either.${farText} ` : '';
   switch (outcomeFrom(d)) {
     case 'break': {
@@ -143,8 +134,6 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
           ? `The light ends ${d.proof_end_reflective === true ? 'at a reflection ' : ''}at ${named ? seenAt + named : at}, event ${id}, but ${proofText('there')}${farOnlyText} Shoot a shorter pulse or from the far end.`
         : unresolved
           ? `The light ends at ${seenAt}, event ${id}${named}, ${unresolved}`
-        : endOfRecord
-          ? recordText(`${seenAt}${named}, event ${id}`)
         : d.far_end_not_confirmed === true
           ? `The far end is not confirmed: this trace shows no light past ${at}, event ${id}, short of the expected length (${dist(exp, true)}). This is not proof of a break.${rangeText}`
           : `The light fades into the noise at ${at}, event ${id}, short of the expected length (${dist(exp, true)}). This is not proof of a break: the shot may not reach that far.${farText}`;

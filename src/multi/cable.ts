@@ -15,7 +15,7 @@ import type { AnalyzedTrace, TraceEvent } from '../contract.js';
 import { cleanText } from '../tools/sanitize.js';
 import { addStep, EPS, f1, f2, fm, isReflective, mad, median, shotInfo, traceRef, usableEvents, type ShotInfo, type Step } from './common.js';
 import { DEFAULTS } from './sources.js';
-import { continuityOf, recordEndsLit } from '../trace/continuity.js';
+import { continuityOf } from '../trace/continuity.js';
 
 export interface CableOptions {
   /** expected fiber length from the fiber start (display metres), e.g. from the as-built */
@@ -174,8 +174,7 @@ export function cableSummary(traces: AnalyzedTrace[], opts: CableOptions = {}): 
     const launchM = t.launch?.detected && Number.isFinite(t.launch.xM) && (t.launch.xM as number) > 0 ? (t.launch.xM as number) : 0;
     r.expectedEndM = launchM + exp / scaleOf(infos[i]);
     const c = continuityOf(t, r.expectedEndM);
-    // (a record that ends before the trace reaches the noise floor is not a long fiber either: its end is the record's)
-    if ((r.status !== 'long' || recordEndsLit(t)) && c === 'cannot_tell') {
+    if (r.status !== 'long' && c === 'cannot_tell') {
       r.status = 'unknown';
       if (!r.flags.includes('far-end-not-confirmed')) r.flags.push('far-end-not-confirmed');
     } else if (c === 'break') {
