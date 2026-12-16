@@ -150,7 +150,7 @@ All of these close findings from the security reviews. Read **Upgrade note** ite
 
 ### Known limits
 
-- A record that ends before the trace comes down to the noise floor (the range set shorter than the fiber) can still read reaches and PASS, or a break at the OTDR's end marker, as in 2.3.2. With no end found, the analysis warns that the record may be shorter than the fiber; with an expected length longer than the record, shot quality says `range-too-short` (fail). Set the range to 1.5 to 2 times the fiber length. A fix is planned for a later release ([docs/pass-fail.md](docs/pass-fail.md), Known limits).
+- A record that ends before the trace comes down to the noise floor (the range set shorter than the fiber) can still read reaches and PASS, or a break near the end of the record (at the OTDR's end marker, or where the far end's echo lands), as in 2.3.2. With no end found, the analysis warns that the record may be shorter than the fiber; with an expected length longer than the record, shot quality says `range-too-short` (fail). Set the range to 1.5 to 2 times the fiber length. A fix is planned for a later release ([docs/pass-fail.md](docs/pass-fail.md), Known limits).
 
 ## [2.3.2] - 2026-10-31
 
