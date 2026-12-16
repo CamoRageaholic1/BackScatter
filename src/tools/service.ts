@@ -11,7 +11,7 @@ import { cleanFileName, cleanList, cleanText } from './sanitize.js';
 import type { AuditEvent, Deps, ServiceCtx } from './types.js';
 import { fmtDist, reunitText, withUnits } from '../units.js';
 import { applyLabels, EVENT_ID_RE, EVENT_ROLES, isRole, ROLE_LABEL, validateLabels, type Labels } from '../trace/labels.js';
-import { atEndOfRecord, hiddenShortfall, lightEndOf, proofShortfall, seenToM, unresolvedShortfall } from '../trace/continuity.js';
+import { hiddenShortfall, lightEndOf, proofShortfall, seenToM, unresolvedShortfall } from '../trace/continuity.js';
 
 export class ServiceError extends Error {
   readonly status: number;
@@ -489,17 +489,12 @@ export function refinePick(deps: Pick<Deps, 'pickFaultEvent'>, t: AnalyzedTrace,
   const fades = (e: TraceEvent) => e.flags.includes('in-noise') || e.flags.includes('near-noise') || notSeen(e);
   const seenX = (e: TraceEvent) => (notSeen(e) ? t.engineEvents?.find((x) => x.type === 'end')?.xM ?? e.xM : e.xM);
   const short = fault.event.type === 'end' && seenX(fault.event) < expectedEndM - tolEnd;
-  // The light seen to the end of the record, which ends before the trace reaches the noise floor (src/trace/analyze.ts):
-  // the end of the range, never a break. The pick stays that end, said as such (continuity.ts reads it as cannot tell).
-  const recordEnd = (f: FaultPick): RefinedPick => ({ fault: { ...f, why: `The record ends at ${pastLaunchText(t, f.event.xM)} before the trace reaches the noise floor: the light is seen to the end of the record, so the far end is not confirmed.` }, notes, lowSignal: false });
-  if (fault.event.type === 'end' && atEndOfRecord(fault.event)) return recordEnd(fault);
   if (short) {
     if (!fades(fault.event)) return { fault, notes, lowSignal: false };
     if (notSeen(fault.event)) {
       // the answer names where the light is last seen (the analysis' warning names the OTDR's end too)
       const seen = t.events.find((e) => e.type === 'end' && !notSeen(e) && Math.abs(e.xM - seenX(fault.event)) < 1);
       if (seen) fault = { ...fault, event: seen, alternatives: [{ event: fault.event, why: 'the end of the OTDR\'s table, where this trace shows no light' }, ...(fault.alternatives ?? [])].slice(0, 4) };
-      if (seen && atEndOfRecord(seen)) return recordEnd(fault);
     } else {
       notes.push(`The trace fades into the noise at ${pastLaunchText(t, fault.event.xM)}, short of the expected far end (about ${pastLaunchText(t, expectedEndM)}): that is the end of the dynamic range, not necessarily a break. Use a longer pulse or more averaging to see the far end.`);
     }

@@ -26,7 +26,6 @@ import { BSEngine } from '../engine.js';
 import { timeToM } from '../sor/parse.js';
 import { modeForWavelength, type FiberMode } from '../span/profiles.js';
 import { deadZonesFor, isGhost, isReflective, meanLevel, samplesFor, type Span } from '../span/span.js';
-import { recordEndsLit } from '../trace/continuity.js';
 import { fmtDist as fm, reunitText } from '../units.js';
 
 export type Severity = 'info' | 'warn' | 'fail';
@@ -239,9 +238,7 @@ export function shotQuality(t: AnalyzedTrace, sor: SorFile | null, opts: Quality
   const exp = opts.expectedLengthM !== undefined && Number.isFinite(opts.expectedLengthM) ? opts.expectedLengthM : null;
   let snr: number | null = null;
   const endM = t.endM;
-  // (the light seen to the end of the record, src/trace/analyze.ts: no clear end within it, and the floor the analysis has
-  // is the trace's own last samples, so no signal to noise is read against it)
-  if (endM === null || recordEndsLit(t)) {
+  if (endM === null) {
     add({
       code: 'end-not-found', severity: 'fail', source: 'exfo-an142',
       message: `The trace never reaches a clear end of the fiber within the ${fkm(t.meta.rangeM)} record: the fiber runs past the range, or the signal fades into the noise first.`,

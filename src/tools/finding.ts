@@ -27,7 +27,7 @@ import { cleanList, cleanText, round } from './sanitize.js';
 import { allEvents, findEvent, getStored, launchOf, refinePick, resolutionM, ServiceError, undetectedLaunchCandidate } from './service.js';
 import type { ServiceCtx } from './types.js';
 import { currentUnits, fmtDist, reunitText } from '../units.js';
-import { analysisStopped, atEndOfRecord, recordEndsLit, continuityOf, continuityOfEnd, endAllowance, endInterval, latestEndM, reachesByReflectionAlone, splitterBeforeEnd, endUnconfirmed, hiddenShortfall, proofShortfall, lightEndOf, notSeenOnTrace, seenToM, traceEndOf, unresolvedShortfall, type Continuity } from '../trace/continuity.js';
+import { analysisStopped, continuityOf, continuityOfEnd, endAllowance, endInterval, latestEndM, reachesByReflectionAlone, splitterBeforeEnd, endUnconfirmed, hiddenShortfall, proofShortfall, lightEndOf, notSeenOnTrace, seenToM, traceEndOf, unresolvedShortfall, type Continuity } from '../trace/continuity.js';
 import { gradeStored, qualityOf } from './workbench.js';
 import { DIG_SAFE_LINE } from '../report/text.js';
 import { runSampleJob, type GainerReading, type GainersJob } from './measure-job.js';
@@ -268,13 +268,6 @@ export function continuityAt(t: AnalyzedTrace, expectedEndM: number | null): Con
  * Stored in meters at upload and written in the reader's unit here.
  */
 const END_WARNING = /^The OTDR marked the end at |^The OTDR's end-of-fiber marker at |^No light is seen past /;
-/**
- * With an expected far end: cannot tell because the light is seen to the end of the record, which ends before the trace
- * reaches the noise floor (src/trace/analyze.ts), on either side of the expected end: low confidence, as an unconfirmed end.
- */
-function litRecord(t: AnalyzedTrace, expectedEndM: number | null): boolean {
-  return expectedEndM !== null && recordEndsLit(t) && continuityOf(t, expectedEndM) === 'cannot_tell';
-}
 /** With an expected far end: the light is seen short of it, at an end the trace does not confirm. */
 function unconfirmedShort(t: AnalyzedTrace, expectedEndM: number | null): boolean {
   const end = lightEnd(t);
@@ -533,8 +526,6 @@ export function nextStepsFor(f: Pick<FaultFinding, 'point' | 'fault' | 'quality'
   } else if (e.type === 'end' && f.outcome === 'end_of_fiber') {
     if (f.expectedLengthM === null) steps.push(`Enter the expected fiber length from the records: if the light should go further than ${past}${from}, that is a break; if not, the loss events are checked instead.`);
     else if (unresolved) steps.push('Shoot again with a shorter pulse (or from the far end): this pulse cannot tell an end this close to the expected length from the far end itself.');
-    // (the record ends before the trace reaches the noise floor: the range was set too short, src/trace/analyze.ts)
-    else if (atEndOfRecord(e)) steps.push('The record ends before the trace reaches the noise floor: shoot again with a longer range (1.5 to 2 times the fiber length) before calling it a break or calling the fiber good.');
     else if (notSeen(e)) steps.push('This trace does not show the far end: shoot from the far end, or with a wider pulse, before calling it a break or calling the fiber good.');
     else steps.push('The trace fades into the noise before the expected far end: shoot again with a longer pulse or more averaging before calling it a break.');
     steps.push('Shoot the fiber from the far end too: the two distances should add up to the fiber length.');
@@ -585,7 +576,7 @@ export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<Faul
   let confidence: FaultFinding['confidence'] = 'high';
   // (the past-splitter warning leaves the confidence as it was)
   if (warnings.length - (ww ? 1 : 0) - (ps ? 1 : 0) > 0 || (expectedLengthM === null && fault.event.type === 'end' && fault.event.role !== 'fault')) confidence = 'medium';
-  if (pick.lowSignal || quality?.severity === 'fail' || gainers.length || analysisStopped(t) || gc.unread || unconfirmedShort(t, expectedEndM) || litRecord(t, expectedEndM) || unresolvedShortfall(t, expectedEndM) || hiddenShortfall(t, expectedEndM) || proofShortfall(t, expectedEndM)) confidence = 'low';
+  if (pick.lowSignal || quality?.severity === 'fail' || gainers.length || analysisStopped(t) || gc.unread || unconfirmedShort(t, expectedEndM) || unresolvedShortfall(t, expectedEndM) || hiddenShortfall(t, expectedEndM) || proofShortfall(t, expectedEndM)) confidence = 'low';
   // the named place and the trace's end disagree by more than the shot's +/-: one step less sure
   if (ww) confidence = lower(confidence);
   // reaching shown by a reflection alone, past where the backscatter is lost: low, as a864fd0 gave such traces
@@ -638,7 +629,7 @@ export async function describeEvent(ctx: ServiceCtx, a: { traceId: string; event
   const ww = widenedWarning(t, point);
   const ps = pastSplitterWarning(t, expectedEndM);
   const warnings = cleanList([...(ps ? [ps] : []), ...(gainers.length ? [gainerWarning(t, gainers)] : []), ...(gc.unread ? [unreadGainerWarning(gc)] : []), ...endWarnings(t, event, expectedEndM), ...(ww ? [ww] : []), ...(ghostNamed ? [ghostWarning(t, event, false)] : []), ...(lw ? [lw] : [])], 8, 600);
-  let confidence: FaultFinding['confidence'] = gainers.length || analysisStopped(t) || gc.unread || unconfirmedShort(t, expectedEndM) || litRecord(t, expectedEndM) || unresolvedShortfall(t, expectedEndM) || hiddenShortfall(t, expectedEndM) || proofShortfall(t, expectedEndM) ? 'low' : 'medium';
+  let confidence: FaultFinding['confidence'] = gainers.length || analysisStopped(t) || gc.unread || unconfirmedShort(t, expectedEndM) || unresolvedShortfall(t, expectedEndM) || hiddenShortfall(t, expectedEndM) || proofShortfall(t, expectedEndM) ? 'low' : 'medium';
   if (ww) confidence = lower(confidence);
   const g0 = gainers.find((g) => g.event.id !== event.id);
   const alternatives = g0
