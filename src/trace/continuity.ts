@@ -43,12 +43,7 @@ export const atEndOfRecord = (e: TraceEvent): boolean => e.flags.includes('end-o
  * a reflection that proves it) and no end at the edge of the record proves a break.
  */
 export function recordEndsLit(t: AnalyzedTrace): boolean {
-  return recordEndOf(t) !== null;
-}
-
-/** The end at the end of a record that ends before the trace reaches the noise floor (where the light is last seen), or null. */
-export function recordEndOf(t: AnalyzedTrace): TraceEvent | null {
-  return (t.events ?? []).find((e) => e.type === 'end' && atEndOfRecord(e)) ?? null;
+  return (t.events ?? []).some((e) => e.type === 'end' && atEndOfRecord(e));
 }
 
 /**

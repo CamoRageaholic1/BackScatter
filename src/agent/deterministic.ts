@@ -134,11 +134,7 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
     }
     case 'end_of_fiber':
       return exp === null
-        // (with no expected length, a record that ends before the trace reaches the noise floor shows no end of the fiber;
-        // `at` is written with fmtDist, so it follows the unit)
-        ? d.end_of_record === true
-          ? `The end of the fiber is not seen: the record ends at ${at}, event ${id}, before the trace reaches the noise floor. This is not proof of a break. Shoot again with a longer range (1.5 to 2 times the fiber length).`
-          : `Far end of the light at ${at}, event ${id}. This is not proof of a break; enter the expected length to check for one.`
+        ? `Far end of the light at ${at}, event ${id}. This is not proof of a break; enter the expected length to check for one.`
         : hiddenText
           // (where the event named is the table's end and the trace shows the light ending elsewhere, the light's
           // end and the table's are both given: the marker is no proof of light, review 10)

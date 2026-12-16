@@ -66,14 +66,10 @@ export function deadZoneM(pulseNs: number, lambdaNm: number, strong: boolean): n
 export const isGhost = (e: TraceEvent) => e.role === 'ghost' || e.flags.includes('possible-ghost') || e.flags.includes('ignored');
 export const isReflective = (e: TraceEvent) => e.reflDb !== null || e.saturated || e.type === 'reflective';
 
-/**
- * Events a person or the analysis says are real, in order: no front panel, ghosts, unreproduced or past-end events, and
- * no end at the end of a record that ends before the trace reaches the noise floor (src/trace/analyze.ts: where the
- * record stops, not an event on the fiber; the trace has no end, endM null, as for any trace whose end is not seen).
- */
+/** Events a person or the analysis says are real, in order: no front panel, ghosts, unreproduced or past-end events. */
 export function usableEvents(t: AnalyzedTrace): TraceEvent[] {
   return (t.events ?? [])
-    .filter((e) => e.type !== 'front' && !isGhost(e) && !e.flags.includes('not-reproduced') && !e.flags.includes('beyond-end') && !e.flags.includes('end-of-record') && Number.isFinite(e.xM))
+    .filter((e) => e.type !== 'front' && !isGhost(e) && !e.flags.includes('not-reproduced') && !e.flags.includes('beyond-end') && Number.isFinite(e.xM))
     .slice()
     .sort((a, b) => a.xM - b.xM);
 }

@@ -267,15 +267,13 @@ export function continuityAt(t: AnalyzedTrace, expectedEndM: number | null): Con
  * break, the other as reaching it). A loss pick on a fiber whose two ends agree on that is not touched.
  * Stored in meters at upload and written in the reader's unit here.
  */
-// (and the end of the light at the end of the record, or at a fall too close to it to confirm: src/trace/analyze.ts)
-const END_WARNING = /^The OTDR marked the end at |^The OTDR's end-of-fiber marker at |^No light is seen past |^The record ends before the trace reaches the noise floor|^The trace falls at /;
+const END_WARNING = /^The OTDR marked the end at |^The OTDR's end-of-fiber marker at |^No light is seen past /;
 /**
- * The light is seen to the end of the record, which ends before the trace reaches the noise floor (src/trace/analyze.ts):
- * cannot tell on either side of an expected far end, and no end of the fiber seen without one: low confidence, as an
- * unconfirmed end.
+ * With an expected far end: cannot tell because the light is seen to the end of the record, which ends before the trace
+ * reaches the noise floor (src/trace/analyze.ts), on either side of the expected end: low confidence, as an unconfirmed end.
  */
 function litRecord(t: AnalyzedTrace, expectedEndM: number | null): boolean {
-  return recordEndsLit(t) && (expectedEndM === null || continuityOf(t, expectedEndM) === 'cannot_tell');
+  return expectedEndM !== null && recordEndsLit(t) && continuityOf(t, expectedEndM) === 'cannot_tell';
 }
 /** With an expected far end: the light is seen short of it, at an end the trace does not confirm. */
 function unconfirmedShort(t: AnalyzedTrace, expectedEndM: number | null): boolean {
@@ -533,11 +531,10 @@ export function nextStepsFor(f: Pick<FaultFinding, 'point' | 'fault' | 'quality'
     } else steps.push(`Look for a break about ${past}${from}${reads}, within +/- ${pm}.`);
     steps.push('Shoot the fiber from the far end too: the two distances should add up to the fiber length, which confirms the spot before anyone digs.');
   } else if (e.type === 'end' && f.outcome === 'end_of_fiber') {
-    // (the record ends before the trace reaches the noise floor: the range was set too short, src/trace/analyze.ts; with or
-    // without an expected length, the end of the fiber is not seen)
-    if (atEndOfRecord(e)) steps.push('The record ends before the trace reaches the noise floor: shoot again with a longer range (1.5 to 2 times the fiber length) before calling it a break or calling the fiber good.');
-    else if (f.expectedLengthM === null) steps.push(`Enter the expected fiber length from the records: if the light should go further than ${past}${from}, that is a break; if not, the loss events are checked instead.`);
+    if (f.expectedLengthM === null) steps.push(`Enter the expected fiber length from the records: if the light should go further than ${past}${from}, that is a break; if not, the loss events are checked instead.`);
     else if (unresolved) steps.push('Shoot again with a shorter pulse (or from the far end): this pulse cannot tell an end this close to the expected length from the far end itself.');
+    // (the record ends before the trace reaches the noise floor: the range was set too short, src/trace/analyze.ts)
+    else if (atEndOfRecord(e)) steps.push('The record ends before the trace reaches the noise floor: shoot again with a longer range (1.5 to 2 times the fiber length) before calling it a break or calling the fiber good.');
     else if (notSeen(e)) steps.push('This trace does not show the far end: shoot from the far end, or with a wider pulse, before calling it a break or calling the fiber good.');
     else steps.push('The trace fades into the noise before the expected far end: shoot again with a longer pulse or more averaging before calling it a break.');
     steps.push('Shoot the fiber from the far end too: the two distances should add up to the fiber length.');
@@ -613,11 +610,8 @@ export async function describeEvent(ctx: ServiceCtx, a: { traceId: string; event
   const expectedLengthM = checkExpected(a.expectedLengthM ?? stored.expectedM);
   let event: TraceEvent | null;
   if (a.eventId.trim().toLowerCase() === 'end') {
-    // (a record that ends before the trace reaches the noise floor has no fiber end, src/trace/analyze.ts: its end is the
-    // event at the end of the record, where the light is last seen)
-    const recordEnd = t.endM === null ? allEvents(t).find((e) => e.type === 'end' && atEndOfRecord(e)) ?? null : null;
-    if (!recordEnd && (t.endM === null || !Number.isFinite(t.endM))) throw new ServiceError(422, 'no_end', 'The trace has no fiber end or break estimate.');
-    event = recordEnd ?? allEvents(t).find((e) => e.type === 'end' && Math.abs(e.xM - t.endM!) < 1) ?? null;
+    if (t.endM === null || !Number.isFinite(t.endM)) throw new ServiceError(422, 'no_end', 'The trace has no fiber end or break estimate.');
+    event = allEvents(t).find((e) => e.type === 'end' && Math.abs(e.xM - t.endM!) < 1) ?? null;
     if (!event) throw new ServiceError(422, 'no_end', 'The trace has no end-of-fiber event.');
   } else {
     event = findEvent(t, a.eventId);
