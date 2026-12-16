@@ -18,7 +18,7 @@
  */
 import type { AnalyzedTrace, SorFile, TraceEvent } from '../contract.js';
 import { alignSummary, alignTraces, mapToA, mapToB, tolAt, type AlignOptions } from './align.js';
-import { addStep, EPS, f1, f2, f3, fm, isReflective, sameLambda, side, usableEvents, type EventSide, type Step } from './common.js';
+import { addStep, EPS, f2, f3, fm, isReflective, sameLambda, side, usableEvents, type EventSide, type Step } from './common.js';
 import { measureLossAt } from './measure.js';
 import { DEFAULTS, sources, TYPICAL_ATT_DB_PER_KM, type Source } from './sources.js';
 

@@ -148,7 +148,7 @@ Errors come back one per problem, with the path: `eventLossMaxDb.connector: a lo
 
 `grade(trace, span, profile, wavelengthNm, { fiberMode?, connectorKind?, connectorKindByEvent?, referenceGradeCords?, orlDb?, budgetCounts?, minSectionM?, farEndM? })`
 
-Each check is `{ name, value, limit, unit, pass, why }` (plus `eventId`, `xM`, `source`). `pass` is `true`, `false`, or `null` for not graded, and `why` says which in plain words. The fiber passes when no graded check fails; `reasons` lists the failures (or one line saying it passes) and `notes` lists what was not graded.
+Each check is `{ name, value, limit, unit, pass, why }` (plus `eventId`, `xM`, `source`). `pass` is `true`, `false`, or `null` for not graded, and `why` says which in plain words. The fiber passes when at least one check is graded and no graded check fails. When nothing can be graded (the default profile has no limits at 1490 or 1650 nm, so a fiber with no events in the span grades nothing), the result is `notGraded: true` with `pass: false` and the summary `NOT GRADED: ...`, never `PASS: 0 checks`; the fault finding then has no verdict (`grade: null`) unless the fiber ends short, the fiber report shows no PASS / FAIL badge, the cable batch row is `pass: null` with `notGraded: true` (not counted as failing), the `grade_trace` tool says `pass: null, not_graded: true`, and the trace list records no grade. Why `pass: false` there and `pass: null` in a cable row: the grade reply's `pass` has been a boolean since before `notGraded` existed, and a client that does not know the new field must not read a not-graded fiber as a pass, so it is `false` with `notGraded: true` beside it; a cable row's `pass` was already `true`, `false` or `null` (no grade, as for a fiber that could not be graded), so a not-graded row is `null` there. Check `notGraded` (grade reply) or `null` (cable row), not `pass` alone. `reasons` lists the failures (or one line saying it passes) and `notes` lists what was not graded.
 
 **What an event is graded as** (a person's label first, then what the trace measured):
 
@@ -157,7 +157,7 @@ Each check is `{ name, value, limit, unit, pass, why }` (plus `eventId`, `xM`, `
 | `patch`, `launch`, and the launch-end / receive-start connectors | connector (reference-grade end connection with `referenceGradeCords`) | connector (or reference-grade) |
 | `splice` | splice; a reflective one is a mechanical splice | splice (mechanical splice limit only if the profile separates it) |
 | `bend` | bend | the splice limit: over it, the fiber fails as a bend; under it, it passes with a note that a bend is not planned plant |
-| `ghost` (or flagged `possible-ghost`) | not graded (the span already leaves it out) | none |
+| `ghost` (or flagged `possible-ghost`) | not graded (the span already leaves it out) | none. The analysis never flags the end of the light `possible-ghost` |
 | `splitter` (label or the analysis) | splitter | the profile's splitter loss; without one, not graded |
 | `fault` | fails: a person marked it the fault | its loss is shown against the limit of what it measured as |
 | `end` | not graded (the far end) | none |
@@ -232,6 +232,7 @@ Dead zones come from the Backscatter engine's receiver model for the pulse and w
 ## Known limits
 
 - One-way traces: splice losses between dissimilar fibers read high or low (a gainer); grade those from the bidirectional average (the multi-trace module).
+- A record that ends before the trace comes down to the noise floor (the OTDR's range set shorter than the fiber) is not yet recognized as such. The trace then has no floor to prove the light against, and the answer can read reaches and PASS, or a break near the end of the record (at the OTDR's end marker, or where the far end's echo lands), where one trace cannot tell. When the analysis finds no end at all it warns that the trace does not reach the end of the fiber within the record, or that the record ends before the trace reaches the noise floor; when an expected length longer than the record is given, shot quality says `range-too-short` (fail): trust that over the verdict, and shoot again with the range at 1.5 to 2 times the fiber length. A fix is planned for a later release.
 - The TIA and ISO values come from vendor and test-lab summaries of the standards, not the standards' own text; the APC reflectance under TIA and the 1625 nm inside-plant attenuation are defaults.
 - The SNR thresholds (2 dB fail), the averaging tiers, the IOR thresholds and the shortest graded section are rules of this service, marked `default` in the findings and checks.
 - Multimode is graded with the same code and tested with synthetic traces (`test/span.test.ts`). The engine simulates 850 / 1300 nm only with the multimode fiber data passed per element, and with single-mode dead zones and dynamic range ([multimode.md](multimode.md)).

@@ -38,6 +38,9 @@ export interface ReportEvent {
   role?: EventRole | null;
   lossDb: number | null;
   reflDb: number | null;
+  /** A break the trace cannot place closer than a stretch: display metres, the shot's +/- at each side (absent for the plain +/-). */
+  rangeFromM?: number | null;
+  rangeToM?: number | null;
   attBeforeDbPerKm: number | null;
   checks?: ReportCheck[];
   /** Overall result for the event; derived from checks when absent. */
@@ -103,6 +106,11 @@ export interface CableFiberRow {
   worst?: { id?: string; xM: number; lossDb?: number | null; reflDb?: number | null; what?: string } | null;
   /** Where the fault or break is on this fiber, display metres. */
   faultM?: number | null;
+  /** The stretch the break can be in, display metres, the shot's +/- at each side (absent for the plain +/-). */
+  rangeFromM?: number | null;
+  rangeToM?: number | null;
+  /** The range in words (one sentence), which the PDF sets on a line of its own so a long reason cannot cut it off; it is also among `reasons`. */
+  rangeWords?: string;
   pass?: boolean | null;
   reasons?: string[];
 }

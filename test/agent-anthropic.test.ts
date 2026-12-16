@@ -7,10 +7,10 @@ import { APIError as AnthropicAPIError } from '@anthropic-ai/sdk';
 import { createAnthropicClient } from '../src/agent/anthropic.js';
 import { startAnthropicMockServer } from '../src/agent/anthropicMockServer.js';
 import { withRetry } from '../src/agent/client.js';
-import { deterministicAsk, NO_CROSS_CHECK_STEPS } from '../src/agent/deterministic.js';
+import { deterministicAsk } from '../src/agent/deterministic.js';
 import { ask } from '../src/agent/index.js';
 import { MAX_CALLS_PER_TURN, runAgent } from '../src/agent/loop.js';
-import type { MockServer } from '../src/agent/mockServer.js';
+import { INVENTED_KEY, type MockServer } from '../src/agent/mockServer.js';
 import { SYSTEM_PROMPT } from '../src/agent/prompt.js';
 import { ConfigError, loadConfig, redactedConfig } from '../src/config.js';
 import { buildApp } from '../src/http/app.js';
@@ -124,42 +124,38 @@ describe('Anthropic provider: the agent loop over the Messages API', () => {
   });
 
   for (const model of ['mock-drops-length', 'mock-describe-drops-length']) {
-    it(`no cross-check, rebuild works: the pick is rebuilt at the caller's expected length, not taken from the model's call (${model})`, async () => {
-      const ctx = aiCtx();
-      const id = await upload(ctx);
-      const det = await deterministicAsk(ctx, { traceId: id, expectedLengthM: 2000 });
-      const r = await runAgent(ctx, { traceId: id, note: 'x', expectedLengthM: 2000 }, { model, onEvent: failAfterReport(ctx, 'cross-check') });
-      assert.equal(r.fallback, false, r.fallbackReason ?? '');
-      assert.ok(!/"expected_length_m"/.test(r.toolTrace[0].args), 'the model left out the expected length');
-      assert.equal(r.finding?.event_id, 'sor-3');
-      assert.equal(r.finding?.confidence, 'low');
-      assert.ok(r.warnings.some((w) => /^Could not cross-check/.test(w)), r.warnings.join(' | '));
-      assert.equal(r.grade?.pass, false, 'the verdict is for the caller\'s expected length');
-      assert.match(r.grade?.summary ?? '', /short of the expected length \(.* past the end of the launch cable\)/);
-      assert.deepEqual(r.nextSteps, det.nextSteps);
-      assert.match(r.answer, /Verdict: FAIL/);
-      assert.ok(!/^Could not cross-check this finding, so it has no verdict/.test(r.answer));
-    });
-
-    it(`no cross-check, rebuild fails too: low confidence, no verdict, generic next steps built by the code (${model})`, async () => {
-      const ctx = aiCtx();
-      const id = await upload(ctx);
-      const r = await runAgent(ctx, { traceId: id, note: 'x', expectedLengthM: 2000 }, { model, onEvent: failAfterReport(ctx, 'both') });
-      assert.equal(r.fallback, false, r.fallbackReason ?? '');
-      assert.ok(!/"expected_length_m"/.test(r.toolTrace[0].args), 'the model left out the expected length');
-      assert.equal(r.finding?.event_id, 'sor-3', 'where the event is still comes from the model\'s result');
-      assert.equal(r.finding?.confidence, 'low');
-      assert.equal(r.grade, null, "the model's own call never sets the grade");
-      assert.deepEqual(r.nextSteps, [...NO_CROSS_CHECK_STEPS]);
-      assert.match(r.answer, /^Could not cross-check this finding, so it has no verdict\./);
-      assert.ok(!/Verdict:/.test(r.answer), 'no verdict line');
-      assert.ok(!/Next:.*give the expected length/.test(r.answer), "none of the model's call's next steps");
-      assert.ok(r.warnings.some((w) => /^Could not cross-check/.test(w)));
-      assert.ok(r.warnings.some((w) => /could not rebuild/i.test(w)), r.warnings.join(' | '));
-      assert.equal(r.disagreement, false);
-      assert.equal(r.alternative, null);
-    });
+    for (const what of ['cross-check', 'both'] as const) {
+      it(`the deterministic finding fails after the report (${what}): no finding, marked as a fallback, the model's pick is not shown (${model})`, async () => {
+        const ctx = aiCtx();
+        const id = await upload(ctx);
+        const r = await runAgent(ctx, { traceId: id, note: 'x', expectedLengthM: 2000 }, { model, onEvent: failAfterReport(ctx, what) });
+        assert.equal(r.finding, null, 'no finding without the deterministic one behind it');
+        assert.equal(r.fault, null);
+        assert.equal(r.grade, null);
+        assert.equal(r.outcome, null);
+        assert.deepEqual(r.nextSteps, []);
+        assert.equal(r.alternative, null);
+        assert.equal(r.disagreement, false);
+        assert.equal(r.fallback, true);
+        assert.match(r.fallbackReason ?? '', /deterministic finding/);
+        assert.match(r.answer, /^No finding: /);
+        assert.equal(r.headline, r.answer);
+        assert.ok(!r.modelNote, "the model's words are not returned without a finding");
+        assert.ok(r.warnings.some((w) => /not used/i.test(w)), r.warnings.join(' | '));
+        assert.ok(!JSON.stringify({ ...r, toolTrace: [] }).includes('sor-3'), "the model's pick is nowhere in the answer (the tool trace keeps the tools' own summaries)");
+      });
+    }
   }
+
+  it('a failed tool call puts a fixed error code and the tool name in toolTrace, never text the model chose', async () => {
+    const ctx = aiCtx();
+    const id = await upload(ctx);
+    const r = await runAgent(ctx, { traceId: id, note: 'down' }, { model: 'mock-invented-key' });
+    const failed = r.toolTrace.filter((t) => !t.ok);
+    assert.equal(failed.length, 1);
+    assert.deepEqual({ tool: failed[0].tool, error: failed[0].error }, { tool: 'find_fault', error: 'invalid_arguments' });
+    assert.ok(!JSON.stringify(r).includes(INVENTED_KEY), 'nowhere in the answer');
+  });
 
   it('prompt injection from a .sor comment is rejected; file text reaches the model only as untrusted_file_text', async () => {
     const ctx = aiCtx();
@@ -445,7 +441,7 @@ describe('Anthropic provider: configuration', () => {
       assert.equal(refused.length, total - MAX_CALLS_PER_TURN, 'only the calls past the cap are refused');
       assert.deepEqual(results.slice(MAX_CALLS_PER_TURN).map((x) => x.is_error), refused.map(() => true), 'refusals are marked is_error');
       assert.ok(results.slice(0, MAX_CALLS_PER_TURN).every((x) => !String(x.content).includes('Too many tool calls')), 'the first calls ran');
-      assert.equal(r.toolTrace.filter((t) => t.error === 'too many calls in one turn').length, total - MAX_CALLS_PER_TURN);
+      assert.equal(r.toolTrace.filter((t) => t.error === 'too_many_calls').length, total - MAX_CALLS_PER_TURN);
     });
   });
 

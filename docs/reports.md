@@ -113,9 +113,9 @@ The report is grey scale only. PASS and FAIL are words with a drawn check or cro
 
 One row per event, sorted by distance. Columns:
 
-`file, cable_id, fiber_id, wavelength_nm, event_id, source, type, role, marked_by_hand, distance_m, loss_db, reflectance_db, att_before_db_per_km, checks, failed_checks, result, distance_past_launch_m`
+`file, cable_id, fiber_id, wavelength_nm, event_id, source, type, role, marked_by_hand, distance_m, loss_db, reflectance_db, att_before_db_per_km, checks, failed_checks, result, distance_past_launch_m, range_from_m, range_to_m`
 
-- `distance_ft` (or `distance_m` with `units=m`): the distance in the unit asked for, on the OTDR's own scale (from the OTDR port, launch cable included). `distance_past_launch_ft` (or `_m`), the last column, is the same distance past the end of the launch cable; it is empty when no launch cable was detected, since the two would be the same number. New columns are only ever appended, so existing columns keep their place.
+- `distance_ft` (or `distance_m` with `units=m`): the distance in the unit asked for, on the OTDR's own scale (from the OTDR port, launch cable included). `distance_past_launch_ft` (or `_m`) is the same distance past the end of the launch cable; it is empty when no launch cable was detected, since the two would be the same number. `range_from_ft` and `range_to_ft` (or `_m`), on the OTDR's scale, are set on the end row of a break, or of a cannot-tell answer, whose end the trace cannot place closer than a stretch: the end is somewhere from one to the other, the shot's +/- included at each side (as `range_from_m` and `range_to_m` on `/v1/ask`); they are empty when the range is the plain +/-. The fiber PDF says the far side in words too ("The fiber may run on as far as ..."). New columns are only ever appended, so existing columns keep their place.
 - With `expected_length_m` on the request (see [api.md](api.md#reports-and-exports)), a fiber that ends short of it gets a failed `length past launch` check on its end event, so `result` reads `fail` there, and the PDF verdict is FAIL with the no-continuity reason. The same goes for the cable table's `length_`, `worst_event_` and `fault_` columns, and for the PDF's table headings and axis; the loss and reflectance columns do not change. The `.sor` export keeps its data whatever the unit.
 - `source`: `otdr`, `engine` or `hand`.
 - `marked_by_hand`: `added` for a hand-added event, `labeled` for a labeled one, otherwise empty.
@@ -126,9 +126,9 @@ One row per event, sorted by distance. Columns:
 
 One row per fiber. Columns:
 
-`cable_id, cable_name, fiber_id, file, wavelength_nm, length_m, loss_db, db_per_km, events, worst_event_id, worst_event_m, worst_event_loss_db, worst_event_reflectance_db, fault_m, result, reasons`
+`cable_id, cable_name, fiber_id, file, wavelength_nm, length_m, loss_db, db_per_km, events, worst_event_id, worst_event_m, worst_event_loss_db, worst_event_reflectance_db, fault_m, result, reasons, range_from_m, range_to_m`
 
-The service does not fill `cable_name`, `db_per_km` or `worst_event_reflectance_db` yet, so they are empty. `fault_m` is set for a fiber that ends short of the others.
+The service does not fill `cable_name`, `db_per_km` or `worst_event_reflectance_db` yet, so they are empty. `fault_m` is set for a fiber that ends short of the others; `range_from_m` and `range_to_m` (and `rangeFromM` / `rangeToM` on the batch's JSON rows) give the stretch its end can be in when the trace cannot place it closer (a short fiber, or a fiber the trace cannot tell, which is not graded). The fiber's reasons begin with "Ends at ..." (for a short fiber) and then carry the range sentence ("The fiber may run on as far as ...", with the break's near side first when there is one); the cable PDF sets that sentence on a line of its own under the fiber's reasons, so a long reason cannot cut it off. Each row's `expectedEndM` is where the expected length ends on that fiber's own trace (its launch cable end plus the length, converted to its IOR setting); the status, the range and the grade are all judged at that one end (the grade's `expected_length_m` is that length less the launch cable, which differs from the batch's only for a fiber shot at another IOR setting), and a fiber `/v1/ask` calls a break at that end is `short` whatever the batch's tolerance says. A fiber that `/v1/ask` calls cannot tell at the cable's expected length has status `unknown` here (never `short`): it is not graded as a break and never reads as a pass, and a fiber whose own checks fail stays a FAIL (the cannot-tell reason is added beside it).
 
 ## CSV encoding
 

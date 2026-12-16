@@ -111,7 +111,8 @@ const CASES: Case[] = [
       assert.match(r.headline, /^Break: the light ends at .* short of the expected length/);
       assert.equal(r.grade?.pass, false);
       assert.match(r.answer, /Verdict: FAIL: the fiber ends at .*no continuity \(break\)/);
-      assert.ok(r.nextSteps.some((s) => /^Look for a break about/.test(s)));
+      // (a plain +/-, or the one-sided range a reflection's tail leaves: round eleven, R1)
+      assert.ok(r.nextSteps.some((s) => /^Look for (?:a break about|the break at .*; if the fiber is whole there, on to )/.test(s)));
     },
   },
 ];

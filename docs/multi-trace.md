@@ -91,6 +91,31 @@ Changes (`BaselineChange`), each with `work` and a note:
 
 Ranked by score; the top change is `likelyFault: true`. Baseline events past a current break are `hiddenPastEnd`, not gone. With both `.sor` files, `difference` holds the aligned sample difference `d = current - baseline` (current clamped at its noise floor, baseline samples within 6 dB of its floor skipped), the level offset at the start, the largest deviation, and the largest step: `median(d over 4 W before x, skipping W + 2 dx) - median(d over 4 W after x)`, positive where the current shot loses light the baseline did not. A change near that step is `confirmedBySamples`.
 
+### Work limit of the sample difference (`DIFFERENCE_LIMITS`)
+
+The step statistic compares the medians of two windows of `wS = 4 W / spacing` samples at every refinement
+position, so the work grows with `wS` squared (two 0.5 MB files with a 65,535 ns pulse at 0.67 m spacing, 10,000
+samples per pulse width, took 43 s). Two changes, both in `src/multi/measure.ts`:
+
+- The median is a linear-time selection (`selectK`), not a sort of a copy. The value is the same (1,043
+  old-versus-new comparisons: 0 differences; 20,014 selections equal the sort). An adversarial order could make
+  every partition peel off a few elements (a McIlroy sequence took 3.98 ms per median at n = 8,192 against 0.04
+  ms random), so after 2 log2(n) + 8 partitions the rest is sorted: never quadratic. Only finite differences
+  are kept, so the selection never sees a NaN.
+- A window of at most 8,192 samples (up to 2,048 samples per pulse width) is used as it is: results identical to
+  before. Above that the difference is first reduced to the median of each block of `ceil(wS / 8192)` samples
+  (`blockSamples`; `windowSamples` is the window in samples of the trace, `workWindow` what the work ran on, at
+  most 8,192). The same 43 s input now takes about 0.1 s.
+
+Where the block path applies: 20 us at 0.5 m is 4,084 samples per pulse width, so a real long-range shot can
+reach it (block factor 2 from 2,049 up to 4,096, 3 up to 6,144, and so on). What it costs, measured: the size of
+the step is identical; the reported position moved 0.3 to 0.5 m at a block factor of 2 and 18.4 m at 3 on the test
+files. The statistic is flat while a step is inside the gap or the outer half of a window (about 3 pulse widths
+either way), so the position is the highest point of a plateau that noise decides, and the blocks change which
+point that is: the position is as good as before (within the plateau), not the same sample. A block median of a
+few samples is also a little less robust to one outlier sample than the median of the whole window, which still
+rejects blocks of outliers.
+
 ## Whole-cable batch (`cable.ts`)
 
 `cableSummary(traces, opts?: { expectedLengthM?, tolM?, largeLossDb?, minFibers? })`.

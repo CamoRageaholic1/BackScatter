@@ -6,7 +6,9 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { loadConfig, loadDotEnv, ConfigError } from '../config.js';
+import { principalFor } from '../principal.js';
 import { TraceStore } from '../store.js';
+import { MemoryTraceRepo } from '../trace-repo.js';
 import { defaultDeps } from '../tools/deps.js';
 import { makeAnalyzer } from '../tools/service.js';
 import { createMcpServer } from './server.js';
@@ -24,24 +26,27 @@ export async function runStdio(): Promise<void> {
     throw err;
   }
   const deps = defaultDeps(config);
-  const store = new TraceStore({
-    ttlMs: config.traceTtlMs,
-    maxEntries: config.traceMax,
-    maxBytes: config.traceMaxBytes,
-    persistDir: config.persistDir,
-    analyze: makeAnalyzer(deps),
-  });
-  const server = createMcpServer({ config, store, deps, owner: 'local', fileAccess: !!config.mcpFileRoot });
+  const repo = new MemoryTraceRepo(
+    new TraceStore({
+      ttlMs: config.traceTtlMs,
+      maxEntries: config.traceMax,
+      maxBytes: config.traceMaxBytes,
+      persistDir: config.persistDir,
+      analyze: makeAnalyzer(deps),
+      analyzeAsync: deps.analyzeAsync ? (bytes, info) => deps.analyzeAsync!(bytes, info) : null,
+    }),
+  );
+  const server = createMcpServer({ config, repo, deps, principal: principalFor('local'), fileAccess: !!config.mcpFileRoot });
   const transport = new StdioServerTransport();
   const shutdown = async () => {
-    store.close();
+    await repo.close();
     await deps.close?.().catch(() => undefined);
     await server.close().catch(() => undefined);
     process.exit(0);
   };
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
-  process.stdin.on('end', shutdown);
+  process.on('SIGINT', () => void shutdown());
+  process.on('SIGTERM', () => void shutdown());
+  process.stdin.on('end', () => void shutdown());
   await server.connect(transport);
   process.stderr.write(`backscatter MCP (stdio) ready, v${config.version}${config.mcpFileRoot ? ', file root set' : ''}\n`);
 }

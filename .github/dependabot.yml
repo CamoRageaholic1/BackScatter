@@ -17,6 +17,11 @@ updates:
         update-types:
           - minor
           - patch
+    ignore:
+      # typescript-eslint 8 (npm run lint) accepts TypeScript below 6.1 only; TypeScript 7 fails its peer range and the
+      # install. Lift this when typescript-eslint supports 7.
+      - dependency-name: "typescript"
+        versions: [">= 6.1.0"]
   - package-ecosystem: docker
     directory: "/"
     schedule:

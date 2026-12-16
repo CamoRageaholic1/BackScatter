@@ -1,6 +1,6 @@
 {
   "name": "backscatter-api",
-  "version": "2.3.2",
+  "version": "2.4.0",
   "description": "OTDR trace reader, fault finder and AI tool server: .sor in, the fault along the fiber out.",
   "type": "module",
   "private": true,
@@ -14,12 +14,20 @@
     "vendor": "node scripts/vendor.mjs",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
     "test": "node --import tsx --test --test-reporter=spec \"test/**/*.test.ts\"",
     "dev": "tsx watch src/http/main.ts",
     "start": "node dist/src/http/main.js",
     "mcp": "tsx src/mcp/main.ts",
     "cli": "tsx src/cli.ts",
-    "notices": "node --import tsx scripts/third-party-notices.ts"
+    "notices": "node --import tsx scripts/third-party-notices.ts",
+    "test:main": "sh scripts/test-split.sh main",
+    "test:timing": "sh scripts/test-split.sh timing",
+    "test:end-full": "END_FAMILY_FULL=1 SWEEP_N=0 node --import tsx --test --test-reporter=spec test/end-grid.test.ts",
+    "coverage": "sh scripts/test-split.sh coverage",
+    "sbom": "node scripts/sbom.mjs",
+    "check:licenses": "node scripts/check-licenses.mjs",
+    "scan": "sh scripts/scan.sh"
   },
   "license": "UNLICENSED",
   "dependencies": {
@@ -29,11 +37,18 @@
     "fastify": "^5.12.9",
     "openai": "^7.74.0",
     "pdfkit": "0.21.0",
+    "pg": "8.23.1",
     "zod": "^4.6.5"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.5.16",
+    "@eslint/js": "^10.0.1",
     "@types/node": "^26.6.12",
+    "@types/pg": "8.23.1",
+    "eslint": "^10.16.0",
+    "globals": "^17.14.0",
     "tsx": "^4.23.16",
-    "typescript": "7.0.2"
+    "typescript": "6.0.3",
+    "typescript-eslint": "^8.74.0"
   }
 }

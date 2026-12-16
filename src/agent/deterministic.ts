@@ -29,6 +29,7 @@ const WHAT: Record<string, string> = {
 };
 
 const OUTCOMES = new Set(FINDING_OUTCOMES as readonly string[]);
+
 /** The outcome of a compact tool output, or null (a position-only view has none). */
 export function outcomeFrom(d: Record<string, unknown>): FindingOutcome | null {
   return typeof d.outcome === 'string' && OUTCOMES.has(d.outcome) ? (d.outcome as FindingOutcome) : null;
@@ -56,20 +57,94 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
     ? `${dist(f.past_launch_m, true)} past the end of the launch cable (the OTDR reads ${dist(f.display_m, true)}, +/- ${dist(f.plus_minus_m)})`
     : `${dist(f.display_m, true)} (+/- ${dist(f.plus_minus_m)})`;
   const exp = typeof d.expected_length_m === 'number' ? d.expected_length_m : null;
-  const reached = exp !== null && d.reaches_expected_length === true ? `No break found: the fiber reaches its expected length (${dist(exp, true)}). ` : '';
+  const reached0 = exp !== null && d.reaches_expected_length === true ? `No break found: the fiber reaches its expected length (${dist(exp, true)}). ` : '';
+  // cannot tell (src/trace/continuity.ts): the end of the light was found, the far end is not confirmed
+  const cannot = exp !== null && d.continuity === 'cannot_tell';
+  const fe = typeof d.fiber_end_past_launch_m === 'number' ? `${dist(d.fiber_end_past_launch_m, true)}${launch ? ' past the end of the launch cable' : ''}` : null;
+  // a one-sided stretch the break can be in (src/tools/finding.ts pointOf): never a wider symmetric figure
+  const basisTxt = launch ? ' past the end of the launch cable' : '';
+  const nearR = typeof f.range_near_past_launch_m === 'number' ? f.range_near_past_launch_m : null;
+  const farR = typeof f.range_far_past_launch_m === 'number' ? f.range_far_past_launch_m : null;
+  const posR = typeof f.past_launch_m === 'number' ? f.past_launch_m : null;
+  // (the far side set where the samples first stand at the noise floor: the trace is lit by fiber up to a pulse width before)
+  const floorR = typeof f.range_floor_past_launch_m === 'number' ? f.range_floor_past_launch_m : null;
+  const farText = farR === null || posR === null || !(farR > posR + 1e-6) ? ''
+    : floorR !== null ? ` The trace does not fall to the noise floor until ${dist(floorR, true)}${basisTxt}: the fiber may run on as far as ${dist(farR, true)}${basisTxt}.`
+    : ` The reflection's tail hides the next ${dist(farR - posR, true)}: the fiber may run on as far as ${dist(farR, true)}${basisTxt}.`;
+  // the far side alone, for words that already say the tail hides fiber (a second "hides the next" would repeat it)
+  const farOnlyText = farText && floorR === null ? ` The fiber may run on as far as ${dist(farR, true)}${basisTxt}.` : farText;
+  // cannot tell because the pulse cannot resolve the shortfall (src/trace/continuity.ts)
+  const pulseNs = typeof d.pulse_ns === 'number' ? d.pulse_ns : null;
+  const pulse = pulseNs === null ? 'this' : pulseNs >= 1000 ? `a ${+(pulseNs / 1000).toFixed(1)} us` : `a ${pulseNs} ns`;
+  const unresolved = cannot && typeof d.unresolved_shortfall_m === 'number' && typeof d.unresolved_last_m === 'number'
+    ? `${dist(d.unresolved_shortfall_m, true)} short of the expected length (${dist(exp, true)}).${floorR !== null ? farText : ''} ${pulse === 'this' ? 'This' : pulse.charAt(0).toUpperCase() + pulse.slice(1)} pulse cannot resolve the last ${dist(d.unresolved_last_m, true)}: this is not proof of a break, and the fiber is not shown reaching its length either. Shoot a shorter pulse or from the far end.`
+    : null;
+  const rangeText = posR === null ? ''
+    : (nearR !== null && nearR < posR - 1e-6 ? ` The trace cannot place this end any closer: the light is proven only to ${dist(nearR, true)}${basisTxt}, so the break may be as near as that.` : '')
+      + farText
+      + (nearR !== null || farR !== null ? ` Start at ${dist(nearR !== null && nearR < posR ? nearR : posR, true)}${basisTxt}.` : '');
+  // the end the shortfall is measured from: where the trace shows the light ending, with the answer's +/-
+  const pm = `+/- ${dist(f.plus_minus_m)}`;
+  const seenM = typeof d.light_ends_past_launch_m === 'number' ? d.light_ends_past_launch_m : null;
+  const seenAt = seenM !== null ? `${dist(seenM, true)}${launch ? ' past the end of the launch cable' : ''} (${pm})` : at;
+  const tableEndM = typeof d.table_end_past_launch_m === 'number' ? d.table_end_past_launch_m : null;
+  const named = seenM !== null && tableEndM !== null && typeof f.plus_minus_m === 'number' && Math.abs(tableEndM - seenM) > 0.5 * f.plus_minus_m
+    ? ` (the event table's end is at ${dist(tableEndM, true)}${launch ? ' past the end of the launch cable' : ''})` : '';
+  // a fiber that reaches only by the allowance for records that are a little off says so, in numbers
+  const byRecords = typeof d.short_of_expected_m === 'number' && typeof d.records_allowance_m === 'number'
+    ? `, ${dist(d.short_of_expected_m, true)} short of it: inside the ${dist(d.records_allowance_m, true)} allowed for records that are a little off (2 % of the expected length, at least ${dist(50)})` : '';
+  // cannot tell because a strong reflection's receiver tail hides the fiber after it (src/trace/continuity.ts)
+  const hiddenTail = cannot && typeof d.hidden_from_past_launch_m === 'number' && typeof d.hidden_length_m === 'number'
+    ? `hides the next ${dist(d.hidden_length_m, true)} of fiber under its receiver tail at ${pulse === 'this' ? 'this pulse width' : pulse + ' pulse'}, so this trace cannot show whether the fiber goes on to its expected length (${dist(exp, true)}) or breaks there.${farOnlyText} Shoot a shorter pulse or from the far end.`
+    : null;
+  const hiddenText = hiddenTail ? `the reflection at ${dist(d.hidden_from_past_launch_m as number, true)}${launch ? ' past the end of the launch cable' : ''} ${hiddenTail}` : null;
+  // reaching shown by the far end's reflection alone, past where the backscatter is lost in the noise
+  // (what was seen: the backscatter to where it is lost, and the far end's reflection; never "the light ends")
+  const lc = launch ? ' past the end of the launch cable' : '';
+  // cannot tell because the samples prove light only short of an end at the expected length (the same "proven only to"
+  // words the range uses)
+  const provenTo = cannot && typeof d.proven_only_to_past_launch_m === 'number' ? d.proven_only_to_past_launch_m : null;
+  const proofKind = d.proof_end_reflective === true ? 'reflection' : 'end';
+  const proofText = (where: string) => `the light is proven only to ${dist(provenTo!, true)}${lc}: the ${proofKind} ${where} is not proof that the fiber under it is whole, so this trace cannot show whether the fiber goes on to its expected length (${dist(exp, true)}) or breaks before it.`;
+  const reflAt = typeof d.reached_by_reflection_past_launch_m === 'number' ? d.reached_by_reflection_past_launch_m : null;
+  const bsTo = typeof d.backscatter_seen_to_past_launch_m === 'number' ? d.backscatter_seen_to_past_launch_m : null;
+  const reflRecords = reflAt !== null && typeof d.short_of_expected_m === 'number' && typeof d.records_allowance_m === 'number'
+    ? `, ${dist(d.short_of_expected_m, true)} short of the expected length: inside the ${dist(d.records_allowance_m, true)} allowed for records that are a little off (2 % of the expected length, at least ${dist(50)})` : '';
+  const byReflection = reflAt !== null
+    ? ` ${bsTo !== null ? `The backscatter is seen to ${dist(bsTo, true)}${lc} and is lost in the noise after it; a` : 'No backscatter is seen to the far end; a'} reflection at ${dist(reflAt, true)}${lc} shows the light reaching the far end${reflRecords}.` : '';
+  // (a fiber that reaches only by the records allowance says so whatever the picked event is)
+  const reached = reached0 && byRecords && seenM !== null && !byReflection ? `No break found: the fiber reaches its expected length (${dist(exp, true)}); the light ends at ${seenAt}${named}${byRecords}. ` : reached0;
+  const notConfirmed = hiddenText ? `The far end is not confirmed: ${hiddenText} `
+    : provenTo !== null ? `The far end is not confirmed: ${proofText(seenM !== null ? 'at ' + dist(seenM, true) + lc : 'where the light ends')}${farOnlyText} Shoot a shorter pulse or from the far end. `
+    : unresolved && fe ? `The light ends at ${seenAt}${named}, ${unresolved} `
+    : cannot && fe ? `The far end is not confirmed: this trace shows no light past ${fe}, short of the expected length (${dist(exp, true)}), and that is not proof of a break either.${farText} ` : '';
   switch (outcomeFrom(d)) {
     case 'break': {
       const short = exp !== null && typeof f.past_launch_m === 'number' ? `, ${dist(exp - f.past_launch_m, true)} short of the expected length (${dist(exp, true)})` : '';
-      return `Break: the light ends at ${at}${short}, event ${id}.`;
+      return `Break: the light ends at ${at}${short}, event ${id}.${rangeText}`;
     }
     case 'end_of_fiber':
       return exp === null
         ? `Far end of the light at ${at}, event ${id}. This is not proof of a break; enter the expected length to check for one.`
-        : `The light fades into the noise at ${at}, event ${id}, short of the expected length (${dist(exp, true)}). This is not proof of a break: the shot may not reach that far.`;
+        : hiddenText
+          // (where the event named is the table's end and the trace shows the light ending elsewhere, the light's
+          // end and the table's are both given: the marker is no proof of light, review 10)
+          ? `The light ends at a reflection at ${named ? seenAt + named : at}, event ${id}, which ${hiddenTail}`
+        : provenTo !== null
+          ? `The light ends ${d.proof_end_reflective === true ? 'at a reflection ' : ''}at ${named ? seenAt + named : at}, event ${id}, but ${proofText('there')}${farOnlyText} Shoot a shorter pulse or from the far end.`
+        : unresolved
+          ? `The light ends at ${seenAt}, event ${id}${named}, ${unresolved}`
+        : d.far_end_not_confirmed === true
+          ? `The far end is not confirmed: this trace shows no light past ${at}, event ${id}, short of the expected length (${dist(exp, true)}). This is not proof of a break.${rangeText}`
+          : `The light fades into the noise at ${at}, event ${id}, short of the expected length (${dist(exp, true)}). This is not proof of a break: the shot may not reach that far.${farText}`;
     case 'reaches_expected':
       return type === 'end'
-        ? `No break found: the fiber reaches its expected length (${exp === null ? '?' : dist(exp, true)}); the light ends at ${at}, event ${id}.`
-        : `${reached || 'No break found. '}The largest event is ${what}, event ${id}, at ${at}, under its limits.`;
+        ? byReflection
+          ? `No break found: the fiber reaches its expected length (${exp === null ? '?' : dist(exp, true)}).${byReflection} The answer names event ${id}, at ${at}.`
+          : byRecords
+          ? `No break found: the fiber reaches its expected length (${exp === null ? '?' : dist(exp, true)}); the light ends at ${seenAt}, event ${id}${named}${byRecords}.${byReflection}`
+          : `No break found: the fiber reaches its expected length (${exp === null ? '?' : dist(exp, true)}); the light ends at ${at}, event ${id}.${byReflection}`
+        : `${reached || 'No break found. '}${byReflection ? byReflection.trim() + ' ' : ''}The largest event is ${what}, event ${id}, at ${at}, under its limits.`;
     case 'event_of_concern': {
       const c = (d.concern ?? {}) as Record<string, unknown>;
       const check = c.check === 'reflectance' ? 'reflectance' : 'loss';
@@ -77,12 +152,14 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
       const v = `${fixed(c.value, check === 'reflectance' ? 1 : 2)} dB`;
       const lim = `${fixed(c.limit, check === 'reflectance' ? 1 : 2)} dB`;
       const rel = c.over === true ? (c.marginal === true ? `just over the ${lim} limit (marginal)` : `over the ${lim} limit`) : `close to the ${lim} limit (marginal)`;
-      return `${reached}${c.marginal === true ? 'Marginal event' : 'Event of concern'}, not a break: ${what}, event ${id}, at ${at}. Its ${check} reads ${v}, ${rel}.`;
+      return `${reached}${reached && byReflection ? byReflection.trim() + ' ' : ''}${notConfirmed}${c.marginal === true ? 'Marginal event' : 'Event of concern'}, not a break: ${what}, event ${id}, at ${at}. Its ${check} reads ${v}, ${rel}.`;
     }
     case 'marked_fault':
       return `Marked by hand as the fault: ${what}, event ${id}, at ${at}.`;
     case 'no_clear_fault':
-      return `No clear fault: no end of the light was found and no event is near its limit. The largest event is ${what}, event ${id}, at ${at}.`;
+      return notConfirmed
+        ? `${notConfirmed}No event is near its limit; the largest event is ${what}, event ${id}, at ${at}.`
+        : `No clear fault: no end of the light was found and no event is near its limit. The largest event is ${what}, event ${id}, at ${at}.`;
     default:
       return `The pick is ${what}, event ${id}, at ${at}.`;
   }
@@ -123,6 +200,7 @@ export function askFindingOf(d: Record<string, unknown>, source: AskFinding['sou
     past_launch_m: num(f.past_launch_m),
     launch_m: num(f.launch_m),
     plus_minus_m: num(f.plus_minus_m),
+    ...(typeof f.range_from_m === 'number' && typeof f.range_to_m === 'number' ? { range_from_m: f.range_from_m, range_to_m: f.range_to_m } : {}),
     loss_db: num(f.loss_db),
     refl_db: num(f.refl_db),
     confidence,
@@ -130,21 +208,11 @@ export function askFindingOf(d: Record<string, unknown>, source: AskFinding['sou
     headline: headlineFromCompact(d),
     concern: concernFrom(d),
     reaches_expected: typeof d.reaches_expected_length === 'boolean' ? d.reaches_expected_length : null,
+    ...(d.continuity === 'reaches' || d.continuity === 'break' || d.continuity === 'cannot_tell' ? { continuity: d.continuity } : {}),
     explanation: templateFromCompact(d),
     source,
   };
 }
-
-/**
- * What the code says when a model's pick could not be cross-checked and could not be rebuilt at the
- * caller's expected length either. Fixed text: the verdict and next steps never come from a tool call
- * whose arguments the model chose.
- */
-export const NO_CROSS_CHECK_STEPS: readonly string[] = [
-  'Could not cross-check this finding and could not grade it. Do not act on it alone.',
-  'Upload the file again and ask again, or open the trace in the page and read the events yourself.',
-  'Shoot the fiber from the other end too: the two distances should add up to the fiber length, which confirms the spot before anyone digs.',
-];
 
 /**
  * Only where the event is (and what it reads), from a model-chosen tool result: no verdict, no next steps,

@@ -105,3 +105,16 @@ describe('page assets (brand and fonts)', () => {
     assert.equal(fingerprintAssetUrls('x="/brand/nope.png"', dir), 'x="/brand/nope.png"');
   });
 });
+
+describe('the page shell is not to be rewritten on the way (whole-branch audit, web finding 10)', () => {
+  it('GET / is sent no-store, no-transform', async () => {
+    const app = await buildApp({ config: testConfig(), deps: fakeDeps(), logger: false });
+    try {
+      const r = await app.inject({ method: 'GET', url: '/', headers: { host: 'localhost' } });
+      assert.equal(r.statusCode, 200);
+      assert.equal(r.headers['cache-control'], 'no-store, no-transform');
+    } finally {
+      await app.close();
+    }
+  });
+});

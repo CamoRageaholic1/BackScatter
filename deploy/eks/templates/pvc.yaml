@@ -1,0 +1,20 @@
+# Where the traces live between restarts (mounted at /data in deployment.yaml, PERSIST_DIR=/data/traces).
+# ReadWriteOnce: one node at a time, which is why the Deployment uses the Recreate strategy and one replica.
+# Block storage (EBS) is tied to one availability zone: after a restart the pod runs in the volume's zone, so keep
+# nodes in it. The class needs the EBS CSI driver and volumeBindingMode: WaitForFirstConsumer (docs/eks.md, "Storage").
+# deploy.sh sets the size (STORAGE_SIZE) and the class (STORAGE_CLASS) from site.env; an empty STORAGE_CLASS leaves
+# the line out and the cluster's default class is used. Neither can be changed on an existing claim except to grow
+# the size (the class must allow expansion). `kubectl apply` never deletes this claim, and neither does a rollout.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: backscatter-data
+  labels:
+    app.kubernetes.io/name: backscatter-api
+spec:
+  accessModes:
+    - ReadWriteOnce
+@STORAGE_CLASS_LINE@
+  resources:
+    requests:
+      storage: "@STORAGE_SIZE@"

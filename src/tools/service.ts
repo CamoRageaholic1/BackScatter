@@ -5,16 +5,22 @@
  */
 import type { AnalyzedTrace, EventRole, FaultPick, TraceEvent } from '../contract.js';
 import { createHash } from 'node:crypto';
-import type { AnalyzeFn, StoredTrace } from '../store.js';
+import type { Analysis, AnalyzeFn, PutOptions, StoredTrace } from '../store.js';
 import { isTraceId } from '../store.js';
 import { cleanFileName, cleanList, cleanText } from './sanitize.js';
-import type { Deps, ServiceCtx } from './types.js';
+import type { AuditEvent, Deps, ServiceCtx } from './types.js';
 import { fmtDist, reunitText, withUnits } from '../units.js';
-import { applyLabels, EVENT_ID_RE, EVENT_ROLES, isRole, labelsNote, validateLabels, type Labels } from '../trace/labels.js';
+import { applyLabels, EVENT_ID_RE, EVENT_ROLES, isRole, ROLE_LABEL, validateLabels, type Labels } from '../trace/labels.js';
+import { hiddenShortfall, lightEndOf, proofShortfall, seenToM, unresolvedShortfall } from '../trace/continuity.js';
 
 export class ServiceError extends Error {
   readonly status: number;
   readonly code: string;
+  /**
+   * What the service log records about this error beside its code (src/http/app.ts, the error handler), never sent to
+   * the client: fixed field names with values of a fixed shape (an error's name or code), never a message or file text.
+   */
+  logFields?: Record<string, string>;
   constructor(status: number, code: string, message: string) {
     super(message);
     this.name = 'ServiceError';
@@ -56,7 +62,84 @@ export function looksLikeSor(bytes: Uint8Array): boolean {
   return rev >= 100 && rev <= 299;
 }
 
-export async function analyzeBytes(ctx: ServiceCtx, bytes: Uint8Array, fileName: string, opts: { launchM?: number } = {}): Promise<{ stored: StoredTrace; fault: FaultPick | null; reused: boolean }> {
+/** What a replace of the same file kept from the earlier entry, and what it could not (ids and roles only, no file text). */
+export interface CarriedReport {
+  labels_kept: Array<{ event_id: string; role: EventRole }>;
+  labels_dropped: Array<{ event_id: string; role: EventRole; reason: string }>;
+  /** Hand-added events (man-N) kept. They are measured from the samples, and the same bytes have the same samples, so none is dropped. */
+  events_kept: string[];
+}
+
+/**
+ * Which of the earlier entry's labels and hand-added events the new analysis of the same bytes can hold. A label is
+ * kept only when all of this holds:
+ *  - its event is on the new analysis, at the position it had (within two sample spacings): an id that now names a
+ *    different place is not the same event, whatever the id says;
+ *  - a launch label matches the launch length given with the replace (within a pulse width), when one is given;
+ *  - it is valid with the labels already kept (validateLabels, the same rules as setting one by hand, which include
+ *    "the fault and the far end are past the end of the launch cable" for the new analysis's launch).
+ * The launch label is decided first, then the far end, then the fault, so those checks see the launch the answer will
+ * use. Nothing is set here: this only decides what of a person's earlier work still applies.
+ */
+export function carryOver(prev: StoredTrace, analysis: Analysis, given: { launchM?: number } = {}): { labels: Labels; added: NonNullable<StoredTrace['added']>; report: CarriedReport } {
+  const added = prev.added ?? [];
+  const merged = withManual({ ...prev, trace: analysis.trace, added });
+  const was = new Map(allEvents(withManual(prev)).map((e) => [e.id, e.xM]));
+  const now = new Map(allEvents(merged).map((e) => [e.id, e.xM]));
+  const tol = Math.max(2 * (analysis.trace.meta?.spacingM || 0), 1);
+  const launchTol = Math.max(tol, resolutionM(analysis.trace) ?? 0);
+  const rank = (r: EventRole) => (r === 'launch' ? 1 : r === 'end' ? 2 : r === 'fault' ? 3 : 0);
+  const entries = Object.entries(prev.labels ?? {}).sort((x, y) => rank(x[1]) - rank(y[1]));
+  const kept: Labels = {};
+  const report: CarriedReport = { labels_kept: [], labels_dropped: [], events_kept: added.map((r) => r.id) };
+  const drop = (id: string, role: EventRole, reason: string) => report.labels_dropped.push({ event_id: id, role, reason });
+  for (const [id, role] of entries) {
+    const x0 = was.get(id);
+    const x1 = now.get(id);
+    if (x0 !== undefined && x1 !== undefined && Math.abs(x1 - x0) > tol) {
+      drop(id, role, `${id} is at a different place on the new analysis than it was, so it may not be the same event.`);
+      continue;
+    }
+    if (role === 'launch' && given.launchM !== undefined && x1 !== undefined && Math.abs(x1 - given.launchM) > launchTol) {
+      drop(id, role, `${id} is labeled as the end of the launch cable, but the launch length given does not match it.`);
+      continue;
+    }
+    const problems = validateLabels(merged, { ...kept, [id]: role });
+    if (problems.length) drop(id, role, problems.join(' '));
+    else {
+      kept[id] = role;
+      report.labels_kept.push({ event_id: id, role });
+    }
+  }
+  return { labels: kept, added, report };
+}
+
+function droppedText(r: CarriedReport): string {
+  return r.labels_dropped.map((d) => `${d.event_id} (${ROLE_LABEL[d.role] ?? d.role}): ${d.reason}`).join(' ');
+}
+
+/** The audit fields for a replace that carried or dropped something: counts and ids, never the reason text. */
+export function carriedAudit(r: CarriedReport, launchM: number | undefined): Pick<AuditEvent, 'launch_m' | 'labels_kept' | 'events_kept' | 'labels_dropped'> {
+  return {
+    ...(launchM !== undefined ? { launch_m: launchM } : {}),
+    labels_kept: r.labels_kept.length,
+    events_kept: r.events_kept,
+    labels_dropped: r.labels_dropped.map((d) => ({ event_id: d.event_id, role: d.role })),
+  };
+}
+
+export interface AnalyzeOptions {
+  launchM?: number;
+  /**
+   * Storing the same file again with another launch length replaces its analysis. The labels and hand-added events
+   * that are still valid always come along. When some cannot, the replace is refused (409 labels_would_be_lost, nothing
+   * changed) unless the caller passes this, which only a person's own upload route should: the dropped ones are then
+   * returned in `carried` and written into the returned trace's warnings. The MCP tools and /v1/ask never pass it.
+   */
+  allowLabelLoss?: boolean;
+}
+
+export async function analyzeBytes(ctx: ServiceCtx, bytes: Uint8Array, fileName: string, opts: AnalyzeOptions = {}): Promise<{ stored: StoredTrace; fault: FaultPick | null; reused: boolean; carried?: CarriedReport }> {
   if (bytes.byteLength === 0) throw new ServiceError(400, 'empty_file', 'The upload is empty.');
   if (bytes.byteLength > ctx.config.maxUploadBytes) throw new ServiceError(413, 'payload_too_large', `The file is over the ${ctx.config.maxUploadMb} MB limit.`);
   if (!looksLikeSor(bytes)) throw new ServiceError(415, 'not_sor', 'This does not look like an OTDR trace file (.sor). Choose a file saved by the OTDR.');
@@ -66,19 +149,43 @@ export async function analyzeBytes(ctx: ServiceCtx, bytes: Uint8Array, fileName:
   const name = cleanFileName(fileName);
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   // Same bytes from the same key: no second analysis.
-  const found = ctx.store.reuse(ctx.owner, sha256, opts.launchM);
+  const found = await ctx.repo.reuse(ctx.principal, sha256, opts.launchM);
   if (found) {
     const again = viewOf(found);
     return { stored: again, fault: safePick(ctx.deps, again.trace), reused: true };
   }
+  // A replace keeps what a person said about this file. The store calls this with the entry being replaced, after the
+  // new analysis exists and before anything is written, against the entry the write then replaces (src/trace-repo.ts), so a label
+  // set meanwhile is not missed and a refusal changes nothing.
+  let carried: CarriedReport | undefined;
+  const putOpts: PutOptions = { launchM: opts.launchM };
+  putOpts.inherit = (prev, analysis) => {
+    const c = carryOver(prev, analysis, { launchM: opts.launchM });
+    if (c.report.labels_dropped.length && !opts.allowLabelLoss) {
+      // The refusal is on the record with the same ids as a carried upload (ids and roles, never the reason text).
+      ctx.audit?.({ action: 'upload', ok: false, status: 'labels_would_be_lost', trace_id: prev.id, trace_sha: sha256, ...carriedAudit(c.report, opts.launchM) });
+      throw new ServiceError(
+        409,
+        'labels_would_be_lost',
+        `This file is already stored with labels, and analyzing it again with this launch length would remove some: ${droppedText(c.report)} Nothing was changed. Change those labels first, then upload again.`,
+      );
+    }
+    carried = c.report;
+    return { labels: c.labels, added: c.added };
+  };
   let stored: StoredTrace;
   if (ctx.deps.analyzeAsync) {
-    const analysis = await ctx.deps.analyzeAsync(bytes, { fileName: name, sha256, launchM: opts.launchM, owner: ctx.owner });
-    stored = ctx.store.putAnalyzed(ctx.owner, bytes, name, sha256, analysis, opts);
+    const analysis = await ctx.deps.analyzeAsync(bytes, { fileName: name, sha256, launchM: opts.launchM, owner: ctx.principal.ownerKey });
+    stored = await ctx.repo.putAnalyzed(ctx.principal, bytes, name, sha256, analysis, putOpts);
   } else {
-    stored = ctx.store.put(ctx.owner, bytes, name, opts);
+    stored = await ctx.repo.put(ctx.principal, bytes, name, putOpts);
   }
-  return { stored, fault: safePick(ctx.deps, stored.trace), reused: false };
+  let view = viewOf(stored);
+  if (carried?.labels_dropped.length) {
+    const note = `Labels from the earlier upload of this file that could not be kept: ${droppedText(carried)}`;
+    view = { ...view, trace: { ...view.trace, warnings: [...(view.trace.warnings ?? []), note] } };
+  }
+  return { stored: view, fault: safePick(ctx.deps, view.trace), reused: false, ...(carried ? { carried } : {}) };
 }
 
 /** The engine's analysis plus the events a person added at a cursor (source 'manual'), before labels. */
@@ -100,46 +207,98 @@ export function viewOf(e: StoredTrace): StoredTrace {
   return { ...e, trace: hasLabels ? applyLabels(merged, e.labels) : merged };
 }
 
-export function getStored(ctx: ServiceCtx, id: string): StoredTrace {
+/** A trace id the caller gave: 400 unless it has the upload's shape. */
+export function checkTraceId(id: string): void {
   if (!isTraceId(id)) throw new ServiceError(400, 'invalid_trace_id', 'trace_id must be the 16 hex character id returned by the upload.');
-  const e = ctx.store.get(ctx.owner, id);
-  if (!e) throw new ServiceError(404, 'trace_not_found', `No trace ${id}. Traces expire after ${Math.round(ctx.config.traceTtlMs / 60000)} minutes; upload the file again.`);
-  return viewOf(e);
+}
+
+/** The 404 for a trace that is not there: absent, expired, or another key's (never a 403, which would say it exists). */
+export function traceNotFound(ctx: ServiceCtx, id: string): ServiceError {
+  const kept = ctx.config.traceStore === 'database' ? `Traces are kept ${Math.round(ctx.config.traceTtlMs / 86_400_000)} days after their last upload` : `Traces expire after ${Math.round(ctx.config.traceTtlMs / 60000)} minutes`;
+  return new ServiceError(404, 'trace_not_found', `No trace ${id}. ${kept}; upload the file again.`);
+}
+
+export async function getStored(ctx: ServiceCtx, id: string): Promise<StoredTrace> {
+  // Inside an ask or a review, its own trace is the entry the request pinned (ServiceCtx.pinned), never a later read: one
+  // version and one length. But only while the trace is still there: once it is deleted or has expired, nothing of it is
+  // handed out again (SECURITY.md: a delete removes the trace at once), so a running ask cannot send it to the AI service.
+  if (ctx.pinned && isTraceId(id) && ctx.pinned.id === id) {
+    if (!sameStoredTrace(ctx.pinned, await ctx.repo.get(ctx.principal, id))) throw traceNotFound(ctx, id);
+    return ctx.pinned;
+  }
+  return viewOf(await getRaw(ctx, id));
 }
 
 /**
  * Say what one event is (role), or clear it (role null) so the engine's reading applies again. A person
  * decides this, never the model: the tools do not expose it. Returns the trace with the labels applied.
+ * The labels are read, checked and written in one step (TraceRepo.mutate), so two changes at once cannot lose one.
  */
-export function setEventLabel(ctx: ServiceCtx, traceId: string, eventId: string, role: EventRole | null): StoredTrace {
-  const raw = getRaw(ctx, traceId);
-  const id = eventId.trim().toLowerCase();
-  if (!EVENT_ID_RE.test(id)) throw new ServiceError(400, 'invalid_label', 'event_id must be an event id from the trace, e.g. sor-3 or eng-5.');
-  if (role !== null && !isRole(role)) throw new ServiceError(400, 'invalid_label', `role must be one of ${EVENT_ROLES.join(', ')}, or null to clear it.`);
-  const next: Labels = { ...(raw.labels ?? {}) };
-  if (role === null) delete next[id];
-  else {
-    // One launch end, one far end, one fault: setting one moves it.
-    if (role === 'launch' || role === 'end' || role === 'fault') for (const [k, v] of Object.entries(next)) if (v === role) delete next[k];
-    next[id] = role;
-  }
-  const problems = validateLabels(withManual(raw), next);
-  if (problems.length) throw new ServiceError(400, 'invalid_label', problems.join(' '));
-  ctx.store.setLabels(ctx.owner, raw.id, next);
-  return viewOf({ ...raw, labels: next });
+export async function setEventLabel(ctx: ServiceCtx, traceId: string, eventId: string, role: EventRole | null): Promise<StoredTrace> {
+  checkTraceId(traceId);
+  const out = await ctx.repo.mutate(ctx.principal, traceId, (raw) => {
+    const id = eventId.trim().toLowerCase();
+    if (!EVENT_ID_RE.test(id)) throw new ServiceError(400, 'invalid_label', 'event_id must be an event id from the trace, e.g. sor-3 or eng-5.');
+    if (role !== null && !isRole(role)) throw new ServiceError(400, 'invalid_label', `role must be one of ${EVENT_ROLES.join(', ')}, or null to clear it.`);
+    const next: Labels = { ...(raw.labels ?? {}) };
+    if (role === null) delete next[id];
+    else {
+      // One launch end, one far end, one fault: setting one moves it.
+      if (role === 'launch' || role === 'end' || role === 'fault') for (const [k, v] of Object.entries(next)) if (v === role) delete next[k];
+      next[id] = role;
+    }
+    // Clearing a label always works. Setting one is refused only for a problem the change itself adds: a label saved earlier
+    // that a rule now objects to (a fault inside the launch cable, say) must not block every other change.
+    if (role !== null) {
+      const view = withManual(raw);
+      const had = new Set(validateLabels(view, raw.labels ?? {}));
+      const added = validateLabels(view, next).filter((p) => !had.has(p));
+      if (added.length) throw new ServiceError(400, 'invalid_label', added.join(' '));
+    }
+    return { write: { labels: next }, result: viewOf({ ...raw, labels: next }) };
+  });
+  if (!out) throw traceNotFound(ctx, traceId);
+  return out;
 }
 
 /** Clear every label on a trace. */
-export function clearLabels(ctx: ServiceCtx, traceId: string): StoredTrace {
-  const raw = getRaw(ctx, traceId);
-  ctx.store.setLabels(ctx.owner, raw.id, {});
-  return viewOf({ ...raw, labels: undefined });
+export async function clearLabels(ctx: ServiceCtx, traceId: string): Promise<StoredTrace> {
+  checkTraceId(traceId);
+  const out = await ctx.repo.mutate(ctx.principal, traceId, (raw) => ({ write: { labels: {} }, result: viewOf({ ...raw, labels: undefined }) }));
+  if (!out) throw traceNotFound(ctx, traceId);
+  return out;
 }
 
-export function getRaw(ctx: ServiceCtx, id: string): StoredTrace {
-  if (!isTraceId(id)) throw new ServiceError(400, 'invalid_trace_id', 'trace_id must be the 16 hex character id returned by the upload.');
-  const e = ctx.store.get(ctx.owner, id);
-  if (!e) throw new ServiceError(404, 'trace_not_found', `No trace ${id}. Traces expire after ${Math.round(ctx.config.traceTtlMs / 60000)} minutes; upload the file again.`);
+/**
+ * Is `now` still the stored trace `pinned` was read from, and not one stored again under the same id since (the same bytes
+ * uploaded after a delete, or a replace with another launch)? A trace id is the file's sha256, so it comes back; createdAt
+ * does not: the store sets it only when it stores an analysis (an upload or a replace), keeps it on every change of the
+ * labels, events or length and on a same-bytes reuse, and reloads it from the metadata file after an eviction or a restart
+ * on the same PERSIST_DIR (src/store.ts). The database driver also sets `gen`, a number its row gets whenever an analysis
+ * is stored, so a delete and a re-upload within one millisecond are told apart too; the memory store leaves it unset on
+ * both sides. Null `now` (deleted or expired) is never the same.
+ */
+export function sameStoredTrace(pinned: StoredTrace, now: StoredTrace | null): now is StoredTrace {
+  return !!now && now.id === pinned.id && now.sha256 === pinned.sha256 && now.createdAt === pinned.createdAt && now.gen === pinned.gen;
+}
+
+/**
+ * What an ask or a review says when its trace changed or went away while it ran, or null when it did not. The answer
+ * stays the one for the trace as it was when asked (ServiceCtx.pinned); this says so, in code's words. `now` is the
+ * route's read after the answer (null: deleted or expired). A change is any of what the answer rests on: the file and
+ * its launch, the labels, the hand-added events, the expected length (a reload after an eviction is not a change).
+ */
+export function changedWhileAnswering(pinned: StoredTrace, now: StoredTrace | null): string | null {
+  if (!sameStoredTrace(pinned, now)) return 'The trace was deleted or expired while this answer was prepared, or stored again since. Nothing more about it was sent to the AI service.';
+  const basis = (e: StoredTrace) => JSON.stringify([e.sha256, e.launchM ?? null, e.createdAt, e.expectedM ?? null, e.labels ?? {}, e.added ?? []]);
+  return basis(pinned) === basis(now) ? null : 'The trace changed while this answer was prepared (a label, an event, the expected length or the file). This answer is for the trace as it was when asked. Ask again.';
+}
+
+/** The stored entry as the engine left it (no labels applied), or the 400 / 404. A snapshot: see src/trace-repo.ts. */
+export async function getRaw(ctx: ServiceCtx, id: string): Promise<StoredTrace> {
+  checkTraceId(id);
+  const e = await ctx.repo.get(ctx.principal, id);
+  if (!e) throw traceNotFound(ctx, id);
   return e;
 }
 
@@ -294,14 +453,54 @@ export function refinePick(deps: Pick<Deps, 'pickFaultEvent'>, t: AnalyzedTrace,
       return { fault, notes, lowSignal: false };
     }
   }
+  // The light ends short of the expected far end by more than the records allowance and the shot's +/-,
+  // but inside what the pulse cannot resolve (src/trace/continuity.ts): cannot tell. The note says so in
+  // numbers; an end pick becomes that end, and a loss pick keeps its loss but not a "reaches" claim.
+  const band = unresolvedShortfall(t, expectedEndM);
+  const hidden = hiddenShortfall(t, expectedEndM);
+  // (or the samples prove light only short of an end that is itself at the expected length)
+  const proofShort = band || hidden ? null : proofShortfall(t, expectedEndM);
+  const bandEnd = band || hidden || proofShort ? lightEndOf(t) : null;
+  if (proofShort && bandEnd) {
+    notes.push(`The light is proven only to ${pastLaunchText(t, proofShort.provenToM)}: the ${proofShort.reflective ? 'reflection' : 'end'} at the expected far end (about ${pastLaunchText(t, expectedEndM)}) is not proof that the fiber under it is whole, and this is not proof of a break either.`);
+    const why = fault.why.replace(/^The fiber reaches its expected end \([^)]*\), so the fault is a loss, not a break\. /, '');
+    if (fault.event.type !== 'end') return { fault: { ...fault, why }, notes, lowSignal: false };
+    const alts = fault.event !== bandEnd ? [{ event: fault.event, why }, ...(fault.alternatives ?? [])] : fault.alternatives ?? [];
+    const whyEnd = `The light ends at ${pastLaunchText(t, proofShort.endM)}, but it is proven only to ${pastLaunchText(t, proofShort.provenToM)}, so the far end is not confirmed.`;
+    return { fault: { event: bandEnd, why: whyEnd, alternatives: alts.slice(0, 4) }, notes, lowSignal: false };
+  }
+  if ((band || hidden) && bandEnd) {
+    const pulse = t.meta.pulseNs >= 1000 ? `${+(t.meta.pulseNs / 1000).toFixed(1)} us` : `${t.meta.pulseNs} ns`;
+    notes.push(hidden
+      ? `The reflection at ${pastLaunchText(t, hidden.fromM)} hides the next ${fmtDist(hidden.toM - hidden.fromM)} of fiber at ${pulse} (its receiver tail runs to ${pastLaunchText(t, hidden.toM)}): this trace cannot show whether the fiber goes on to the expected far end (about ${pastLaunchText(t, expectedEndM)}) or breaks at the reflection. Shoot a shorter pulse, or from the far end.`
+      : `The light ends ${fmtDist(band!.shortM)} short of the expected far end (about ${pastLaunchText(t, expectedEndM)}). A ${pulse} pulse cannot resolve the last ${fmtDist(band!.pulseM)}: this is not proof of a break, and the fiber is not shown reaching its length either. Shoot a shorter pulse, or from the far end.`);
+    const why = fault.why.replace(/^The fiber reaches its expected end \([^)]*\), so the fault is a loss, not a break\. /, '');
+    if (fault.event.type !== 'end') return { fault: { ...fault, why }, notes, lowSignal: false };
+    const alts = fault.event !== bandEnd ? [{ event: fault.event, why }, ...(fault.alternatives ?? [])] : fault.alternatives ?? [];
+    const whyEnd = hidden
+      ? `The light ends at the reflection at ${pastLaunchText(t, hidden.fromM)}; its receiver tail hides the next ${fmtDist(hidden.toM - hidden.fromM)}, so the far end is not confirmed.`
+      : `The light ends at ${pastLaunchText(t, seenToM(t, bandEnd))}, ${fmtDist(band!.shortM)} short of the expected far end, inside what this pulse cannot resolve.`;
+    return { fault: { event: bandEnd, why: whyEnd, alternatives: alts.slice(0, 4) }, notes, lowSignal: false };
+  }
   // A break short of the far end is the answer, unless the "end" is only the trace fading into the
   // noise (out of dynamic range): then the fiber may well continue and the fault is a loss.
-  const fades = (e: TraceEvent) => e.flags.includes('in-noise') || e.flags.includes('near-noise');
-  if (fault.event.type === 'end' && fault.event.xM < expectedEndM - tolEnd) {
+  // An OTDR end the trace does not show light reaching (end-not-seen-on-trace) is seen only to the engine's end.
+  const notSeen = (e: TraceEvent) => e.flags.includes('end-not-seen-on-trace');
+  const fades = (e: TraceEvent) => e.flags.includes('in-noise') || e.flags.includes('near-noise') || notSeen(e);
+  const seenX = (e: TraceEvent) => (notSeen(e) ? t.engineEvents?.find((x) => x.type === 'end')?.xM ?? e.xM : e.xM);
+  const short = fault.event.type === 'end' && seenX(fault.event) < expectedEndM - tolEnd;
+  if (short) {
     if (!fades(fault.event)) return { fault, notes, lowSignal: false };
-    notes.push(`The trace fades into the noise at ${pastLaunchText(t, fault.event.xM)}, short of the expected far end (about ${pastLaunchText(t, expectedEndM)}): that is the end of the dynamic range, not necessarily a break. Use a longer pulse or more averaging to see the far end.`);
+    if (notSeen(fault.event)) {
+      // the answer names where the light is last seen (the analysis' warning names the OTDR's end too)
+      const seen = t.events.find((e) => e.type === 'end' && !notSeen(e) && Math.abs(e.xM - seenX(fault.event)) < 1);
+      if (seen) fault = { ...fault, event: seen, alternatives: [{ event: fault.event, why: 'the end of the OTDR\'s table, where this trace shows no light' }, ...(fault.alternatives ?? [])].slice(0, 4) };
+    } else {
+      notes.push(`The trace fades into the noise at ${pastLaunchText(t, fault.event.xM)}, short of the expected far end (about ${pastLaunchText(t, expectedEndM)}): that is the end of the dynamic range, not necessarily a break. Use a longer pulse or more averaging to see the far end.`);
+    }
   }
   if (fault.event.type !== 'end') return { fault, notes, lowSignal: false };
+  const reachWords = short ? 'The light is not seen as far as the far end' : 'The fiber reaches the far end';
 
   // No clear fault: the light reaches the far end and nothing crosses the threshold. Rank by loss.
   const tolX = Math.max(2 * W, 5, 2 * (t.meta.spacingM || 0));
@@ -331,7 +530,7 @@ export function refinePick(deps: Pick<Deps, 'pickFaultEvent'>, t: AnalyzedTrace,
   const badLaunch = launchEv && ((launchEv.lossDb ?? 0) >= 0.5 || (launchEv.reflDb !== null && launchEv.reflDb >= -45)) ? launchEv : null;
   const top = ranked[0] && (ranked[0].lossDb as number) >= 0.15 ? ranked[0] : null;
   if (badLaunch && (!top || (badLaunch.lossDb ?? 0) >= (top.lossDb as number))) {
-    notes.push(`The fiber reaches the far end and no event in the fiber reaches 0.5 dB; the launch-end connector (the FDP port) reads ${badLaunch.lossDb !== null ? badLaunch.lossDb.toFixed(2) + ' dB' : ''}${badLaunch.reflDb !== null ? ` at ${badLaunch.reflDb.toFixed(1)} dB reflectance` : ''}: clean and scope the FDP port and jumper first.`);
+    notes.push(`${reachWords} and no event in the fiber reaches 0.5 dB; the launch-end connector (the FDP port) reads ${badLaunch.lossDb !== null ? badLaunch.lossDb.toFixed(2) + ' dB' : ''}${badLaunch.reflDb !== null ? ` at ${badLaunch.reflDb.toFixed(1)} dB reflectance` : ''}: clean and scope the FDP port and jumper first.`);
     return {
       fault: { event: badLaunch, why: 'Bad connection at the launch end (the FDP port): high loss or reflectance on the first connector after the launch cable.', alternatives: fault.alternatives ?? [] },
       notes,
@@ -341,11 +540,13 @@ export function refinePick(deps: Pick<Deps, 'pickFaultEvent'>, t: AnalyzedTrace,
   if (top) {
     const loss = top.lossDb as number;
     const strong = loss >= 0.5;
-    if (!strong) notes.push(`The fiber reaches the far end and no event reaches 0.5 dB; this is the largest loss (${loss.toFixed(2)} dB). Low confidence: confirm from the other end or at another wavelength.`);
-    return { fault: asPick(top, `Largest loss on a fiber that reaches its far end: ${loss.toFixed(2)} dB at ${pastLaunchText(t, top.xM)}.`), notes, lowSignal: !strong };
+    if (!strong) notes.push(`${reachWords} and no event reaches 0.5 dB; this is the largest loss (${loss.toFixed(2)} dB). Low confidence: confirm from the other end or at another wavelength.`);
+    return { fault: asPick(top, `Largest loss on a fiber that ${short ? 'is not seen as far as' : 'reaches'} its far end: ${loss.toFixed(2)} dB at ${pastLaunchText(t, top.xM)}.`), notes, lowSignal: !strong };
   }
-  notes.push('The fiber reaches the far end and no event reaches 0.15 dB: no clear fault on this trace. Check the far-end equipment, the other wavelength, and the connectors at both ends.');
-  return { fault, notes, lowSignal: true };
+  notes.push(`${reachWords} and no event reaches 0.15 dB: no clear fault on this trace. Check the far-end equipment, the other wavelength, and the connectors at both ends.`);
+  // (on a fiber that reaches, nothing to point at is the answer, not a doubt about it: the confidence follows
+  // the answer; where the light is not seen as far as the far end it stays low)
+  return { fault, notes, lowSignal: short };
 }
 
 /** First reflective connector-like event where a launch cable end would be (100 m to 5 km), if the analysis did not call one. */
