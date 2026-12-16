@@ -34,7 +34,7 @@ Not held anywhere: passwords or payment data. No log holds the trace's samples. 
 
 ## Agreement to the terms
 
-The web page asks each browser to agree to the terms of use before it can be used: a dialog with a short summary, a link to the full terms and one **I agree** button, in every `AUTH_MODE` (the no-key `local` and `lan` modes included). The click sends `POST /v1/terms/accept` with the terms version (scope `read`): `TERMS_VERSION` in `src/web/terms.ts`, then `+` and 8 hex of a digest of the Privacy text this server's settings fill in, for example `2026-11-27+a1b2c3d4`. The server writes a `terms_accept` audit record with that version and the usual who-fields, so the record names the text that was shown, and the page then keeps the version in `bs-terms`. A new version asks again: any change to the wording, and any change of setting that changes what the Privacy section says (an AI service turned on, the AI endpoint moved to or from a gateway, a database, another retention).
+The web page asks each browser to agree to the terms of use before it can be used: a dialog with a short summary, a link to the full terms and one **I agree** button, in every `AUTH_MODE` (the no-key `local` and `lan` modes included). The click sends `POST /v1/terms/accept` with the terms version (scope `read`): `TERMS_VERSION` in `src/web/terms.ts`, then `+` and 8 hex of a digest of the Privacy text this server's settings fill in, for example `2026-12-15+a1b2c3d4`. The server writes a `terms_accept` audit record with that version and the usual who-fields, so the record names the text that was shown, and the page then keeps the version in `bs-terms`. A new version asks again: any change to the wording, and any change of setting that changes what the Privacy section says (an AI service turned on, the AI endpoint moved to or from a gateway, a database, another retention).
 
 What that is, today, without a database:
 
@@ -143,7 +143,7 @@ To wipe everything held: restart the service (this clears memory, including the 
 
 With `DATABASE_URL` the service counts what it is used for (`src/db/usage.ts`), so the people who run it can see how much it is used, what fails and what the AI costs. Without a database nothing is counted.
 
-**What is counted.** One event per request that uploads, asks (`/v1/ask`), gets a second opinion, deletes, labels, adds or removes an event, sets an expected length, exports (a report, CSV, labeled `.sor` or picture), compares, runs a cable batch, grades, calls an MCP tool or agrees to the terms, and one per refused request (no key or sign-in, a missing scope, too many requests, a turned-off account, a request from another site). Reads (the trace list, a trace, its samples, a measurement) and MCP's own handshake are not counted. Each event holds only:
+**What is counted.** One event per request that uploads, asks (`/v1/ask`), gets a second opinion, deletes, labels, adds or removes an event, sets an expected length, exports (a report, CSV, labeled `.sor` or picture), compares, runs a cable batch, grades, calls an MCP tool or agrees to the terms, and one per refused request (no key or sign-in, a missing scope, too many requests, a turned-off account, a request from another site) that the audit log also records: at most one per client address and reason a minute, and at most 20 a minute per instance, so under a flood of refusals the count is a lower bound. Reads (the trace list, a trace, its samples, a measurement) and MCP's own handshake are not counted. Each event holds only:
 
 | Field | Values |
 |---|---|

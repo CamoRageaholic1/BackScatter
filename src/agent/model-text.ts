@@ -144,9 +144,10 @@ export function fileTextGrams(fields: unknown[]): Set<string> {
 
 /**
  * The grams of a stored trace's untrusted text: the file name and the .sor's own text fields (cable and fiber ids, locations,
- * operator, comment, event comments). Text the model writes that copies five words in a row from them is not shown.
+ * operator, comment, the supplier fields, event comments): every file text analyze_trace shows the model (compact.ts) and more.
+ * Text the model writes that copies five words in a row from them is not shown.
  */
 export function storedFileGrams(stored: Pick<StoredTrace, 'fileName' | 'trace' | 'sor'>): Set<string> {
   const m = stored.trace.meta;
-  return fileTextGrams([stored.fileName, m.cableId, m.fiberId, m.locationA, m.locationB, m.operator, m.comment, ...(stored.sor.events ?? []).map((e) => e.comment)]);
+  return fileTextGrams([stored.fileName, m.cableId, m.fiberId, m.locationA, m.locationB, m.operator, m.comment, m.supplier, m.mainframe, m.softwareRev, ...(stored.sor.events ?? []).map((e) => e.comment)]);
 }
