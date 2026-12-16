@@ -148,6 +148,10 @@ All of these close findings from the security reviews. Read **Upgrade note** ite
 - After **Delete it** in the trace list, the keyboard focus goes to the next row (the one before it when the last row was deleted), or to **Add .sor files** when no trace is left; while the delete is on its way it stays on the row being deleted, and a person who moved to another control keeps it there. Before, it was lost with the removed button, so the next Tab started from the top of the page. A row's button also keeps the focus when the list is drawn again, which it lost at every redraw (several times a second during uploads).
 - The trace list no longer costs the square of its rows each time it is drawn (several times a second during uploads, and a few times for each trace opened): finding which traces share a cable ID searched the whole list once per row. With 200 traces a draw ran about 42,000 lookup steps and now runs about 2,400, in proportion to the rows. The list itself already held 200 rows with their badges and tally, and scrolls in its own box.
 
+### Known limits
+
+- A record that ends before the trace comes down to the noise floor (the range set shorter than the fiber) can still read reaches and PASS, or a break at the OTDR's end marker, as in 2.3.2. With no end found, the analysis warns that the record may be shorter than the fiber; with an expected length longer than the record, shot quality says `range-too-short` (fail). Set the range to 1.5 to 2 times the fiber length. A fix is planned for a later release ([docs/pass-fail.md](docs/pass-fail.md), Known limits).
+
 ## [2.3.2] - 2026-10-31
 
 ### Added
