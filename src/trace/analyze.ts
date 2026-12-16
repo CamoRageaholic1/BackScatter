@@ -925,6 +925,114 @@ function backscatterBefore(res: SorEngineResult, x: number): boolean {
   return before !== null && Number.isFinite(res.floorDb) && before >= res.floorDb + END_STEP_DB;
 }
 
+/**
+ * The step after an end at display x (dB: the level before it over the lowest level after it), read on whatever record
+ * is left past it: endStepAt's windows over endStepAt's stretch, shortened to what remains, from past the end's dead
+ * zone (3 pulse widths), or from one pulse width past it when the record ends sooner. Null only when fewer than 8
+ * samples are left past x plus a pulse width: too little to read a step, which is not the same as no step.
+ */
+function endStepLeft(res: SorEngineResult, x: number): number | null {
+  const W = res.pulseWidthM, dx = res.dx, L = Math.max(16 * dx, 4 * W);
+  const before = levelBetween(res, x - W - L, x - W, false);
+  if (before === null) return null;
+  const recEnd = res.x0M + (res.n - res.levels.padSamples) * dx;
+  for (const a of [x + 3 * W + 4 * dx, x + W + 2 * dx]) {
+    const stop = Math.min(a + Math.max(10 * W, 20 * res.rx.tauRecM, 500), recEnd);
+    if (stop - a < 8 * dx) continue;
+    const Lh = Math.min(L, stop - a);
+    let lo = Infinity;
+    for (let s = a; s + Lh <= stop + 1e-9; s += Lh / 2) {
+      const v = levelBetween(res, s, s + Lh, false);
+      if (v !== null && v < lo) lo = v;
+    }
+    if (Number.isFinite(lo)) return before - lo;
+  }
+  return null;
+}
+
+/** How the end of the record reads: lit (the trace still on fiber there), or a fall before it with the trace staying down. */
+interface RecordEndRead {
+  lit: boolean;
+  /** the last fall of CLEAN_STEP_DB or more, after which the trace stays down to the end of the record (display m) */
+  fallM: number | null;
+  /** the trace after that fall runs on at a fiber's slope (so the fall may be a loss, not the end of the light) */
+  fiberAfterFall: boolean;
+}
+
+/**
+ * Whether the trace is still lit at the end of the record (the range set shorter than the fiber), read on the samples
+ * alone: not on the floor estimate, which is the trace's own last samples when the record ends lit, and which a clipped
+ * run anywhere in the trace marks as noise. Lit when all of these hold:
+ * - the last stretch (as levels.ts estimateFloor's windows: 4 pulse widths, 32 to 256 samples) is not noise: a spread
+ *   of at most 0.5 dB and no sample at the display floor (clipping elsewhere in the trace does not count), and no
+ *   padding written under it (a constant at the display floor or CLEAN_STEP_DB under the last samples is the floor);
+ * - no end in the record has a step of CLEAN_STEP_DB or more after it, read on the record that is left (endStepLeft);
+ * - nowhere from the backscatter's start to the end of the record does the trace fall CLEAN_STEP_DB or more and stay
+ *   down (windows of two pulse widths, each held against the lowest level after it plus what fiber loses over the
+ *   distance between them, twice the nominal slope);
+ * - the trace falls as fiber does over its last stretch (half the record, at least 10 pulse widths and 1 km): at least
+ *   half the nominal slope, and by more than three times the noise of the two levels compared. A smooth floor is flat.
+ * A fall found on the way (fallM) is where the light is last seen at the fiber's level when no end is found there.
+ */
+function readRecordEnd(res: SorEngineResult, fiber: FiberSlope, ends: number[]): RecordEndRead {
+  const W = res.pulseWidthM, dx = res.dx, pad = res.levels.padSamples, n = res.n - pad;
+  const no: RecordEndRead = { lit: false, fallM: null, fiberAfterFall: false };
+  if (n < 32) return no;
+  const lastM = res.x0M + (n - 1) * dx;
+  // the last stretch is not noise and not at the display floor
+  const kL = Math.min(n, Math.max(32, Math.min(256, Math.ceil((4 * W) / dx))));
+  const clip = res.levels.floorClipDb;
+  let sy = 0, syy = 0;
+  for (let i = n - kL; i < n; i++) {
+    const v = res.trace[i];
+    if (!Number.isFinite(v) || (clip !== null && v <= clip + 0.0015)) return no;
+    sy += v; syy += v * v;
+  }
+  const sd = Math.sqrt(Math.max(0, syy / kL - (sy / kL) ** 2));
+  if (sd > 0.5) return no;
+  const kT = Math.min(kL, Math.max(8, Math.ceil(W / (2 * dx))));
+  const T = median(res.trace, n - kT, n);
+  if (pad > 0) {
+    const p = res.trace[res.n - 1];
+    if ((clip !== null && p <= clip + 0.0015) || p <= T - CLEAN_STEP_DB) return no;
+  }
+  // no end with a step after it, on the record that is left
+  if (ends.some((x) => (endStepLeft(res, x) ?? -Infinity) >= CLEAN_STEP_DB)) return no;
+  // (fiber from display m `from` to the end of the record: two medians a quarter of the stretch long)
+  const minLs = Math.max(10 * W, 1000, 32 * dx);
+  const fiberFrom = (from: number): boolean | null => {
+    const Ls = Math.min(lastM - from, Math.max(minLs, (lastM - from) / 2));
+    if (Ls < minLs) return null;
+    const v1 = levelBetween(res, lastM - Ls, lastM - 0.75 * Ls, false), v2 = levelBetween(res, lastM - 0.25 * Ls, lastM + dx, false);
+    if (v1 === null || v2 === null) return null;
+    const se = Math.SQRT2 * 1.2533 * sd / Math.sqrt(Math.max(1, (0.25 * Ls) / dx));
+    return v1 - v2 >= Math.max((fiber.nominalDbKm / 2) * (0.75 * Ls) / 1000, 3 * se);
+  };
+  // the last fall: walking back from the end of the record, a window standing CLEAN_STEP_DB over the lowest level after it
+  const Lw = Math.max(8 * dx, 2 * W), slope = (2 * fiber.nominalDbKm) / 1000;
+  const start = res.x0M + Math.max(4 * W, 16 * dx);
+  const xs: number[] = [], vs: number[] = [];
+  for (let a = start; a + Lw <= lastM - kT * dx; a += Lw / 2) {
+    const v = levelBetween(res, a, a + Lw, false);
+    if (v !== null) { xs.push(a); vs.push(v); }
+  }
+  let minV = T, minX = lastM - (kT * dx) / 2, fallFrom: number | null = null, fallLevel = 0;
+  for (let k = vs.length - 1; k >= 0; k--) {
+    const c = xs[k] + Lw / 2;
+    if (vs[k] - minV > CLEAN_STEP_DB + slope * Math.max(0, minX - c)) { fallFrom = c; fallLevel = vs[k]; break; }
+    if (vs[k] < minV) { minV = vs[k]; minX = c; }
+  }
+  if (fallFrom === null) return { lit: fiberFrom(start) === true, fallM: null, fiberAfterFall: false };
+  // where it falls: the first short median past the window over it that stands END_STEP_DB under that window
+  const m = Math.max(4, Math.ceil(W / (4 * dx)));
+  let fallX = fallFrom;
+  for (let i = Math.max(0, Math.floor((fallFrom - res.x0M) / dx)); i + m <= n; i++) {
+    if (median(res.trace, i, i + m) < fallLevel - END_STEP_DB) { fallX = res.x0M + i * dx; break; }
+  }
+  const fallM = Math.min(lastM, Math.max(fallFrom, fallX - W / 2));
+  return { lit: false, fallM, fiberAfterFall: fiberFrom(fallM + 2 * W) === true };
+}
+
 /** Analyze a parsed .sor file. */
 export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedTrace & { agreement?: Agreement } {
   meter.left = ANALYSIS_WORK;
@@ -1634,33 +1742,36 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
     if (sorEnd) endM = sorEnd.xM;
     else if (engEnd && !(an?.warnings ?? []).some((w: string) => /End not found/.test(w))) endM = engEnd.xM;
   }
-  // ── The end of the record when the trace never comes down to the noise floor (the range set shorter than the fiber).
-  // The floor estimate is then the trace's own last samples (levels.ts estimateFloor: tailIsNoise false), so the samples
-  // prove no light against a floor and show no fall to one. The light is seen to the end of the record and no further,
-  // and one trace cannot tell a break there from a fiber that goes on: the end of the light is the end of the record,
-  // flagged end-of-record and end-unconfirmed (src/trace/continuity.ts: cannot tell, never reaches and never a break on
-  // it). That covers no end on the trace, an end at the edge of the record (within max(4 W, 50 m) of its last sample), an
-  // end further back with the trace going on past it (light-continues, as a marker set early on a fiber with a floor),
-  // and an OTDR end past the last sample (not seen on the trace). Any end with a clean drop after it (cleanEndAt: 3 dB
-  // from the level before it to the lowest after it) shows a floor on the record after all, and the trace is read as before.
+  // ── The end of the record when the trace is still lit there (the range set shorter than the fiber). The light is
+  // seen to the end of the record and no further, and one trace cannot tell a break there from a fiber that goes on:
+  // the end of the light is the end of the record, flagged end-of-record and end-unconfirmed (src/trace/continuity.ts:
+  // cannot tell, never reaches and never a break on it). readRecordEnd decides it on the samples alone (the floor
+  // estimate is the trace's own last samples when the record ends lit). That covers no end on the trace, an end at the
+  // last sample (within max(4 W, 50 m)), an end further back with the trace going on past it (light-continues, as a marker
+  // set early on a fiber with a floor), and an OTDR end past the last sample (not seen on the trace). The trace's endM
+  // stays null, as for any trace whose end is not seen, so the readers of a fiber end (the cable batch, the comparisons,
+  // the grade's far end) see none; the end-of-record event carries where the light is last seen. A trace with no end
+  // found that drops near the end of the record, too close to it to tell a floor from fiber after the drop, gets its end
+  // at the drop instead: unconfirmed unless the step reads clean (cleanEndAt).
   const lastSampleM = res.x0M + (res.n - res.levels.padSamples - 1) * dx;
   /** where the light is last seen when that is the end of the record (display m), else null */
   let recordEndM: number | null = null;
-  if (!res.levels.tailIsNoise && res.levels.floorClipDb === null) {
+  {
     const ends = merged0.filter((e) => e.type === 'end' && !e.flags.includes('beyond-end'));
     const inRecord = ends.filter((e) => e.xM <= lastSampleM + tolSame);
-    if (!inRecord.some((e) => cleanEndAt(res, e.xM))) {
-      const addRecordEnd = () => {
-        const ev: TraceEvent = { id: `eng-${eEv.length + 1}`, source: 'engine', index: eEv.length + 1, xM: lastSampleM, type: 'end', lossDb: null, reflDb: null, saturated: false, attBeforeDbPerKm: null, flags: ['engine-only', 'end-of-record', 'end-unconfirmed'] };
-        eEv.push(ev);
-        merged0.push(ev);
-        merged0.sort((a, b) => a.xM - b.xM || (a.source === 'sor' ? -1 : 1));
-        engEnd = ev;
-        endM = lastSampleM;
-        recordEndM = lastSampleM;
-      };
-      // (an OTDR end past the stored trace: no sample shows light there, the trace is seen only to the end of the record)
-      const past = ends.find((e) => e.source === 'sor' && e.xM > lastSampleM + tolSame) ?? null;
+    const read = readRecordEnd(res, fiberSlope, inRecord.map((e) => e.xM));
+    // (an OTDR end past the stored trace: no sample shows light there)
+    const past = ends.find((e) => e.source === 'sor' && e.xM > lastSampleM + tolSame) ?? null;
+    const addEnd = (x: number, flags: string[]): TraceEvent => {
+      const ev: TraceEvent = { id: `eng-${eEv.length + 1}`, source: 'engine', index: eEv.length + 1, xM: x, type: 'end', lossDb: null, reflDb: null, saturated: false, attBeforeDbPerKm: null, flags: ['engine-only', ...flags] };
+      eEv.push(ev);
+      merged0.push(ev);
+      merged0.sort((a, b) => a.xM - b.xM || (a.source === 'sor' ? -1 : 1));
+      engEnd = ev;
+      return ev;
+    };
+    if (read.lit) {
+      const addRecordEnd = () => { addEnd(lastSampleM, ['end-of-record', 'end-unconfirmed']); endM = lastSampleM; recordEndM = lastSampleM; };
       if (past) addFlag(past, 'end-not-seen-on-trace');
       const le = inRecord.find((e) => e.source === 'sor') ?? inRecord[0] ?? null;
       if (!le) {
@@ -1682,6 +1793,14 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
         if (sorEnd && inRecord.includes(sorEnd)) sorEnd = null;
         addRecordEnd();
       }
+    } else if (read.fallM !== null && !inRecord.length) {
+      // no end found, and the trace drops near the end of the record: the light is last seen at the drop
+      if (past) addFlag(past, 'end-not-seen-on-trace');
+      // (clean when the step after it reads clean and the trace after it does not run on at a fiber's slope)
+      const x = read.fallM, clean = cleanEndAt(res, x) && !read.fiberAfterFall;
+      addEnd(x, ['end-near-record-end', ...(clean ? [] : ['end-unconfirmed'])]);
+      endM = x;
+      if (!clean) warn(`The trace falls at ${fm(x)}, ${fm(lastSampleM - x)} before the end of the record (${fm(lastSampleM)}): too little of the record is left past it to show the noise floor, so this trace cannot confirm that the light ends there. Shoot again with a longer range (1.5 to 2 times the fiber length).`);
     }
   }
   if (sorEnd && engEnd && !sorEnd.flags.includes('end-not-seen-on-trace')) {
@@ -1768,15 +1887,18 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
     events: merged,
     sorEvents: sEv,
     engineEvents: eEv,
-    endM,
+    // (a lit record's end is not seen: the end-of-record event carries where the light is last seen)
+    endM: recordEndM !== null ? null : endM,
     totalLossDb,
     launch,
     noiseFloorDb: Number.isFinite(res.floorDb) ? res.floorDb : null,
     warnings,
     ...(endTail ? { endTail } : {}),
     ...(endFrom ? { endFrom } : {}),
-    ...(outOfWork ? { lightProvenToM: res.x0M, lightProvenAtM: res.x0M } : proof ? { lightProvenToM: proof.toM, lightProvenAtM: proof.atM } : {}),
-    ...(rises.length && !outOfWork ? { lightReflectedAtM: rises[rises.length - 1], lightRisesM: rises } : {}),
+    // (a record that ends lit has no floor on it: the floor estimate is its own last samples, so neither the backscatter
+    // nor a reflection proves light against it; continuity.ts then never reads reaches on it)
+    ...(outOfWork ? { lightProvenToM: res.x0M, lightProvenAtM: res.x0M } : proof && recordEndM === null ? { lightProvenToM: proof.toM, lightProvenAtM: proof.atM } : {}),
+    ...(rises.length && !outOfWork && recordEndM === null ? { lightReflectedAtM: rises[rises.length - 1], lightRisesM: rises } : {}),
     agreement: {
       sorEvents: sEv.length, comparable: sorComparable, confirmed: matchedSor,
       engineOnly: eEv.filter((e) => e.flags.includes('engine-only') && !e.flags.includes('not-reproduced')).length,
@@ -1786,7 +1908,7 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
   // Where the samples first stand at the noise floor after the end of the light (design point 3: a break is a fall
   // to the floor, judged at the latest the end can be; continuity.ts latestEndM)
   const le = lightEndOf(out);
-  if (le && Number.isFinite(res.floorDb)) {
+  if (le && Number.isFinite(res.floorDb) && recordEndM === null) {
     const x = seenToM(out, le);
     out.endFloor = { endM: x, floorM: floorAfter(res, x).atM };
   }
@@ -1810,6 +1932,8 @@ function trust(e: TraceEvent): string {
   return 'Found by the independent analysis only: the OTDR\'s event table does not list it, so treat it with more caution.';
 }
 function endWhy(e: TraceEvent): string {
+  // (the end of a record that ends before the trace reaches the noise floor: where the light is last seen, not an end of the fiber)
+  if (e.flags.includes('end-of-record')) return `The record ends at ${describe(e)} before the trace reaches the noise floor: the light is seen to the end of the record, and the end of the fiber is not seen.`;
   const refl = e.reflDb !== null || e.saturated;
   const r = e.reflDb;
   const kind = !refl ? 'no spike there means a shattered or stretched break (or a bend tight enough to kill the light)'
