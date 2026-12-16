@@ -23,7 +23,7 @@ import { DEFAULT_PROFILE_ID, listProfiles, ProfileError, resolveProfile, type Co
 import { defineSpan, SpanError, type Span } from '../span/span.js';
 import type { ManualEventRecord, StoredTrace } from '../store.js';
 import { continuityAt, endRange, farRangeWords, findFault, pointRange } from './finding.js';
-import { lightEndOf, recordEndsLit, seenToM } from '../trace/continuity.js';
+import { lightEndOf, seenToM } from '../trace/continuity.js';
 import { cleanList, cleanText } from './sanitize.js';
 import { checkTraceId, getStored, launchOf, ServiceError, traceNotFound, viewOf } from './service.js';
 import type { ServiceCtx } from './types.js';
@@ -293,18 +293,6 @@ export async function gradeStored(s: StoredTrace, a: GradeArgs = {}): Promise<Gr
         ? { ...g, pass: false, notGraded: true, summary: 'NOT GRADED: the far end is not confirmed on this trace.', reasons: [why] }
         : { ...g, pass: false, summary: 'FAIL: the fiber ends short of its expected length (break).', reasons: [why, ...g.reasons].slice(0, 8) };
     }
-  } else if (recordEndsLit(t)) {
-    // With no expected length, a record that ends before the trace reaches the noise floor shows no end of the fiber at
-    // all (src/trace/analyze.ts): the span runs to the end of the record, which is not the fiber's far end. Cannot tell:
-    // not graded, unless checks fail, which stay a FAIL and say the end is not seen.
-    const end = lightEndOf(t);
-    const launchM = launchOf(t);
-    const at = end ? fmtDist(seenToM(t, end) - launchM) : null;
-    const basis = launchM > 0 ? ' past the end of the launch cable' : '';
-    const why = `The record ends${at ? ` at ${at}${basis}` : ''} before the trace reaches the noise floor: the end of the fiber is not seen on this trace. Shoot again with a longer range (1.5 to 2 times the fiber length).`;
-    g = g.pass
-      ? { ...g, continuity: 'cannot_tell', pass: false, notGraded: true, summary: 'NOT GRADED: the end of the fiber is not seen on this trace.', reasons: [why] }
-      : { ...g, continuity: 'cannot_tell', reasons: [...g.reasons, why].slice(0, 8) };
   }
   const findings = shotQuality(t, s.sor, { span, ...(a.group_index !== undefined ? { cableGroupIndex: a.group_index } : {}) });
   return { stored: s, span, grade: g, quality: { worst: worstSeverity(findings), findings } };
@@ -566,8 +554,7 @@ export async function fiberFile(ctx: ServiceCtx, traceId: string, format: FiberF
   const m = t.meta;
   const nameParts = [m.cableId, m.fiberId, `${m.wavelengthNm}nm`];
   if (format === 'sor') {
-    // (the analysis's marker at the end of a record that ends lit is not an event on the fiber: it is not written back)
-    const events = t.events.filter((e) => e.type !== 'front' && e.role !== 'ghost' && !(e.source === 'engine' && e.flags.includes('end-of-record'))).map((e) => ({ ...e, role: e.role ?? null }));
+    const events = t.events.filter((e) => e.type !== 'front' && e.role !== 'ghost').map((e) => ({ ...e, role: e.role ?? null }));
     let bytes: Uint8Array;
     try {
       bytes = sorWithEvents(s.sor, events);

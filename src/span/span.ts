@@ -353,11 +353,6 @@ export function defineSpan(t: AnalyzedTrace, opts: SpanOptions = {}): Span {
     inside.push(e);
   }
   for (const e of inside) {
-    // (the end of a record that ends before the trace reaches the noise floor is where the record stops, not a break)
-    if (e.type === 'end' && e.flags.includes('end-of-record') && end.cable && brokenAtM === null) {
-      warn(`The record ends at ${fm(e.xM)} (${e.id}), before the receive cable start at ${fm(end.xM)}, and the trace is still on the fiber there: the range is shorter than the span, so the span loss cannot be measured to the receive cable. Shoot again with a longer range (1.5 to 2 times the fiber length).`);
-      continue;
-    }
     if (e.type === 'end' && end.cable && brokenAtM === null) {
       brokenAtM = e.xM;
       warn(`The trace ends at ${fm(e.xM)} (${e.id}), inside the span and before the receive cable: the fiber is broken there, or the receive cable start is wrong. The span loss cannot be measured past the break.`);
