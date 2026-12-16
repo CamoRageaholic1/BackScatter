@@ -1006,7 +1006,8 @@ interface RecordEndRead {
  *   stay down past it;
  * - the trace falls as fiber does over its last stretch (half the record, at least 10 pulse widths and 250 m) and over
  *   the last quarter of it: at least half the nominal slope, and by more than three times the noise of the levels
- *   compared. A floor is flat, however smooth.
+ *   compared. A floor is flat, however smooth. A rise in the stretch that stands out of the trace's other falls (a
+ *   gainer, a section of other fiber) is added back with the fiber's fall over it, so it does not hide that fall.
  * A fall found on the way (fallM) is where the light is last seen at the fiber's level, CLEAN_STEP_DB over the last
  * samples.
  */
@@ -1089,14 +1090,35 @@ function readRecordEnd(res: SorEngineResult, fiber: FiberSlope, ends: number[]):
   if (fallFrom === null) {
     // (fiber to the end: medians a quarter of the last stretch long, the first quarter against the last and the third
     // against the last, each by more than three times their noise: the trace still falls over the last quarter, so a
-    // floor after a drop, flat however smooth, is not fiber)
+    // floor after a drop, flat however smooth, is not fiber. A step up between them is an event on the fiber (a gainer,
+    // a reflection's tail, a section of other fiber), not a floor, so it does not count against the fall: medians an
+    // eighth of the stretch long, and a rise between two of them is added back, with the fall the fiber would have shown
+    // in that eighth (the median fall from eighth to eighth, at most the rise again), when it stands out of the other
+    // falls: more than three times the medians' noise and five times the falls' own spread (their median deviation).
+    // Noise on a floor zigzags, so its falls spread as much as its rises and nothing is added back)
     const Ls = Math.min(lastM - start, Math.max(minLs, (lastM - start) / 2));
     if (Ls < minLs) return no;
     const v1 = levelBetween(res, lastM - Ls, lastM - 0.75 * Ls, false), v2 = levelBetween(res, lastM - 0.25 * Ls, lastM + dx, false);
     const v3 = levelBetween(res, lastM - 0.5 * Ls, lastM - 0.25 * Ls, false);
     if (v1 === null || v2 === null || v3 === null) return no;
     const se = Math.SQRT2 * 1.2533 * sd / Math.sqrt(Math.max(1, (0.25 * Ls) / dx)), half = fiber.nominalDbKm / 2000;
-    return { lit: v1 - v2 >= Math.max(half * 0.75 * Ls, 3 * se) && v3 - v2 >= Math.max(half * 0.25 * Ls, 3 * se), fallM: null, lastStretchM };
+    const u: number[] = [], seU = Math.SQRT2 * 1.2533 * sd / Math.sqrt(Math.max(1, Ls / (8 * dx)));
+    for (let i = 0; i < 8; i++) u.push(levelBetween(res, lastM - Ls + (i * Ls) / 8, lastM - Ls + ((i + 1) * Ls) / 8 + (i === 7 ? dx : 0), false) ?? Number.NaN);
+    const falls = u.slice(0, 7).map((v, i) => v - u[i + 1]), fMed = median(falls);
+    const spread = 1.4826 * median(falls.map((f) => Math.abs(f - fMed))), dMed = Math.max(0, fMed);
+    const risesFrom = (from: number): number => {
+      let s = 0;
+      for (let i = from; i < 7 && falls.every(Number.isFinite); i++) {
+        const rise = -falls[i];
+        if (rise > 3 * seU && fMed + rise > 5 * spread) s += rise + Math.min(dMed, rise);
+      }
+      return s;
+    };
+    return {
+      lit: v1 - v2 + risesFrom(0) >= Math.max(half * 0.75 * Ls, 3 * se) && v3 - v2 + risesFrom(4) >= Math.max(half * 0.25 * Ls, 3 * se),
+      fallM: null,
+      lastStretchM,
+    };
   }
   // where it falls: the first short median past the window over it that stands END_STEP_DB under that window
   const m = Math.max(4, Math.ceil(W / (4 * dx)));

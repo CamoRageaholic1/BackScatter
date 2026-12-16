@@ -10,6 +10,9 @@
  * - M2: no end is added at a reflection near the end of a lit record.
  * - The sweep: the engine's simulator with the range set short of the fiber (0.3 to 0.9 of it) over far-end reflectance,
  *   pulse and wavelength is always cannot tell; the same shots at 1.5 and 2 times the fiber reach their end and pass.
+ * - L1: a gainer (or a section of other fiber) in the last half of a lit record does not make it read as reaching.
+ * - L2: a very smooth lit record is not read as clipped at its own last samples.
+ * - What the stays-down rule changed on smooth floors and fades, with the answers before it.
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
@@ -55,6 +58,15 @@ const healthy = (n: number, seed: number, at: number): Uint8Array => {
   return sor(100, 1, s);
 };
 const F = (len: number) => ({ t: 'fiber', len });
+/** a lit 12 km record at 100 ns and 1 m (seed 21, 0.2 dB/km), gDb brighter from `from` to `to`: a gainer the OTDR
+ *  listed (and the loss back at `to`, a section of other fiber, when `to` is inside the record) */
+const gained = (from: number, gDb: number, to = Infinity): Uint8Array => {
+  const r = rng(21), s: number[] = [];
+  for (let i = 0; i < 12000; i++) s.push(i < 5 ? -10 : -20 - 0.0002 * i + (i > from && i < to ? gDb : 0) + (r() - 0.5) * 0.02);
+  const ev: Ev[] = [{ distanceM: from, spliceLossDb: -gDb, reflectanceDb: null, slopeDbPerKm: 0.2, isEnd: false, kind: 'nonreflective' }];
+  if (to < 12000) ev.push({ distanceM: to, spliceLossDb: gDb, reflectanceDb: null, slopeDbPerKm: 0.2, isEnd: false, kind: 'nonreflective' });
+  return sor(100, 1, s, ev);
+};
 
 const ctx = testCtx({}, defaultDeps(testConfig({})));
 const idOf = async (b: Uint8Array): Promise<string> => (await analyzeBytes(ctx, b, 'final.sor')).stored.id;
@@ -198,4 +210,68 @@ describe('the sweep: the engine\'s simulator with the range short of the fiber i
       assert.deepEqual(wrong, []);
     });
   }
+});
+
+describe('L1: a gainer on a lit record does not make it read as reaching', () => {
+  const cases: Array<{ name: string; bytes: () => Uint8Array }> = [
+    // (281304f and 2eb4e96: reaches, PASS)
+    { name: 'G1: a 0.6 dB gainer at 8 km of a 12 km record', bytes: () => gained(8000, 0.6) },
+    // (control: cannot tell on 281304f and 2eb4e96 too)
+    { name: 'G2: a 0.3 dB gainer at 8 km', bytes: () => gained(8000, 0.3) },
+    // in the last quarter of the stretch (2eb4e96: reaches, PASS; 281304f: cannot tell)
+    { name: 'a 0.3 dB gainer at 10.6 km', bytes: () => gained(10600, 0.3) },
+    { name: 'a 1 dB gainer at 11.3 km, in the last eighth', bytes: () => gained(11300, 1) },
+    { name: 'a section of other fiber, 0.3 dB brighter, from 10 km to 11.5 km', bytes: () => gained(10000, 0.3, 11500) },
+  ];
+  for (const c of cases) it(`${c.name}: cannot tell, never reaches or PASS`, () => assertLit(c.bytes(), 20000));
+});
+
+describe('L2: a very smooth lit record is not read as clipped at its own last samples', () => {
+  // (the simulator's noise is about 0.002 dB, so many of the last samples sit within 0.0015 dB of the record's minimum;
+  // 281304f read that minimum as a display floor and answered reaches. 2eb4e96 already answers cannot tell)
+  const Fg = (len: number) => ({ t: 'fiber', len, type: 'G652D' });
+  for (const pulseNs of [100, 300]) {
+    it(`U4: simShot 500 m launch fiber, a -50 dB connector, 6 km in all, ${pulseNs} ns, a 3 km range: cannot tell`, () =>
+      assertLit(simShot({ elements: [Fg(500), { t: 'connector', loss: 0.2, refl: -50 }, Fg(5500), { t: 'end', refl: -65 }] }, { lambda: 1550, pulseNs, seed: 4, rangeM: 3000 }).bytes, 6000));
+  }
+});
+
+describe('what the stays-down rule changed on smooth floors and fades, with the answers before it', () => {
+  it('a break at 0.99 of a 4 km record into a smooth floor, no marker: an end at the drop, not past it (41c4e30 and 281304f: no end, reaches at 8 km)', async () => {
+    const r = rng(12118), s: number[] = [];
+    for (let i = 0; i < 4000; i++) s.push(i < 5 ? -10 : i < 3960 ? -20 - 0.0002 * i + (r() - 0.5) * 0.02 : -35.8 + (r() - 0.5) * 0.3);
+    const t = (await getStored(ctx, await idOf(sor(100, 1, s)))).trace;
+    assert.ok(t.endM !== null && Math.abs(t.endM - 3960) <= 15, short(t.events));
+    assert.ok(t.events.some((e) => e.type === 'end' && e.flags.includes('end-near-record-end')), short(t.events));
+    assert.equal(continuityOf(t, 8000), 'cannot_tell');
+    assert.equal(continuityOf(t, 3960), 'reaches');
+  });
+  /** a 12 km record at 100 ns whose fiber fades at 3 dB/km into a -45 dB floor (+/- 0.15 dB), from about 8.3 km */
+  const fade3 = (marker: boolean): Uint8Array => {
+    const r = rng(12100), s: number[] = [];
+    for (let i = 0; i < 12000; i++) {
+      if (i < 5) { s.push(-10); continue; }
+      const fib = -20 - 0.003 * i + (r() - 0.5) * 0.02;
+      s.push(Math.max(fib, -45 + (r() - 0.5) * 0.3));
+    }
+    return sor(100, 1, s, marker ? [END(8300)] : []);
+  };
+  for (const [marker, atM] of [[false, 7837], [true, 8300]] as const) {
+    it(`a fade at 3 dB/km into a floor${marker ? ', the OTDR\'s marker at 8.3 km' : ''}: the end at ${atM} m, as on 41c4e30 (281304f: a lit record, light continues)`, async () => {
+      const t = (await getStored(ctx, await idOf(fade3(marker)))).trace;
+      assert.ok(t.endM !== null && Math.abs(t.endM - atM) <= 5, short(t.events));
+      assert.ok(!t.events.some((e) => e.flags.some((f) => f === 'end-of-record' || f === 'light-continues')), short(t.events));
+    });
+  }
+  it('a fade at 8 dB/km into a noisy floor (+/- 0.75 dB): the end at 2.93 km, not a lit record (the floor\'s zigzag is not a gainer)', async () => {
+    const r = rng(6100), s: number[] = [];
+    for (let i = 0; i < 6000; i++) {
+      if (i < 5) { s.push(-10); continue; }
+      const fib = -20 - 0.008 * i + (r() - 0.5) * 0.02;
+      s.push(Math.max(fib, -45 + (r() - 0.5) * 1.5));
+    }
+    const t = (await getStored(ctx, await idOf(sor(100, 1, s)))).trace;
+    assert.ok(t.endM !== null && Math.abs(t.endM - 2930) <= 5, short(t.events));
+    assert.ok(!t.events.some((e) => e.flags.includes('end-of-record')), short(t.events));
+  });
 });
