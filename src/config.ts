@@ -1283,7 +1283,8 @@ function adminsReachable(s: GateSettings, issues: string[]): void {
     : s.cloudflare ? [s.cloudflare.issuer]
     : s.iap ? [IAP_ISSUER]
     : [...(s.entra ? [ENTRA_ISSUER(s.entra.tenant)] : []), ...(s.google ? [GOOGLE] : [])];
-  const google = issuers === null || issuers.includes(GOOGLE) || issuers.includes(IAP_ISSUER);
+  // An exact match against each issuer (not a substring of a URL).
+  const google = issuers === null || issuers.some((i) => i === GOOGLE || i === IAP_ISSUER);
   const names = (issuers ?? []).join(', ');
   for (const a of s.roles.admins) {
     if (a.kind === 'google' && !google) {

@@ -121,13 +121,15 @@ jobs:
         run: |
           docker run --rm --entrypoint apk "$IMG" info -v | sort
           docker run --rm --entrypoint node "$IMG" -p "'node ' + process.versions.node + ', openssl ' + process.versions.openssl + ', zlib ' + process.versions.zlib"
+      # The copies go to the runner's temp folder, outside the checkout, so the repository scan below reads only the
+      # repository (a copy of the image's node_modules in the checkout is not skipped as node_modules is).
       - name: The image's SBOM lists exactly the packages in the image
         run: |
-          docker run --rm --entrypoint cat "$IMG" /app/sbom.cdx.json > sbom.cdx.json
+          docker run --rm --entrypoint cat "$IMG" /app/sbom.cdx.json > "$RUNNER_TEMP/sbom.cdx.json"
           cid="$(docker create "$IMG")"
-          docker cp "$cid:/app/node_modules" image_node_modules
+          docker cp "$cid:/app/node_modules" "$RUNNER_TEMP/image_node_modules"
           docker rm "$cid"
-          node scripts/check-sbom.mjs sbom.cdx.json image_node_modules
+          node scripts/check-sbom.mjs "$RUNNER_TEMP/sbom.cdx.json" "$RUNNER_TEMP/image_node_modules"
       - name: The command line tool runs in the image
         run: docker run --rm --read-only --tmpfs /tmp "$IMG" bsx help
       - name: The service starts in the image and asks for a key
