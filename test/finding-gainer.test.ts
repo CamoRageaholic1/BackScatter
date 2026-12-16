@@ -15,6 +15,7 @@ import { defaultDeps } from '../src/tools/deps.js';
 import { describeEvent, findFault } from '../src/tools/finding.js';
 import { analyzeBytes, makeAnalyzer } from '../src/tools/service.js';
 import type { ServiceCtx } from '../src/tools/types.js';
+import { ctxOver } from './service-doubles.js';
 
 let dir = '';
 let cases: EvalCase[] = [];
@@ -26,7 +27,7 @@ before(() => {
   const config = loadConfig({ AUTH_MODE: 'apikey', API_KEYS: 'k'.repeat(40), LOG_LEVEL: 'silent' });
   const deps = defaultDeps(config);
   const store = new TraceStore({ ttlMs: 3600_000, maxEntries: 100, maxBytes: 1 << 30, persistDir: null, analyze: makeAnalyzer(deps), sweepIntervalMs: 0 });
-  ctx = { config, store, deps, owner: 'test' };
+  ctx = ctxOver(config, store, deps, 'test');
 });
 after(() => rmSync(dir, { recursive: true, force: true }));
 

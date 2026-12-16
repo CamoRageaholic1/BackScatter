@@ -75,8 +75,12 @@ export interface GradeResult {
   wavelengthNm: number;
   fiberMode: FiberMode;
   connectorKind: ConnectorKind;
-  /** overall fiber result: every graded check passes */
+  /** overall fiber result: at least one check was graded and every graded check passes */
   pass: boolean;
+  /** no check could be graded (for example no limits at this wavelength and no events in the span): not a PASS */
+  notGraded?: true;
+  /** with an expected length (gradeTrace): reaches, break, or cannot_tell (src/trace/continuity.ts) */
+  continuity?: 'reaches' | 'break' | 'cannot_tell';
   summary: string;
   /** the failing checks' reasons, or one line saying why it passes */
   reasons: string[];
@@ -323,15 +327,21 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
 
   const graded = checks.filter((c) => c.pass !== null);
   const failed = graded.filter((c) => c.pass === false);
-  const pass = failed.length === 0;
-  const reasons = pass
+  // Nothing graded is not a pass: "PASS: 0 checks" would tell a tech a fiber is good on no evidence.
+  const notGraded = graded.length === 0;
+  const pass = !notGraded && failed.length === 0;
+  const reasons = notGraded
+    ? [`No check could be graded against ${profile.name} at ${lam} nm (${checks.length ? 'every check lacked a value or a limit' : 'no limits at this wavelength and no events in the span'}${notes.length ? `; ${notes.length} note(s)` : ''}): the fiber is not graded.`]
+    : pass
     ? [`All ${graded.length} graded checks pass against ${profile.name} at ${lam} nm${notes.length ? ` (${notes.length} note(s): some items were not graded)` : ''}.`]
     : failed.map((c) => c.why);
-  const summary = pass
+  const summary = notGraded
+    ? `NOT GRADED: no check could be graded against ${profile.name} at ${lam} nm.`
+    : pass
     ? `PASS: ${graded.length} checks against ${profile.name} at ${lam} nm.`
     : `FAIL: ${failed.length} of ${graded.length} checks fail against ${profile.name} at ${lam} nm: ${failed.slice(0, 3).map((c) => `${c.name}${c.xM !== undefined ? ' at ' + fm(c.xM) : ''} ${c.value !== null ? f2(c.value) : 'n/a'} ${c.unit}${c.limit !== null ? ' (limit ' + f2(c.limit) + ')' : ''}`).join('; ')}${failed.length > 3 ? '; ...' : ''}.`;
   return {
     profile: { id: profile.id, name: profile.name }, wavelengthNm: lam, fiberMode: mode, connectorKind: kindDefault,
-    pass, summary, reasons, notes, checks, events: eventGrades, budget,
+    pass, ...(notGraded ? { notGraded: true as const } : {}), summary, reasons, notes, checks, events: eventGrades, budget,
   };
 }

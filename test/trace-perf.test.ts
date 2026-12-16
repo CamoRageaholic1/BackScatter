@@ -7,7 +7,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseSor, SorParseError, MAX_KEY_EVENTS, MAX_SAMPLES } from '../src/sor/parse.js';
 import { writeSor } from '../src/sor/write.js';
-import { analyzeTrace, pickFaultEvent } from '../src/trace/analyze.js';
+import { analyzeTrace, lastAnalysisWork, pickFaultEvent } from '../src/trace/analyze.js';
+import { continuityOf } from '../src/trace/continuity.js';
+import { defaultDeps } from '../src/tools/deps.js';
+import { findFault } from '../src/tools/finding.js';
+import { analyzeBytes } from '../src/tools/service.js';
+import { testConfig, testCtx } from './service-doubles.js';
 import type { SorWriteInput } from '../src/contract.js';
 
 const BUDGET_MS = 2000;
@@ -84,5 +89,90 @@ test('worst-case noise: white noise, noise over a slope, and a clipped floor', (
     timed(`white noise n=${n}`, writeSor(base(w, dx, pulse)));
     const s = new Float32Array(n).map((_, i) => Math.max(-65, -20 - 0.0002 * i * dx + 5 * (r() - 0.5)));
     timed(`noisy slope n=${n}`, writeSor(base(s, dx, pulse)));
+  }
+});
+
+// The parse review's H2 (round fifteen): the walk-back over the reflections before the end, the echo searches and the
+// reflection proof cost what the file's author chose (6.3 s for 87 KB). A comb of "saturated" -20 dB events, each a
+// reflection in the samples when bumpDb is set, before a reflective end halfway along the record.
+function reflectionComb(o: { n: number; dx: number; pulseNs: number; events: number; bumpDb: number }): Uint8Array {
+  const r = rng(5), W = (o.pulseNs * 0.299792458) / (2 * 1.4682), endM = (o.n * o.dx) / 2, iEnd = Math.round(endM / o.dx);
+  const bs = (i: number) => -15 - 0.0015 * i * o.dx;
+  const y = new Float32Array(o.n);
+  for (let i = 0; i < o.n; i++) y[i] = i < iEnd ? bs(i) + 0.02 * (r() - 0.5) : i < iEnd + Math.round((1.1 * W) / o.dx) ? -8 : -60 + 0.5 * (r() - 0.5);
+  const gap = (endM - 500 - 5 * W) / Math.max(1, o.events - 1);
+  const evs: SorWriteInput['events'] = [];
+  for (let j = 0; j < o.events; j++) {
+    const x = 500 + j * gap;
+    if (x >= endM - W) break;
+    evs.push({ distanceM: x, spliceLossDb: 0.01, reflectanceDb: -20, slopeDbPerKm: 0.2, isEnd: false, kind: 'saturated' });
+    if (!o.bumpDb) continue;
+    const c = Math.round(x / o.dx);
+    for (let i = c; i < Math.min(iEnd, c + Math.round((4 * W) / o.dx)); i++) {
+      const u = (i - c) * o.dx;
+      y[i] = Math.max(y[i], bs(i) + (u < W ? o.bumpDb : o.bumpDb * Math.exp(-(u - W) / (0.3 * W))));
+    }
+  }
+  evs.push({ distanceM: endM, spliceLossDb: 0, reflectanceDb: -14.7, slopeDbPerKm: 0.2, isEnd: true, kind: 'reflective' });
+  return writeSor(base(y, o.dx, o.pulseNs, evs));
+}
+
+/**
+ * The review's crafted file, case for case (K = 165 is its 87 KB file): backscatter falling 1.5 dB/km, faster than fiber,
+ * so no backscatter proof, and K saturated -20 dB table events within 200 pulse widths of the end, each read for a tail
+ * that covers it; no reflection in the samples.
+ */
+function reviewH2(K: number): Uint8Array {
+  const r = rng(7), n = 40000, endI = 20000, y = new Float32Array(n);
+  for (let i = 0; i < n; i++) y[i] = i < endI ? -15 - 0.0015 * i + 0.005 * (r() - 0.5) : i < endI + 1100 ? -8 : -60 + 3 * (r() - 0.5);
+  y[0] = -5; y[1] = -5; y[2] = -6;
+  const evs: SorWriteInput['events'] = Array.from({ length: K }, (_, j) => ({ distanceM: 500 + (j * (endI - 5500)) / K, spliceLossDb: 0.01, reflectanceDb: -20, slopeDbPerKm: 0.2, isEnd: false, kind: 'saturated' as const }));
+  evs.push({ distanceM: endI, spliceLossDb: 0, reflectanceDb: -14, slopeDbPerKm: 0.2, isEnd: true, kind: 'reflective' });
+  return writeSor(base(y, 1, 10000, evs));
+}
+
+test('the review\'s crafted file: 165 and 999 table events before a reflective end, 10 us: the work grows little with them (6.6 s and 237 s before)', () => {
+  // (measured in the analysis' work units (analyze.ts lastAnalysisWork), not on the clock, so a loaded machine does not
+  // fail it: 3.2 M units at 165 events and 34 M at 999 on this commit, about 37,000 for each added event, the echo searches'
+  // pairs mostly; a wall-clock ceiling stays only as a backstop)
+  const b165 = reviewH2(165);
+  assert.equal(b165.length, 87511);
+  const at = (bytes: Uint8Array): { work: number; ms: number } => { const t0 = Date.now(); analyzeTrace(parseSor(bytes)); return { work: lastAnalysisWork(), ms: Date.now() - t0 }; };
+  const a = at(b165), b = at(reviewH2(MAX_KEY_EVENTS - 1));
+  console.log(`the review's file: 165 events ${a.work} units (${a.ms} ms), 999 events ${b.work} units (${b.ms} ms)`);
+  // (a full reading at 999 events, well inside the bound, and each of the 834 added events under 50,000 units)
+  assert.ok(b.work < 50_000_000, `999 events spend ${b.work} units`);
+  assert.ok((b.work - a.work) / 834 < 50_000, `each added event spends ${((b.work - a.work) / 834).toFixed(0)} units`);
+  assert.ok(a.ms < 10 * BUDGET_MS && b.ms < 10 * BUDGET_MS, `${a.ms} ms and ${b.ms} ms`);
+});
+
+test('999 reflections in the samples before the end, 10 us at 0.5 m (the echo searches were cubic in them: 282 s)', () => {
+  timed('999 reflections, 10 us', reflectionComb({ n: 200000, dx: 0.5, pulseNs: 10000, events: 999, bumpDb: 10 }));
+});
+
+test('past the analysis\' work bound the reading stops, says so, and proves no light: cannot tell, at low confidence', async () => {
+  const bytes = reflectionComb({ n: 400000, dx: 0.1, pulseNs: 20000, events: 999, bumpDb: 20 });
+  timed('999 reflections, 20 us at 0.1 m', bytes);
+  const t = analyzeTrace(parseSor(bytes));
+  assert.ok(t.warnings.some((w) => /more reflections than the analysis can read/.test(w)), t.warnings.join(' | '));
+  assert.equal(t.lightReflectedAtM, undefined);
+  const end = (t.events ?? []).find((e) => e.type === 'end' && e.flags.includes('end-unconfirmed'));
+  assert.ok(end, 'the end is not confirmed');
+  assert.notEqual(continuityOf(t, (400000 * 0.1) / 2), 'reaches');
+  // (and the answer never gains confidence from the reading it did not finish)
+  const ctx = testCtx({}, defaultDeps(testConfig({})));
+  const st = (await analyzeBytes(ctx, bytes, 'bound.sor')).stored;
+  const f = await findFault(ctx, { traceId: st.id, expectedLengthM: (400000 * 0.1) / 2 });
+  assert.equal(f.confidence, 'low');
+  assert.notEqual(f.grade?.pass, true);
+  // (the review's case: at 100 ns over 1 M samples the bound is hit and the pick, the first reflection read as a launch
+  // cable's end, read medium)
+  const b2 = reflectionComb({ n: 1_000_000, dx: 0.25, pulseNs: 100, events: 999, bumpDb: 15 });
+  const st2 = (await analyzeBytes(ctx, b2, 'bound2.sor')).stored;
+  assert.ok(st2.trace.warnings.some((w) => /more reflections than the analysis can read/.test(w)), 'the bound is hit');
+  for (const exp of [(1_000_000 * 0.25) / 2, 600, 40]) {
+    const f2 = await findFault(ctx, { traceId: st2.id, expectedLengthM: exp });
+    assert.equal(f2.confidence, 'low', `expected ${exp} m`);
+    assert.notEqual(f2.grade?.pass, true);
   }
 });

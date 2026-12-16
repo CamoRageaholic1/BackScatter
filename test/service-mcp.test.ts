@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { checkPng } from '../src/report/png.js';
+import { DIG_SAFE_LINE } from '../src/report/text.js';
 import { existsSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { join, resolve } from 'node:path';
@@ -65,6 +66,7 @@ describe('MCP over Streamable HTTP (/mcp)', () => {
       const ld = payload(l);
       assert.equal(ld.finding.event_id, 'sor-3');
       assert.equal(ld.finding.past_launch_m, 400);
+      assert.equal(ld.next_steps.at(-1), DIG_SAFE_LINE, 'the 811 line closes the next steps, written by code');
       assert.ok(l.structuredContent, 'structured content too');
       const bad = await c.callTool({ name: 'find_fault', arguments: { trace_id: 'ffffffffffffffff' } });
       assert.equal(bad.isError, true);
@@ -144,6 +146,52 @@ describe('MCP over stdio (real modules)', { skip: REAL_MODULES ? false : 'SOR / 
       assert.ok(typeof payload(f).finding.past_launch_m === 'number');
     } finally {
       await c.close();
+    }
+  });
+});
+
+describe('analyze_trace: launch_m with a stored trace (whole-branch audit, tools finding 6)', () => {
+  it('trace_id with launch_m is refused with a clear message, not silently ignored; each alone still works', async () => {
+    const { callTool } = await import('../src/tools/defs.js');
+    const { analyzeBytes } = await import('../src/tools/service.js');
+    const { testCtx } = await import('./service-doubles.js');
+    const ctx = testCtx();
+    const { stored } = await analyzeBytes(ctx, fakeSor({ comment: 'launch' }), 'l.sor');
+    const both = await callTool('analyze_trace', { trace_id: stored.id, launch_m: 120 }, ctx, 'mcp');
+    assert.equal(both.ok, false);
+    assert.ok(!both.ok && both.code === 'invalid_request', JSON.stringify(both));
+    assert.ok(!both.ok && /launch_m applies only when a file is read \(sor_base64 or file_path\)/.test(both.error), JSON.stringify(both));
+    assert.equal((await callTool('analyze_trace', { trace_id: stored.id }, ctx, 'mcp')).ok, true);
+    assert.equal((await callTool('analyze_trace', { sor_base64: Buffer.from(fakeSor({ comment: 'launch-2' })).toString('base64'), launch_m: 120 }, ctx, 'mcp')).ok, true);
+  });
+});
+
+describe('compare_traces over MCP keeps its summary a sentence (whole-branch audit, tools finding 8)', () => {
+  it('bidirectional: summary is the sentence, the comparison figures are summary_figures', async () => {
+    const { defaultDeps } = await import('../src/tools/deps.js');
+    const { simShot, reverseLink } = await import('../src/multi/sim.js');
+    const config = testConfig({ RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000' });
+    const app = await buildApp({ config, deps: defaultDeps(config), logger: false });
+    const auth = { authorization: `Bearer ${KEY}` };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const link = { elements: [{ t: 'fiber', len: 1000 }, { t: 'splice', loss: 0.2 }, { t: 'fiber', len: 2000 }, { t: 'end', refl: -30 }] } as any;
+    try {
+      const ids: string[] = [];
+      for (const [n, s] of [['ab', simShot(link, { lambda: 1550, seed: 3 })], ['ba', simShot(reverseLink(link), { lambda: 1550, seed: 4 })]] as const) {
+        const r = await app.inject({ method: 'POST', url: `/v1/traces?name=${n}.sor`, headers: { ...auth, 'content-type': 'application/octet-stream' }, payload: Buffer.from(s.bytes) });
+        assert.equal(r.statusCode, 201, r.body);
+        ids.push(r.json().id);
+      }
+      const r = await app.inject({ method: 'POST', url: '/mcp', headers: { ...auth, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, payload: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'compare_traces', arguments: { kind: 'bidirectional', a: ids[0], b: ids[1] } } } });
+      assert.equal(r.statusCode, 200, r.body);
+      const out = r.json().result as { isError?: boolean; structuredContent: Record<string, unknown>; content: Array<{ text: string }> };
+      assert.ok(!out.isError, out.content[0]?.text);
+      assert.equal(typeof out.structuredContent.summary, 'string', JSON.stringify(out.structuredContent.summary));
+      assert.match(String(out.structuredContent.summary), /comparison of/);
+      assert.equal(typeof out.structuredContent.summary_figures, 'object');
+      assert.equal(JSON.parse(out.content[0].text).summary, out.structuredContent.summary);
+    } finally {
+      await app.close();
     }
   });
 });

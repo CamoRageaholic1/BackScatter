@@ -4,9 +4,10 @@
  */
 import type { FaultPick, TraceEvent } from '../contract.js';
 import type { StoredTrace } from '../store.js';
-import type { FaultFinding } from './finding.js';
+import { farRangeWords, pointRange, type FaultFinding } from './finding.js';
 import { fmtDist, reunitText } from '../units.js';
 import { cleanList, cleanText, round, untrustedBlock } from './sanitize.js';
+import { endAllowance, hiddenShortfall, lightEndOf, notSeenOnTrace, proofShortfall, seenToM, unresolvedShortfall, reachesByReflectionAlone } from '../trace/continuity.js';
 
 export const MAX_EVENTS = 24;
 
@@ -90,6 +91,15 @@ export function findingNumbers(f: FaultFinding): Record<string, unknown> {
     past_launch_m: round(f.point.pastLaunchM, 1),
     launch_m: round(f.point.launchM, 1),
     plus_minus_m: round(f.point.plusMinusM, 1),
+    // a one-sided stretch the break can be in, with the shot's +/- at each side (absent when it is the plain +/-)
+    ...(pointRange(f.point) ? {
+      range_from_m: round(pointRange(f.point)!.fromM, 1),
+      range_to_m: round(pointRange(f.point)!.toM, 1),
+      range_near_past_launch_m: round((f.point.rangeNearM ?? f.point.displayM) - f.point.launchM, 1),
+      range_far_past_launch_m: round((f.point.rangeFarM ?? f.point.displayM) - f.point.launchM, 1),
+      // (when the far side is where the samples first stand at the noise floor, less the +/-: that place)
+      ...(f.point.rangeFloorM !== undefined ? { range_floor_past_launch_m: round(f.point.rangeFloorM - f.point.launchM, 1) } : {}),
+    } : {}),
     loss_db: round(e.lossDb, 2),
     refl_db: round(e.reflDb, 1),
   };
@@ -115,7 +125,8 @@ export function compactFinding(f: FaultFinding): { summary: string; data: Record
     outcome: f.outcome,
     outcome_means: OUTCOME_MEANS[f.outcome],
     finding: findingNumbers(f),
-    why_this_event: cleanText(f.fault.why, 300),
+    // a cannot-tell answer also says the far side of its range, in the words the fiber PDF and the cable use (one source)
+    why_this_event: cleanText(f.continuity === 'cannot_tell' ? `${f.fault.why} ${farRangeWords(f.point)}` : f.fault.why, 420),
     confidence: f.confidence,
     grade: f.grade,
     worst_quality_finding: f.quality,
@@ -125,6 +136,51 @@ export function compactFinding(f: FaultFinding): { summary: string; data: Record
   if (f.fiberEndPastLaunchM !== null) data.fiber_end_past_launch_m = round(f.fiberEndPastLaunchM, 1);
   if (f.expectedLengthM !== null) data.expected_length_m = round(f.expectedLengthM, 1);
   if (f.reachesExpected !== null) data.reaches_expected_length = f.reachesExpected;
+  // reaches, break, or cannot_tell: the trace does not show the far end, and it is not a break either (never PASS)
+  if (f.continuity !== null) data.continuity = f.continuity;
+  const le = lightEndOf(t);
+  // cannot tell because the shortfall is inside what the pulse cannot resolve: the numbers for the words
+  const band = f.continuity === 'cannot_tell' && f.expectedLengthM !== null ? unresolvedShortfall(t, f.point.launchM + f.expectedLengthM) : null;
+  const hidden = f.continuity === 'cannot_tell' && f.expectedLengthM !== null ? hiddenShortfall(t, f.point.launchM + f.expectedLengthM) : null;
+  // cannot tell because the samples prove light only short of an end that is itself at the expected length
+  const proofShort = f.continuity === 'cannot_tell' && f.expectedLengthM !== null ? proofShortfall(t, f.point.launchM + f.expectedLengthM) : null;
+  if (proofShort) {
+    data.proven_only_to_past_launch_m = round(proofShort.provenToM - f.point.launchM, 1);
+    data.proof_end_reflective = proofShort.reflective;
+  }
+  if (hidden) {
+    data.hidden_from_past_launch_m = round(hidden.fromM - f.point.launchM, 1);
+    data.hidden_length_m = round(hidden.toM - hidden.fromM, 1);
+    data.pulse_ns = t.meta.pulseNs;
+  }
+  if (band) {
+    data.unresolved_shortfall_m = round(band.shortM, 1);
+    data.unresolved_last_m = round(band.pulseM, 1);
+    data.pulse_ns = t.meta.pulseNs;
+  }
+  // with an expected length: where the trace shows the light ending (the end a shortfall is measured from),
+  // and, for a fiber that reaches only by the allowance for records that are a little off, that allowance
+  if (f.expectedLengthM !== null && le) {
+    const expEnd = f.point.launchM + f.expectedLengthM, seen = seenToM(t, le);
+    data.light_ends_past_launch_m = round(seen - f.point.launchM, 1);
+    // the event table's own end of fiber, for the sentence that names it beside where the light ends (review 10:
+    // the named event is not always the table's end)
+    const tableEnd = t.events.find((e) => e.source === 'sor' && (e.type === 'end' || e.flags.includes('otdr-end-marker')));
+    if (tableEnd) data.table_end_past_launch_m = round(tableEnd.xM - f.point.launchM, 1);
+    // reaching shown by a reflection alone, past where the backscatter is lost
+    // (and the allowance is measured from the reflection, not from where the trace's end is placed)
+    const byRefl = reachesByReflectionAlone(t, expEnd) && t.lightReflectedAtM !== undefined;
+    if (byRefl) {
+      data.reached_by_reflection_past_launch_m = round(t.lightReflectedAtM! - f.point.launchM, 1);
+      if (t.lightProvenToM !== undefined) data.backscatter_seen_to_past_launch_m = round(t.lightProvenToM - f.point.launchM, 1);
+    }
+    const a = endAllowance(t, expEnd), from = byRefl ? t.lightReflectedAtM! : seen;
+    if (f.continuity === 'reaches' && expEnd - from > a.plusMinusM) {
+      data.short_of_expected_m = round(expEnd - from, 1);
+      data.records_allowance_m = round(a.recordsM, 1);
+    }
+  }
+  if (f.continuity === 'cannot_tell' && le && (notSeenOnTrace(le) || le.flags.includes('end-unconfirmed'))) data.far_end_not_confirmed = true;
   if (f.alternatives.length) {
     data.alternatives = f.alternatives.map((a) => ({ event_id: a.event.id, type: a.event.type, display_m: round(a.event.xM, 1), past_launch_m: round(a.pastLaunchM, 1), why: cleanText(a.why, 160) }));
   }

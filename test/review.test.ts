@@ -200,6 +200,15 @@ describe('AI second opinion: the model call', () => {
     await assert.rejects(reviewTrace(ctx, { traceId: id }, { model: 'review-slow', deadlineMs: 500 }), (e: unknown) => e instanceof ServiceError && e.status === 504 && e.code === 'review_timeout');
     mock.failNext(5, 500);
     await assert.rejects(reviewTrace(ctx, { traceId: id }, { model: 'review-good' }), (e: unknown) => e instanceof ServiceError && e.status === 502 && e.code === 'review_failed');
+    // the status only: the provider's own error text never reaches the caller (whole-branch audit, tools finding 7)
+    mock.failNext(5, 500);
+    await assert.rejects(reviewTrace(ctx, { traceId: id }, { model: 'review-good' }), (e: unknown) => {
+      assert.ok(e instanceof ServiceError);
+      assert.equal(e.message, 'The AI second opinion failed (HTTP 500).');
+      assert.match(e.logFields?.provider_error ?? '', /status 500/);
+      assert.doesNotMatch(e.logFields?.provider_error ?? '', /scripted/);
+      return true;
+    });
     mock.failNext(0);
   });
 
@@ -208,10 +217,10 @@ describe('AI second opinion: the model call', () => {
     const id = await upload(ctx);
     const strip = (v: unknown) => JSON.stringify(v, (k, x) => (k === 'latencyMs' || k === 'ms' ? 0 : x)); // timings only
     const before = strip(await deterministicAsk(ctx, { traceId: id, expectedLengthM: 400 }));
-    const viewBefore = JSON.stringify(getStored(ctx, id).trace, (k, x) => (k === 'result' ? undefined : x));
+    const viewBefore = JSON.stringify((await getStored(ctx, id)).trace, (k, x) => (k === 'result' ? undefined : x));
     for (const m of ['review-good', 'review-injection', 'review-flood', 'review-verdict']) await reviewTrace(ctx, { traceId: id }, { model: m });
     assert.equal(strip(await deterministicAsk(ctx, { traceId: id, expectedLengthM: 400 })), before);
-    assert.equal(JSON.stringify(getStored(ctx, id).trace, (k, x) => (k === 'result' ? undefined : x)), viewBefore);
+    assert.equal(JSON.stringify((await getStored(ctx, id)).trace, (k, x) => (k === 'result' ? undefined : x)), viewBefore);
   });
 });
 
@@ -236,7 +245,7 @@ describe('AI second opinion: validation helpers', () => {
   it('checkObservations: range, snapping, merging and the cap', async () => {
     const ctx = testCtx();
     const id = await upload(ctx);
-    const sn = snapperOf(getStored(ctx, id), 1);
+    const sn = snapperOf(await getStored(ctx, id), 1);
     const o = (x: number, extra: Record<string, unknown> = {}) => ({ kind: 'other' as const, x_m: x, from_m: null, to_m: null, near_event_id: null, severity: 'info' as const, confidence: 'low' as const, check_next: 'Look again.', rationale: 'Something here.', ...extra });
     const r = checkObservations([o(-1), o(1e7), o(NaN), o(1302), o(1305, { severity: 'likely' }), o(500), o(500.4), ...Array.from({ length: 12 }, (_, i) => o(1600 + i * 100))], sn);
     assert.equal(r.dropped.reasons.out_of_range, 3);
@@ -425,5 +434,65 @@ describe('AI second opinion: the mock eval', () => {
     assert.equal(rep.summary.invalidPasses, 0);
     assert.equal(rep.summary.askIdentical, rep.summary.askCompared);
     assert.equal(rep.rows.length, 24); // 12 scripts x 2 traces
+  });
+});
+
+describe('AI second opinion: a refusal of the measure pool after the provider answered (tools recheck F-A)', () => {
+  const auth = (k = KEY) => ({ authorization: `Bearer ${k}` });
+  it('answers 200 with the observations unmeasured and a code-written warning, and writes one review audit record', async () => {
+    const { REVIEW_UNMEASURED } = await import('../src/agent/review.js');
+    const lines: string[] = [];
+    const busy = { ...fakeDeps(), sampleJob: async () => { throw new ServiceError(503, 'measure_busy', 'Too many measurements are running right now. Retry in a few seconds.'); } };
+    const app = await buildApp({ config: testConfig({ ...reviewEnv({ ANTHROPIC_REVIEW_MODEL: 'review-good' }), RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000' }), deps: busy, logger: false, auditStream: { write: (l: string) => void lines.push(l) } });
+    try {
+      const up = await app.inject({ method: 'POST', url: '/v1/traces', headers: { ...auth(), 'content-type': 'application/octet-stream' }, payload: Buffer.from(fakeSor()) });
+      const r = await app.inject({ method: 'POST', url: `/v1/traces/${up.json().id}/review`, headers: auth(), payload: {} });
+      assert.equal(r.statusCode, 200, r.body);
+      const body = r.json() as { observations: Array<{ measured?: { method: string } }>; warnings?: string[] };
+      assert.ok(body.observations.length >= 1);
+      assert.ok(!body.observations.some((o) => o.measured?.method === '5-point LSA'), 'no splice reading was made');
+      assert.ok((body.warnings ?? []).includes(REVIEW_UNMEASURED), JSON.stringify(body.warnings));
+      const reviews = lines.map((l) => JSON.parse(l) as Record<string, unknown>).filter((x) => x.action === 'review');
+      assert.equal(reviews.length, 1, 'one audit record');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('the readings wait a few seconds for a worker, and a spot withdrawn at that deadline counts as refused (tools recheck Low 1)', async () => {
+    const { REVIEW_UNMEASURED } = await import('../src/agent/review.js');
+    const { GAINERS_QUEUE_MS } = await import('../src/tools/finding.js');
+    const deadlines: Array<number | undefined> = [];
+    const withdrawn = {
+      ...fakeDeps(),
+      sampleJob: async (_s: unknown, _h: string, job: { op: string; calls?: unknown[] }, info: { deadlineMs?: number }) => {
+        deadlines.push(info.deadlineMs);
+        return { op: 'measure' as const, outcomes: (job.calls ?? []).map(() => ({ ok: false as const, error: { name: 'ServiceError', status: 503, code: 'measure_busy', message: 'Not measured: this measurement waited 5 s for a free measure worker. Retry in a few seconds.' }, units: 0 })) };
+      },
+    };
+    const ctx = { ...ctxWith({ ANTHROPIC_REVIEW_MODEL: 'review-good' }), deps: withdrawn } as unknown as ServiceCtx;
+    const id = await upload(ctx);
+    const r = await reviewTrace(ctx, { traceId: id }, { model: 'review-good' });
+    assert.ok(deadlines.length >= 1, 'the readings were posted');
+    assert.ok(deadlines.every((d) => d === GAINERS_QUEUE_MS), JSON.stringify(deadlines));
+    assert.ok((r.warnings ?? []).includes(REVIEW_UNMEASURED), JSON.stringify(r.warnings));
+    assert.ok(!r.observations.some((o) => o.measured?.method === '5-point LSA'));
+  });
+
+  it('a review that fails after the provider was called is audited too (502 review_failed)', async () => {
+    const lines: string[] = [];
+    const app = await buildApp({ config: testConfig({ ...reviewEnv({ ANTHROPIC_REVIEW_MODEL: 'review-good' }), RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000' }), deps: fakeDeps(), logger: false, auditStream: { write: (l: string) => void lines.push(l) } });
+    try {
+      const up = await app.inject({ method: 'POST', url: '/v1/traces', headers: { ...auth(), 'content-type': 'application/octet-stream' }, payload: Buffer.from(fakeSor()) });
+      mock.failNext(50, 500);
+      const r = await app.inject({ method: 'POST', url: `/v1/traces/${up.json().id}/review`, headers: auth(), payload: {} });
+      mock.failNext(0);
+      assert.equal(r.statusCode, 502, r.body);
+      const reviews = lines.map((l) => JSON.parse(l) as Record<string, unknown>).filter((x) => x.action === 'review');
+      assert.deepEqual(reviews.map((x) => x.status), ['review_failed']);
+    } finally {
+      mock.failNext(0);
+      await app.close();
+    }
   });
 });

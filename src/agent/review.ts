@@ -22,21 +22,26 @@ import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import { reviewAvailable } from '../config.js';
 import type { SorFile, TraceEvent } from '../contract.js';
-import { spliceLoss } from '../measure/measure.js';
 import type { PlotImage } from '../report/trace-png.js';
 import type { StoredTrace } from '../store.js';
 import { compactEvent } from '../tools/compact.js';
-import { findFault } from '../tools/finding.js';
+import { findFault, GAINERS_QUEUE_MS } from '../tools/finding.js';
 import { plotInputOf, renderPlotCached } from '../tools/plot.js';
 import { cleanText, round, untrustedBlock } from '../tools/sanitize.js';
-import { allEvents, getStored, resolutionM, ServiceError } from '../tools/service.js';
+import { allEvents, getStored, resolutionM, sameStoredTrace, ServiceError, traceNotFound } from '../tools/service.js';
 import type { ServiceCtx } from '../tools/types.js';
+import { measureCalls } from '../tools/workbench.js';
 import { currentUnits, fmtDist, withDefaultUnits } from '../units.js';
 import { createAnthropicClient } from './anthropic.js';
 import { withRetry } from './client.js';
 import { TruncatedError, withBudget } from './driver.js';
+import { providerErrorKind } from './loop.js';
+import { cleanReviewText, quotesFileText, storedFileGrams } from './model-text.js';
 import { buildReviewText, REPAIR_MESSAGE, REVIEW_CONFIDENCES, REVIEW_KINDS, REVIEW_SCHEMA, REVIEW_SEVERITIES, REVIEW_SYSTEM_PROMPT } from './review-prompt.js';
 import type { ReviewImage, ReviewObservation, ReviewResult } from './types.js';
+
+// The cleaner lives in model-text.ts (the model's note uses it too); these names stay importable from here.
+export { cleanReviewText, dropDispositionClauses, dropSpaceBeforePunct, fileTextGrams, quotesFileText } from './model-text.js';
 
 export const MAX_OBSERVATIONS = 8;
 const MAX_EVENTS_IN_TEXT = 40;
@@ -56,6 +61,8 @@ export interface ReviewOptions {
   model?: string;
   /** aborts the run (the HTTP client went away) */
   signal?: AbortSignal;
+  /** told just before each call to the provider (the route audits a review that reached the provider on every path) */
+  onProviderCall?: () => void;
   /** total time budget; default REVIEW_DEADLINE_MS */
   deadlineMs?: number;
   /**
@@ -81,31 +88,6 @@ const ObservationIn = z.object({
 export const ReviewOutput = z.object({ observations: z.array(ObservationIn).max(200) });
 type ObsIn = z.infer<typeof ObservationIn>;
 
-const NUM = String.raw`[-+~]?\d[\d,]*(?:\.\d+)?`;
-/** a number with a distance unit (also pixels, a proxy for a distance) */
-const DISTANCE_RE = new RegExp(String.raw`${NUM}\s*(?:-\s*)?(?:kilomet(?:er|re)s?|met(?:er|re)s?|km|feet|foot|ft|miles?|mi|yards?|yd|pixels?|px|m)(?![\w])`, 'gi');
-/** a number with a loss or level unit */
-const VALUE_RE = new RegExp(String.raw`${NUM}\s*(?:dB\s*/\s*km|dBm|dB)(?![\w])`, 'gi');
-/** verdict wording */
-const VERDICT_RE = /\b(?:pass(?:es|ed|ing)?|fail(?:s|ed|ing|ures?)?|verdicts?|(?:with)?in spec(?:ification)?|out of spec(?:ification)?)\b/gi;
-
-/** Remove each run of whitespace that sits right before one of , . ; : ! ? (a scan, so a long run of spaces is linear). */
-export function dropSpaceBeforePunct(s: string): string {
-  let out = '';
-  let i = 0;
-  while (i < s.length) {
-    if (!/\s/.test(s[i])) {
-      out += s[i++];
-      continue;
-    }
-    let j = i;
-    while (j < s.length && /\s/.test(s[j])) j++;
-    if (j >= s.length || !',.;:!?'.includes(s[j])) out += s.slice(i, j);
-    i = j;
-  }
-  return out;
-}
-
 /** The text between the first pair of triple backticks, minus an optional "json" tag and the whitespace after it; '' when there is no pair. */
 export function fencedBody(t: string): string {
   const open = t.indexOf('```');
@@ -116,42 +98,6 @@ export function fencedBody(t: string): string {
   if (t.startsWith('json', a)) a += 4;
   while (a < close && /\s/.test(t[a])) a++;
   return t.slice(a, close);
-}
-
-/** Clean model text for the page: no control characters or em dashes, no distances or losses, no verdict words. */
-export function cleanReviewText(v: unknown, max: number, fallback: string): string {
-  let s = cleanText(v, max * 2);
-  s = s.replace(DISTANCE_RE, '[distance removed]').replace(VALUE_RE, '[value removed]').replace(VERDICT_RE, '');
-  s = dropSpaceBeforePunct(s)
-    .replace(/([,;:])\1+/g, '$1')
-    .replace(/\s+/g, ' ')
-    .replace(/^[\s,.;:!?-]+/, '')
-    .trim();
-  s = cleanText(s, max);
-  return s.replace(/[A-Za-z]/g, '').length === s.length || s.length < 3 ? fallback : s;
-}
-
-const words = (t: string) => cleanText(t, 2000).toLowerCase().match(/[a-z0-9]+/g) ?? [];
-const grams = (w: string[], n = 5) => {
-  const out = new Set<string>();
-  for (let i = 0; i + n <= w.length; i++) out.add(w.slice(i, i + n).join(' '));
-  return out;
-};
-
-/**
- * Does the model's text copy text from the file? Five words in a row from an untrusted field count. That
- * text is replaced by a fixed sentence: the model describes the pictures, it does not relay the file.
- */
-export function quotesFileText(text: string, fileGrams: Set<string>): boolean {
-  if (!fileGrams.size) return false;
-  for (const g of grams(words(text))) if (fileGrams.has(g)) return true;
-  return false;
-}
-
-export function fileTextGrams(fields: unknown[]): Set<string> {
-  const out = new Set<string>();
-  for (const f of fields) for (const g of grams(words(String(f ?? '')))) out.add(g);
-  return out;
 }
 
 const SEVERITY_RANK = { info: 0, check: 1, likely: 2 } as const;
@@ -275,19 +221,42 @@ export function checkObservations(list: ObsIn[], sn: Snapper, fileGrams: Set<str
   return { kept, dropped: { count: Object.values(reasons).reduce((a, b) => a + b, 0), reasons }, quoted };
 }
 
-/** The code's measurement at a spot: the event's loss, else a 5-point LSA loss on the samples. */
-function measureAt(stored: StoredTrace, o: CheckedObservation, sn: Snapper): ReviewObservation['measured'] {
-  if (o.event) {
-    const l = o.event.lossDb;
-    return typeof l === 'number' && Number.isFinite(l) ? { loss_db: round(l, 2)!, method: 'event table' } : undefined;
-  }
+/**
+ * The code's measurement at each spot: the event's loss, else a 5-point LSA loss on the samples. The losses run as one
+ * measure job on the entry the review read (in a measure worker when the service has the pool: the hard timeout and the
+ * key's work budget, nothing heavy on the main thread), at most MAX_OBSERVATIONS splices. A spot the splice cannot measure
+ * (a dead zone, the edge of the record, or its tool stopped in its worker) has no measurement; a refusal of the pool
+ * (busy, the key's caps or work budget) fails the review.
+ */
+async function measureAll(ctx: ServiceCtx, stored: StoredTrace, kept: CheckedObservation[], sn: Snapper): Promise<{ measured: Array<ReviewObservation['measured']>; refused: boolean }> {
+  const spots = kept.filter((o) => !o.event);
+  let outcomes: Awaited<ReturnType<typeof measureCalls>> = [];
+  let refused = false;
   try {
-    const r = spliceLoss(stored.sor, o.x_m, { neighbors: sn.events.map((e) => e.xM) });
-    return typeof r.lossDb === 'number' && Number.isFinite(r.lossDb) ? { loss_db: round(r.lossDb, 2)!, method: '5-point LSA' } : undefined;
-  } catch {
-    return undefined;
+    // (a short wait for a worker, as the possible-gainer check: the review holds an ask slot meanwhile)
+    outcomes = spots.length ? await measureCalls(ctx, stored, spots.map((o) => ({ tool: 'splice' as const, x_m: o.x_m })), sn.events.map((e) => e.xM), GAINERS_QUEUE_MS) : [];
+    // a spot that waited past it, or whose client left, is withdrawn (an entry, not a throw): refused as well
+    if (outcomes.some((o) => !o.ok && o.error.code === 'measure_busy')) refused = true;
+  } catch (e) {
+    // the provider has answered already: a busy or rate-limited pool leaves those spots unmeasured, it does not fail the review
+    if (!(e instanceof ServiceError && (e.status === 429 || e.status === 503))) throw e;
+    refused = true;
   }
+  let next = 0;
+  const measured = kept.map((o): ReviewObservation['measured'] => {
+    if (o.event) {
+      const l = o.event.lossDb;
+      return typeof l === 'number' && Number.isFinite(l) ? { loss_db: round(l, 2)!, method: 'event table' } : undefined;
+    }
+    const r = outcomes[next++];
+    const loss = r && r.ok ? r.value.lossDb : undefined;
+    return typeof loss === 'number' && Number.isFinite(loss) ? { loss_db: round(loss, 2)!, method: '5-point LSA' } : undefined;
+  });
+  return { measured, refused };
 }
+
+/** Said when the pool refused the review's own loss readings (code's words). */
+export const REVIEW_UNMEASURED = "The code's own loss readings at these spots could not be made right now (the measuring service was busy or this key's share of it was used), so the observations are shown without them.";
 
 function displayOf(o: CheckedObservation): string {
   const wide = o.to_m - o.from_m > 2.5 * o.tol;
@@ -369,7 +338,7 @@ async function reviewIn(ctx: ServiceCtx, input: ReviewInput, opts: ReviewOptions
   const t0 = Date.now();
   const avail = reviewAvailable(ctx.config);
   if (!avail.available) throw new ServiceError(409, 'review_unavailable', `The AI second opinion is not available here (${avail.reason}).`);
-  const stored = opts.view?.stored ?? getStored(ctx, input.traceId);
+  const stored = opts.view?.stored ?? (await getStored(ctx, input.traceId));
   let faultId: string | null = null;
   let verdict: 'pass' | 'fail' | null = null;
   if (opts.view) {
@@ -377,7 +346,7 @@ async function reviewIn(ctx: ServiceCtx, input: ReviewInput, opts: ReviewOptions
     verdict = opts.view.verdict ?? null;
   } else {
     try {
-      const f = await findFault(ctx, { traceId: stored.id, expectedLengthM: input.expectedLengthM });
+      const f = await findFault(ctx, { traceId: stored.id, expectedLengthM: input.expectedLengthM, stored });
       faultId = f.fault.event.id;
       verdict = f.grade ? (f.grade.pass ? 'pass' : 'fail') : null;
     } catch (err) {
@@ -430,8 +399,11 @@ async function reviewIn(ctx: ServiceCtx, input: ReviewInput, opts: ReviewOptions
   const fail = (err: unknown): never => {
     if (deadline.aborted) throw new ServiceError(504, 'review_timeout', `The AI second opinion took longer than ${Math.round(deadlineMs / 1000)} s.`);
     if (opts.signal?.aborted) throw new ServiceError(499, 'client_closed', 'The client went away.');
+    // the status only: the provider's own error text is not passed on; the log gets its kind (providerErrorKind)
     const status = (err as { status?: number }).status;
-    throw new ServiceError(502, 'review_failed', `The AI second opinion failed${status ? ` (HTTP ${status})` : ''}: ${cleanText((err as Error)?.message, 160)}`);
+    const e = new ServiceError(502, 'review_failed', `The AI second opinion failed${status ? ` (HTTP ${status})` : ''}.`);
+    e.logFields = { provider_error: providerErrorKind(err) };
+    throw e;
   };
 
   const result = (status: ReviewResult['status'], observations: ReviewObservation[], dropped: ReviewResult['dropped']): ReviewResult => {
@@ -441,8 +413,12 @@ async function reviewIn(ctx: ServiceCtx, input: ReviewInput, opts: ReviewOptions
 
   let parsed: z.infer<typeof ReviewOutput> | null = null;
   for (let attempt = 0; attempt < 2 && !parsed; attempt++) {
+    // Immediately before anything about the trace goes out: it must still be there (SECURITY.md: a delete removes it at
+    // once). A review whose trace was deleted or expired since its route read it sends nothing and answers 404.
+    if (!sameStoredTrace(stored, await ctx.repo.get(ctx.principal, stored.id))) throw traceNotFound(ctx, stored.id);
     let msg: Anthropic.Message;
     try {
+      opts.onProviderCall?.();
       msg = await call();
     } catch (err) {
       if (err instanceof TruncatedError) return result('invalid_output', [], { count: 0, reasons: {} });
@@ -471,11 +447,11 @@ async function reviewIn(ctx: ServiceCtx, input: ReviewInput, opts: ReviewOptions
   }
   if (!parsed) return result('invalid_output', [], { count: 0, reasons: {} });
 
-  const m = stored.trace.meta;
-  const fileGrams = fileTextGrams([stored.fileName, m.cableId, m.fiberId, m.locationA, m.locationB, m.operator, m.comment, ...(stored.sor.events ?? []).map((e) => e.comment)]);
+  const fileGrams = storedFileGrams(stored);
   const { kept, dropped } = checkObservations(parsed.observations, sn, fileGrams);
+  const meas = await measureAll(ctx, stored, kept, sn);
   const observations: ReviewObservation[] = kept.map((o, i) => {
-    const measured = measureAt(stored, o, sn);
+    const measured = meas.measured[i];
     return {
       id: `ai-${i + 1}`,
       kind: o.kind,
@@ -491,5 +467,6 @@ async function reviewIn(ctx: ServiceCtx, input: ReviewInput, opts: ReviewOptions
       ...(measured ? { measured } : {}),
     };
   });
-  return result(observations.length ? 'ok' : 'nothing_found', observations, dropped);
+  const out = result(observations.length ? 'ok' : 'nothing_found', observations, dropped);
+  return meas.refused ? { ...out, warnings: [...(out.warnings ?? []), REVIEW_UNMEASURED] } : out;
 }

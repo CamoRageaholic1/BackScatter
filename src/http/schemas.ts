@@ -1,11 +1,20 @@
 /** Request schemas for the REST API (zod). The OpenAPI document is generated from these. */
 import { z } from 'zod';
+import { TERMS_VERSION_RE } from '../web/terms.js';
 
 /** feet or meters for the text and files in the response; numbers stay in meters. Default: DEFAULT_UNITS (ft). Anything else is a 400. */
 export const UnitsField = z.string().describe('ft (feet) or m (meters): the unit of the distances written in the text and files. JSON numbers stay in meters (*_m). Default: the server setting DEFAULT_UNITS (ft).');
 export const UnitsQuery = z.object({ units: UnitsField.optional() });
 
 export const TraceIdParam = z.object({ id: z.string().regex(/^[a-f0-9]{16}$/).describe('Trace id (16 hex characters)') });
+
+/** GET /healthz: liveness with no query, readiness with ?ready=1 (one public path for both, non-negotiable 6). */
+export const HealthzQuery = z.object({
+  ready: z
+    .literal('1')
+    .optional()
+    .describe('1: the readiness check, 200 { ready: true }, or 503 { ready: false } while the service is starting, shutting down, or cannot reach its configured database. Leave it out for the liveness check: 200 { ok: true } while the process answers.'),
+});
 
 export const SamplesQuery = z.object({
   max: z.coerce.number().int().min(100).max(20000).optional().default(4000).describe('Maximum number of min/max bins'),
@@ -21,7 +30,7 @@ export const AskJsonBody = z
   .object({
     trace_id: z.string().regex(/^[a-f0-9]{16}$/),
     note: z.string().max(4000).optional().default(''),
-    expected_length_m: z.number().min(1).max(400000).optional().describe('Expected length of the fiber past the launch cable (m)'),
+    expected_length_m: z.number().min(1).max(400000).nullable().optional().describe('Expected length of the fiber past the launch cable (m). A number replaces the length kept for the trace, null clears it, and without the field the kept one is used.'),
     units: UnitsField.optional(),
     deterministic_only: z.boolean().optional().describe('Skip the AI: return only the deterministic answer (for re-reading it in another unit). Costs no model call.'),
   })
@@ -43,7 +52,7 @@ export const PlotQuery = z.object({
 });
 
 export const ErrorBody = z.object({
-  error: z.object({ code: z.string(), message: z.string(), request_id: z.string(), issues: z.array(z.object({ path: z.string(), message: z.string() })).optional() }),
+  error: z.object({ code: z.string(), message: z.string(), request_id: z.string(), client_request_id: z.string().optional(), issues: z.array(z.object({ path: z.string(), message: z.string() })).optional() }),
 });
 
 // ── the OTDR workbench: labels, hand-added events, cursors, pass/fail, several traces, reports ──
@@ -93,6 +102,7 @@ export const GradeBody = z
     reference_grade_cords: z.boolean().optional(),
     budget_counts: z.object({ connectors: z.number().int().min(0).max(1000).optional(), splices: z.number().int().min(0).max(5000).optional(), splitters: z.number().int().min(0).max(50).optional() }).strict().optional(),
     group_index: z.number().min(1.3).max(1.7).optional().describe('True group index of the cable at this wavelength, from its spec sheet'),
+    expected_length_m: z.number().min(1).max(400000).nullable().optional().describe('Expected length past the launch cable (records): the grade then also answers continuity, and a fiber the trace does not show reaching it is never a PASS. A number replaces the length kept for the trace, null clears it, and without the field the kept one is used.'),
     units: UnitsField.optional(),
   })
   .strict();
@@ -119,7 +129,7 @@ export const CompareBody = z
 export const CableBody = z
   .object({
     trace_ids: z.array(TraceIdStr).min(2).max(432),
-    expected_length_m: z.number().min(1).max(400000).optional(),
+    expected_length_m: z.number().min(1).max(400000).nullable().optional().describe('Expected length past the launch cable for every fiber of the batch (m). A number replaces the length kept for each fiber, null clears it, and without the field each fiber is graded at its own kept length.'),
     profile: ProfileIn.optional(),
     units: UnitsField.optional(),
   })
@@ -131,6 +141,13 @@ const JobIn = z
     company: z.string().max(120).optional(),
     tech: z.string().max(120).optional(),
     date: z.string().max(40).optional(),
+  })
+  .strict();
+
+/** PUT /v1/traces/:id/expected-length: keep (a number) or forget (null) the expected length a person gave for a trace. */
+export const ExpectedLengthBody = z
+  .object({
+    expected_length_m: z.number().min(1).max(400000).nullable().describe('Expected length of the fiber past the launch cable (m), or null to forget the kept one'),
   })
   .strict();
 
@@ -149,3 +166,46 @@ export const ReportQuery = z.object({
   bom: z.enum(['0', '1']).optional().describe('CSV: 1 adds a UTF-8 byte order mark for Excel'),
   units: UnitsField.optional(),
 });
+
+/** POST /v1/terms/accept: the terms version the page showed and the person agreed to (src/web/terms.ts). */
+export const TermsAcceptBody = z
+  .object({
+    version: z.string().max(32).regex(TERMS_VERSION_RE).describe('The terms version shown on the page, e.g. 2026-12-15+a1b2c3d4'),
+  })
+  .strict();
+
+// ── administrators (scope admin; with a database only) ──
+
+const StatsDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+
+export const UsageStatsQuery = z
+  .object({
+    from: StatsDay.optional().describe('First day (UTC), YYYY-MM-DD, inclusive. Default: 29 days before to'),
+    to: StatsDay.optional().describe('Last day (UTC), YYYY-MM-DD, inclusive. Default: today'),
+    group: z.enum(['day', 'week', 'month']).optional().default('day').describe('One row per day, per week (from Monday) or per month'),
+    by: z.enum(['org', 'person']).optional().default('org').describe('org: counts for the organization; person: per person or key as well (needs STATS_PER_PERSON=true, else 409 per_person_stats_off)'),
+  })
+  .strict();
+
+export const OutcomeStatsQuery = z
+  .object({
+    from: StatsDay.optional().describe('First day (UTC), YYYY-MM-DD, inclusive. Default: 29 days before to'),
+    to: StatsDay.optional().describe('Last day (UTC), YYYY-MM-DD, inclusive. Default: today'),
+    by: z.enum(['wavelength', 'pulse']).optional().default('wavelength').describe('One row per wavelength or per pulse width (snapped to the standard OTDR values)'),
+  })
+  .strict();
+
+export const PeopleQuery = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(10000).optional().default(1000).describe('At most this many rows, newest first'),
+    status: z.enum(['active', 'disabled', 'erased']).optional().describe('Only the accounts with this status'),
+  })
+  .strict();
+
+export const PersonParam = z.object({ personId: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/).describe('The account id from GET /v1/admin/people (a lower-case UUID)') });
+
+export const PersonStatusBody = z
+  .object({
+    status: z.enum(['active', 'disabled']).describe('disabled: refused on every request from the next one on (403 account_disabled); active: let in again. An erased account stays erased'),
+  })
+  .strict();

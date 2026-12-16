@@ -7,6 +7,9 @@ import { join } from 'node:path';
 import { loadConfig } from '../src/config.js';
 import { buildApp } from '../src/http/app.js';
 import { defaultDeps } from '../src/tools/deps.js';
+import { simShot } from '../src/multi/sim.js';
+import { loadPage } from './page-dom.js';
+import { KEY as PAGE_KEY, testConfig } from './service-doubles.js';
 
 const js = readFileSync(join(process.cwd(), 'src/web/static/app.js'), 'utf8');
 const queueSource = /\/\/ <queue>([\s\S]*?)\/\/ <\/queue>/.exec(js)?.[1] ?? '';
@@ -14,14 +17,14 @@ it('app.js has the queue markers', () => {
   assert.ok(queueSource, 'queue markers in app.js');
 });
 
-type Item = { qid: number; fileName: string; state: string; err: string | null; note: string; progress: number; tries: number; final: boolean; result: unknown };
+type Item = { qid: number; fileName: string; state: string; err: string | null; note: string; progress: number; tries: number; stalls: number; final: boolean; result: unknown };
 type Ctx = { signal: AbortSignal; progress: (f: number) => void; analyzing: () => void };
 type Queue = {
-  items: Item[]; active: () => number; waiting: () => number; pending: () => number; pausedFor: () => number;
+  items: Item[]; active: () => number; waiting: () => number; pending: () => number; pausedFor: () => number; pausedWhy: () => string;
   add: (f: { name: string; size: number }) => Item; cancel: (i: Item) => void; cancelAll: () => void; retry: (i: Item) => void; remove: (i: Item) => void;
 };
 type Opts = {
-  max?: number; maxTries?: number; check?: (f: { name: string; size: number }) => string | null;
+  max?: number; maxTries?: number; maxStalls?: number; check?: (f: { name: string; size: number }) => string | null;
   send: (it: Item, ctx: Ctx) => Promise<unknown>; setTimer: (f: () => void, ms: number) => number; clearTimer: (t: number) => void;
   onChange?: (items: Item[]) => void; onIdle?: (done: Item[]) => void; onAuthError?: (e: unknown) => void;
   paceMs?: () => number; paceBurst?: number; now?: () => number;
@@ -146,6 +149,17 @@ describe('upload queue: retry-after', () => {
     assert.equal([...r.timers.values()][0]!.ms, 1000);
   });
 
+  it('retries a server that is receiving as many uploads as it can hold (503 uploads_busy), after its Retry-After', async () => {
+    const r = rig();
+    const it = r.q.add(r.file('a.sor'));
+    r.calls[0]!.reject(Object.assign(new Error('The server is receiving as many uploads as it can hold right now.'), { status: 503, code: 'uploads_busy', retryAfter: 5 }));
+    await r.tick();
+    assert.equal(it.state, 'queued', 'waiting to be sent again, not an error');
+    assert.equal([...r.timers.values()][0]!.ms, 5000);
+    r.fire();
+    assert.equal(r.calls.length, 2, 'sent again');
+  });
+
   it('gives up after maxTries and shows the server message', async () => {
     const r = rig({ maxTries: 2 });
     const it = r.q.add(r.file('a.sor'));
@@ -172,6 +186,103 @@ describe('upload queue: retry-after', () => {
     await r.tick();
     assert.equal(seen.length, 1);
     assert.equal(states(r.q), 'error,error,uploading');
+  });
+});
+
+// 408 body_stalled: the server stopped receiving the body (nothing for BODY_STALL_MS, or too slow). A wait, not a failure.
+const stalledErr = () => Object.assign(new Error('The request body stopped arriving (nothing for 30 s), so the request was dropped. Send it again.'), { status: 408, code: 'body_stalled' });
+
+describe('upload queue: a stalled upload (408 body_stalled)', () => {
+  it('is a wait, not an error: the file stays queued with a plain note and goes again after a short wait', async () => {
+    const r = rig();
+    const a = r.q.add(r.file('a.sor'));
+    r.q.add(r.file('b.sor'));
+    r.q.add(r.file('c.sor'));
+    r.calls[0]!.reject(stalledErr());
+    await r.tick();
+    assert.equal(a.state, 'queued', 'waiting to be sent again, not an error');
+    assert.equal(a.err, null);
+    assert.equal(a.note, 'The upload stalled; sending it again in 3 s.');
+    assert.equal(r.q.pausedWhy(), 'stall');
+    assert.equal(r.q.pausedFor(), 3);
+    assert.equal([...r.timers.values()][0]!.ms, 3000);
+    assert.equal(r.calls.length, 2, 'nothing new starts during the wait');
+    r.clock.t += 3000;
+    r.fire();
+    assert.equal(r.q.pausedWhy(), '');
+    assert.equal(r.calls.length, 3);
+    assert.equal(r.calls[2]!.it, a, 'the stalled file goes first');
+    assert.equal(a.note, '');
+    r.calls[2]!.resolve({ id: 'a' });
+    r.calls[1]!.resolve({ id: 'b' });
+    await r.tick();
+    r.calls[3]!.resolve({ id: 'c' });
+    await r.tick();
+    assert.equal(r.idle.length, 1);
+    assert.deepEqual(r.idle[0]!.map((i) => i.fileName).sort(), ['a.sor', 'b.sor', 'c.sor'], 'all three uploaded, none an error');
+  });
+
+  it('does not slow the pace as the server\'s limit does', async () => {
+    const r = rig({ paceMs: () => 1000, paceBurst: 2, max: 2 });
+    const a = r.q.add(r.file('a.sor'));
+    r.q.add(r.file('b.sor'));
+    r.q.add(r.file('c.sor'));
+    r.calls[0]!.reject(stalledErr());
+    await r.tick();
+    r.clock.t += 3000;
+    r.fire();
+    assert.equal(r.calls.length, 3, 'it goes at the end of the wait, with no pace gap after it');
+    assert.equal(r.calls[2]!.it, a);
+    r.calls[1]!.resolve({ id: 'b' });
+    await r.tick();
+    assert.equal(r.calls.length, 4, 'c takes the burst left');
+    r.q.add(r.file('d.sor'));
+    r.calls[2]!.resolve({ id: 'a' });
+    await r.tick();
+    assert.equal([...r.timers.values()][0]!.ms, 1000, 'the gap is as it was (a 429 widens it)');
+  });
+
+  it('after the last try it is an error that names the file, with Retry starting the count again', async () => {
+    const r = rig({ maxStalls: 2 });
+    const a = r.q.add(r.file('fiber-07.sor'));
+    for (let k = 0; k < 3; k++) {
+      r.calls[k]!.reject(stalledErr());
+      await r.tick();
+      if (k < 2) {
+        assert.equal(a.state, 'queued', `stall ${k + 1}: still a wait`);
+        r.fire();
+      }
+    }
+    assert.equal(r.calls.length, 3, 'sent three times in all');
+    assert.equal(a.state, 'error');
+    assert.equal(a.err, 'fiber-07.sor did not upload: it stalled 3 times on the way to the server. Check the network connection, then press Retry.');
+    assert.equal(r.timers.size, 0, 'no wait left');
+    assert.equal(r.idle.length, 1, 'the batch ends');
+    r.q.retry(a);
+    assert.equal(r.calls.length, 4);
+    r.calls[3]!.reject(stalledErr());
+    await r.tick();
+    assert.equal(a.state, 'queued', 'Retry gives it its tries again');
+  });
+
+  it('counts apart from the server\'s limit, and another 408 is an error as before', async () => {
+    const r = rig({ maxStalls: 1, maxTries: 1 });
+    const a = r.q.add(r.file('a.sor'));
+    r.calls[0]!.reject(rateLimited(1));
+    await r.tick();
+    r.fire();
+    r.calls[1]!.reject(stalledErr());
+    await r.tick();
+    assert.equal(a.state, 'queued', 'a stall after a 429 is still a wait');
+    r.fire();
+    r.calls[2]!.reject(stalledErr());
+    await r.tick();
+    assert.equal(a.err, 'a.sor did not upload: it stalled 2 times on the way to the server. Check the network connection, then press Retry.');
+    const b = r.q.add(r.file('b.sor'));
+    r.calls[3]!.reject(Object.assign(new Error('Request Timeout'), { status: 408, code: 'request_timeout' }));
+    await r.tick();
+    assert.equal(b.state, 'error');
+    assert.equal(b.err, 'Request Timeout');
   });
 });
 
@@ -402,5 +513,76 @@ describe('several fixtures through the API at once', () => {
     } finally {
       await app.close();
     }
+  });
+});
+
+// ── the page: a stalled upload through the real app.js (test/page-dom.ts); the server's 408 comes from the test link ──
+describe('page: a stalled upload is sent again', () => {
+  /* eslint-disable-next-line @typescript-eslint/no-explicit-any */
+  const LINK = { elements: [{ t: 'fiber', len: 500 }, { t: 'connector', loss: 0.3, refl: -50 }, { t: 'fiber', len: 1500 }, { t: 'end', refl: -14.7 }] } as any;
+  const shot = simShot(LINK, { lambda: 1550, seed: 11 }, { cableId: 'NF-TEST', fiberId: '1' }).bytes;
+  const stall = { status: 408, json: { error: { code: 'body_stalled', message: 'The request body stopped arriving (nothing for 30 s), so the request was dropped. Send it again.' } } };
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const posts = (page: ReturnType<typeof loadPage>) => page.requests.filter((q) => q.said === 'POST /v1/traces').length;
+  async function withPageApp(run: (a: App) => Promise<void>) {
+    const config = testConfig({ RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000' });
+    const a = await buildApp({ config, deps: defaultDeps(config), logger: false });
+    try { await run(a); } finally { await a.close(); }
+  }
+
+  it('says the upload stalled and is going again, then it uploads and opens', async () => {
+    await withPageApp(async (a) => {
+      let stalls = 1;
+      const page = loadPage(a, PAGE_KEY, { link: (m, url) => (m === 'POST' && url === '/v1/traces' && stalls-- > 0 ? stall : undefined) });
+      await page.settle();
+      page.upload('slow.sor', shot);
+      await page.settle();
+      const list = page.byId('session-list').textContent;
+      assert.match(list, /slow\.sor\s*Queued\s*The upload stalled; sending it again in 3 s\./, list);
+      assert.doesNotMatch(list, /Error|stopped arriving/, 'not shown as a failure');
+      assert.match(page.byId('drop-sub').textContent, /^Waiting \d s, then a stalled upload goes again\. 1 file left\.$/);
+      await sleep(3200);
+      await page.settle();
+      assert.equal(posts(page), 2, 'sent again once');
+      assert.equal(page.byId('trace-file').textContent, 'slow.sor', 'it uploaded and opened');
+      assert.doesNotMatch(page.byId('session-list').textContent, /stalled/);
+    });
+  });
+
+  it('a refusal that can change (409 quota_exceeded) keeps Retry; a file that is not a trace gets none (review finding, 2026-12-15)', async () => {
+    await withPageApp(async (a) => {
+      const quota = { status: 409, json: { error: { code: 'quota_exceeded', message: 'You keep the most traces allowed. Delete some, then upload again.' } } };
+      const page = loadPage(a, PAGE_KEY, { link: (m, url) => (m === 'POST' && url === '/v1/traces' ? quota : undefined) });
+      await page.settle();
+      page.upload('full.sor', shot);
+      await page.settle();
+      assert.match(page.byId('session-list').textContent, /full\.sor\s*Error/);
+      assert.ok(page.byId('session-list').all().some((e) => e.getAttribute('aria-label') === 'Retry full.sor'), 'Retry is offered after a quota refusal');
+    });
+    await withPageApp(async (a) => {
+      const page = loadPage(a, PAGE_KEY);
+      await page.settle();
+      page.upload('notes.sor', new TextEncoder().encode('not an otdr file'));
+      await page.settle();
+      assert.match(page.byId('session-list').textContent, /notes\.sor\s*Error/);
+      assert.ok(!page.byId('session-list').all().some((e) => e.getAttribute('aria-label') === 'Retry notes.sor'), 'no Retry for a file the server cannot read');
+    });
+  });
+
+  it('after the last try the row is an error that names the file, with Retry', async () => {
+    await withPageApp(async (a) => {
+      const page = loadPage(a, PAGE_KEY, { link: (m, url) => (m === 'POST' && url === '/v1/traces' ? stall : undefined) });
+      await page.settle();
+      page.upload('dead.sor', shot);
+      for (let k = 0; k < 2; k++) {
+        await page.settle();
+        await sleep(3200);
+      }
+      await page.settle();
+      assert.equal(posts(page), 3, 'sent three times in all');
+      const list = page.byId('session-list').textContent;
+      assert.match(list, /dead\.sor\s*Error\s*dead\.sor did not upload: it stalled 3 times on the way to the server\. Check the network connection, then press Retry\./, list);
+      assert.ok(page.byId('session-list').all().some((e) => e.getAttribute('aria-label') === 'Retry dead.sor'), 'Retry is offered');
+    });
   });
 });

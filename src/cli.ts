@@ -9,6 +9,8 @@
  *   bsx mcp
  *   bsx eval make|run|baseline|mock [models...] [--api chat|responses] [--provider anthropic] [--limit n] [--filter text]
  *   bsx eval review mock|run [models...] [--limit n]
+ *   bsx db migrate|status
+ *   bsx stats usage|outcomes [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--group day|week|month] [--by org|person|wavelength|pulse]
  */
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -16,7 +18,9 @@ import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { ask } from './agent/index.js';
 import { ConfigError, loadConfig, loadDotEnv, type Config } from './config.js';
+import { principalFor } from './principal.js';
 import { TraceStore } from './store.js';
+import { MemoryTraceRepo } from './trace-repo.js';
 import { compactTrace } from './tools/compact.js';
 import { defaultDeps } from './tools/deps.js';
 import { cleanText, round } from './tools/sanitize.js';
@@ -54,6 +58,15 @@ const USAGE = `bsx: OTDR .sor in, the fault along the fiber out.
   bsx eval review mock                             the AI second opinion against scripted adversarial models
   bsx eval review run [model ...] [--limit n]      the AI second opinion on seeded and clean traces, real models
                                                    on the Anthropic API (default claude-sonnet-5-5 claude-opus-5-5)
+  bsx db migrate                                   apply the pending database migrations (DATABASE_URL, with the
+                                                   role that owns the schema); run once per release, as its own job
+  bsx db status                                    list the pending migrations; exits 1 while one is pending
+  bsx stats usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--group day|week|month] [--by org|person]
+                                                   the usage counts from the database (DATABASE_URL), as JSON: the
+                                                   same as GET /v1/admin/stats/usage, for the no-key modes, which
+                                                   have no admin (default: the last 30 days, per day, organization)
+  bsx stats outcomes [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--by wavelength|pulse]
+                                                   the answers given per wavelength or pulse width, as JSON
 `;
 
 interface Args {
@@ -96,7 +109,7 @@ function localCtx(): { ctx: ServiceCtx; config: Config } {
   }
   const deps = defaultDeps(config);
   const store = new TraceStore({ ttlMs: config.traceTtlMs, maxEntries: 50, maxBytes: config.traceMaxBytes, persistDir: null, analyze: makeAnalyzer(deps), sweepIntervalMs: 0 });
-  return { ctx: { config, store, deps, owner: 'local' }, config };
+  return { ctx: { config, repo: new MemoryTraceRepo(store), deps, principal: principalFor('local') }, config };
 }
 
 /** The unit for the text this command prints: --units, else DEFAULT_UNITS. */
@@ -171,7 +184,7 @@ async function askCommand(a: Args, ctx: ServiceCtx, config: Config) {
   out(r.answer);
   out('');
   const f = r.finding;
-  if (f) out(`  finding   ${f.type} event ${f.event_id} at ${fmtDist(f.display_m, true)} on the OTDR, ${fmtDist(f.past_launch_m, true)} past the launch (+/- ${fmtDist(f.plus_minus_m)}) (${f.confidence}, ${f.source})`);
+  if (f) out(`  finding   ${f.type} event ${f.event_id} at ${fmtDist(f.display_m, true)} on the OTDR, ${fmtDist(f.past_launch_m, true)} past the launch (+/- ${fmtDist(f.plus_minus_m)})${typeof f.range_from_m === 'number' && typeof f.range_to_m === 'number' ? `, may be anywhere from ${fmtDist(f.range_from_m, true)} to ${fmtDist(f.range_to_m, true)} on the OTDR` : ''} (${f.confidence}, ${f.source})`);
   if (r.grade) out(`  verdict   ${r.grade.pass ? 'PASS' : 'FAIL'} (${cleanText(r.grade.profile, 80)})`);
   for (const s of r.nextSteps) out('  next      ' + s);
   out(r.deterministic ? '  mode      deterministic (AI_PROVIDER=off)' : `  mode      ${r.model} via ${r.api}, ${r.steps} steps, ${r.usage?.total_tokens ?? 0} tokens, ${round(r.latencyMs / 1000, 1)} s${r.fallback ? ', FALLBACK: ' + r.fallbackReason : ''}`);
@@ -222,6 +235,91 @@ async function cmdReview(a: Args) {
     if (r.dropped.count) out(`  dropped ${r.dropped.count}: ${Object.entries(r.dropped.reasons).map(([k, v]) => `${k} ${v}`).join(', ')}`);
     out(`  ${r.usage.model_calls} call(s), ${r.usage.input_tokens} tokens in, ${r.usage.output_tokens} out, ${round(r.latency_ms / 1000, 1)} s`);
   });
+}
+
+/** `bsx db migrate|status`: only the connection is read (DATABASE_URL or DATABASE_URL_FILE and the DB_* settings). */
+async function cmdDb(a: Args): Promise<void> {
+  const sub = a.pos[1];
+  if (sub !== 'migrate' && sub !== 'status') die('usage: bsx db migrate|status', 2);
+  let config: Config;
+  try {
+    config = loadConfig(process.env, { local: true });
+  } catch (err) {
+    if (err instanceof ConfigError) die(err.message, 2);
+    throw err;
+  }
+  if (!config.database) die('bsx db needs DATABASE_URL (or DATABASE_URL_FILE): the database to migrate.', 2);
+  const { DbError, openPgDb } = await import('./db/db.js');
+  const { migrate, MigrationError, pendingMigrations } = await import('./db/migrate.js');
+  // Its own timeouts: a migration statement may run far longer than a request's (src/db/db.ts, MIGRATE_STATEMENT_TIMEOUT_MS).
+  const db = openPgDb(config.database, (m) => process.stderr.write(m + '\n'), 'migrate');
+  try {
+    if (sub === 'migrate') {
+      const r = await migrate(db);
+      out(r.applied.length ? `Applied migration${r.applied.length === 1 ? '' : 's'} ${r.applied.join(', ')}; the schema is at ${r.current}.` : `Nothing to apply; the schema is at ${r.current}.`);
+    } else {
+      const pending = await pendingMigrations(db);
+      if (!pending.length) out('The schema is up to date.');
+      else {
+        out(`${pending.length} pending: ${pending.map((m) => `${m.version} (${m.name})`).join(', ')}. Run "bsx db migrate".`);
+        process.exitCode = 1;
+      }
+    }
+  } catch (err) {
+    // Never the connection string: a database error carries only its SQLSTATE (src/db/db.ts).
+    if (err instanceof DbError || err instanceof MigrationError) die(err.message);
+    throw err;
+  } finally {
+    await db.close();
+  }
+}
+
+/**
+ * `bsx stats usage|outcomes`: the usage statistics (src/db/usage.ts) read from the database, the same rows the admin routes
+ * give. The way to read them in the no-key modes (AUTH_MODE=local or lan), where nobody holds the admin scope: whoever can
+ * run this has the database's connection string already. Read only: it never migrates and never creates the organization.
+ */
+async function cmdStats(a: Args): Promise<void> {
+  const sub = a.pos[1];
+  const usageHelp = 'usage: bsx stats usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--group day|week|month] [--by org|person]\n       bsx stats outcomes [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--by wavelength|pulse]';
+  if (sub !== 'usage' && sub !== 'outcomes') die(usageHelp, 2);
+  const flag = (k: string): string | undefined => {
+    const v = a.flags[k];
+    if (v === undefined) return undefined;
+    if (typeof v !== 'string') die(`--${k} needs a value.\n${usageHelp}`, 2);
+    return v;
+  };
+  const group = flag('group') ?? 'day';
+  const by = flag('by') ?? (sub === 'usage' ? 'org' : 'wavelength');
+  if (!['day', 'week', 'month'].includes(group)) die('--group must be day, week or month', 2);
+  if (sub === 'usage' ? !['org', 'person'].includes(by) : !['wavelength', 'pulse'].includes(by)) die(sub === 'usage' ? '--by must be org or person' : '--by must be wavelength or pulse', 2);
+  let config: Config;
+  try {
+    config = loadConfig(process.env, { local: true });
+  } catch (err) {
+    if (err instanceof ConfigError) die(err.message, 2);
+    throw err;
+  }
+  if (!config.database) die('bsx stats needs DATABASE_URL (or DATABASE_URL_FILE): the database the service counts its use in.', 2);
+  const d = config.database;
+  if (sub === 'usage' && by === 'person' && !d.statsPerPerson) die('Usage statistics are kept for the organization only (STATS_PER_PERSON=false), so they cannot be split by person.', 2);
+  const { DbError, openPgDb } = await import('./db/db.js');
+  const { findOrg, outcomeCounts, usageCounts, usageWindow } = await import('./db/usage.js');
+  const w = usageWindow(flag('from'), flag('to'), d.statsDailyDays);
+  if ('error' in w) die(w.error, 2);
+  const db = openPgDb(d, (m) => process.stderr.write(m + '\n'));
+  try {
+    const orgId = await findOrg(db, d.orgSlug);
+    if (!orgId) die(`This database has no organization "${d.orgSlug}" (ORG_SLUG): nothing has been counted for it.`);
+    const rows = sub === 'usage' ? await usageCounts(db, orgId, { ...w, group: group as 'day' | 'week' | 'month', by: by as 'org' | 'person' }) : await outcomeCounts(db, orgId, { ...w, by: by as 'wavelength' | 'pulse' });
+    out(JSON.stringify(sub === 'usage' ? { from: w.from, to: w.to, group, by, rows } : { from: w.from, to: w.to, by, rows }, null, 2));
+  } catch (err) {
+    // Never the connection string: a database error carries only its SQLSTATE (src/db/db.ts).
+    if (err instanceof DbError) die(err.message);
+    throw err;
+  } finally {
+    await db.close();
+  }
 }
 
 async function cmdEval(a: Args) {
@@ -294,6 +392,10 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       }
       case 'eval':
         return await cmdEval(a);
+      case 'db':
+        return await cmdDb(a);
+      case 'stats':
+        return await cmdStats(a);
       case undefined:
       case 'help':
         out(USAGE);

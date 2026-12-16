@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { ConfigError, loadConfig } from '../src/config.js';
 import { buildApp } from '../src/http/app.js';
-import { looksLikeJwt } from '../src/http/gate.js';
+import { FIRST_FETCH_RETRY_MS, Gate, looksLikeJwt } from '../src/http/gate.js';
 import { crossSiteWrite, peerIsLocal } from '../src/http/security.js';
 import { fakeDeps, fakeSor, KEY, testConfig } from './service-doubles.js';
 
@@ -155,8 +155,20 @@ describe('sign-in gate (AUTH_MODE=proxy)', () => {
       assert.equal(up.statusCode, 201, up.body);
       await app.close();
       const lines = readFileSync(join(dir, 'audit.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-      assert.equal(lines[0].action, 'upload');
-      assert.equal(lines[0].user, 'dave@example.net');
+      // The seven refused sign-ins are one bounded record plus a summary (same address, same reason); the upload follows, with the address.
+      const refused = lines.filter((l) => l.action === 'refused' && l.status !== 'summary');
+      assert.equal(refused.length, 1, 'one refusal record per address and reason');
+      const summary = lines.find((l) => l.status === 'summary');
+      assert.equal(summary.suppressed, 6, 'the other six are counted in one summary, written when the log closes');
+      assert.deepEqual(summary.left_out, [{ ip: '127.0.0.1', status: 'signin_required', count: 6 }]);
+      assert.equal(refused[0].http_status, 401);
+      assert.equal(refused[0].status, 'signin_required');
+      assert.equal(refused[0].ip, '127.0.0.1');
+      assert.equal(refused[0].route, 'GET /v1/status');
+      const upload = lines.find((l) => l.action === 'upload');
+      assert.equal(upload.user, 'dave@example.net');
+      assert.equal(upload.ip, '127.0.0.1');
+      assert.equal(upload.suppressed, undefined);
       assert.ok(!readFileSync(join(dir, 'audit.log'), 'utf8').includes(t.slice(0, 40)));
     } finally {
       await app.close();
@@ -335,6 +347,28 @@ describe('sign-in gate (AUTH_MODE=proxy)', () => {
     }
   });
 
+  it('key server down at startup: tried at most every 5 s, not once per request; works once it is back (review finding, 2026-12-15)', async () => {
+    const ks = keyServer();
+    ks.setDown(true);
+    let t = 1_000_000;
+    const gate = new Gate(testConfig(PRESETS.iap).auth.gate!, { fetchText: ks.fetch, now: () => t });
+    const url = 'https://www.gstatic.com/iap/verify/public_key-jwk';
+    for (let i = 0; i < 20; i++) {
+      const r = await gate.verify({ 'x-goog-iap-jwt-assertion': iap() });
+      assert.equal(r.ok, false);
+      assert.equal(!r.ok && r.status, 503);
+    }
+    assert.equal(ks.hits.get(url), 1, 'one fetch for twenty requests without a key');
+    ks.setDown(false);
+    t += FIRST_FETCH_RETRY_MS - 1;
+    assert.equal(!(await gate.verify({ 'x-goog-iap-jwt-assertion': iap() })).ok, true, 'still waiting');
+    assert.equal(ks.hits.get(url), 1);
+    t += 1;
+    const ok = await gate.verify({ 'x-goog-iap-jwt-assertion': iap({ iat: Math.floor(t / 1000), exp: Math.floor(t / 1000) + 600 }) });
+    assert.equal(ks.hits.get(url), 2, 'tried again after the wait');
+    assert.equal(ok.ok, true, JSON.stringify(ok));
+  });
+
   it('over real HTTP: keys from AUTH_KEYS_URL (test double) with the default fetch', async () => {
     const certs = JSON.stringify({ keys: [jwk(rsa.publicKey, 'cf1', 'RS256')] });
     const srv = createServer((req, res) => {
@@ -460,3 +494,47 @@ describe('no key on the home network (AUTH_MODE=lan)', () => {
   });
 });
 
+describe('a PUT or DELETE from another site is refused like a POST (the browser sends the credential by itself)', () => {
+  // The expected-length write (PUT) and the delete change state: neither may count as a safe method in the cross-site check.
+  type Built = { app: Awaited<ReturnType<typeof buildApp>>; base: Record<string, string>; remoteAddress?: string };
+  const cases: Array<{ mode: string; build: () => Promise<Built> }> = [
+    { mode: 'local', build: async () => ({ app: await buildApp({ config: loadConfig({ AUTH_MODE: 'local', ENVIRONMENT: 'production', HOST: '0.0.0.0', LOG_LEVEL: 'silent' }), deps: fakeDeps(), logger: false }), base: { host: '127.0.0.1:8080' } }) },
+    { mode: 'lan', build: async () => ({ app: await buildApp({ config: loadConfig({ AUTH_MODE: 'lan', LAN_HOSTS: '10.0.0.43', ENVIRONMENT: 'production', HOST: '0.0.0.0', LOG_LEVEL: 'silent' }), deps: fakeDeps(), logger: false }), base: { host: '10.0.0.43' }, remoteAddress: '10.0.0.96' }) },
+    { mode: 'proxy', build: async () => ({ app: (await gated('cloudflare')).app, base: { 'cf-access-jwt-assertion': cf() } }) },
+  ];
+  for (const c of cases) {
+    it(`AUTH_MODE=${c.mode}: 403 cross_site for another site's PUT and DELETE; the same request from this site's page passes`, async () => {
+      const { app, base, remoteAddress } = await c.build();
+      const send = (method: 'PUT' | 'DELETE' | 'POST', url: string, headers: Record<string, string>, payload?: Buffer | Record<string, unknown>) =>
+        app.inject({ method, url, remoteAddress, headers: { ...base, ...headers }, ...(payload !== undefined ? { payload } : {}) });
+      try {
+        const up = await send('POST', '/v1/traces', { 'content-type': 'application/octet-stream', 'sec-fetch-site': 'same-origin' }, Buffer.from(fakeSor()));
+        assert.equal(up.statusCode, 201, up.body);
+        const id = up.json().id as string;
+        const put = (headers: Record<string, string>) => send('PUT', `/v1/traces/${id}/expected-length`, { 'content-type': 'application/json', ...headers }, { expected_length_m: 4000 });
+        const evils: Array<Record<string, string>> = [{ 'sec-fetch-site': 'cross-site', origin: 'https://evil.example' }, { 'sec-fetch-site': 'same-site', origin: 'https://other.example.net' }, { origin: 'https://evil.example' }, { origin: 'null' }];
+        for (const evil of evils) {
+          const r = await put(evil);
+          assert.equal(r.statusCode, 403, `PUT ${JSON.stringify(evil)} ${r.body}`);
+          assert.equal(r.json().error.code, 'cross_site');
+          const d = await send('DELETE', `/v1/traces/${id}`, evil);
+          assert.equal(d.statusCode, 403, `DELETE ${JSON.stringify(evil)}`);
+          assert.equal(d.json().error.code, 'cross_site');
+        }
+        const ok = await put({ 'sec-fetch-site': 'same-origin' });
+        assert.equal(ok.statusCode, 200, ok.body);
+        assert.equal(ok.json().expected_length_m, 4000, "this site's page may write it");
+        assert.equal((await send('DELETE', `/v1/traces/${id}`, { 'sec-fetch-site': 'same-origin' })).statusCode, 204, 'and delete it');
+      } finally {
+        await app.close();
+      }
+    });
+  }
+
+  it('crossSiteWrite counts PUT as a state change', () => {
+    const c = loadConfig({ AUTH_MODE: 'local', LOG_LEVEL: 'silent' });
+    assert.ok(crossSiteWrite(c, 'PUT', { 'sec-fetch-site': 'cross-site' }));
+    assert.ok(crossSiteWrite(c, 'put', { origin: 'https://evil.example', host: 'localhost:8080' }));
+    assert.ok(!crossSiteWrite(c, 'PUT', { 'sec-fetch-site': 'same-origin' }));
+  });
+});

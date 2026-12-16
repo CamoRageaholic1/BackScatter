@@ -1,6 +1,7 @@
 /**
  * Least-squares (LSA) primitives for the cursor tools in measure.ts, on sample indices of a trace in
- * display dB. Pure functions: no state, no randomness.
+ * display dB. No randomness. The only state is the work meter below: every primitive charges what it
+ * is about to do, so the cursor tools' cost is bounded by counting, not by listing the slow paths.
  *
  * A fit over samples a..b (inclusive) is y = mean + slope (k - kc), kc = (a + b) / 2. The noise
  * behind its standard errors is the residual rms, raised by sqrt((1 + rho) / (1 - rho)) for the lag-1
@@ -9,6 +10,32 @@
  * same correction src/trace/levels.ts applies for the engine).
  */
 import { median } from '../trace/levels.js';
+
+// ───────────────────────────── the work meter
+
+/**
+ * Work counted in "units", about one nanosecond of main-thread time on a laptop of 2024 (measured on
+ * the reviewer's inputs: 520 M units took 0.5 s; the weights below are a little high on windows over
+ * 4,096 samples, never low). Every
+ * primitive here, and every loop in measure.ts that scales with a window or a search length, charges
+ * its cost to this one counter BEFORE it runs. A search walk stops (with a warning in the result) as
+ * soon as `units` passes `limit`; a measurement that starts past the limit is refused. The limit is
+ * set per request in measure.ts (`withWorkBudget`); outside a scope it is infinite.
+ */
+export const meter = { units: 0, limit: Infinity, stops: 0 };
+export function charge(units: number): void { meter.units += units; }
+export function overBudget(): boolean { return meter.units > meter.limit; }
+/** Cost of sorting m numbers (the `median` / `quantile` helpers sort a copy): measured at about 12 ns per m log2 m. */
+export function sortCost(m: number): number { return 12 * m * Math.log2(m + 2); }
+/** The median helpers read at most 4096 values (they stride over longer ranges). */
+export const medianCost = (m: number): number => sortCost(Math.min(m, 4096)) + 2 * m;
+export const COST_FIT = 4, COST_STEP = 45, COST_SPIKE_PASS = 10;
+export const robustCost = (n: number): number => COST_FIT * n + 12 * n + 2 * medianCost(n);
+export const stepCost = (n: number): number => COST_STEP * n;
+export function spikeCost(n: number, block: number): number {
+  const B = Math.max(16, Math.min(n, Math.ceil(block)));
+  return COST_SPIKE_PASS * n + Math.ceil(n / B) * (2 * sortCost(Math.min(3 * B, 4096)) + 30 * B);
+}
 
 export interface Fit {
   /** first and last sample (inclusive) */
@@ -35,6 +62,7 @@ export function fitLine(y: ArrayLike<number>, a0: number, b0: number): Fit | nul
   const a = Math.max(0, Math.ceil(a0)), b = Math.min(y.length - 1, Math.floor(b0));
   const n = b - a + 1;
   if (n < 2) return null;
+  charge(COST_FIT * n);
   const kc = (a + b) / 2;
   let sy = 0;
   for (let k = a; k <= b; k++) sy += y[k];
@@ -64,6 +92,7 @@ export function fitLine(y: ArrayLike<number>, a0: number, b0: number): Fit | nul
 export function fitLineRobust(y: ArrayLike<number>, a0: number, b0: number): Fit | null {
   const f = fitLine(y, a0, b0);
   if (!f || f.n < 8) return f;
+  charge(robustCost(f.n) - COST_FIT * f.n);
   const r = new Float64Array(f.n);
   for (let k = f.a; k <= f.b; k++) r[k - f.a] = y[k] - fitValue(f, k);
   const med = median(r);
@@ -110,6 +139,7 @@ export interface Spike { k: number; heightDb: number; start: number; end: number
 export function findSpike(y: ArrayLike<number>, a: number, b: number, f: Fit, kSigma: number, minDb: number, maxRun: number, isSat: (k: number) => boolean, block = 64): Spike | null {
   const n = b - a + 1;
   if (n < 4) return null;
+  charge(spikeCost(n, block));
   const r = new Float64Array(n);
   for (let k = a; k <= b; k++) r[k - a] = y[k] - fitValue(f, k);
   const B = Math.max(16, Math.min(n, Math.ceil(block)));
@@ -138,6 +168,8 @@ export function findSpike(y: ArrayLike<number>, a: number, b: number, f: Fit, kS
       while (j < n && (over(j) || isSat(a + j))) { if (r[j] > r[top]) top = j; if (isSat(a + j)) sat = true; j++; }
       const len = j - i;
       if ((len >= 2 || sat) && (len <= maxRun || sat)) {
+        if (meter.units > meter.limit) { meter.stops++; break; } // out of work budget: the best candidate so far
+        charge(2 * medianCost(m)); // the two levels around a candidate run
         const pre = i - 1 >= 0 ? lvl(i - m, i) : Number.NaN, post = j + 2 < n ? lvl(j + 2, j + 2 + m) : Number.NaN;
         const base = Number.isFinite(pre) && Number.isFinite(post) ? Math.max(pre, post) : Number.isFinite(pre) ? pre : Number.isFinite(post) ? post : med[Math.floor(top / B)];
         const lowest = Number.isFinite(pre) && Number.isFinite(post) ? Math.min(pre, post) : base;
@@ -166,6 +198,7 @@ export function findStep(y: ArrayLike<number>, a0: number, b0: number, minSeg: n
   const N = b - a + 1;
   const m = Math.max(3, Math.ceil(minSeg));
   if (N < 2 * m + 1) return null;
+  charge(stepCost(N));
   const ref = y[a];
   const S = new Float64Array(N + 1), St = new Float64Array(N + 1), Stt = new Float64Array(N + 1), Sv = new Float64Array(N + 1), Stv = new Float64Array(N + 1), Svv = new Float64Array(N + 1);
   for (let i = 0; i < N; i++) {

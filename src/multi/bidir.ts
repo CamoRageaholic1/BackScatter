@@ -19,7 +19,7 @@
 import type { AnalyzedTrace, SorFile, TraceEvent } from '../contract.js';
 import { alignSummary, alignTraces, mapToB, type AlignOptions, type Alignment } from './align.js';
 import {
-  addStep, deadZoneM, EPS, f1, f2, f3, fm, isMultimodePair, isReflective, sameLambda, side, usableEvents,
+  addStep, deadZoneM, EPS, f2, f3, fm, isMultimodePair, isReflective, sameLambda, side, usableEvents,
   type EventSide, type ShotInfo, type Step,
 } from './common.js';
 import { measureLossAt } from './measure.js';

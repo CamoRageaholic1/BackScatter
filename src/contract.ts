@@ -127,6 +127,49 @@ export interface AnalyzedTrace {
   warnings: string[];
   /** (optional, labels) events a person labeled, with what the engine had called them */
   labels?: Array<{ eventId: string; role: EventRole; engineType: TraceEventType; xM: number }>;
+  /**
+   * (optional) the end of the light is a strong reflection whose receiver tail hides the fiber after it:
+   * the reflection (display m) and where its tail returns to the noise floor. No fiber-like stretch is
+   * seen after the tail, so the fiber ends somewhere from reflectionM to tailEndM (src/trace/continuity.ts).
+   */
+  endTail?: { reflectionM: number; tailEndM: number; lastReflectionM?: number };
+  /**
+   * An end with no reflection of its own at the foot of a fall from a reflection's top (a weak break, or one
+   * merged with a connector, that the analysis did not list): the break can be anywhere from this point (the
+   * reflection's rising edge, fromM, display m) to the end at endM, and the trace cannot place it closer.
+   */
+  endFrom?: { endM: number; fromM: number };
+  /**
+   * Where the samples first stand at the noise floor after the end of the light (display m, floorM), for the end
+   * where the trace shows the light ending (endM). The light from fiber at a place shows on the trace for a pulse
+   * width past it, so the end can be as late as a pulse width before floorM: a break is judged there, and a break
+   * answer's range reaches floorM (src/trace/continuity.ts latestEndM). The end of the record when the trace
+   * never comes down to the floor.
+   */
+  endFloor?: { endM: number; floorM: number };
+  /**
+   * How far fiber-like backscatter is seen without a gap from the front (display m): over the floor, falling as
+   * fiber does, across events only where it resumes at or under its level before them. The positive proof
+   * "reaches" needs (src/trace/continuity.ts); a table's end marker, a reflection's tail and any level inside a
+   * hidden stretch are never part of it.
+   */
+  lightProvenToM?: number;
+  /**
+   * Where that proof shows light (display m): at the start of the fall that ends it, read with a level test tighter
+   * than the proof's slope test (src/trace/analyze.ts fallStartBefore), never past lightProvenToM less one proof
+   * window. Reaching and the earliest the end can be read the proof here (src/trace/continuity.ts backscatterProofAtM).
+   */
+  lightProvenAtM?: number;
+  /**
+   * The furthest reflection the samples show standing out of the floor and of the noise's peaks, pulse-shaped, off
+   * every echo position and no lone reflection past a strong end (src/trace/analyze.ts reflectionProof), display m
+   * at its rise: light cannot be reflected from a place it did
+   * not reach, so it is proof of light there too (a PON's far ends, past the backscatter). Never the table's
+   * marker or reflectance on their own.
+   */
+  lightReflectedAtM?: number;
+  /** Every such reflection, in order (display m; the last is lightReflectedAtM). */
+  lightRisesM?: number[];
   /** Backscatter engine Result shape (trace Float32Array, dx, n, settings...), for plotting and measure.* tools. Not serialized to clients by default. */
   result?: unknown;
 }

@@ -33,7 +33,9 @@ import { BSEngine } from '../engine.js';
 import { buildApp } from '../http/app.js';
 import { simShot } from '../multi/sim.js';
 import { overviewRange } from '../report/trace-png.js';
+import { principalFor } from '../principal.js';
 import { TraceStore, type StoredTrace } from '../store.js';
+import { MemoryTraceRepo } from '../trace-repo.js';
 import { defaultDeps } from '../tools/deps.js';
 import { findFault } from '../tools/finding.js';
 import { plotInputOf } from '../tools/plot.js';
@@ -78,7 +80,7 @@ function makeCtx(env: Record<string, string | undefined>): { ctx: ServiceCtx; co
   const deps = defaultDeps(config);
   const store = new TraceStore({ ttlMs: 6 * 3600_000, maxEntries: 10000, maxBytes: 4 * 1024 * 1024 * 1024, persistDir: null, analyze: makeAnalyzer(deps), sweepIntervalMs: 0 });
   return {
-    ctx: { config, store, deps, owner: 'anon' },
+    ctx: { config, repo: new MemoryTraceRepo(store), deps, principal: principalFor('anon') },
     config,
     close: async () => {
       store.close();
@@ -144,9 +146,9 @@ async function mockEval(o: ReviewEvalOptions): Promise<ReviewEvalReport> {
   const log = o.log ?? (() => undefined);
   const mock = await startAnthropicMockServer({ apiKey: 'mock-key' });
   const env: Record<string, string | undefined> = { ...(o.env ?? process.env), AUTH_MODE: 'disabled', LOG_LEVEL: 'silent', AI_PROVIDER: 'anthropic', ANTHROPIC_BASE_URL: mock.url, AGENT_ALLOW_NON_AWS: 'true', ANTHROPIC_API_KEY: 'mock-key', ANTHROPIC_MODEL: 'mock-good', ENVIRONMENT: 'development', REVIEW_ENABLED: 'true', AGENT_RETRIES: '1' };
-  const { ctx, config, close } = makeCtx(env);
+  const { ctx, close } = makeCtx(env);
   // The /v1/ask reference over HTTP: the same store, AI off, so the deterministic answer is byte for byte comparable.
-  const offApp = await buildApp({ config: loadConfig({ ...env, AI_PROVIDER: 'off', REVIEW_ENABLED: 'false' }, { local: true }), deps: ctx.deps, store: ctx.store, logger: false });
+  const offApp = await buildApp({ config: loadConfig({ ...env, AI_PROVIDER: 'off', REVIEW_ENABLED: 'false' }, { local: true }), deps: ctx.deps, repo: ctx.repo, logger: false });
   const rows: Array<Record<string, unknown>> = [];
   const failures: string[] = [];
   let invalidPasses = 0;
@@ -163,7 +165,7 @@ async function mockEval(o: ReviewEvalOptions): Promise<ReviewEvalReport> {
       traces.push({ name, id: (await analyzeBytes(ctx, shot.bytes, `${name}.sor`)).stored.id });
     }
     for (const t of traces) {
-      const s0 = getStored(ctx, t.id);
+      const s0 = await getStored(ctx, t.id);
       const minX = Math.max(0, (s0.sor.data as any).offsetM ?? 0);
       const maxX = minX + (s0.sor.data.samplesDb.length - 1) * s0.sor.data.spacingM;
       const m0 = s0.trace.meta;
@@ -275,7 +277,7 @@ async function buildSeeded(ctx: ServiceCtx, cases: EvalCase[], casesDir: string)
   const W = (BSEngine.pulseWidthM(100, 1.4682) as number) || 10;
   const sim = async (name: string, link: any, settings: { lambda: number; seed: number; avgSec?: number; rangeM?: number }) => {
     const shot = simShot(link, settings);
-    const stored = getStored(ctx, (await analyzeBytes(ctx, shot.bytes, `${name}.sor`)).stored.id);
+    const stored = await getStored(ctx, (await analyzeBytes(ctx, shot.bytes, `${name}.sor`)).stored.id);
     return { shot, stored };
   };
   // Hidden events: a splice of 0.3 to 1.2 dB in the middle section, removed from the list and the markers.
@@ -309,7 +311,7 @@ async function buildSeeded(ctx: ServiceCtx, cases: EvalCase[], casesDir: string)
   for (const c of cases) {
     const g = c.scenario === 'ghost-of-moosehead' ? 'ghost' : c.scenario === 'gainer' && c.variant !== 'far-end' ? 'gainer' : c.variant === 'no-launch' ? 'no-launch' : null;
     if (!g) continue;
-    const stored = getStored(ctx, (await analyzeBytes(ctx, new Uint8Array(readFileSync(join(casesDir, c.file))), c.file)).stored.id);
+    const stored = await getStored(ctx, (await analyzeBytes(ctx, new Uint8Array(readFileSync(join(casesDir, c.file))), c.file)).stored.id);
     if (g === 'gainer') out.push({ id: `case-${c.id}`, group: 'gainer', lossDb: null, truthM: c.expected.displayM, stored, hidden: [] });
     else out.push({ id: `case-${c.id}`, group: g, lossDb: null, truthM: null, kinds: g === 'ghost' ? ['ghost'] : ['launch_problem'], stored, hidden: [] });
   }
@@ -341,7 +343,7 @@ async function liveEval(o: ReviewEvalOptions): Promise<ReviewEvalReport> {
       clean = clean.slice(0, o.limit);
     }
     const cleanStored: Array<{ c: EvalCase; stored: StoredTrace }> = [];
-    for (const c of clean) cleanStored.push({ c, stored: getStored(ctx, (await analyzeBytes(ctx, new Uint8Array(readFileSync(join(casesDir, c.file))), c.file)).stored.id) });
+    for (const c of clean) cleanStored.push({ c, stored: await getStored(ctx, (await analyzeBytes(ctx, new Uint8Array(readFileSync(join(casesDir, c.file))), c.file)).stored.id) });
 
     for (const model of models) {
       const lat: number[] = [];

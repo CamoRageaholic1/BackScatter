@@ -15,8 +15,34 @@ const lin = (db: number) => Math.exp(K * db);
 
 function quantile(arr: number[], f: number): number {
   if (!arr.length) return Number.NaN;
-  const s = arr.slice().sort((u, v) => u - v);
-  return s[Math.min(s.length - 1, Math.max(0, Math.round(f * (s.length - 1))))];
+  const k = Math.min(arr.length - 1, Math.max(0, Math.round(f * (arr.length - 1))));
+  // (one order statistic: selected, the value a sort puts at k; sorted when a value is NaN)
+  if (arr.some(Number.isNaN)) return arr.slice().sort((u, v) => u - v)[k];
+  return kthSmallest(Float64Array.from(arr), k);
+}
+
+/**
+ * The k-th smallest of a (0-based), reordering a: the value an ascending sort puts at k, for values that are not NaN.
+ * Hoare's selection, linear on average; past 2 log2 n + 8 rounds (an input built against the pivot) the part still
+ * open is sorted, so it is never quadratic.
+ */
+export function kthSmallest(a: Float32Array | Float64Array, k: number): number {
+  let lo = 0, hi = a.length - 1, rounds = 0;
+  const limit = 2 * Math.ceil(Math.log2(a.length + 1)) + 8;
+  while (lo < hi) {
+    if (++rounds > limit) return a.subarray(lo, hi + 1).sort()[k - lo];
+    const pivot = a[(lo + hi) >> 1];
+    let i = lo, j = hi;
+    while (i <= j) {
+      while (a[i] < pivot) i++;
+      while (a[j] > pivot) j--;
+      if (i <= j) { const t = a[i]; a[i] = a[j]; a[j] = t; i++; j--; }
+    }
+    if (k <= j) hi = j;
+    else if (k >= i) lo = i;
+    else return a[k];
+  }
+  return a[k];
 }
 /** Median of a[lo, hi); windows longer than 4096 samples are sampled at an even stride (bounded work). */
 export function median(a: ArrayLike<number>, lo = 0, hi = a.length): number {

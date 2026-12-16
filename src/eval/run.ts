@@ -28,7 +28,9 @@ import type { AskResult } from '../agent/types.js';
 import { createModelClient } from '../agent/client.js';
 import { startMockModelServer } from '../agent/mockServer.js';
 import { loadConfig, type Config } from '../config.js';
+import { principalFor } from '../principal.js';
 import { TraceStore } from '../store.js';
+import { MemoryTraceRepo } from '../trace-repo.js';
 import { defaultDeps } from '../tools/deps.js';
 import { analyzeBytes, makeAnalyzer } from '../tools/service.js';
 import type { Deps, ServiceCtx } from '../tools/types.js';
@@ -242,7 +244,7 @@ export async function runEval(o: RunOptions): Promise<EvalReport> {
   const api: EvalReport['api'] = anthropic ? 'messages' : (o.api ?? config.ai.api);
   const deps = o.deps ?? defaultDeps(config);
   const store = new TraceStore({ ttlMs: 6 * 3600_000, maxEntries: 10000, maxBytes: 4 * 1024 * 1024 * 1024, persistDir: null, analyze: makeAnalyzer(deps), sweepIntervalMs: 0 });
-  const ctx: ServiceCtx = { config, store, deps, owner: 'eval' };
+  const ctx: ServiceCtx = { config, repo: new MemoryTraceRepo(store), deps, principal: principalFor('eval') };
   let client: OpenAI | Anthropic | undefined;
   if (o.mode !== 'baseline') client = anthropic ? createAnthropicClient(config) : createModelClient(config);
 

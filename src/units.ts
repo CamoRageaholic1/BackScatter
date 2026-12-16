@@ -38,8 +38,18 @@ export function badUnitsMessage(v: unknown): string {
   return `units must be "ft" or "m" (got ${shown}).`;
 }
 
+/**
+ * One en-US formatter per number of decimals, made once. `v.toLocaleString('en-US', options)` builds a new
+ * Intl.NumberFormat on every call (ECMA-402: Number.prototype.toLocaleString constructs one from its arguments, then
+ * formats), about 15 us each: the grade of a trace with 400 events writes several thousand distances, which held the
+ * main thread about 70 to 140 ms of every find_fault on such a file (most of its own time). The same formatter's
+ * format() is the same text by the same rule, at well under a microsecond.
+ */
+const FIXED = new Map<number, Intl.NumberFormat>();
 function fixedNum(v: number, d: number): string {
-  const s = v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+  let f = FIXED.get(d);
+  if (!f) FIXED.set(d, (f = new Intl.NumberFormat('en-US', { minimumFractionDigits: d, maximumFractionDigits: d })));
+  const s = f.format(v);
   return /^-0(\.0+)?$/.test(s) ? s.slice(1) : s;
 }
 

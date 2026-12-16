@@ -5,7 +5,9 @@
  */
 import type { AnalyzedTrace, FaultPick, SorFile, TraceEvent } from '../src/contract.js';
 import { loadConfig, type Config } from '../src/config.js';
+import { principalFor } from '../src/principal.js';
 import { TraceStore } from '../src/store.js';
+import { MemoryTraceRepo } from '../src/trace-repo.js';
 import { makeAnalyzer } from '../src/tools/service.js';
 import type { Deps, ServiceCtx } from '../src/tools/types.js';
 
@@ -19,6 +21,7 @@ export interface FakeSorSpec {
   locationB?: string;
   comment?: string;
   operator?: string;
+  supplier?: string;
   endM?: number;
   ior?: number;
   launchM?: number;
@@ -39,6 +42,8 @@ export function fakeSor(spec: FakeSorSpec = {}): Uint8Array {
     launchM: spec.launchM ?? 1000,
     wavelengthNm: spec.wavelengthNm ?? 1550,
     pad: 'x'.repeat(spec.pad ?? 0),
+    // (only when set, so every other fake file keeps its bytes, hash and trace id)
+    ...(spec.supplier !== undefined ? { supplier: spec.supplier } : {}),
   });
   const enc = new TextEncoder().encode(body);
   const out = new Uint8Array(4 + enc.length);
@@ -63,7 +68,7 @@ export function fakeParseSor(buf: Uint8Array): SorFile {
     mapRevision: 200,
     blocks: [],
     general: { language: 'EN', cableId: j.cableId, fiberId: j.fiberId, fiberType: 652, wavelengthNm: j.wavelengthNm, locationA: j.locationA, locationB: j.locationB, cableCode: '', buildCondition: 'CC', userOffset: 0, userOffsetDistance: null, operator: j.operator, comment: j.comment },
-    supplier: { name: 'Fake', mainframeId: 'F1', mainframeSn: '1', moduleId: '', moduleSn: '', softwareRev: '1', other: '' },
+    supplier: { name: j.supplier ?? 'Fake', mainframeId: 'F1', mainframeSn: '1', moduleId: '', moduleSn: '', softwareRev: '1', other: '' },
     fixed: {
       timestamp: 0, dateIso: '2026-01-01T00:00:00Z', units: 'mt', actualWavelengthNm: j.wavelengthNm, acquisitionOffset: 0, acquisitionOffsetDistance: null,
       pulseWidthsNs: [100], dataSpacing: [0], pointsPerPulse: [n], groupIndex: j.ior, backscatterCoefDb: -81.7, averages: 1000, averagingTimeS: 30,
@@ -96,7 +101,7 @@ export function fakeAnalyzeTrace(sor: SorFile, opts: { fileName?: string; sha256
     sha256: opts.sha256 ?? '',
     meta: {
       wavelengthNm: j.wavelengthNm, pulseNs: 100, ior: j.ior, bscDb: -81.7, rangeM: 4000, spacingM: 2, n: 2000, averages: 1000, averagingTimeS: 30, dateIso: '2026-01-01T00:00:00Z',
-      cableId: j.cableId, fiberId: j.fiberId, locationA: j.locationA, locationB: j.locationB, operator: j.operator, comment: j.comment, supplier: 'Fake', mainframe: 'F1', softwareRev: '1',
+      cableId: j.cableId, fiberId: j.fiberId, locationA: j.locationA, locationB: j.locationB, operator: j.operator, comment: j.comment, supplier: j.supplier ?? 'Fake', mainframe: 'F1', softwareRev: '1',
     },
     events,
     sorEvents,
@@ -127,10 +132,21 @@ export function testConfig(env: Record<string, string> = {}): Config {
   return loadConfig({ AUTH_MODE: 'apikey', API_KEYS: `${KEY},${KEY2}`, LOG_LEVEL: 'silent', ...env });
 }
 
+/** A service context over this store, for this owner (the store's owner id; one organization). */
+export function ctxOver(config: Config, store: TraceStore, deps: Deps, owner: string): ServiceCtx {
+  return { config, repo: new MemoryTraceRepo(store), deps, principal: principalFor(owner) };
+}
+
+/** The TraceStore under a context built by testCtx or ctxOver (memory driver only), for tests that set it up by hand. */
+export function storeOf(ctx: ServiceCtx): TraceStore {
+  if (!(ctx.repo instanceof MemoryTraceRepo)) throw new Error('not the memory trace store');
+  return ctx.repo.store;
+}
+
 export function testCtx(env: Record<string, string> = {}, deps: Deps = fakeDeps()): ServiceCtx {
   const config = testConfig(env);
   const store = new TraceStore({ ttlMs: config.traceTtlMs, maxEntries: 100, maxBytes: 1 << 28, analyze: makeAnalyzer(deps), sweepIntervalMs: 0 });
-  return { config, store, deps, owner: 'test' };
+  return ctxOver(config, store, deps, 'test');
 }
 
 export function multipart(fields: Record<string, string>, file?: { name: string; data: Uint8Array; field?: string }): { body: Buffer; headers: Record<string, string> } {
@@ -160,8 +176,8 @@ export function failAfterReport(ctx: ServiceCtx, what: 'cross-check' | 'both'): 
     if (broken) throw new Error('pick failed');
     return pick(...a);
   };
-  const get = ctx.store.get.bind(ctx.store);
-  if (what === 'both') ctx.store.get = ((...a: Parameters<typeof get>) => (broken ? undefined : get(...a))) as typeof ctx.store.get;
+  const get = ctx.repo.get.bind(ctx.repo);
+  if (what === 'both') ctx.repo.get = ((...a: Parameters<typeof get>) => (broken ? Promise.resolve(null) : get(...a))) as typeof ctx.repo.get;
   return (e) => {
     if (e.type === 'tool' && (e.detail ?? '').startsWith('report_finding')) broken = true;
   };
