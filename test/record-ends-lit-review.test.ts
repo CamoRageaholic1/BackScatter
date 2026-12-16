@@ -13,6 +13,8 @@
  * - M1: with no expected length a lit record is not a fiber end, a shattered break or a PASS.
  * - M2: a lit record that runs past the expected length is cannot tell on every surface (no floor to prove light against).
  * - M3: a clipped run anywhere but the tail does not hide a lit record.
+ * - The fiber's own slope: a 1310 nm or 850 nm multimode fiber's fall along a lit record is not read as a drop (the lit
+ *   test measures the trace's own slope), and a break near the end of the record at those wavelengths is still a break.
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
@@ -21,6 +23,7 @@ import { callTool } from '../src/tools/defs.js';
 import { defaultDeps } from '../src/tools/deps.js';
 import { analyzeBytes, getStored } from '../src/tools/service.js';
 import { cable, cablePass, compareTraces, gradeStored, traceQuality } from '../src/tools/workbench.js';
+import { withUnits } from '../src/units.js';
 import { testConfig, testCtx } from './service-doubles.js';
 
 function rng(seed: number): () => number {
@@ -58,8 +61,8 @@ function samples(s: Shape): number[] {
 }
 type Ev = NonNullable<Parameters<typeof writeSor>[0]['events']>[number];
 const END = (x: number, reflDb: number | null = null): Ev => ({ distanceM: x, spliceLossDb: 0, reflectanceDb: reflDb, slopeDbPerKm: 0.2, isEnd: true, kind: reflDb === null ? 'nonreflective' : 'reflective' });
-const bytesOf = (s: Shape, pulseNs: number, events: Ev[] = []): Uint8Array =>
-  writeSor({ wavelengthNm: 1550, pulseNs, groupIndex: 1.4682, backscatterCoefDb: -81.9, spacingM: s.spacingM ?? 1, samplesDb: samples(s), events, averagingTimeS: 30 });
+const bytesOf = (s: Shape, pulseNs: number, events: Ev[] = [], wavelengthNm = 1550): Uint8Array =>
+  writeSor({ wavelengthNm, pulseNs, groupIndex: 1.4682, backscatterCoefDb: -81.9, spacingM: s.spacingM ?? 1, samplesDb: samples(s), events, averagingTimeS: 30 });
 
 const ctx = testCtx({}, defaultDeps(testConfig({})));
 const idOf = async (b: Uint8Array): Promise<string> => (await analyzeBytes(ctx, b, 'review.sor')).stored.id;
@@ -214,14 +217,19 @@ describe('M1: a lit record with no expected length', () => {
     assert.equal(g.continuity, 'cannot_tell', g.summary);
     assert.match(g.reasons.join(' '), /The record ends at 2,999(\.0)? m before the trace reaches the noise floor/, g.reasons.join(' '));
   });
-  // The /v1/ask headline with no expected length is written in src/agent/deterministic.ts (headlineFromCompact), outside
-  // this change's files: it still says "Far end of the light at ...". The fix is one branch on end_of_record there.
-  it('case B: the /v1/ask headline names the record end, not the far end of the light', { todo: 'headlineFromCompact in src/agent/deterministic.ts (end_of_record with no expected length)' }, async () => {
-    const id = await idOf(bytesOf({ lengthM: 3000, seed: 11 }, 100));
-    const a = await ask(id);
-    assert.match(a.headline, /record ends at (2,999(\.0)? m|9,839 ft)/, a.headline);
-    assert.doesNotMatch(a.answer, /PASS|Far end of the light|The fiber ends at/, a.answer);
-  });
+  // (the /v1/ask headline, src/agent/deterministic.ts headlineFromCompact: the distance follows the unit)
+  const headline: Record<'m' | 'ft', string> = {
+    m: 'The end of the fiber is not seen: the record ends at 2,999.0 m (+/- 10.2 m), event eng-2, before the trace reaches the noise floor. This is not proof of a break. Shoot again with a longer range (1.5 to 2 times the fiber length).',
+    ft: 'The end of the fiber is not seen: the record ends at 9,839 ft (1.86 mi) (+/- 33.5 ft), event eng-2, before the trace reaches the noise floor. This is not proof of a break. Shoot again with a longer range (1.5 to 2 times the fiber length).',
+  };
+  for (const units of ['m', 'ft'] as const) {
+    it(`case B: the /v1/ask headline names the record end, not the far end of the light (${units})`, async () => {
+      const id = await idOf(bytesOf({ lengthM: 3000, seed: 11 }, 100));
+      const a = await withUnits(units, () => ask(id));
+      assert.equal(a.headline, headline[units]);
+      assert.doesNotMatch(a.answer, /PASS|Far end of the light|The fiber ends at/, a.answer);
+    });
+  }
 });
 
 describe('M2: a lit record that runs past the expected length is cannot tell on every surface', () => {
@@ -254,6 +262,42 @@ describe('M3: a clipped run after the front does not hide a lit record', () => {
       assert.equal(d.end_of_record, true, short(d));
       assert.equal(d.light_ends_past_launch_m, 2999, short(d));
       assert.equal(d.grade, null, short(d));
+    });
+  }
+});
+
+describe("the fiber's own slope: 1310 nm and 850 nm multimode", () => {
+  const lit = [
+    { name: '1310 nm, 1 us, 0.33 dB/km, a 12 km record, still lit, expected 20 km', bytes: () => bytesOf({ lengthM: 12000, seed: 81, dbPerKm: 0.33 }, 1000, [], 1310), exp: 20000, lastM: 11999 },
+    { name: '850 nm multimode, 1 us, 3 dB/km, a 5 km record, still lit, expected 8 km', bytes: () => bytesOf({ lengthM: 5000, seed: 82, dbPerKm: 3 }, 1000, [], 850), exp: 8000, lastM: 4999 },
+  ];
+  for (const c of lit) {
+    it(`${c.name}: the fiber's own fall is not a drop; cannot tell, the record end named`, async () => {
+      const id = await idOf(c.bytes());
+      const t = (await getStored(ctx, id)).trace;
+      assert.equal(t.endM, null, short(t.events));
+      assert.ok(t.events.some((e) => e.type === 'end' && e.flags.includes('end-of-record') && Math.abs(e.xM - c.lastM) < 1), short(t.events));
+      const d = await findFault(id, c.exp);
+      assert.equal(d.continuity, 'cannot_tell', short(d));
+      assert.equal(d.end_of_record, true, short(d));
+      assert.equal(d.grade, null, short(d));
+      assert.equal(d.confidence, 'low', short(d));
+    });
+  }
+  const breaks = [
+    { name: '850 nm multimode, 1 us, 3 dB/km, an end marker on a drop at 3,000 m, a 3,600 m record', bytes: () => bytesOf({ lengthM: 3600, seed: 83, dbPerKm: 3, breakAt: 3000 }, 1000, [END(3000)], 850), exp: 5000 },
+    { name: '1310 nm, 1 us, 0.33 dB/km, an end marker on a drop at 3,000 m, a 3,600 m record', bytes: () => bytesOf({ lengthM: 3600, seed: 84, dbPerKm: 0.33, breakAt: 3000 }, 1000, [END(3000)], 1310), exp: 10000 },
+  ];
+  for (const c of breaks) {
+    it(`${c.name}: still a break, FAIL`, async () => {
+      const id = await idOf(c.bytes());
+      const t = (await getStored(ctx, id)).trace;
+      assert.ok(!t.events.some((e) => e.flags.includes('end-of-record') || e.flags.includes('light-continues') || e.flags.includes('end-near-record-end')), short(t.events));
+      const d = await findFault(id, c.exp);
+      assert.equal(d.continuity, 'break', short(d));
+      assert.equal(d.outcome, 'break', short(d));
+      assert.equal((d.grade as { pass: boolean } | null)?.pass, false, short(d));
+      assert.ok(Math.abs(((d.finding as { display_m: number }).display_m) - 3000) <= 110, short(d));
     });
   }
 });
