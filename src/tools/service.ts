@@ -437,6 +437,11 @@ export function refinePick(deps: Pick<Deps, 'pickFaultEvent'>, t: AnalyzedTrace,
   const notes: string[] = [];
   // Marked by hand: the person's call stands; none of the refinements below second-guess it.
   if (fault.event.role === 'fault') return { fault, notes, lowSignal: false };
+  // The light seen to the end of the record, which ends before the trace reaches the noise floor (src/trace/analyze.ts):
+  // the end of the range, never a break and never the fiber's end, with or without an expected far end. The pick stays
+  // that end, said as such (continuity.ts reads it as cannot tell).
+  const recordEnd = (f: FaultPick): RefinedPick => ({ fault: { ...f, why: `The record ends at ${pastLaunchText(t, f.event.xM)} before the trace reaches the noise floor: the light is seen to the end of the record, so the end of the fiber is not seen.` }, notes, lowSignal: false });
+  if (fault.event.type === 'end' && atEndOfRecord(fault.event)) return recordEnd(fault);
   if (expectedEndM === null) return { fault, notes, lowSignal: false };
   const W = resolutionM(t) ?? 10;
   const tolEnd = Math.max(0.02 * expectedEndM, 50, 4 * W, 2 * (t.meta.spacingM || 0));
@@ -489,10 +494,6 @@ export function refinePick(deps: Pick<Deps, 'pickFaultEvent'>, t: AnalyzedTrace,
   const fades = (e: TraceEvent) => e.flags.includes('in-noise') || e.flags.includes('near-noise') || notSeen(e);
   const seenX = (e: TraceEvent) => (notSeen(e) ? t.engineEvents?.find((x) => x.type === 'end')?.xM ?? e.xM : e.xM);
   const short = fault.event.type === 'end' && seenX(fault.event) < expectedEndM - tolEnd;
-  // The light seen to the end of the record, which ends before the trace reaches the noise floor (src/trace/analyze.ts):
-  // the end of the range, never a break. The pick stays that end, said as such (continuity.ts reads it as cannot tell).
-  const recordEnd = (f: FaultPick): RefinedPick => ({ fault: { ...f, why: `The record ends at ${pastLaunchText(t, f.event.xM)} before the trace reaches the noise floor: the light is seen to the end of the record, so the far end is not confirmed.` }, notes, lowSignal: false });
-  if (fault.event.type === 'end' && atEndOfRecord(fault.event)) return recordEnd(fault);
   if (short) {
     if (!fades(fault.event)) return { fault, notes, lowSignal: false };
     if (notSeen(fault.event)) {

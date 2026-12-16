@@ -164,6 +164,13 @@ export function cableSummary(traces: AnalyzedTrace[], opts: CableOptions = {}): 
     if (group.length < lens.length) warn(`No expected length given: the ${group.length} longest fiber(s) (about ${fm(exp)}) are assumed to reach the far end. Pass the length from the as-built to be sure.`);
   }
   rows.forEach((r, i) => {
+    // (a record that ends before the trace reaches the noise floor shows no end, src/trace/analyze.ts: with a length to
+    // reach it is cannot tell, as /v1/ask answers it, never a fiber end that sets or fails the batch's length)
+    if (r.lengthM === null && exp !== null && recordEndsLit(traces[i])) {
+      r.status = 'unknown';
+      if (!r.flags.includes('far-end-not-confirmed')) r.flags.push('far-end-not-confirmed');
+      return;
+    }
     if (r.lengthM === null || exp === null || tolEnd === null) return;
     r.status = r.lengthM < exp - tolEnd ? 'short' : r.lengthM > exp + tolEnd ? 'long' : 'reaches-end';
     // Cannot tell (src/trace/continuity.ts, the decision /v1/ask makes at the same expected end): the trace does not
@@ -174,8 +181,7 @@ export function cableSummary(traces: AnalyzedTrace[], opts: CableOptions = {}): 
     const launchM = t.launch?.detected && Number.isFinite(t.launch.xM) && (t.launch.xM as number) > 0 ? (t.launch.xM as number) : 0;
     r.expectedEndM = launchM + exp / scaleOf(infos[i]);
     const c = continuityOf(t, r.expectedEndM);
-    // (a record that ends before the trace reaches the noise floor is not a long fiber either: its end is the record's)
-    if ((r.status !== 'long' || recordEndsLit(t)) && c === 'cannot_tell') {
+    if (r.status !== 'long' && c === 'cannot_tell') {
       r.status = 'unknown';
       if (!r.flags.includes('far-end-not-confirmed')) r.flags.push('far-end-not-confirmed');
     } else if (c === 'break') {
