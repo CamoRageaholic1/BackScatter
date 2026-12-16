@@ -926,26 +926,45 @@ function backscatterBefore(res: SorEngineResult, x: number): boolean {
 }
 
 /**
- * The step after an end at display x (dB: the level before it over the lowest level after it), read on whatever record
- * is left past it: endStepAt's windows over endStepAt's stretch, shortened to what remains, from past the end's dead
- * zone (3 pulse widths), or from one pulse width past it when the record ends sooner. Null only when fewer than 8
- * samples are left past x plus a pulse width: too little to read a step, which is not the same as no step.
+ * The trace's own slope (dB per m) between display a and b: the median over the first quarter of the stretch less the
+ * median over its last quarter, over the distance between their middles; at most fiber.maxDbKm, so an event inside the
+ * stretch cannot make any fall look like fiber, and at least the nominal slope at this wavelength and fiber type, so the
+ * noise of a short reading cannot make the fiber's own fall look like a drop. Null when the stretch is too short to read
+ * (8 samples a quarter).
  */
-function endStepLeft(res: SorEngineResult, x: number): number | null {
+function slopeBetween(res: SorEngineResult, fiber: FiberSlope, a: number, b: number): number | null {
+  const q = (b - a) / 4;
+  if (q < 8 * res.dx) return null;
+  const v1 = levelBetween(res, a, a + q, false), v2 = levelBetween(res, b - q, b, false);
+  if (v1 === null || v2 === null) return null;
+  return Math.min(Math.max(fiber.nominalDbKm / 1000, (v1 - v2) / (3 * q)), fiber.maxDbKm / 1000);
+}
+
+/**
+ * The step after an end at display x (dB: the level before it over the lowest level after it, less what the fiber itself
+ * falls between them at the trace's own slope before x), read on whatever record is left past it: endStepAt's windows
+ * over endStepAt's stretch, shortened to what remains, from past the end's dead zone (3 pulse widths), or from one pulse
+ * width past it when the record ends sooner. Null only when fewer than 8 samples are left past x plus a pulse width: too
+ * little to read a step, which is not the same as no step. (For the lit reading only: a clean end is still cleanEndAt.)
+ */
+function endStepLeft(res: SorEngineResult, fiber: FiberSlope, x: number): number | null {
   const W = res.pulseWidthM, dx = res.dx, L = Math.max(16 * dx, 4 * W);
   const before = levelBetween(res, x - W - L, x - W, false);
   if (before === null) return null;
+  const cBefore = x - W - L / 2;
+  const from = res.x0M + Math.max(4 * W, 16 * dx);
+  const slope = slopeBetween(res, fiber, Math.max(from, x - W - Math.max(4 * L, 1000)), x - W) ?? fiber.nominalDbKm / 1000;
   const recEnd = res.x0M + (res.n - res.levels.padSamples) * dx;
   for (const a of [x + 3 * W + 4 * dx, x + W + 2 * dx]) {
     const stop = Math.min(a + Math.max(10 * W, 20 * res.rx.tauRecM, 500), recEnd);
     if (stop - a < 8 * dx) continue;
     const Lh = Math.min(L, stop - a);
-    let lo = Infinity;
+    let step = -Infinity;
     for (let s = a; s + Lh <= stop + 1e-9; s += Lh / 2) {
       const v = levelBetween(res, s, s + Lh, false);
-      if (v !== null && v < lo) lo = v;
+      if (v !== null) step = Math.max(step, before - v - slope * (s + Lh / 2 - cBefore));
     }
-    if (Number.isFinite(lo)) return before - lo;
+    if (Number.isFinite(step)) return step;
   }
   return null;
 }
@@ -955,8 +974,8 @@ interface RecordEndRead {
   lit: boolean;
   /** the last fall of CLEAN_STEP_DB or more, after which the trace stays down to the end of the record (display m) */
   fallM: number | null;
-  /** the trace after that fall runs on at a fiber's slope (so the fall may be a loss, not the end of the light) */
-  fiberAfterFall: boolean;
+  /** the stretch before the end of the record too short to show a fiber's slope (display m): a fall inside it may be the end */
+  lastStretchM: number;
 }
 
 /**
@@ -968,15 +987,17 @@ interface RecordEndRead {
  *   padding written under it (a constant at the display floor or CLEAN_STEP_DB under the last samples is the floor);
  * - no end in the record has a step of CLEAN_STEP_DB or more after it, read on the record that is left (endStepLeft);
  * - nowhere from the backscatter's start to the end of the record does the trace fall CLEAN_STEP_DB or more and stay
- *   down (windows of two pulse widths, each held against the lowest level after it plus what fiber loses over the
- *   distance between them, twice the nominal slope);
+ *   down: windows of two pulse widths, each held against the lowest level after it plus what the fiber falls over the
+ *   distance between them at the trace's own slope before the window (one and a half times it; at least the nominal
+ *   slope, at most fiber.maxDbKm), so a multimode or 1310 nm fiber's own fall is not read as a drop;
  * - the trace falls as fiber does over its last stretch (half the record, at least 10 pulse widths and 1 km): at least
  *   half the nominal slope, and by more than three times the noise of the two levels compared. A smooth floor is flat.
- * A fall found on the way (fallM) is where the light is last seen at the fiber's level when no end is found there.
+ * A fall found on the way (fallM) is where the light is last seen at the fiber's level.
  */
 function readRecordEnd(res: SorEngineResult, fiber: FiberSlope, ends: number[]): RecordEndRead {
   const W = res.pulseWidthM, dx = res.dx, pad = res.levels.padSamples, n = res.n - pad;
-  const no: RecordEndRead = { lit: false, fallM: null, fiberAfterFall: false };
+  const minLs = Math.max(10 * W, 1000, 32 * dx);
+  const no: RecordEndRead = { lit: false, fallM: null, lastStretchM: minLs };
   if (n < 32) return no;
   const lastM = res.x0M + (n - 1) * dx;
   // the last stretch is not noise and not at the display floor
@@ -997,40 +1018,46 @@ function readRecordEnd(res: SorEngineResult, fiber: FiberSlope, ends: number[]):
     if ((clip !== null && p <= clip + 0.0015) || p <= T - CLEAN_STEP_DB) return no;
   }
   // no end with a step after it, on the record that is left
-  if (ends.some((x) => (endStepLeft(res, x) ?? -Infinity) >= CLEAN_STEP_DB)) return no;
-  // (fiber from display m `from` to the end of the record: two medians a quarter of the stretch long)
-  const minLs = Math.max(10 * W, 1000, 32 * dx);
-  const fiberFrom = (from: number): boolean | null => {
-    const Ls = Math.min(lastM - from, Math.max(minLs, (lastM - from) / 2));
-    if (Ls < minLs) return null;
-    const v1 = levelBetween(res, lastM - Ls, lastM - 0.75 * Ls, false), v2 = levelBetween(res, lastM - 0.25 * Ls, lastM + dx, false);
-    if (v1 === null || v2 === null) return null;
-    const se = Math.SQRT2 * 1.2533 * sd / Math.sqrt(Math.max(1, (0.25 * Ls) / dx));
-    return v1 - v2 >= Math.max((fiber.nominalDbKm / 2) * (0.75 * Ls) / 1000, 3 * se);
-  };
-  // the last fall: walking back from the end of the record, a window standing CLEAN_STEP_DB over the lowest level after it
-  const Lw = Math.max(8 * dx, 2 * W), slope = (2 * fiber.nominalDbKm) / 1000;
+  if (ends.some((x) => (endStepLeft(res, fiber, x) ?? -Infinity) >= CLEAN_STEP_DB)) return no;
+  // the last fall: walking back from the end of the record, a window standing CLEAN_STEP_DB over the lowest level after
+  // it, plus the fiber's own fall to there at the slope measured before the window (window k - 1 against the window D
+  // before it; the first D of the trace for a window closer than that to the start)
+  const Lw = Math.max(8 * dx, 2 * W), step = Lw / 2, D = Math.max(5 * Lw, 1000);
   const start = res.x0M + Math.max(4 * W, 16 * dx);
   const xs: number[] = [], vs: number[] = [];
-  for (let a = start; a + Lw <= lastM - kT * dx; a += Lw / 2) {
+  for (let a = start; a + Lw <= lastM - kT * dx; a += step) {
     const v = levelBetween(res, a, a + Lw, false);
     if (v !== null) { xs.push(a); vs.push(v); }
   }
+  const back = Math.max(2, Math.round(D / step));
+  const slopeAt = (k: number): number => {
+    let i = k - 1, j = i - back;
+    if (j < 0) { j = 0; i = Math.min(vs.length - 1, back); }
+    if (i - j < 2) return fiber.nominalDbKm / 1000;
+    return Math.min(Math.max(fiber.nominalDbKm / 1000, (vs[j] - vs[i]) / (xs[i] - xs[j])), fiber.maxDbKm / 1000);
+  };
   let minV = T, minX = lastM - (kT * dx) / 2, fallFrom: number | null = null, fallLevel = 0;
   for (let k = vs.length - 1; k >= 0; k--) {
     const c = xs[k] + Lw / 2;
-    if (vs[k] - minV > CLEAN_STEP_DB + slope * Math.max(0, minX - c)) { fallFrom = c; fallLevel = vs[k]; break; }
+    if (vs[k] - minV > CLEAN_STEP_DB + 1.5 * slopeAt(k) * Math.max(0, minX - c)) { fallFrom = c; fallLevel = vs[k]; break; }
     if (vs[k] < minV) { minV = vs[k]; minX = c; }
   }
-  if (fallFrom === null) return { lit: fiberFrom(start) === true, fallM: null, fiberAfterFall: false };
+  if (fallFrom === null) {
+    // (fiber to the end: two medians a quarter of the last stretch long, by more than three times their noise)
+    const Ls = Math.min(lastM - start, Math.max(minLs, (lastM - start) / 2));
+    if (Ls < minLs) return no;
+    const v1 = levelBetween(res, lastM - Ls, lastM - 0.75 * Ls, false), v2 = levelBetween(res, lastM - 0.25 * Ls, lastM + dx, false);
+    if (v1 === null || v2 === null) return no;
+    const se = Math.SQRT2 * 1.2533 * sd / Math.sqrt(Math.max(1, (0.25 * Ls) / dx));
+    return { lit: v1 - v2 >= Math.max((fiber.nominalDbKm / 2) * (0.75 * Ls) / 1000, 3 * se), fallM: null, lastStretchM: minLs };
+  }
   // where it falls: the first short median past the window over it that stands END_STEP_DB under that window
   const m = Math.max(4, Math.ceil(W / (4 * dx)));
   let fallX = fallFrom;
   for (let i = Math.max(0, Math.floor((fallFrom - res.x0M) / dx)); i + m <= n; i++) {
     if (median(res.trace, i, i + m) < fallLevel - END_STEP_DB) { fallX = res.x0M + i * dx; break; }
   }
-  const fallM = Math.min(lastM, Math.max(fallFrom, fallX - W / 2));
-  return { lit: false, fallM, fiberAfterFall: fiberFrom(fallM + 2 * W) === true };
+  return { lit: false, fallM: Math.min(lastM, Math.max(fallFrom, fallX - W / 2)), lastStretchM: minLs };
 }
 
 /** Analyze a parsed .sor file. */
@@ -1793,14 +1820,17 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
         if (sorEnd && inRecord.includes(sorEnd)) sorEnd = null;
         addRecordEnd();
       }
-    } else if (read.fallM !== null && !inRecord.length) {
-      // no end found, and the trace drops near the end of the record: the light is last seen at the drop
-      if (past) addFlag(past, 'end-not-seen-on-trace');
-      // (clean when the step after it reads clean and the trace after it does not run on at a fiber's slope)
-      const x = read.fallM, clean = cleanEndAt(res, x) && !read.fiberAfterFall;
-      addEnd(x, ['end-near-record-end', ...(clean ? [] : ['end-unconfirmed'])]);
-      endM = x;
-      if (!clean) warn(`The trace falls at ${fm(x)}, ${fm(lastSampleM - x)} before the end of the record (${fm(lastSampleM)}): too little of the record is left past it to show the noise floor, so this trace cannot confirm that the light ends there. Shoot again with a longer range (1.5 to 2 times the fiber length).`);
+    } else if (read.fallM !== null && read.fallM > lastSampleM - read.lastStretchM && !merged0.some((e) => e.type === 'end')) {
+      // No end placed by the engine or the OTDR, and the trace falls and stays down inside the last stretch of the record,
+      // too close to its end to show a floor or a fiber's slope after the fall: the light is last seen at the fall. An
+      // end is added there, never in place of one: a clean end when the usual step window fits and shows the step
+      // (endStepAt), unconfirmed when the window does not fit, and none when it fits without the step.
+      const x = read.fallM, stepDb = endStepAt(res, x);
+      if (stepDb === null || stepDb >= CLEAN_STEP_DB) {
+        addEnd(x, ['end-near-record-end', ...(stepDb === null ? ['end-unconfirmed'] : [])]);
+        endM = x;
+        if (stepDb === null) warn(`The trace falls at ${fm(x)} and stays down to the end of the record, only ${fm(lastSampleM - x)} further on: too little of the record is left past the fall to show the noise floor, so this trace cannot confirm that the light ends at ${fm(x)}. Shoot again with a longer range (1.5 to 2 times the fiber length).`);
+      }
     }
   }
   if (sorEnd && engEnd && !sorEnd.flags.includes('end-not-seen-on-trace')) {
