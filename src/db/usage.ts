@@ -387,7 +387,8 @@ export async function findOrg(db: Queryable, slug: string): Promise<string | nul
 // ── retention and erase ──
 
 /** STATS_RAW_DAYS and STATS_DAILY_DAYS: delete older rows of this organization, in batches. Returns how many went. */
-export async function pruneUsage(db: Db, orgId: string, o: { rawDays: number; dailyDays: number; batch?: number; maxBatches?: number }): Promise<{ events: number; days: number }> {
+/** `stop`: checked before each batch; true ends the sweep early (the service is shutting down), so the last statistics flush waits for one batch at most. */
+export async function pruneUsage(db: Db, orgId: string, o: { rawDays: number; dailyDays: number; batch?: number; maxBatches?: number; stop?: () => boolean }): Promise<{ events: number; days: number }> {
   const batch = o.batch ?? 5000;
   // (200 batches of 5,000: a million rows per sweep, every 10 minutes, so retention keeps up with about 1,600 events a
   // second; 20 kept up with 167, which a flood of refused requests could outgrow, review finding 2026-12-15)
@@ -396,6 +397,7 @@ export async function pruneUsage(db: Db, orgId: string, o: { rawDays: number; da
   let days = 0;
   for (const [sql, keep] of [[SQL.USAGE_EVENTS_PRUNE, o.rawDays], [SQL.USAGE_DAILY_PRUNE, o.dailyDays]] as const) {
     for (let i = 0; i < maxBatches; i++) {
+      if (o.stop?.()) return { events, days };
       const n = (await db.query(sql, [orgId, keep, batch])).rowCount;
       if (sql === SQL.USAGE_EVENTS_PRUNE) events += n;
       else days += n;

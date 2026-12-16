@@ -174,13 +174,14 @@ export async function openBackbone(config: Config, deps: Deps, o: BackboneOption
     const directory = new PrincipalDirectory({ db, orgId, peopleMax: s.peopleMax });
     const usage = new UsageWriter({ db, orgId, perPerson: s.statsPerPerson, warn: (m) => o.log.warn(m), ...(o.usageFlushMs ? { flushMs: o.usageFlushMs } : {}) });
     usage.start();
+    let closing = false;
     const sweep = async (): Promise<SweepResult> => {
       const r = await repo.sweepExpired({ orgSlug: s.orgSlug });
       // The statistics' retention (STATS_RAW_DAYS, STATS_DAILY_DAYS), by the instance that had the retention lock. Its own
       // failure is logged and does not undo what the trace sweep did.
       if (r.swept) {
         try {
-          const u = await pruneUsage(db, orgId, { rawDays: s.statsRawDays, dailyDays: s.statsDailyDays });
+          const u = await pruneUsage(db, orgId, { rawDays: s.statsRawDays, dailyDays: s.statsDailyDays, stop: () => closing });
           if (u.events > 0 || u.days > 0) o.log.info(`retention sweep: deleted ${u.events} usage event${u.events === 1 ? '' : 's'} older than STATS_RAW_DAYS (${s.statsRawDays}) and ${u.days} daily usage row${u.days === 1 ? '' : 's'} older than STATS_DAILY_DAYS (${s.statsDailyDays})`);
         } catch (err) {
           o.log.warn(`retention sweep: the usage statistics could not be pruned (${err instanceof DbError ? `SQLSTATE ${err.code}` : err instanceof Error ? err.name : 'unknown error'}); the next sweep tries again`);
@@ -202,6 +203,7 @@ export async function openBackbone(config: Config, deps: Deps, o: BackboneOption
       },
       orgId,
       async close() {
+        closing = true; // a statistics prune under way stops after its current batch (it can run 400 deletes)
         await sweeper.stop();
         // The last statistics, before the pool goes (the plan's shutdown order: drain, flush, pool.end()).
         await usage.close();

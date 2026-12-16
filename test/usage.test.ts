@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { DbError, type Db, type Queryable, type QueryResult } from '../src/db/db.js';
 import * as SQL from '../src/db/sql.js';
-import { DURATION_MAX_MS, modelWord, normalize, pulseWord, usageWindow, UsageWriter, wavelengthWord, type UsageEvent } from '../src/db/usage.js';
+import { DURATION_MAX_MS, modelWord, normalize, pruneUsage, pulseWord, usageWindow, UsageWriter, wavelengthWord, type UsageEvent } from '../src/db/usage.js';
 
 const P = '00000000-0000-4000-8000-0000000000a1';
 const ev = (over: Partial<UsageEvent> = {}): UsageEvent => ({ action: 'upload', surface: 'rest', ok: true, ...over });
@@ -156,6 +156,31 @@ describe('the queue: bounded, fails open, drops counted', () => {
     assert.equal(w.stats().written, 1, 'close writes what is left');
     w.record(ev());
     assert.equal(w.stats().dropped, 1);
+  });
+});
+
+describe('the statistics retention prune', () => {
+  /** A Db whose prune deletes always come back full (a backlog that never runs out), counting them. */
+  function backlogDb(batch: number): Db & { deletes: () => number } {
+    let deletes = 0;
+    const query = async <R>(sql: string): Promise<QueryResult<R>> => {
+      assert.ok(sql === SQL.USAGE_EVENTS_PRUNE || sql === SQL.USAGE_DAILY_PRUNE);
+      deletes++;
+      return { rows: [], rowCount: batch } as unknown as QueryResult<R>;
+    };
+    const q: Queryable = { query, exec: async () => undefined };
+    return { query, exec: q.exec, transaction: (fn) => fn(q), close: async () => undefined, deletes: () => deletes } as Db & { deletes: () => number };
+  }
+
+  it('runs at most maxBatches deletes per table, and stops after the current batch once shutdown begins (release review L1, 2026-12-15)', async () => {
+    const full = backlogDb(10);
+    assert.deepEqual(await pruneUsage(full, 'org', { rawDays: 90, dailyDays: 730, batch: 10, maxBatches: 200 }), { events: 2000, days: 2000 });
+    assert.equal(full.deletes(), 400, 'a backlog: 200 batches of each table');
+    const stopping = backlogDb(10);
+    let closing = false;
+    const r = await pruneUsage({ ...stopping, query: async (sql: string, p?: readonly unknown[]) => { const out = await stopping.query(sql, p); if (stopping.deletes() === 3) closing = true; return out; } } as Db, 'org', { rawDays: 90, dailyDays: 730, batch: 10, maxBatches: 200, stop: () => closing });
+    assert.equal(stopping.deletes(), 3, 'no delete after shutdown began');
+    assert.deepEqual(r, { events: 30, days: 0 });
   });
 });
 
