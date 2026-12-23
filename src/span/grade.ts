@@ -194,7 +194,9 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
     const gAs = gradedAsOf(e0, position, refCords, opts.endUnconfirmed === true);
     // (an event with light past it that the OTDR marked as the end: no loss was measured there, and a zero in the table is none)
     const unread = e0.flags.includes(LIGHT_PAST) && !e0.lossDb && gAs !== 'not-graded';
-    const e: TraceEvent = unread ? { ...e0, lossDb: e0.lossAcross?.lossDb ?? null, lossSeDb: e0.lossAcross?.seDb } : e0;
+    // (events too close together for a line on both sides: the analysis writes a zero there, and nobody read it)
+    const noRoom = e0.lossDb === 0 && e0.flags.includes('close-events') && gAs !== 'not-graded';
+    const e: TraceEvent = unread ? { ...e0, lossDb: e0.lossAcross?.lossDb ?? null, lossSeDb: e0.lossAcross?.seDb } : noRoom ? { ...e0, lossDb: null } : e0;
     if (unread && !e0.lossAcross) doubt = `The trace shows light past ${fm(e.xM)} (${e.id}), so it is a connector on the fiber and not its end, and ${NO_LOSS}: the trace beside it is too short or too noisy to read one. The fiber is not graded. Shoot again with a longer range and more averaging, or measure the loss with cursors.`;
     const checks: Check[] = [];
     const where = `${e.id} at ${fm(e.xM)}`;
