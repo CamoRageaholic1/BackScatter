@@ -24,6 +24,7 @@ import type { AnalyzedTrace, EventRole, TraceEvent, TraceEventType } from '../co
 import { BSEngine } from '../engine.js';
 import { backscatterProofAtM, isSplitter, pulseWidthOf } from '../trace/continuity.js';
 import { attenuationLimit, modeForWavelength, sourceText, type ConnectorKind, type FiberMode, type Limit, type Profile } from './profiles.js';
+import { listedPastEnd, pastEndDoubt } from './past-end.js';
 import { isReflective, type Span, type SpanStep } from './span.js';
 import { fmtDist as fm } from '../units.js';
 
@@ -267,6 +268,18 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
     const lim = last ? rv[opts.connectorKindByEvent?.[last.id] ?? kindDefault].value : 0;
     if (last && last.role !== 'end' && last.flags.includes(MAYBE_PAST) && (last.saturated || (last.reflDb !== null && last.reflDb > lim))) {
       doubt = `The trace goes on past ${fm(last.xM)} (${last.id}) in a way that can be fiber or the instrument's own recovery after an open end. As a connector it would be over the ${f1(lim)} dB reflectance limit${last.reflDb !== null ? ` (${f1(last.reflDb)} dB)` : ''}, so the fiber is not graded. If the fiber ends there, label the event as the end; if not, shoot again with a longer range or from the far end.`;
+    }
+  }
+
+  // (an event the OTDR lists past the end the span stops at, over a limit: src/span/past-end.ts)
+  if (doubt === null && span.end.source === 'far-end') {
+    for (const e of listedPastEnd(t, span.end.xM)) {
+      const kept = notes.length;
+      gradeEvent(e, 'inside');
+      // (only looked at: neither its grade nor its notes go into the result)
+      notes.length = kept; doubt = null;
+      const over = eventGrades.pop()!.checks.filter((c) => c.pass === false || c.tooNoisy);
+      if (over.length) { doubt = pastEndDoubt(e, span.end.xM, over.some((c) => c.name !== 'reflectance')); break; }
     }
   }
 
