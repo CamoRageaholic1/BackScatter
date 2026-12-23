@@ -43,7 +43,7 @@ export interface ReportEvent {
   rangeToM?: number | null;
   attBeforeDbPerKm: number | null;
   checks?: ReportCheck[];
-  /** Overall result for the event; derived from checks when absent. */
+  /** false fails the row; otherwise its checks decide (src/report/row-result.ts) */
   pass?: boolean | null;
   /** 'sor' (the OTDR's own), 'engine' (found by the analysis), anything else counts as added by hand. */
   source?: string;
