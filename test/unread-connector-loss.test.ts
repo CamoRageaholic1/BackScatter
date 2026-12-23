@@ -46,7 +46,7 @@ describe('a listed reflection inside the span with no loss reading', () => {
       const g = at(e);
       assert.equal(g.notGraded, true, g.summary);
       assert.match(g.summary, /^NOT GRADED: the loss at the OTDR's end marker, 2,600(\.0)? m \(sor-9\), was not read\.$/);
-      assert.match(g.reasons[0], /set its end mark here and gave no loss.*good or bad.*add the event by hand.*shoot from the other end/);
+      assert.match(g.reasons[0], /set its end mark here and gave no loss.*good or bad.*Shoot from the other end\. If the place is well before the end of the fiber, .*add the event by hand/);
     }
     assert.equal(at(drop({ type: 'splitter' })).pass, true);
     assert.equal(at(drop({ role: 'splitter' })).pass, true);
@@ -60,7 +60,7 @@ describe('a listed reflection inside the span with no loss reading', () => {
   it('the far end and the event at its marker are not meant', () => assert.equal(at(conn({ flags: ['otdr-end-marker'], xM: 4999 })).pass, true));
 });
 
-describe('the way out the reason names, on a trace read from a file', () => {
+describe('the way by hand the reason names, well before the end, on a trace read from a file', () => {
   // 1 us, 25 km of fiber, a splice at 15 km where the OTDR set its end mark; the true end is on the trace
   const shot = (loss: number) => {
     let s = 9; const r = () => (s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff, g = () => Math.sqrt(-2 * Math.log(r() + 1e-12)) * Math.cos(2 * Math.PI * r());

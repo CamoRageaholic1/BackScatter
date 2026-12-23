@@ -1927,7 +1927,7 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
       for (const e of merged0) if (e.xM <= lightEnd.xM + tol) e.flags = e.flags.filter((f) => f !== 'beyond-end');
       if (partner && partner !== marker) { partner.type = 'end'; partner.lossDb = null; addFlag(partner, 'end-of-fiber-per-trace'); }
       else if (!merged0.includes(lightEnd)) { merged0.push(lightEnd); merged0.sort((p, q) => p.xM - q.xM || (p.source === 'sor' ? -1 : 1)); }
-      warn(`The OTDR's end-of-fiber marker at ${fm(marker.xM)} is not where the light ends: the backscatter goes on past it at the same level, with no step or reflection there, to a clean end at ${fm(lightEnd.xM)}, ${fm(lightEnd.xM - marker.xM)} further on. The end is taken at ${fm(lightEnd.xM)}: check the end threshold on the unit.`);
+      warn(`The OTDR's end-of-fiber marker at ${fm(marker.xM)} is not where the light ends: the backscatter goes on past it to a clean end at ${fm(lightEnd.xM)}, ${fm(lightEnd.xM - marker.xM)} further on. The end is taken at ${fm(lightEnd.xM)}: check the end threshold on the unit.`);
       sorEnd = null;
       endM = lightEnd.xM;
     } else if (sorEnd && (Math.abs(sorEnd.xM - engEnd.xM) <= tolSame || (engEnd.xM > sorEnd.xM && !clean))) readAsEngine(sorEnd);
