@@ -89,7 +89,7 @@ reaches_expected
 No break found: the fiber reaches its expected length (166,339 ft (31.50 mi)). The largest event is a loss (a splice or a bend), event sor-2, at 41,704 ft (7.90 mi) (+/- 334 ft), under its limits.
 ```
 
-A healthy fiber gets "No break found", never an invented break. Leave `expected_length_m` out and the answer is `end_of_fiber`: where the light stops, "not proof of a break". Give the length whenever you know it: without it a fiber can read `NOT GRADED`, because nothing says where it should end. For your own shots, set the OTDR's range to 1.5 to 2 times the fiber length: the trace should go on for at least 4 pulse widths past the end of the fiber.
+A healthy fiber gets "No break found", never an invented break. Leave `expected_length_m` out and the answer is `end_of_fiber`: where the light stops, "not proof of a break". Give the length whenever you know it: without it a fiber can read `NOT GRADED`, because nothing says where it should end. For your own shots, set the OTDR's range to 1.5 to 2 times the fiber length (with a pulse of 5 us or more at least 2 times): the trace should go on for at least 4 pulse widths past the end of the fiber.
 
 ### Is the AI involved?
 
