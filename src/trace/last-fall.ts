@@ -176,7 +176,7 @@ function leavesLine(s: FallSamples, first: number, from: number, k: number): num
  * proof. Nor with a step inside that stretch: a break and the floor after it fall too, on average. (The noise of a unit that
  * smooths is correlated: its slope error is that much larger.)
  */
-function fallsAsFiber(s: FallSamples, first: number, end: number): boolean {
+export function fallsAsFiber(s: FallSamples, first: number, end: number): boolean {
   const over = (len: number) => {
     const a = Math.max(first, end - len), v = slopeOf(s, a, end);
     return v && { a, dbKm: v.dbKm, se: v.se * smoothing(s, a, end, v.dbKm) };
@@ -265,6 +265,9 @@ export function beforeFlatM(s: FallSamples, toM: number): number {
 /** The least step (dB) inside a stretch that keeps its slope from being read as fiber's. */
 const STEP_INSIDE_DB = 0.5;
 
+/** The least samples a step inside a stretch needs on both sides to be seen. */
+export const STEP_SIDE_SAMPLES = 16;
+
 const stepInside = (s: FallSamples, a: number, b: number, dbKm: number): boolean => stepAt(s, a, b, dbKm) !== null;
 
 /** Where the trace steps down or up inside samples a to b, one of the places where it leaves its own straight line the most; null when it does not. */
@@ -281,7 +284,7 @@ function stepAt(s: FallSamples, a: number, b: number, dbKm: number): number | nu
   }
   for (const at of [down, up]) for (const gap of [W, 4 * W]) {
     const p = at - gap, q = at + gap;
-    if (p - a < 16 || b - q < 16) continue;
+    if (p - a < STEP_SIDE_SAMPLES || b - q < STEP_SIDE_SAMPLES) continue;
     const u = reading(y, Math.max(a, p - w), p), v = reading(y, q, Math.min(b, q + w));
     const fiber = (s.nominalDbKm / 1000) * s.dx * ((Math.min(b, q + w) + q - p - Math.max(a, p - w)) / 2);
     if (Math.abs(u.med - v.med - fiber) > Math.max(STEP_INSIDE_DB, 3 * Math.hypot(u.se, v.se))) return at;
