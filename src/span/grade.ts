@@ -209,7 +209,9 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
     if (unread && !e0.lossAcross) doubt = `The trace shows light past ${fm(e.xM)} (${e.id}), so it is a connector on the fiber and not its end, and ${NO_LOSS}: the trace beside it is too short or too noisy to read one. The fiber is not graded. Shoot again with a longer range and more averaging, or measure the loss with cursors.`;
     // (the reflection what may be the receiver's recovery starts from is very likely the fiber's own open end, and an event further on a kink in
     // the recovery: no light is shown past it)
-    const ownEnd = !e.role && !e.flags.includes(LIGHT_PAST) && openTail !== undefined && e.xM >= openTail.fromM - 2 * W, atEnd = ownEnd && e.xM <= openTail!.fromM + 2 * W;
+    // (a reflection further on that proves light, the one reaching rests on: light got past this event)
+    const reflectedPast = (t.lightReflectedAtM ?? -Infinity) > e.xM + W;
+    const ownEnd = !e.role && !reflectedPast && !e.flags.includes(LIGHT_PAST) && openTail !== undefined && e.xM >= openTail.fromM - 2 * W, atEnd = ownEnd && e.xM <= openTail!.fromM + 2 * W;
     const OWN_END = 'The trace past it can be the instrument recovering from this reflection, so it is very likely the open end of the fiber and not a connector: it is not failed. Shoot again with a longer range (1.5 to 2 times the fiber length), or label it as the end.';
     const IN_TAIL = `The trace past ${fm(openTail?.fromM ?? 0)} can be the instrument recovering from the reflection there and not fiber, so this is not failed. Shoot again with a longer range (1.5 to 2 times the fiber length).`;
     const checks: Check[] = [];
