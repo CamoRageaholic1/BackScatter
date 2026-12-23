@@ -197,7 +197,7 @@ function gradedAsOf(e: TraceEvent, position: EventGrade['position'], refCords: b
   if (boundary) return conn;
   if (e.type === 'end' && e.flags.includes(LIGHT_PAST)) return 'connector';
   if (e.type === 'end' || unconfirmedEndAt(e, endUnconfirmed)) return 'not-graded';
-  if (e.type === 'splitter') return 'splitter';
+  // (a splitter only by a person's label: the type is the analysis's guess from the size of the step, and a real loss looks the same)
   if (e.type === 'launch' || isReflective(e)) return 'connector';
   return 'splice';
 }
@@ -281,7 +281,7 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
         if (noisy) note(`Loss at ${fm(e.xM)} (${e.id}) not graded: ${TOO_NOISY}.`);
         const what = noisy ? `${f2(e.lossDb)} dB reads over the ${f2(lim.limit.value)} dB ${lim.word} limit by less than the noise of the reading (+/- ${f2(2 * e.lossSeDb!)} dB): ${TOO_NOISY}` : gAs === 'bend' ? `marked by hand as a bend: ${f2(e.lossDb)} dB is ${pass ? 'under' : 'over'} the ${f2(lim.limit.value)} dB splice limit${pass ? ', so it passes, but a bend is not planned plant: find it before it gets worse' : ', so the fiber fails as a bend (look for a tight radius, a crush or ice at that spot)'}`
           : `${f2(e.lossDb)} dB ${pass ? 'is within' : 'is over'} the ${f2(lim.limit.value)} dB ${lim.word} limit${pass ? '' : gAs === 'connector' || gAs === 'reference-connector' ? ': inspect and clean both ends, then re-test' : ': re-splice it'}`;
-        checks.push({ ...base, name: gAs === 'bend' ? 'bend loss' : `${lim.word.split(' (')[0]} loss`, value: e.lossDb, limit: lim.limit.value, unit: 'dB', pass, ...(noisy ? { tooNoisy: true as const } : {}), source: src(lim.limit), why: `${where}${by}, graded as a ${gAs.replace('-', ' ')}: ${what}.${engineOnly}` });
+        checks.push({ ...base, name: gAs === 'bend' ? 'bend loss' : `${lim.word.split(' (')[0]} loss`, value: e.lossDb, limit: lim.limit.value, unit: 'dB', pass, ...(noisy ? { tooNoisy: true as const } : {}), source: src(lim.limit), why: `${where}${by}, graded as a ${gAs.replace('-', ' ')}: ${what}.${engineOnly}${e.type === 'splitter' && !e.role && pass === false ? ' If this is a splitter, label it as one.' : ''}` });
       }
     }
 
