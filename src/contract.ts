@@ -98,6 +98,7 @@ export interface TraceEvent {
   saturated: boolean;
   attBeforeDbPerKm: number | null;
   attSeDbPerKm?: number;            // one standard error of the fiber's slope before this event, read on the samples
+  attMiddleDbPerKm?: number;        // on a record that ends lit: the middle one of the slopes of the four quarters before this event
   lossSeDb?: number;                // one standard error of lossDb, from the trace's own scatter on both sides (src/trace/loss-noise.ts)
   flags: string[];                  // e.g. 'confirmed-by-engine', 'engine-only', 'possible-ghost', 'in-noise'
   role?: EventRole;                 // (optional, labels) what a person says this event is; overrides the engine's reading where it matters
@@ -128,7 +129,7 @@ export interface AnalyzedTrace {
    * be fiber: it can be the receiver recovering. before: the fiber's own slope up to that reflection, from before.fromM, and
    * how far off it can be (two standard errors).
    */
-  maybeTail?: { fromM: number; before?: { fromM: number; dbKm: number; offDbKm: number } };
+  maybeTail?: { fromM: number; before?: { fromM: number; dbKm: number; offDbKm: number; middleDbKm?: number } };
   /** A proof of light runs past the end at endM (display m), and the noise hides whether that is fiber or the receiver recovering: a break there is low confidence. */
   unclearPastEnd?: { endM: number };
   id: string;                       // assigned by the store (sha256 prefix of the file)

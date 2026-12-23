@@ -369,8 +369,16 @@ export function defineSpan(t: AnalyzedTrace, opts: SpanOptions = {}): Span {
   // ── samples and the level fits
   const S = samplesFor(t, opts);
   const beforeM = Math.max(W, 3 * dx);
-  // (the end of the span can be placed inside its own reflection: no fit runs into the rise)
-  const endClearM = S ? clearOfRiseM(S, end.xM, W) : end.xM;
+  // The end of the span can be placed inside its own reflection, and a fit that runs into the rise reads the fiber better than
+  // it is: the line is fitted to the end and to where the rise starts, and the one that reads the greater loss counts.
+  const beforeEnd = [...all].reverse().find((e) => e.xM < end.xM - 2 * dx) ?? null;
+  const endClearM = S ? clearOfRiseM(S, end.xM, W, beforeEnd?.xM ?? start.xM) : end.xM;
+  /** Where a fit before the end stops: at the end, or where its reflection starts when that line reads the greater loss. */
+  const stopAt = (fit: (toM: number) => Fit | null, lossOf: (f: Fit) => number): number => {
+    if (endClearM >= end.xM) return end.xM;
+    const whole = fit(end.xM), clear = fit(endClearM);
+    return clear && (!whole || lossOf(clear) > lossOf(whole)) ? endClearM : end.xM;
+  };
   const afterM = (e: TraceEvent | null): number => {
     if (!e) return Math.max(dz.adz, 2 * W) + 2 * dx;
     if (e.type === 'front' || e.saturated || (e.reflDb !== null && e.reflDb >= -30)) return dz.adzSat + 2 * dx;
@@ -406,12 +414,12 @@ export function defineSpan(t: AnalyzedTrace, opts: SpanOptions = {}): Span {
     }
     {
       const a = start.xM + (start.cable ? afterM(launchEvent) : Math.max(dz.adzSat, afterM(front)));
-      const nextX = firstIn ? firstIn.xM : endClearM;
+      const nextX = firstIn ? firstIn.xM : stopAt((x) => fitLine(S, a, Math.min(x - beforeM, a + cap)), (f) => f.at(start.xM));
       fB = doFit('Level after the span start (fiber side)', a, Math.min(nextX - beforeM, a + cap), start.xM, 'just after the span start');
     }
     if (brokenAtM === null) {
-      const b = endClearM - beforeM;
       const prevX = lastIn ? lastIn.xM + afterM(lastIn) : start.xM + (start.cable ? afterM(launchEvent) : Math.max(dz.adzSat, afterM(front)));
+      const b = stopAt((x) => fitLine(S, Math.max(prevX, x - beforeM - cap), x - beforeM), (f) => -f.at(end.xM)) - beforeM;
       fC = doFit('Level before the span end (fiber side)', Math.max(prevX, b - cap), b, end.xM, 'just before the span end');
     }
     if (end.cable && brokenAtM === null) {
@@ -459,7 +467,8 @@ export function defineSpan(t: AnalyzedTrace, opts: SpanOptions = {}): Span {
     if (src === 'none') {
       att = null;
       if (S) {
-        const f = fitLine(S, a.x + afterM(a.e), (i === edges.length - 1 ? endClearM : b.x) - beforeM);
+        const from = a.x + afterM(a.e), toEnd = i === edges.length - 1 ? stopAt((x) => fitLine(S, from, x - beforeM), (g) => -g.slopePerM) : b.x;
+        const f = fitLine(S, from, toEnd - beforeM);
         if (f && f.b - f.a >= Math.max(10 * W, 100)) { att = -f.slopePerM * 1000; src = 'fit'; }
       }
       if (att === null && medianAtt !== null) { att = medianAtt; src = 'median'; }
