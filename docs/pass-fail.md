@@ -252,13 +252,14 @@ A grade is only as good as what the shot shows. Where a reading cannot be truste
 
 ## Known limits
 
-**A bad fiber can still read PASS in five cases.** All five were counted on simulated shots.
+**A bad fiber can still read PASS in six cases.** All six were counted on simulated shots.
 
 - **A bad connector or splice shortly before the end of the fiber** (up to 50 m or 20 pulse widths before it). The fiber behind it is too short to read its loss, the strong reflection of the end covers it, or the OTDR's end mark on it is taken for the end. **[PLACEHOLDER 2.4.1: count from the candidate.]** What to do: shoot from the other end, where the event is far from the end, or use a shorter pulse. If the answer says that the light ends some meters short of a length you know is right, look at that place: it can be a bad connector or splice and not the end of the fiber.
 - **A bad connector 1 to 4 pulse widths after a splice that is in the event list.** The two are too close together to be read apart. **[PLACEHOLDER 2.4.1: count from the candidate.]** What to do: use a shorter pulse, and look at the plot just after every listed splice.
 - **No expected length was given, and a bad connector is taken for the end of the fiber.** The fiber is then graded only up to it. **[PLACEHOLDER 2.4.1: count from the candidate.]** What to do: always enter the expected length. The service then sees that the fiber should go on.
 - **A loss of 5 dB or more on a long fiber, with no reflection, that the OTDR did not list**, also with the expected length. It is taken for a splitter, even where there is none, and its own limit is not checked. Seen at 30 and 40 km; at 5 and 20 km the total loss still failed the fiber. **[PLACEHOLDER 2.4.1: count from the candidate.]** What to do: read the answer, not only the grade. It names the loss, and the grade says "Splitter ... not graded". If there is no splitter there, label the event as a splice: it then reads FAIL.
 - **A loss of 5 dB or more as the last event in the OTDR's list, with no end of the fiber found**, when no expected length is given. A splitter can look the same, so it is taken for one and not held against the fiber. **[PLACEHOLDER 2.4.1: count from the candidate.]** What to do: always enter the expected length. With it, no wrong PASS was found in 191 simulated shots with such a loss, but the rule does not rule it out. When you know that the fiber goes on past that event and there is no splitter, label it as a splice. Do not do that on the true end of the fiber: a healthy fiber would then read FAIL.
+- **A break at 850 nm, without a launch cable, on an instrument that recovers slowly.** After the strong reflection of the break the trace falls slowly instead of dropping to the noise, and that can look like more fiber. The answer then says that the fiber reaches its expected length, at low confidence. **[PLACEHOLDER 2.4.1: count from the candidate.]** What to do: treat "reaches" at low confidence as not proven, even with a PASS, and shoot from the far end.
 
 Other limits:
 

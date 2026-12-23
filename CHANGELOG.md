@@ -62,12 +62,13 @@ NOT GRADED is not a pass, and it is not a sign of a bad fiber. A break against t
 
 ### Known limits
 
-- **A bad fiber can still read PASS in five cases** ([docs/pass-fail.md](docs/pass-fail.md#known-limits) has them in full). **[PLACEHOLDER 2.4.1: the five counts from the candidate.]**
+- **A bad fiber can still read PASS in six cases** ([docs/pass-fail.md](docs/pass-fail.md#known-limits) has them in full). **[PLACEHOLDER 2.4.1: the six counts from the candidate.]**
   - A bad connector or splice shortly before the end of the fiber (up to 50 m or 20 pulse widths). Shoot from the other end, or use a shorter pulse. If the answer says that the light ends some meters short of a length you know is right, look at that place: it can be a bad connector or splice and not the end of the fiber.
   - A bad connector 1 to 4 pulse widths after a listed splice. Use a shorter pulse, and look at the plot there.
   - Without an expected length, a bad connector taken for the end of the fiber. Always enter the expected length.
   - On a long fiber (seen at 30 and 40 km), a loss of 5 dB or more with no reflection that the OTDR did not list, also with the expected length: it is taken for a splitter and not graded. If there is no splitter there, label the event as a splice.
   - A loss of 5 dB or more as the last event the OTDR listed, with no end of the fiber found and no expected length given: it is taken for a splitter. Enter the expected length: with it, none was found in 191 simulated shots, but the rule does not rule it out. When you know that the fiber goes on past that event and there is no splitter, label it as a splice.
+  - A break at 850 nm, without a launch cable, on an instrument that recovers slowly from a strong reflection: the recovery can look like more fiber, so the answer says that the fiber reaches its expected length, at low confidence. Treat "reaches" at low confidence as not proven, even with a PASS, and shoot from the far end.
 - A long pulse whose trace has already faded into noise by the end of its record can still read as a break, though the fiber goes on: seen on simulated 10 us shots, at low confidence. Set the range to 1.5 to 2 times the fiber length ([docs/pass-fail.md](docs/pass-fail.md#known-limits)).
 - BackScatteR is not meant for grading shots through a splitter. What it says past one is not proven, a PASS there included. Test each leg on its own.
 
