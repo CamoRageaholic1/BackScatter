@@ -285,7 +285,7 @@ export async function gradeStored(s: StoredTrace, a: GradeArgs = {}): Promise<Gr
     const launchM = launchOf(t);
     const c = continuityAt(t, launchM + expectedM);
     if (c) g = { ...g, continuity: c };
-    const short = c === 'reaches' ? shortWithinRecords(t, launchM + expectedM) : null;
+    const short = c === 'reaches' ? shortWithinRecords(t, launchM + expectedM, launchM) : null;
     if (short) g = { ...g, notes: [...g.notes, `The light ends at ${fmtDist(short.endM - launchM)}${launchM > 0 ? ' past the end of the launch cable' : ''}, ${fmtDist(short.shortM)} short of the expected length (${fmtDist(expectedM)}): inside the ${fmtDist(short.allowedM)} allowed for records that are a little off.`] };
     const noEnd = noEndSentence(t, launchM + expectedM);
     if (c === 'cannot_tell' && !g.pass && !g.notGraded) {
