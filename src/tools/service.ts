@@ -11,6 +11,7 @@ import { cleanFileName, cleanList, cleanText } from './sanitize.js';
 import type { AuditEvent, Deps, ServiceCtx } from './types.js';
 import { fmtDist, reunitText, withUnits } from '../units.js';
 import { applyLabels, EVENT_ID_RE, EVENT_ROLES, isRole, ROLE_LABEL, validateLabels, type Labels } from '../trace/labels.js';
+import { isReflective } from '../trace/reflection.js';
 import { atEndOfRecord, endAllowance, hiddenShortfall, lightEndOf, noEndShortfall, proofShortfall, reachesByLastLight, seenToM, unresolvedShortfall } from '../trace/continuity.js';
 
 export class ServiceError extends Error {
@@ -575,6 +576,6 @@ export function undetectedLaunchCandidate(t: AnalyzedTrace): TraceEvent | null {
   // A person has already said where the launch is (or that the engine's launch is something else).
   if (t.labels?.some((l) => l.role === 'launch' || l.engineType === 'launch')) return null;
   const evs = [...(t.events ?? [])].sort((a, b) => a.xM - b.xM);
-  const c = evs.find((e) => e.type !== 'front' && e.type !== 'end' && e.reflDb !== null && e.xM >= 100 && e.xM <= 5000 && !e.flags.includes('possible-ghost') && !e.role);
+  const c = evs.find((e) => e.type !== 'front' && e.type !== 'end' && e.reflDb !== null && isReflective(e) && e.xM >= 100 && e.xM <= 5000 && !e.flags.includes('possible-ghost') && !e.role);
   return c ?? null;
 }

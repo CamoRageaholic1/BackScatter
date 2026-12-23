@@ -1590,7 +1590,8 @@
     'end-of-fiber-per-trace': 'end of the light', 'end-of-fiber': 'end of the light', 'otdr-end-marker': 'the OTDR marked the end',
     'loss-measured-on-trace': 'loss read on the trace', 'out-of-range': 'outside the trace', saturated: 'reflection saturated',
     'reflectance-corrected-for-bc': 'reflectance corrected', 'reflectance-not-physical': 'reflectance unreadable',
-    'in-noise': 'in the noise', 'near-noise': 'near the noise', 'low-snr': 'noisy here', 'not-checked': 'not checked'
+    'in-noise': 'in the noise', 'near-noise': 'near the noise', 'low-snr': 'noisy here', 'not-checked': 'not checked',
+    'coded-non-reflective': 'no reflection', 'reflection-unclear': 'reflection not clear'
   };
   var FLAG_HIDDEN = { 'user-label': 1, 'user-marked': 1, manual: 1 };
   function flagWords(flags) {

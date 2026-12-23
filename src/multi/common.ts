@@ -64,7 +64,7 @@ export function deadZoneM(pulseNs: number, lambdaNm: number, strong: boolean): n
 }
 
 export const isGhost = (e: TraceEvent) => e.role === 'ghost' || e.flags.includes('possible-ghost') || e.flags.includes('ignored');
-export const isReflective = (e: TraceEvent) => e.reflDb !== null || e.saturated || e.type === 'reflective';
+export { countsAsConnector, isReflective } from '../trace/reflection.js';
 
 /**
  * Events a person or the analysis says are real, in order: no front panel, ghosts, unreproduced or past-end events, and
