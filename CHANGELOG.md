@@ -8,7 +8,9 @@ Entries are written by hand: nothing generates them from `git log` or the tag me
 
 ### Fixed
 
-- The service did not start with Docker Compose after `cp .env.example .env`, the first step of the quickstart: Compose takes a comment after an empty `NAME=` as the value, so `CONNECTION_TIMEOUT_MS` and `SHUTDOWN_DEADLINE_MS` held text ("expected an integer"). The comments in `.env.example` are now on the line above, and the message names the cause. **Upgrade note:** in a `.env` copied from an earlier `.env.example`, delete the comment after every empty `NAME=`. `LEGAL_NAME`, `CONTACT_EMAIL`, `PUBLIC_URL`, `CORS_ORIGINS`, `AUDIT_LOG`, `PERSIST_DIR` and `MCP_FILE_ROOT` could hold comment text as well.
+- The service did not start with Docker Compose after `cp .env.example .env`, the first step of the quickstart: Compose takes a comment after an empty `NAME=` as the value, so `CONNECTION_TIMEOUT_MS` and `SHUTDOWN_DEADLINE_MS` held text ("expected an integer"). The comments in `.env.example` are now on the line above, and the message names the cause. **Upgrade note:** in a `.env` copied from an earlier `.env.example`, delete the comment after every empty `NAME=`. `LEGAL_NAME`, `CONTACT_EMAIL`, `PUBLIC_URL`, `CORS_ORIGINS`, `AUDIT_LOG` and `PERSIST_DIR` stop the start in the same way, one after the other.
+- With `PERSIST_DIR` on a folder the service may not write, such as a new Docker volume, which belongs to root, every upload answered `500 internal_error` and nothing was kept. The service now writes there at startup and stops when it cannot, with the user who must own the folder; the folders of people who already have traces are checked too. [docs/docker.md](docs/docker.md#keep-traces-on-disk) has the commands. **Upgrade note:** the comment in `docker-compose.yml` told you to add the volume in that file, and git then refuses to change the version. Move your own lines to `docker-compose.override.yml` ([docs/operations.md](docs/operations.md#upgrade-and-rollback)).
+- The upgrade guide's version check printed `null` on an install that needs a key or a sign-in. It now asks the container.
 
 ## [2.4.0] - 2026-12-15
 
