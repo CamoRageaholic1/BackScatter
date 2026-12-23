@@ -19,7 +19,7 @@ import { unlistedReflection } from './unlisted-reflection.js';
 import type { AnalyzedTrace, FaultPick, SorFile, SorKeyEvent, SorWriteInput, TraceEvent, TraceEventType } from '../contract.js';
 import { BSEngine } from '../engine.js';
 import { atLambdaInClass, BSC_PLAUSIBLE_DB, MM_CABLED_MAX_ATT_DBKM, MM_OTDR_BSC_DB, MULTIMODE_FIBER, wavelengthClass } from './fiber.js';
-import { timeToM } from '../sor/parse.js';
+import { SCALE_UNKNOWN, timeToM } from '../sor/parse.js';
 import { writeSor } from '../sor/write.js';
 import { estimateBackscatterStart, estimateDetectionNoise, estimateEndTail, estimateFloor, estimateSaturation, floorClip, kthSmallest, median, paddingAtEnd, type DetectionNoise, type TailEstimate } from './levels.js';
 import { fmtDist as fm } from '../units.js';
@@ -1336,11 +1336,22 @@ function readRecordEnd(res: SorEngineResult, fiber: FiberSlope, ends: number[]):
 export function analyzeTrace(sor: SorFile, opts: AnalyzeOptions = {}): AnalyzedTrace & { agreement?: Agreement } {
   meter.left = ANALYSIS_WORK;
   try {
-    return analyzeWithin(sor, opts);
+    const t = analyzeWithin(sor, opts);
+    return sor.data.scaleUnknown ? withoutPlaces(t, sor) : t;
   } finally {
     meter.lastSpent = ANALYSIS_WORK - meter.left;
     meter.left = Infinity;
   }
+}
+
+/** The trace with nothing placed on it: its distances can be ten times off, so none may reach an answer, a grade or a report. */
+function withoutPlaces(t: AnalyzedTrace, sor: SorFile): AnalyzedTrace {
+  const front = t.events.filter((e) => e.type === 'front');
+  return {
+    id: t.id, fileName: t.fileName, sha256: t.sha256, meta: t.meta, lastSampleM: t.lastSampleM, events: front, sorEvents: [], engineEvents: [], endM: null, totalLossDb: null,
+    launch: { detected: false, xM: null, note: 'Not looked for: the scale of this trace is not known.' }, noiseFloorDb: t.noiseFloorDb,
+    warnings: [SCALE_UNKNOWN, ...sor.warnings.filter((w) => w !== SCALE_UNKNOWN && !/\d m\b/.test(w))], lightProvenToM: 0, lightProvenAtM: 0, scaleUnknown: true,
+  };
 }
 
 function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { agreement?: Agreement } {

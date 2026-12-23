@@ -201,6 +201,8 @@ export function withManual(e: StoredTrace): AnalyzedTrace {
 
 /** The stored trace as everything downstream sees it: the engine's analysis, the hand-added events, and the person's labels applied. */
 export function viewOf(e: StoredTrace): StoredTrace {
+  // (its distances can be ten times off: an event or label a person set before that was known counts for nothing, but is kept)
+  if (e.trace.scaleUnknown) return e;
   const hasLabels = !!e.labels && Object.keys(e.labels).length > 0;
   if (!hasLabels && !e.added?.length) return e;
   const merged = withManual(e);

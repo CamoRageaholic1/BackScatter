@@ -305,6 +305,7 @@ export function proofShortfall(t: AnalyzedTrace, expectedEndM: number | null): {
 
 /** Continuity of one end event against an expected far end (display m). */
 export function continuityOfEnd(t: AnalyzedTrace, end: TraceEvent | null, expectedEndM: number): Continuity {
+  if (t.scaleUnknown) return 'cannot_tell';
   const c = continuityOfEnd0(t, end, expectedEndM);
   if (c === 'reaches' && pastRecord(t, expectedEndM)) return 'cannot_tell';
   // (a floor read off the last samples, on a record that stops before the expected end: a drop just before the end of the

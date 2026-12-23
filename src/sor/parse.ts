@@ -19,6 +19,9 @@ import { crc16CcittFalse, crc16Xmodem } from './crc.js';
 import { chooseTraceOffset } from './frame.js';
 import { undoTurnover } from './turnover.js';
 
+/** The warning on a file whose sample spacing can be ten times off (SorFile.data.scaleUnknown), and the reason it is not graded. */
+export const SCALE_UNKNOWN = 'The scale of this trace is not known: its distances can be ten times off, because neither the sample spacing in this Noyes OFL250 file nor a tenth of it fits the range the file gives. So no event, no break and no end of the fiber is placed on it, and it is not graded. Do not use the distances on the plot. Save the trace again from the OTDR, or shoot again with another OTDR.';
+
 export class SorParseError extends Error {
   readonly offset: number | null;
   constructor(message: string, offset: number | null = null) {
@@ -475,13 +478,16 @@ export function parseSor(input: Uint8Array): SorFile {
   }
 
   // ───────── spacing, frame
+  let scaleUnknown = false;
   let spacingM = spacingToM(dataSpacing[0], ior);
   if (clean(supplier.mainframeId) === 'OFL250') {
     // pyotdr takes a tenth of the spacing for every OFL250 ("off by factor of 10"), without a file or a reason. Files of firmware v1.2.0
-    // are right as they are. The range the file gives decides, and with no answer from it no distance can be trusted.
+    // are right as they are. The range the file gives decides; with no answer from it the file is kept, and nothing is placed on it.
     const fits = (dx: number) => Math.abs((samplesDb.length * dx) / timeToM(arRaw, ior) - 1) <= 0.05;
-    if (!fits(spacingM)) {
-      if (!fits(spacingM / 10)) throw new SorParseError('this Noyes OFL250 file does not show its scale: distances could be ten times too long, because neither the sample spacing in it nor a tenth of it fits the range it gives. Export the trace again from the OTDR');
+    if (!fits(spacingM) && !fits(spacingM / 10)) {
+      scaleUnknown = true;
+      warn(SCALE_UNKNOWN);
+    } else if (!fits(spacingM)) {
       spacingM /= 10;
       warn('Noyes OFL250 data spacing corrected by 1/10 (only then does the record fit the range in the file)');
     }
@@ -535,6 +541,7 @@ export function parseSor(input: Uint8Array): SorFile {
     n: samplesDb.length,
     offsetM: frame.offsetM,
     offsetSource: frame.source,
+    ...(scaleUnknown ? { scaleUnknown: true as const } : {}),
   };
 
   return {

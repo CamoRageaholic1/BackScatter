@@ -16,7 +16,7 @@ import type { AnalyzedTrace, SorFile, TraceEvent } from '../contract.js';
 import type { ManualEvent } from '../measure/measure.js';
 import { bendCheck, bidirectional, cableSummary, compareBaseline } from '../multi/index.js';
 import { shotQuality, worstSeverity, type Finding } from '../quality/quality.js';
-import { timeToM } from '../sor/parse.js';
+import { SCALE_UNKNOWN, timeToM } from '../sor/parse.js';
 import { cableCsv, cableReportPdf, CONTENT_TYPES, eventsCsv, fiberInputFromTrace, fiberReportPdf, safeDownloadName, sorWithEvents } from '../report/index.js';
 import type { CableReportInput, FiberReportInput, ReportEvent, ReportJob } from '../report/index.js';
 import { grade, MARKED_END_NOTE, type GradeOptions, type GradeResult } from '../span/grade.js';
@@ -145,6 +145,7 @@ export async function addManualEvent(ctx: ServiceCtx, traceId: string, xM: numbe
   const neighborsOf = (v: StoredTrace) => v.trace.events.filter((e) => e.type !== 'front').map((e) => e.xM);
   for (let attempt = 0; attempt < 3; attempt++) {
     const s = await getStored(ctx, traceId);
+    if (s.trace.scaleUnknown) throw new ServiceError(422, 'scale_unknown', `No event can be added to this trace. ${SCALE_UNKNOWN}`);
     const x = checkX(s.sor, xM, 'x_m');
     if ((s.added ?? []).length >= 100) throw new ServiceError(400, 'too_many_events', 'At most 100 hand-added events per trace.');
     const measured = neighborsOf(s);
@@ -275,7 +276,7 @@ export async function gradeStored(s: StoredTrace, a: GradeArgs = {}): Promise<Gr
   opts.endUnconfirmed = askedM !== undefined && Number.isFinite(askedM) ? continuityAt(t, launchOf(t) + askedM) === 'cannot_tell' : recordEndsLit(t);
   let g: GradeResult = span ? grade(t, span, profile, nm, opts) : {
     profile: { id: profile.id, name: profile.name }, wavelengthNm: nm, fiberMode: modeForWavelength(nm), connectorKind: a.connector_kind ?? (modeForWavelength(nm) === 'multimode' ? 'multimode' : 'upc'),
-    pass: false, notGraded: true, summary: 'NOT GRADED: no stretch of fiber to grade was found on this trace.', reasons: [noSpan], notes: [], checks: [], events: [], budget: null,
+    pass: false, notGraded: true, summary: t.scaleUnknown ? 'NOT GRADED: the scale of this trace is not known.' : 'NOT GRADED: no stretch of fiber to grade was found on this trace.', reasons: [t.scaleUnknown ? SCALE_UNKNOWN : noSpan], notes: [], checks: [], events: [], budget: null,
   };
   // With an expected length (the caller's, else the one a person last gave for this trace) the grade also answers
   // continuity (src/trace/continuity.ts): a fiber the trace does not show reaching it is never a PASS. Cannot tell:
@@ -361,6 +362,7 @@ export async function compareTraces(ctx: ServiceCtx, kind: CompareKind, aId: str
   if (aId === bId) throw new ServiceError(400, 'invalid_request', 'Pick two different traces.');
   const A = await getStored(ctx, aId);
   const B = await getStored(ctx, bId);
+  if (A.trace.scaleUnknown || B.trace.scaleUnknown) throw new ServiceError(422, 'scale_unknown', `Trace ${A.trace.scaleUnknown ? A.id : B.id} cannot be compared. ${SCALE_UNKNOWN}`);
   const out: Record<string, unknown> = { kind, a: A.id, b: B.id };
   if (kind === 'bidirectional') {
     const r = bidirectional(A.trace, B.trace, { sor: { ab: A.sor, ba: B.sor } });

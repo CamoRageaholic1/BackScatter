@@ -4,8 +4,10 @@
  *
  * A noise floor can truly lie near -65 dB, so a low stretch is turned back only when everything about it says turn-over:
  *  - every sample of it is within ROOM_DB of a full turn, so that it reads as a little above 0 dB;
- *  - it is entered from a strong signal (so never the first sample, where some files hold a fill value), and left beside a sample near 0 dB, at most ROOM_DB from where the turned level ends;
- *  - the signal then goes on. After an echo in a floor the floor comes back at once (`apart` samples), after a turn-over the fiber does not end.
+ *  - it is entered from a sample near 0 dB, or from a strong signal in the first rise or when it is no longer than a reflection (never
+ *    from nowhere: the first sample can be a fill value), and left beside a sample near 0 dB, at most ROOM_DB from where the turned level ends;
+ *  - the signal then goes on. After an echo in a floor the floor or the end of the record comes at once (`apart` samples), after a turn-over the
+ *    fiber goes on.
  */
 const ROOM_DB = 12, ENTERED_FROM_DB = -15, NEAR_ZERO_DB = -3;
 
@@ -14,7 +16,7 @@ export function undoTurnover(y: Float32Array, turnDb: number, apart: number): nu
   const n = y.length, half = -turnDb / 2;
   let turned = 0;
   // from the far end: a stretch followed closely by another one stands or falls with it
-  let nextStart = Infinity, nextOk = false;
+  let nextStart = n, nextOk = false;
   for (let j = n - 1; j >= 0; j--) {
     if (y[j] > half) continue;
     let i = j, top = -Infinity;
@@ -22,7 +24,7 @@ export function undoTurnover(y: Float32Array, turnDb: number, apart: number): nu
     i++;
     const last = y[j] + turnDb, right = j + 1 < n ? y[j + 1] : -Infinity;
     // (a stretch already turned back starts with a level above 0 dB: its first sample is a neighbour like any other)
-    const ok: boolean = top + turnDb <= ROOM_DB && i > 0 && y[i - 1] >= ENTERED_FROM_DB && right >= NEAR_ZERO_DB && last - right <= ROOM_DB && (nextStart - j > apart || nextOk);
+    const ok: boolean = top + turnDb <= ROOM_DB && i > 0 && y[i - 1] >= (i <= apart || j - i < apart / 4 ? ENTERED_FROM_DB : NEAR_ZERO_DB) && right >= NEAR_ZERO_DB && last - right <= ROOM_DB && (nextStart - j > apart || nextOk);
     if (ok) for (let k = i; k <= j; k++) { y[k] += turnDb; turned++; }
     nextStart = i; nextOk = ok;
     j = i;
