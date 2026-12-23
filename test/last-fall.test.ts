@@ -66,3 +66,48 @@ describe('the light is not claimed past a break', () => {
     });
   }
 });
+
+/**
+ * A 20 us shot through a receiver: a connector close before a reflective break, the pulse and the receiver each a pulse long,
+ * then a receiver that comes down with a time constant of tauW pulse widths. The slower it is, the later the trace is half
+ * way down after the break.
+ */
+function shot(o: { tauW: number; longer: number; dW: number; lossDb: number; connDb: number; endDb: number; breakM: number; seed: number }): { y: number[]; dx: number; W: number } {
+  const dx = 16, W = 2042, p = Math.round((W * o.longer) / dx), n = Math.round((o.breakM * 1.3 + 12 * W) / dx), g = noise(o.seed);
+  const pow = (dB: number) => 10 ** (dB / 5), iB = Math.round(o.breakM / dx), iC = Math.round((o.breakM - o.dW * W) / dx);
+  let v = new Float64Array(n);
+  for (let i = 0; i < iB; i++) v[i] = pow(-0.0002 * i * dx - (i >= iC ? o.lossDb : 0));
+  v[iC] += p * pow(o.connDb - 0.0002 * iC * dx);
+  v[iB] += p * pow(o.endDb - 0.0002 * o.breakM - o.lossDb);
+  for (let pass = 0; pass < 2; pass++) {
+    const out = new Float64Array(n);
+    for (let i = 0, sum = 0; i < n; i++) { sum += v[i] - (i >= p ? v[i - p] : 0); out[i] = Math.max(0, sum) / p; }
+    v = out;
+  }
+  const keep = Math.exp(-1 / ((o.tauW * W) / dx));
+  for (let i = 1; i < n; i++) v[i] = keep * v[i - 1] + (1 - keep) * v[i];
+  const floor = pow(-0.0002 * o.breakM - o.lossDb - 25);
+  return { dx, W, y: Array.from(v, (q) => 5 * Math.log10(Math.max(floor * 0.05, q + floor * (1 + 0.3 * g())))) };
+}
+
+describe('the light is not claimed past a break seen through a slow receiver', () => {
+  // (as analyze.ts reads it: the last fall, less what a pulse longer than declared can add)
+  const at = (s: { y: number[]; dx: number; W: number }) => {
+    const late = { byM: 0 }, x = lastLightM({ trace: s.y, n: s.y.length, dx: s.dx, x0M: 0, pulseWidthM: s.W, maxDbKm: 0.5, nominalDbKm: 0.2 }, s.y.length, late);
+    return x === null ? null : x - late.byM;
+  };
+  for (const tauW of [0.1, 0.2, 0.3]) for (const longer of [1, 1.2]) {
+    it(`time constant ${tauW} pulse widths, the pulse ${longer} times the declared one`, () => {
+      let read = 0;
+      for (const [lossDb, connDb, endDb] of [[0.5, 14, 17], [4, 1, 17], [4, 1, 13]]) for (const dW of [0.8, 1.3, 2.5, 3.6, 5.2]) for (const breakM of [48000, 50500]) {
+        const s = shot({ tauW, longer, dW, lossDb, connDb, endDb, breakM, seed: 7 }), x = at(s);
+        if (x === null) continue;
+        read++;
+        assert.ok(x <= breakM + s.dx, `connector ${lossDb} dB ${dW} W before the break at ${breakM} m: light claimed ${Math.round(x - breakM)} m past it`);
+        assert.ok(x > breakM - 12 * s.W, `light to ${Math.round(x)} m only`);
+      }
+      // (at 0.3 no fall is read here, which claims no light either)
+      if (tauW < 0.3) assert.ok(read > 5, `only ${read} shots show their last fall`);
+    });
+  }
+});
