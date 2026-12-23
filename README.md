@@ -128,9 +128,10 @@ Needs Docker. This runs the hardened image on your own computer.
 git clone https://github.com/CamoRageaholic1/backscatter.git && cd backscatter
 cp .env.example .env                  # optional: every setting has a default
 mkdir -p secrets                      # key files go here (never committed)
-docker compose up -d --build
-open http://127.0.0.1:8080            # no key needed: Compose runs AUTH_MODE=local, this computer only
+docker compose up -d --build --wait
 ```
+
+Then open <http://127.0.0.1:8080> in a browser. No key is needed: Compose runs `AUTH_MODE=local`, which answers this computer only.
 
 Or without Compose:
 
@@ -340,7 +341,7 @@ Reports land in `eval/out/` (JSON and a markdown table). A case is a hit when bo
 
 ## Docker
 
-See [Quick start](#with-docker-recommended) above and [docs/docker.md](docs/docker.md). The runtime image is based on `node:26-alpine` (pinned by digest, with no Alpine package added or upgraded), has no `npm`, `npx` or `yarn`, and runs as uid 10001.
+See [Quick start](#with-docker-recommended) above and [docs/docker.md](docs/docker.md). The runtime image is based on `node:26-alpine` (pinned by digest; the build upgrades its three busybox packages to the newest on that Alpine branch), has no `npm`, `npx` or `yarn`, and runs as uid 10001.
 
 ## Configuration
 

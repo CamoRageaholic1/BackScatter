@@ -289,6 +289,9 @@ const trustProxyStr = z
     return list;
   });
 
+/** Docker Compose reads `NAME=   # words` as the value `# words`. */
+const COMMENT_AS_VALUE = 'expected an integer, and it holds a comment. Docker Compose takes a comment after an empty "NAME=" as the value: put the comment on a line of its own in .env, or delete it';
+
 const intStr = (dflt: number, min: number, max: number) =>
   z
     .string()
@@ -297,7 +300,7 @@ const intStr = (dflt: number, min: number, max: number) =>
     .transform((v, ctx) => {
       if (v === undefined || v === '') return dflt;
       if (!/^-?\d+$/.test(v)) {
-        ctx.addIssue({ code: 'custom', message: 'expected an integer' });
+        ctx.addIssue({ code: 'custom', message: v.startsWith('#') ? COMMENT_AS_VALUE : 'expected an integer' });
         return z.NEVER;
       }
       const n = Number(v);
@@ -537,7 +540,7 @@ export function readVersion(): string {
  * Validate the environment. `local: true` is for in-process entry points that serve no network API
  * (MCP over stdio, the CLI, the eval): auth settings are ignored there and forced to disabled.
  */
-/** The second opinion's model when ANTHROPIC_REVIEW_MODEL is not set (docs/models.md: fewer false alarms on clean traces than Sonnet). */
+/** The second opinion's model when ANTHROPIC_REVIEW_MODEL is not set (docs/models.md: Opus 5.6 raised 0.20 false alarms per clean trace on 2026-12-22, bar 0.3; Sonnet 5.6 was not run, and Sonnet 5.5 raised 0.39). */
 export const DEFAULT_REVIEW_MODEL = 'claude-opus-5-6';
 
 export function loadConfig(env: Record<string, string | undefined> = process.env, opts: { local?: boolean } = {}): Config {

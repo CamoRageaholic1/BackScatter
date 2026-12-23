@@ -47,8 +47,5 @@ services:
       interval: 30s
       timeout: 3s
       retries: 3
-    # Optional: keep uploaded traces on disk (0600 files, deleted at TRACE_TTL_MIN): add
-    #   - traces:/data/traces     to volumes, and PERSIST_DIR=/data/traces in .env
-
-# volumes:
-#   traces: {}
+    # Optional: keep uploaded traces on disk: docs/docker.md, "Keep traces on disk". Your own changes go into docker-compose.override.yml,
+    # which Compose reads by itself. Changed lines in this file make git refuse the next version.

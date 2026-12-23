@@ -6,6 +6,7 @@ data/traces/
 eval/out/
 .done-*
 secrets/
+docker-compose.override.yml
 
 # EKS deployment settings and the rendered build (secrets)
 deploy/eks/*.env

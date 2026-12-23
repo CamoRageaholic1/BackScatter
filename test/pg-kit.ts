@@ -60,38 +60,48 @@ class LiteQueryable implements Queryable {
   }
 }
 
-/** One schema on the one PGlite connection: switches search_path to its schema before each use. */
+/**
+ * One schema on the one PGlite connection: switches search_path to its schema before each use. The switch and the statement
+ * (or the whole transaction) after it are one turn, and turns run one after another. As two steps, another schema's switch
+ * could fall between them: every app a test file opened stays open until the file ends, and one's timer (the usage
+ * statistics are written every 2 s) then sent another test's statement to the wrong schema, a 503 store_unavailable.
+ */
 class LiteDb implements Db {
   constructor(
     private readonly lite: PGlite,
     private readonly schema: string,
-    private readonly shared: { current: string | null },
+    private readonly shared: { current: string | null; last: Promise<unknown> },
   ) {}
 
-  private async use(): Promise<void> {
-    if (this.shared.current === this.schema) return;
-    await this.lite.exec(`SET search_path TO ${quoteIdent(this.schema)}`);
-    this.shared.current = this.schema;
+  private turn<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.shared.last.then(async () => {
+      if (this.shared.current !== this.schema) {
+        await this.lite.exec(`SET search_path TO ${quoteIdent(this.schema)}`);
+        this.shared.current = this.schema;
+      }
+      return fn();
+    });
+    this.shared.last = run.catch(() => undefined);
+    return run;
   }
 
-  async query<R>(sql: string, params: readonly unknown[] = []): Promise<QueryResult<R>> {
-    await this.use();
-    return new LiteQueryable(this.lite as unknown as LiteRaw).query<R>(sql, params);
+  query<R>(sql: string, params: readonly unknown[] = []): Promise<QueryResult<R>> {
+    return this.turn(() => new LiteQueryable(this.lite as unknown as LiteRaw).query<R>(sql, params));
   }
 
-  async exec(sql: string): Promise<void> {
-    await this.use();
-    return new LiteQueryable(this.lite as unknown as LiteRaw).exec(sql);
+  exec(sql: string): Promise<void> {
+    return this.turn(() => new LiteQueryable(this.lite as unknown as LiteRaw).exec(sql));
   }
 
-  async transaction<T>(fn: (tx: Queryable) => Promise<T>): Promise<T> {
-    await this.use();
-    try {
-      return await this.lite.transaction((tx) => fn(new LiteQueryable(tx as unknown as LiteRaw)));
-    } catch (err) {
-      // What fn threw goes out as it is; a raw PGlite error (from BEGIN or COMMIT) as a DbError.
-      throw err instanceof Error && err.constructor.name === 'DatabaseError' ? toDbError(err) : err;
-    }
+  transaction<T>(fn: (tx: Queryable) => Promise<T>): Promise<T> {
+    return this.turn(async () => {
+      try {
+        return await this.lite.transaction((tx) => fn(new LiteQueryable(tx as unknown as LiteRaw)));
+      } catch (err) {
+        // What fn threw goes out as it is; a raw PGlite error (from BEGIN or COMMIT) as a DbError.
+        throw err instanceof Error && err.constructor.name === 'DatabaseError' ? toDbError(err) : err;
+      }
+    });
   }
 
   async close(): Promise<void> {
@@ -102,7 +112,7 @@ class LiteDb implements Db {
 async function openPglite(): Promise<TestDb> {
   const lite = new PGlite();
   await lite.waitReady;
-  const shared = { current: null as string | null };
+  const shared = { current: null as string | null, last: Promise.resolve() as Promise<unknown> };
   return {
     kind: 'pglite',
     async scratch() {
