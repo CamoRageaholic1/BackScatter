@@ -107,6 +107,8 @@ describe('no event past the OTDR port', () => {
     assert.doesNotMatch(page.byId('result').textContent + page.byId('ai-out').textContent, STEPS_AWAY);
     assert.doesNotMatch(page.byId('ai-out').textContent, /undefined|null|NaN/);
     assert.equal(page.byId('res-find').hidden, true, 'nothing more to find');
+    assert.equal(page.byId('zfault').disabled, true, 'no fault to go to');
+    assert.match(page.byId('ev-hint').textContent, /^1 event\b(?!s)/);
   });
   it('the cable batch and its files take a fiber with no finding: cannot tell, no pass', async () => {
     const body = { trace_ids: [lit, dark], expected_length_m: 9000 };
