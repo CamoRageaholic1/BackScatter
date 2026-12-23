@@ -4,6 +4,10 @@
  * patch cord, a break at the port and a weak pulse look the same. Simulated records only.
  */
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { buildApp } from '../src/http/app.js';
 import { defaultDeps } from '../src/tools/deps.js';
@@ -70,7 +74,7 @@ describe('no event past the OTDR port', () => {
       assert.match(a.nextSteps.join(' '), /longer pulse or more averaging/);
       assert.match(a.nextSteps[which === 'dark' ? 0 : 2], /connection at the OTDR/);
       if (which === 'lit') assert.match(a.headline, /If the recording stops just after the end of the fiber, set the range to 1\.5 to 2 times the length/);
-      if (which === 'lit') assert.match(a.nextSteps.join(' '), /add an event there by hand/);
+      if (which === 'lit') assert.match(a.nextSteps.join(' '), /add an event there by hand; if the fiber ends there, label it as the far end/);
     });
   }
   it('MCP: find_fault has no finding to report, and analyze_trace names no fault', async () => {
@@ -100,6 +104,42 @@ describe('no event past the OTDR port', () => {
     assert.doesNotMatch(page.byId('result').textContent + page.byId('ai-out').textContent, STEPS_AWAY);
     assert.doesNotMatch(page.byId('ai-out').textContent, /undefined|null|NaN/);
     assert.equal(page.byId('res-find').hidden, true, 'nothing more to find');
+  });
+  it('the cable batch and its files take a fiber with no finding: cannot tell, no pass', async () => {
+    const body = { trace_ids: [lit, dark], expected_length_m: 9000 };
+    const r = await post('/v1/cable', body);
+    assert.equal(r.statusCode, 200, r.body);
+    assert.deepEqual(r.json().summary.rows.map((x: any) => x.status), ['unknown', 'unknown'], JSON.stringify(r.json().summary.rows));
+    assert.doesNotMatch(JSON.stringify(r.json().summary), /"pass":true/);
+    for (const p of ['pdf', 'csv']) {
+      const f = await post(`/v1/cable/report.${p}`, body);
+      assert.equal(f.statusCode, 200, f.body.slice(0, 200));
+      if (p === 'csv') assert.doesNotMatch(f.body, /\bPASS\b/);
+    }
+    assert.doesNotMatch(await tool('cable_summary', body), STEPS_AWAY);
+  });
+  it('the command line prints the answer and the steps, and no finding line', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'no-event-'));
+    try {
+      writeFileSync(join(dir, 'lit.sor'), shot(4960, 5000, 5));
+      for (const json of [[], ['--json']]) {
+        const r = spawnSync(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'ask', join(dir, 'lit.sor'), '', ...json], { encoding: 'utf8', env: { PATH: process.env.PATH, AI_PROVIDER: 'off', AUTH_MODE: 'local' } });
+        assert.equal(r.status, 0, r.stderr);
+        assert.match(r.stdout, /No event found/);
+        assert.doesNotMatch(r.stdout, STEPS_AWAY);
+        if (json.length) { const a = JSON.parse(r.stdout); assert.deepEqual([a.outcome, a.finding, a.fault], ['no_event', null, null]); } else assert.doesNotMatch(r.stdout, /^ {2}finding|undefined|NaN/m);
+      }
+    } finally { rmSync(dir, { recursive: true }); }
+  });
+  it('the end of the fiber, added by hand and labeled as the end: a break against a longer expected length', async () => {
+    const id = await upload(shot(4960, 5000, 7));
+    const r = await post(`/v1/traces/${id}/events`, { x_m: 4960 });
+    assert.ok(r.statusCode === 200 || r.statusCode === 201, r.body);
+    const ev = r.json().event.id;
+    assert.equal((await post(`/v1/traces/${id}/labels`, { event_id: ev, role: 'end' })).statusCode, 200);
+    const a = (await post('/v1/ask', { trace_id: id, expected_length_m: 9000, deterministic_only: true })).json();
+    assert.deepEqual([a.outcome, a.finding.continuity, a.grade?.pass], ['break', 'break', false], a.headline);
+    assert.ok(Math.abs(a.finding.display_m - 4960) < 10, a.headline);
   });
   it('an event added by hand is then the answer', async () => {
     const r = await post(`/v1/traces/${lit}/events`, { x_m: 2500 });

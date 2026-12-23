@@ -400,7 +400,7 @@ export function noEventSteps(t: AnalyzedTrace): string[] {
   const port = 'Check the connection at the OTDR: clean and scope the port and the patch cord, and try another patch cord.';
   const shot = 'Shoot again with the range set to 1.5 to 2 times the fiber length, and with a longer pulse or more averaging.';
   return t.darkFromPort ? [port, shot, 'Shoot the fiber from the far end too: light from there shows whether the fiber is whole up to this port.']
-    : ['If the plot shows an event or the end of the fiber, add an event there by hand: the answer and the grade then use it.', shot, port];
+    : ['If the plot shows an event or the end of the fiber, add an event there by hand; if the fiber ends there, label it as the far end of the fiber too. The answer and the grade then use it.', shot, port];
 }
 
 /** The answer on a trace with no event, in one or two sentences: the one wording every output uses. */
