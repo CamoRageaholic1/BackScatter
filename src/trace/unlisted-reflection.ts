@@ -27,15 +27,25 @@ export function strongestEchoDb(others: readonly { reflDb: number | null; satura
 /**
  * events: every listed event (display m); reflOf: the reflectance of a height over the backscatter (dB); isEcho: whether an
  * echo of the listed reflections and the given ones can fall at a place. Read from fromM to toM (display m).
+ * pastEnd: read past the end of the light, where a height stands over the noise and not over the fiber, so it says nothing of
+ * the strength (the place alone tells an echo), and where a peak has to stand clear of the noise's own peaks: the noise of a
+ * unit that cuts off below zero lies flat with single high samples in it.
  */
-export function unlistedReflection(s: FallSamples, events: readonly { xM: number; reflDb: number | null; saturated: boolean }[], fromM: number, toM: number, reflOf: (heightDb: number) => number | null, satDb: number, isEcho: (xM: number, others: number[]) => boolean): UnlistedReflection | null {
+export function unlistedReflection(s: FallSamples, events: readonly { xM: number; reflDb: number | null; saturated: boolean }[], fromM: number, toM: number, reflOf: (heightDb: number) => number | null, satDb: number, isEcho: (xM: number, others: number[]) => boolean, pastEnd = false): UnlistedReflection | null {
   const W = Math.max(2, Math.round(s.pulseWidthM / s.dx)), n = Math.max(8, 2 * W), at = (m: number) => Math.round((m - s.x0M) / s.dx), y = s.trace;
   const found: UnlistedReflection[] = [], hi = Math.min(s.n - 1, Number.isFinite(toM) ? at(toM) : s.n);
+  let noisePeak = -Infinity;
+  if (pastEnd) {
+    const from = s.n - 1 - Math.floor((s.n - 1 - at(fromM)) / 4);
+    if (s.n - 1 - from < 50) return null;
+    const pairs = Float64Array.from({ length: s.n - 1 - from }, (_, j) => Math.min(y[from + j], y[from + j + 1])).sort();
+    noisePeak = pairs[Math.floor(0.98 * (pairs.length - 1))];
+  }
   for (let i = Math.max(n + W, at(fromM)); i < hi; i++) {
     // (a quick look first: two samples in a row well over the one a pulse width before them)
     if (!(Math.min(y[i], y[i + 1]) > y[i - W] + LEAST_RISE_DB)) continue;
     const before = Float64Array.from({ length: n }, (_, j) => y[i - W - n + j]), base = middle(before.slice()), sd = 1.4826 * middle(before.map((v) => Math.abs(v - base)));
-    const clear = base + Math.max(LEAST_RISE_DB, CLEAR_SD * sd);
+    const clear = Math.max(base + Math.max(LEAST_RISE_DB, CLEAR_SD * sd), noisePeak + LEAST_RISE_DB);
     if (!(Math.min(y[i], y[i + 1]) > clear)) continue;
     let top = i;
     for (let j = i; j <= Math.min(hi, i + 2 * W); j++) if (Math.min(y[j], y[j + 1]) > Math.min(y[top], y[top + 1])) top = j;
@@ -50,7 +60,7 @@ export function unlistedReflection(s: FallSamples, events: readonly { xM: number
   }
   const real = found.filter((r) => {
     const others = found.filter((o) => o !== r);
-    return r.reflDb > strongestEchoDb([...events, ...others]) || !isEcho(r.xM, others.map((o) => o.xM));
+    return (!pastEnd && r.reflDb > strongestEchoDb([...events, ...others])) || !isEcho(r.xM, others.map((o) => o.xM));
   });
   return real.length ? real.reduce((a, b) => (b.reflDb > a.reflDb ? b : a)) : null;
 }

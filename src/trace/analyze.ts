@@ -2294,6 +2294,9 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
       // (an echo from past the end of the record folds back into it)
       isEcho);
     if (r) out.unlistedReflection = r;
+    // (past an open end only an echo of it can stand: any other reflection is light that got past)
+    const past = end === null || recordEndM !== null ? null : unlistedReflection(fallSamples, out.events.filter((e) => !e.flags.includes('beyond-end')), end.xM + Math.max(4 * res.pulseWidthM, 50), Infinity, reflOf, res.satLevelDb, isEcho, true);
+    if (past) out.reflectionPastEndM = past.xM;
   }
   if (!outOfWork && out.events.every((e) => e.type === 'front') && darkFromPort(fallSamples, out.events[0]?.xM ?? 0)) out.darkFromPort = true;
   if (res.levels.floorFromLastRun) out.floorFromLastRun = true;
