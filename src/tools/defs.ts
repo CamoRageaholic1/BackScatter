@@ -188,7 +188,7 @@ const gradeTool: ToolDef = {
         pass: g.grade.notGraded ? null : g.grade.pass,
         ...(g.grade.notGraded ? { not_graded: true } : {}),
         profile: g.grade.profile,
-        span: { start_m: round(g.span.start.xM, 1), end_m: round(g.span.end.xM, 1), length_m: round(g.span.lengthM, 1), loss_db: round(g.span.loss.levelDb ?? g.span.loss.sumDb, 2) },
+        span: g.span && { start_m: round(g.span.start.xM, 1), end_m: round(g.span.end.xM, 1), length_m: round(g.span.lengthM, 1), loss_db: round(g.span.loss.levelDb ?? g.span.loss.sumDb, 2) },
         failed_checks: failed,
         reasons: cleanList(g.grade.reasons, 8, 240),
         budget: g.grade.budget ? { limit_db: round(g.grade.budget.limitDb, 2), loss_db: round(g.grade.budget.lossDb, 2) } : null,

@@ -19,8 +19,8 @@ import { shotQuality, worstSeverity, type Finding } from '../quality/quality.js'
 import { cableCsv, cableReportPdf, CONTENT_TYPES, eventsCsv, fiberInputFromTrace, fiberReportPdf, safeDownloadName, sorWithEvents } from '../report/index.js';
 import type { CableReportInput, FiberReportInput, ReportEvent, ReportJob } from '../report/index.js';
 import { grade, MARKED_END_NOTE, type GradeOptions, type GradeResult } from '../span/grade.js';
-import { DEFAULT_PROFILE_ID, listProfiles, ProfileError, resolveProfile, type ConnectorKind } from '../span/profiles.js';
-import { defineSpan, SpanError, type Span } from '../span/span.js';
+import { DEFAULT_PROFILE_ID, listProfiles, ProfileError, resolveProfile, type ConnectorKind, modeForWavelength } from '../span/profiles.js';
+import { defineSpan, NoSpanError, SpanError, type Span } from '../span/span.js';
 import type { ManualEventRecord, StoredTrace } from '../store.js';
 import { continuityAt, endRange, farRangeWords, findFault, noEndSentence, pointRange } from './finding.js';
 import { lightEndOf, recordEndsLit, seenToM, shortWithinRecords } from '../trace/continuity.js';
@@ -222,7 +222,8 @@ export interface GradeArgs {
 
 export interface GradeOutcome {
   stored: StoredTrace;
-  span: Span;
+  /** null: the trace shows no fiber to grade (NOT GRADED, the reason says why) */
+  span: Span | null;
   grade: GradeResult;
   quality: { worst: string; findings: Finding[] };
 }
@@ -252,12 +253,14 @@ export async function gradeStored(s: StoredTrace, a: GradeArgs = {}): Promise<Gr
     if (e instanceof ProfileError) throw new ServiceError(400, 'invalid_profile', cleanText(e.message, 400));
     throw e;
   }
-  let span: Span;
+  let span: Span | null = null;
+  let noSpan = '';
   try {
     span = defineSpan(t, { launchEnd: a.launch_end, receiveStart: a.receive_start, receiveCableM: a.receive_cable_m, groupIndex: a.group_index !== undefined && a.group_index > 1 ? a.group_index : undefined, sor: s.sor });
   } catch (e) {
-    if (e instanceof SpanError) throw new ServiceError(422, 'span_invalid', cleanText(e.message, 300));
-    throw e;
+    if (e instanceof NoSpanError) noSpan = cleanText(e.message, 400);
+    else if (e instanceof SpanError) throw new ServiceError(422, 'span_invalid', cleanText(e.message, 300));
+    else throw e;
   }
   const opts: GradeOptions = {
     ...(a.connector_kind ? { connectorKind: a.connector_kind } : {}),
@@ -269,7 +272,10 @@ export async function gradeStored(s: StoredTrace, a: GradeArgs = {}): Promise<Gr
   // (the trace does not show where the fiber ends: the event at the OTDR's end marker is not graded as a connector)
   const askedM = a.expected_length_m ?? s.expectedM;
   opts.endUnconfirmed = askedM !== undefined && Number.isFinite(askedM) ? continuityAt(t, launchOf(t) + askedM) === 'cannot_tell' : recordEndsLit(t);
-  let g = grade(t, span, profile, nm, opts);
+  let g: GradeResult = span ? grade(t, span, profile, nm, opts) : {
+    profile: { id: profile.id, name: profile.name }, wavelengthNm: nm, fiberMode: modeForWavelength(nm), connectorKind: a.connector_kind ?? (modeForWavelength(nm) === 'multimode' ? 'multimode' : 'upc'),
+    pass: false, notGraded: true, summary: 'NOT GRADED: this trace shows no fiber to grade.', reasons: [noSpan], notes: [], checks: [], events: [], budget: null,
+  };
   // With an expected length (the caller's, else the one a person last gave for this trace) the grade also answers
   // continuity (src/trace/continuity.ts): a fiber the trace does not show reaching it is never a PASS. Cannot tell:
   // not graded, unless checks fail, which stay a FAIL and say the far end is not confirmed; a break: FAIL.
@@ -288,7 +294,7 @@ export async function gradeStored(s: StoredTrace, a: GradeArgs = {}): Promise<Gr
       const basis = launchM > 0 ? ' past the end of the launch cable' : '';
       g = { ...g, reasons: [...g.reasons, noEnd ?? farEndSentence(expectedM, seen, basis)].slice(0, 8) };
     }
-    if (c !== 'reaches' && g.pass) {
+    if (c !== 'reaches' && (g.pass || (!span && c === 'break'))) {
       const end = lightEndOf(t);
       const seen = end ? fmtDist(seenToM(t, end) - launchM) : null;
       const basis = launchM > 0 ? ' past the end of the launch cable' : '';
@@ -297,7 +303,7 @@ export async function gradeStored(s: StoredTrace, a: GradeArgs = {}): Promise<Gr
         : `The fiber ends at ${seen}${basis}, short of its expected length (${fmtDist(expectedM)}${basis}): no continuity (break).`;
       g = c === 'cannot_tell'
         ? { ...g, pass: false, notGraded: true, summary: 'NOT GRADED: the far end is not confirmed on this trace.', reasons: [why, ...g.notes.filter((x) => x.startsWith(MARKED_END_NOTE))].slice(0, 8) }
-        : { ...g, pass: false, summary: 'FAIL: the fiber ends short of its expected length (break).', reasons: [why, ...g.reasons].slice(0, 8) };
+        : { ...g, pass: false, notGraded: undefined, summary: 'FAIL: the fiber ends short of its expected length (break).', reasons: [why, ...g.reasons].slice(0, 8) };
     }
   } else if (recordEndsLit(t)) {
     // With no expected length, a record that ends before the trace reaches the noise floor shows no end of the fiber at
@@ -312,7 +318,7 @@ export async function gradeStored(s: StoredTrace, a: GradeArgs = {}): Promise<Gr
       ? { ...g, continuity: 'cannot_tell', pass: false, notGraded: true, summary: 'NOT GRADED: the end of the fiber is not seen on this trace.', reasons: [why, ...g.notes.filter((x) => x.startsWith(MARKED_END_NOTE))].slice(0, 8) }
       : { ...g, continuity: 'cannot_tell', reasons: [...g.reasons, why].slice(0, 8) };
   }
-  const findings = shotQuality(t, s.sor, { span, ...(a.group_index !== undefined ? { cableGroupIndex: a.group_index } : {}) });
+  const findings = shotQuality(t, s.sor, { ...(span ? { span } : {}), ...(a.group_index !== undefined ? { cableGroupIndex: a.group_index } : {}) });
   return { stored: s, span, grade: g, quality: { worst: worstSeverity(findings), findings } };
 }
 
@@ -423,6 +429,7 @@ export function checkGradeArgs(s: StoredTrace, a: GradeArgs): void {
   try {
     defineSpan(s.trace, { launchEnd: a.launch_end, receiveStart: a.receive_start, receiveCableM: a.receive_cable_m, groupIndex: a.group_index !== undefined && a.group_index > 1 ? a.group_index : undefined, sor: s.sor });
   } catch (e) {
+    if (e instanceof NoSpanError) return;
     if (e instanceof SpanError) throw new ServiceError(422, 'span_invalid', cleanText(e.message, 300));
     throw e;
   }
@@ -637,9 +644,9 @@ export async function fiberFile(ctx: ServiceCtx, traceId: string, format: FiberF
     job: { ...(a.job ?? {}), ...(g ? { profileName: g.grade.profile.name } : {}) },
     events,
     launchM: launchOf(t),
-    ...(g ? { span: { startM: g.span.start.xM, endM: g.span.end.xM, lengthM: g.span.lengthM, lossDb: g.span.loss.levelDb ?? g.span.loss.sumDb } } : {}),
+    ...(g?.span ? { span: { startM: g.span.start.xM, endM: g.span.end.xM, lengthM: g.span.lengthM, lossDb: g.span.loss.levelDb ?? g.span.loss.sumDb } } : {}),
     ...(brk ? { verdict: { pass: false, reasons: [brk.summary, ...(g?.grade.reasons ?? [])] }, fault: { eventId: brk.eventId, xM: brk.xM } } : g && !g.grade.notGraded ? { verdict: { pass: g.grade.pass, reasons: g.grade.reasons } } : {}),
-    notes: cleanList([...(noFaultNote ? [noFaultNote] : []), ...(g?.grade.notGraded && g.grade.continuity === 'cannot_tell' ? [g.grade.reasons[0]] : []), ...(unsure && unsure.words ? [unsure.words] : []),
+    notes: cleanList([...(noFaultNote ? [noFaultNote] : []), ...(g?.grade.notGraded && (g.grade.continuity === 'cannot_tell' || !g.span) ? [g.grade.reasons[0]] : []), ...(unsure && unsure.words ? [unsure.words] : []),
       // a FAIL whose far end is not confirmed says both, in the notes as well as the verdict's reasons
       ...(g && !g.grade.notGraded && !g.grade.pass && g.grade.continuity === 'cannot_tell' ? g.grade.reasons.filter((x) => /^The far end is not confirmed/.test(x)) : []), ...(g ? g.grade.notes.filter((x) => /^The light ends at |^The fiber is taken to end at /.test(x)) : []), ...(t.labels?.length ? [labelLine(t)] : []), ...(g ? g.quality.findings.filter((f) => f.severity !== 'info').map((f) => f.message) : [])], 12, 300),
   };
