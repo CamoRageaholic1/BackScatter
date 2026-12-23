@@ -495,9 +495,15 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
   const pass = !notGraded && failed.length === 0;
   // (every graded check passes, and the event taken as the end may be a bad connector: neither a PASS nor a FAIL)
   // (a drop the samples show and no event explains: nothing graded it, so no PASS)
-  const u = t.unlistedLoss, inSpan = !!u && u.xM > span.start.xM && u.xM < span.end.xM && u.lossDb - pv.splice.value > 2 * u.seDb;
-  const onTail = inSpan && t.maybeTail !== undefined && !t.maybeTail.litPast && u!.xM > t.maybeTail.fromM;
-  if (inSpan && doubt === null) doubt = `A loss of about ${f1(u!.lossDb)} dB at ${fm(u!.xM)} ${NOT_LISTED}, and it is over the ${f2(pv.splice.value)} dB splice limit (${src(pv.splice)}).${onTail ? ` It can also be the instrument recovering from the strong reflection at ${fm(t.maybeTail!.fromM)}, and no loss at all: shoot again with a longer range to tell.` : ''} Look at the trace there and add the event by hand; the fiber is not graded without it.`;
+  // (an event a person added there stands for it: that event is graded instead)
+  const byHand = (xM: number) => t.events.some((e) => e.source === 'manual' && Math.abs(e.xM - xM) <= 4 * W);
+  const u = t.unlistedLoss && !byHand(t.unlistedLoss.xM) ? t.unlistedLoss : undefined, inSpan = !!u && u.xM > span.start.xM && u.xM < span.end.xM && u.lossDb - pv.splice.value > 2 * u.seDb;
+  const onTail = inSpan && openTail !== undefined && !openTail.litPast && u!.xM > openTail.fromM;
+  if (inSpan && doubt === null) doubt = `A loss of about ${f1(u!.lossDb)} dB at ${fm(u!.xM)} ${NOT_LISTED}, and it is over the ${f2(pv.splice.value)} dB splice limit (${src(pv.splice)}).${onTail ? ` It can also be the instrument recovering from the strong reflection at ${fm(openTail!.fromM)}, and no loss at all: shoot again with a longer range to tell.` : ''} Look at the trace there and add the event by hand; the fiber is not graded without it.`;
+  // (a reflection the samples show and no list holds: a connector nobody graded)
+  const r = t.unlistedReflection && !byHand(t.unlistedReflection.xM) ? t.unlistedReflection : undefined, rLim = rv[kindDefault];
+  const reflUnlisted = r && r.xM > span.start.xM && r.xM < span.end.xM && r.reflDb > rLim.value ? `a reflection of ${r.saturated ? 'at least' : 'about'} ${f1(r.reflDb)} dB at ${fm(r.xM)} ${NOT_LISTED}` : null;
+  if (reflUnlisted && (doubt === null || !doubt.includes(NOT_LISTED))) doubt = `The trace shows ${reflUnlisted}, and it is over the ${f1(rLim.value)} dB ${KIND_WORD[kindDefault]} connector limit (${src(rLim)}). Inspect and clean the connector there, or add the event by hand; the fiber is not graded without it.`;
   // (a negative reading can be the only check there was: the reason is still the reading, and a break still fails the fiber)
   const undecided = doubt !== null && (pass || (graded.length === 0 && open.length === 0 && doubt.includes(NEGATIVE)));
   // (where to look comes before why the readings were not graded)
@@ -516,7 +522,7 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
   return {
     profile: { id: profile.id, name: profile.name }, wavelengthNm: lam, fiberMode: mode, connectorKind: kindDefault,
     pass: pass && !undecided, ...(notGraded || undecided ? { notGraded: true as const } : {}), ...(undecided ? { endUnclear: true as const } : {}),
-    summary: undecided ? (doubt!.includes(NOT_LISTED) ? `NOT GRADED: a loss of about ${f1(u!.lossDb)} dB at ${fm(u!.xM)} ${NOT_LISTED}.` : doubt!.includes(NEGATIVE) ? `NOT GRADED: the loss of the fiber ${NEGATIVE}.` : doubt!.startsWith(UNREAD_LOSS) ? `NOT GRADED: ${doubt!.split(': ')[0].replace(UNREAD_LOSS, 'the loss of the connector at ')}.` : doubt!.includes(NO_LOSS) ? `NOT GRADED: ${NO_LOSS}.` : 'NOT GRADED: the trace does not show whether the last event is the end of the fiber or a connector on it.') : summary,
+    summary: undecided ? (reflUnlisted && doubt!.includes(reflUnlisted) ? `NOT GRADED: ${reflUnlisted}.` : doubt!.includes(NOT_LISTED) ? `NOT GRADED: a loss of about ${f1(u!.lossDb)} dB at ${fm(u!.xM)} ${NOT_LISTED}.` : doubt!.includes(NEGATIVE) ? `NOT GRADED: the loss of the fiber ${NEGATIVE}.` : doubt!.startsWith(UNREAD_LOSS) ? `NOT GRADED: ${doubt!.split(': ')[0].replace(UNREAD_LOSS, 'the loss of the connector at ')}.` : doubt!.includes(NO_LOSS) ? `NOT GRADED: ${NO_LOSS}.` : 'NOT GRADED: the trace does not show whether the last event is the end of the fiber or a connector on it.') : summary,
     reasons: undecided ? [doubt!] : reasons, notes, checks, events: eventGrades, budget,
   };
 }
