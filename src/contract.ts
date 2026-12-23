@@ -97,6 +97,7 @@ export interface TraceEvent {
   reflDb: number | null;
   saturated: boolean;
   attBeforeDbPerKm: number | null;
+  lossSeDb?: number;                // one standard error of lossDb, from the trace's own scatter on both sides (src/trace/loss-noise.ts)
   flags: string[];                  // e.g. 'confirmed-by-engine', 'engine-only', 'possible-ghost', 'in-noise'
   role?: EventRole;                 // (optional, labels) what a person says this event is; overrides the engine's reading where it matters
 }

@@ -103,8 +103,8 @@ const QUIET_DB = 0.5;
 /** The least drop (dB) from the last real samples to the constant ones after them. */
 const TO_CONSTANT_DB = 3;
 
-/** The fall per kilometre over samples a to b (least squares) and its error, or null when they are too few. */
-export function slopeOf(s: FallSamples, a: number, b: number, least = 32): { dbKm: number; se: number } | null {
+/** The fall per kilometre over samples a to b (least squares), its error and the scatter about it (dB), or null when they are too few. */
+export function slopeOf(s: FallSamples, a: number, b: number, least = 32): { dbKm: number; se: number; sd: number } | null {
   const n = b - a;
   if (n < least) return null;
   let sy = 0, sxy = 0, syy = 0;
@@ -112,7 +112,8 @@ export function slopeOf(s: FallSamples, a: number, b: number, least = 32): { dbK
   for (let i = 0; i < n; i++) { const y = s.trace[a + i]; sy += y; sxy += (i - mx) * y; }
   const k = sxy / sxx, m = sy / n;
   for (let i = 0; i < n; i++) syy += (s.trace[a + i] - m - k * (i - mx)) ** 2;
-  return { dbKm: (-k * 1000) / s.dx, se: (Math.sqrt(syy / (n - 2) / sxx) * 1000) / s.dx };
+  const sd = Math.sqrt(syy / (n - 2));
+  return { dbKm: (-k * 1000) / s.dx, se: (sd / Math.sqrt(sxx) * 1000) / s.dx, sd };
 }
 
 /** The most (pulse widths) a weak reflection at a break holds the trace up before it is half way down. */
@@ -213,7 +214,7 @@ function stepInside(s: FallSamples, a: number, b: number, dbKm: number): boolean
 }
 
 /** How much larger than for independent samples the error of a slope over a to b is: from the residuals' correlation. */
-function smoothing(s: FallSamples, a: number, b: number, dbKm: number): number {
+export function smoothing(s: FallSamples, a: number, b: number, dbKm: number): number {
   const n = b - a, k = (-dbKm * s.dx) / 1000;
   let m = 0;
   for (let i = 0; i < n; i++) m += s.trace[a + i] - k * i;
