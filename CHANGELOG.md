@@ -32,6 +32,7 @@ NOT GRADED is not a pass, and it is not a sign of a bad fiber. A break against t
   - No expected length was given, and the trace shows a reflection past the place taken for the end that is no echo: light gets past that place, so it can be a connector and not the end.
   - An event added by hand at a named place settles it: the fiber is then graded with that event.
   - A connector inside the fiber has no loss reading, also where the analysis wrote 0 dB because two events are too close together.
+  - The OTDR set its end mark on an event, the fiber goes on past it, and no loss was read there. This says nothing about the event itself, and a fiber with a good one reads NOT GRADED too. The answer names the place: add the event there by hand, and its loss is read and graded.
   - The loss of a single-mode fiber reads below zero by more than its noise and more than a joint to other fiber can explain.
   - What is over a limit lies where the trace can be the instrument recovering from a strong reflection.
 - **An end that only the OTDR marks is called that.** Where the OTDR's list puts the end at a place this trace shows no light reaching, the answer now reads "The OTDR marks the end at ..., but this trace shows light only to ..." and gives no plus or minus, on the page, in the API, over MCP, on the command line and in the cable list. 2.4.0 said the light ends there. The outcome, the grade and the confidence are the same.

@@ -244,6 +244,7 @@ A grade is only as good as what the shot shows. Where a reading cannot be truste
 | No expected length was given, and the OTDR marks the end further on than this trace shows light (by more than 2 % of the distance, 50 m and 4 pulse widths) | Enter the expected length |
 | No expected length was given, and a reflection that is no echo stands past the place taken for the end | Enter the expected length, or add the event at the real end and label it as the end |
 | A connector inside the span has no loss reading, or a loss of 0 dB flagged `close-events` (two events too close together to measure) | A shorter pulse, or shoot from the other end |
+| The OTDR set its end mark on an event, the fiber goes on past it, and no loss was read there. Units put that mark on any drop over their end threshold. This says nothing about the event itself: it can be good or bad. A splitter the service knows is not meant | Put cursor A on the event and choose "Add event at A": the service reads its loss there and grades it. If no loss can be read there, shoot from the other end |
 | The loss of the fiber, or the attenuation of a section, reads below zero | A shorter pulse, or shoot from the other end: a strong reflection probably covers the end |
 | What is over a limit lies where the trace can be the receiver recovering from a strong reflection | A longer range, or label the reflection as the end |
 
