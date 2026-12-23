@@ -88,6 +88,20 @@ describe('an end the OTDR marks and the trace does not show', () => {
     assert.match((await post('/v1/cable/report.csv', body)).body, /The OTDR marks the end at 60/);
     assert.equal((await post('/v1/cable/report.pdf', body)).statusCode, 200);
   });
+  it('the grade: the OTDR marks the end well past the end this trace shows, and no length was given: NOT GRADED, and it says both', async () => {
+    const grade = async (id: string, body: object = {}) => (await post(`/v1/traces/${id}/grade`, body)).json().grade;
+    const within = await grade(await up(shot(20300, 20000))), past = await up(shot(26000, 20000)), g = await grade(past);
+    assert.equal(within.pass, true, within.summary);
+    assert.deepEqual([g.pass, g.notGraded, g.continuity, g.summary], [false, true, 'cannot_tell', 'NOT GRADED: the trace does not show where the fiber ends.']);
+    assert.match(g.reasons[0], /^The OTDR marks the end at 26[.,]000 k?m, but this trace shows light only to (20\.0|19\.9)\d+ km: .*Enter the expected length\.$/);
+    assert.equal((await grade(past, { expected_length_m: 20000 })).pass, true);
+    assert.match((await grade(past, { expected_length_m: 26000 })).summary, /^FAIL/);
+    // (a person says where it ends)
+    const named = await up(shot(26100, 20000));
+    await post(`/v1/traces/${named}/labels`, { event_id: (await ask(named)).finding.event_id, role: 'end' });
+    const byHand = await grade(named);
+    assert.equal(byHand.pass, true, byHand.summary);
+  });
   it('the command line', () => {
     const dir = mkdtempSync(join(tmpdir(), 'marked-end-'));
     try {

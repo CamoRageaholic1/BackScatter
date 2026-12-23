@@ -23,7 +23,7 @@ import { DEFAULT_PROFILE_ID, listProfiles, ProfileError, resolveProfile, type Co
 import { defineSpan, NoSpanError, SpanError, type Span } from '../span/span.js';
 import type { ManualEventRecord, StoredTrace } from '../store.js';
 import { continuityAt, endRange, farRangeWords, findFault, noEndSentence, noEventText, pointRange } from './finding.js';
-import { endNotShown, lightEndOf, markedPastLightM, recordEndsLit, seenToM, shortWithinRecords } from '../trace/continuity.js';
+import { endNotShown, lightEndOf, markedPastLightM, markerPastEnd, recordEndsLit, seenToM, shortWithinRecords } from '../trace/continuity.js';
 import { cleanList, cleanText } from './sanitize.js';
 import { checkTraceId, getStored, launchOf, ServiceError, traceNotFound, viewOf } from './service.js';
 import type { ServiceCtx } from './types.js';
@@ -321,8 +321,9 @@ export async function gradeStored(s: StoredTrace, a: GradeArgs = {}): Promise<Gr
   } else if (g.pass && span?.end.source === 'far-end' && endNotShown(t)) {
     // With no expected length nothing says where the fiber should end, so the trace has to: an end that the rules for an
     // expected length would not accept (none found, doubted by the samples, or past the proof of light) carries no PASS. A fiber with a splitter is left as it is.
-    const past = t.reflectionPastEndM;
+    const past = t.reflectionPastEndM, marker = markerPastEnd(t), le = lightEndOf(t);
     const why = past !== undefined ? `The trace shows a reflection at ${fmtDist(past - launchOf(t))}${launchOf(t) > 0 ? ' past the end of the launch cable' : ''}, past the place taken for the end of the fiber: light gets past it, so that place can be a connector and not the end. It is not graded. Enter the expected length, or add the event by hand at the real end and label it as the end.`
+      : marker !== null && le ? `The OTDR marks the end at ${fmtDist(marker - launchOf(t))}${launchOf(t) > 0 ? ' past the end of the launch cable' : ''}, but this trace shows light only to ${fmtDist(seenToM(t, le) - launchOf(t))}: the fiber can go on past the place graded up to, or be broken there. It is not graded. Enter the expected length.`
       : 'The trace does not show where the fiber ends, so what is graded may not be the whole fiber: it is not graded. Enter the expected length, and shoot again with a longer range or more averaging if the end is still not shown.';
     g = { ...g, continuity: 'cannot_tell', pass: false, notGraded: true, summary: 'NOT GRADED: the trace does not show where the fiber ends.', reasons: [why] };
   }

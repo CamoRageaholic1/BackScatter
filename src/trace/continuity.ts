@@ -422,6 +422,18 @@ export function shortWithinRecords(t: AnalyzedTrace, expectedEndM: number): { sh
 }
 
 /**
+ * The OTDR's own end marker further past the end of the light than the end tolerance: its table and this trace contradict
+ * each other on where the fiber ends (display m). Null where a person labeled the end, or the marker is the end stated.
+ */
+export function markerPastEnd(t: AnalyzedTrace): number | null {
+  const end = lightEndOf(t);
+  if (!end || end.role === 'end') return null;
+  const m = [...(t.sorEvents ?? []), ...t.events.filter((e) => e.source === 'sor')].filter((e) => e.type === 'end' || e.flags.includes('otdr-end-marker'));
+  const at = Math.max(-Infinity, ...m.map((e) => e.xM));
+  return at - seenToM(t, end) > endAllowance(t, at).toleranceM ? at : null;
+}
+
+/**
  * With no expected length: the trace itself does not show where the fiber ends, by the same rules that judge an end against
  * an expected one. No end was found, the samples speak against it, or they do not prove light as far as it. Never said of a trace with a splitter
  * (isSplitter): what a splitter may change is the owner's decision.
@@ -429,6 +441,6 @@ export function shortWithinRecords(t: AnalyzedTrace, expectedEndM: number): { sh
 export function endNotShown(t: AnalyzedTrace): boolean {
   if (t.events.some(isSplitter)) return false;
   const end = lightEndOf(t);
-  if (t.endM === null || !end || t.reflectionPastEndM !== undefined) return true;
+  if (t.endM === null || !end || t.reflectionPastEndM !== undefined || markerPastEnd(t) !== null) return true;
   return endDoubtOf(t, end, null) !== null || continuityOf(t, seenToM(t, end)) !== 'reaches';
 }
