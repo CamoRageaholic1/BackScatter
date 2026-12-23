@@ -289,6 +289,9 @@ const trustProxyStr = z
     return list;
   });
 
+/** Docker Compose reads `NAME=   # words` as the value `# words`. */
+const COMMENT_AS_VALUE = 'expected an integer, and it holds a comment. Docker Compose takes a comment after an empty "NAME=" as the value: put the comment on a line of its own in .env, or delete it';
+
 const intStr = (dflt: number, min: number, max: number) =>
   z
     .string()
@@ -297,7 +300,7 @@ const intStr = (dflt: number, min: number, max: number) =>
     .transform((v, ctx) => {
       if (v === undefined || v === '') return dflt;
       if (!/^-?\d+$/.test(v)) {
-        ctx.addIssue({ code: 'custom', message: 'expected an integer' });
+        ctx.addIssue({ code: 'custom', message: v.startsWith('#') ? COMMENT_AS_VALUE : 'expected an integer' });
         return z.NEVER;
       }
       const n = Number(v);
