@@ -17,7 +17,7 @@ import { timeToM } from '../sor/parse.js';
 import { writeSor } from '../sor/write.js';
 import { estimateBackscatterStart, estimateDetectionNoise, estimateEndTail, estimateFloor, estimateSaturation, floorClip, kthSmallest, median, paddingAtEnd, type DetectionNoise, type TailEstimate } from './levels.js';
 import { fmtDist as fm } from '../units.js';
-import { lightEndOf, proofWindowM, seenToM, SPLITTER_STEP_DB } from './continuity.js';
+import { endIsDark, lightEndOf, proofWindowM, seenToM, SPLITTER_STEP_DB } from './continuity.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -913,9 +913,11 @@ export const HIDDEN_TO_FLOOR_DB = END_STEP_DB;
 function floorAfter(res: SorEngineResult, x: number): { atM: number; toFloor: boolean } {
   const W = res.pulseWidthM, Lw = Math.max(0.5 * W, 6 * res.dx);
   const recEnd = res.x0M + (res.n - res.levels.padSamples) * res.dx;
+  // (no floor is under the unit's lowest value: samples that all sit on it are at the floor, whatever the estimate reads)
+  const floorDb = Math.max(res.floorDb, res.levels.floorClipDb ?? -Infinity);
   for (let s = x + W; s + Lw <= recEnd && meter.left > 0; s += Lw / 2) {
     const v = levelAndError(res, s, s + Lw);
-    if (v && v.level <= res.floorDb + HIDDEN_TO_FLOOR_DB) return { atM: s, toFloor: true };
+    if (v && v.level <= floorDb + HIDDEN_TO_FLOOR_DB) return { atM: s, toFloor: true };
   }
   return { atM: recEnd, toFloor: false };
 }
@@ -2229,8 +2231,8 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
   const doubted = lightEndOf(out);
   if (doubted && !outOfWork) {
     const s = { trace: res.trace, n: res.n - res.levels.padSamples, dx: res.dx, x0M: res.x0M, pulseWidthM: res.pulseWidthM, maxDbKm: fiberSlope.maxDbKm, nominalDbKm: fiberSlope.nominalDbKm };
-    const dark = doubted.reflDb === null && !doubted.saturated, marked = res.levels.padSamples > 0 && sEv.some((e) => (e.type === 'end' || e.flags.includes('otdr-end-marker')) && Math.abs(e.xM - doubted.xM) <= Math.max(W, 4 * dx));
-    const why = endDoubtAt(s, doubted.xM, dark, marked);
+    const dark = endIsDark(doubted), marked = res.levels.padSamples > 0 && sEv.some((e) => (e.type === 'end' || e.flags.includes('otdr-end-marker')) && Math.abs(e.xM - doubted.xM) <= Math.max(W, 4 * dx));
+    const why = endDoubtAt(s, doubted.xM, dark, marked, out.endTail && Math.abs(out.endTail.reflectionM - doubted.xM) <= Math.max(4 * W, 50) ? out.endTail.tailEndM : doubted.xM);
     if (why) out.endDoubt = { endM: doubted.xM, why };
     const spike = dark ? loneSpikePast(s, doubted.xM) : null;
     if (spike !== null && !isEcho(spike, spike)) out.spikePastEnd = { endM: doubted.xM, xM: spike };

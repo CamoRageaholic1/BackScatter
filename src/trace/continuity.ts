@@ -37,9 +37,15 @@ export const endUnconfirmed = (e: TraceEvent): boolean =>
   e.flags.includes('in-noise') || e.flags.includes('near-noise') || e.flags.includes('end-unconfirmed') || notSeenOnTrace(e);
 
 /** The samples speak against this end as a break (src/trace/end-doubt.ts): why, or null. */
-export function endDoubtOf(t: AnalyzedTrace, end: TraceEvent | null, expectedEndM: number | null): EndDoubt | 'reflection-at-expected-end' | null {
+export function endDoubtOf(t: AnalyzedTrace, end: TraceEvent | null, expectedEndM: number | null): EndDoubt | 'reflection-at-expected-end' | 'otdr-end-at-expected-end' | null {
   if (!end) return null;
   if (t.endDoubt && Math.abs(t.endDoubt.endM - end.xM) < 1) return t.endDoubt.why;
+  // (the OTDR's end is at the expected end, and the analysis lost the light just before it: the break would be named at a
+  // place that is no shortfall)
+  if (end.source === 'sor' && expectedEndM !== null && end.xM - seenToM(t, end) > 1) {
+    const a = endAllowance(t, expectedEndM);
+    if (Math.abs(expectedEndM - end.xM) <= Math.max(a.recordsM, a.plusMinusM)) return 'otdr-end-at-expected-end';
+  }
   const s = t.spikePastEnd;
   return s && expectedEndM !== null && Math.abs(s.endM - end.xM) < 1
     && Math.abs(s.xM - expectedEndM) < Math.max(endAllowance(t, expectedEndM).recordsM, 2 * pulseWidthOf(t)) ? 'reflection-at-expected-end' : null;
@@ -77,7 +83,9 @@ export const analysisStopped = (t: AnalyzedTrace): boolean => (t.events ?? []).s
 
 /** The end of the light the analysis found, as an event on the labeled view (the end pickFaultEvent uses). */
 export function lightEndOf(t: AnalyzedTrace): TraceEvent | null {
-  const ends = (t.events ?? []).filter((e) => e.type === 'end' && !e.flags.includes('beyond-end') && !e.flags.includes('ignored') && e.role !== 'ghost');
+  // (light reaches a splitter a person labeled: an end the analysis had before it is not the end of the light)
+  const splitterM = Math.max(-Infinity, ...(t.events ?? []).filter((e) => e.role === 'splitter').map((e) => e.xM));
+  const ends = (t.events ?? []).filter((e) => e.type === 'end' && !e.flags.includes('beyond-end') && !e.flags.includes('ignored') && e.role !== 'ghost' && (e.role === 'end' || e.xM > splitterM));
   return ends.find((e) => e.source === 'sor') ?? ends[0] ?? null;
 }
 
@@ -163,6 +171,27 @@ export function splitterBeforeEnd(t: AnalyzedTrace): TraceEvent | null {
   const end = lightEndOf(t);
   if (!end) return null;
   return t.events.find((e) => e !== end && e.xM < end.xM && isSplitter(e)) ?? null;
+}
+
+/** A reflection weaker than this (dB) at an end counts as none (the echo sources' bound). */
+const END_REFLECTION_DB = -50;
+/** Splitters are specified at 40 dB return loss or better: a reflection stronger than this, 2 dB of reading error over it, is no splitter's. */
+const SPLITTER_REFLECTION_DB = -38;
+
+/** The end has no reflection of its own: none measured, and not placed at one (an end at the foot of a tail is past it, and has none). */
+export const endIsDark = (e: TraceEvent): boolean => !e.saturated && !((e.reflDb ?? -Infinity) >= END_REFLECTION_DB)
+  && !e.flags.some((f) => f === 'end-at-reflection' || f === 'end-at-reflection-top');
+
+/**
+ * A break read at an end with no reflection, or one a splitter can have: the light drops into the noise and nothing shows
+ * past it. A fiber broken there
+ * and a splitter whose branches are too weak to see give the same trace, so the answer stays a break but is never more than
+ * low confidence, and says so (the lead's choice for 2.5.0, 2026-12-22, for the owner to confirm: calling them all cannot
+ * tell loses the ordinary breaks, which look like this too).
+ */
+export function darkBreak(t: AnalyzedTrace, end: TraceEvent, expectedEndM: number | null): boolean {
+  const splitterCan = !end.saturated && end.reflDb !== null && end.reflDb < SPLITTER_REFLECTION_DB;
+  return end.type === 'end' && (endIsDark(end) || splitterCan) && expectedEndM !== null && continuityOfEnd(t, end, expectedEndM) === 'break';
 }
 
 /**
@@ -330,7 +359,8 @@ function continuityOfEnd0(t: AnalyzedTrace, end: TraceEvent | null, expectedEndM
   const hidden = hiddenAfter(t, end);
   if (hidden) {
     if (expectedEndM - hidden.fromM <= Math.max(a.recordsM, a.plusMinusM)) return 'reaches';
-    if (expectedEndM > hidden.toM + a.toleranceM) return breakNotProven(t, end, expectedEndM) ? 'cannot_tell' : 'break';
+    // (and at the floor from there: a trace that comes down only further on is still lit past the tail, latestEndM)
+    if (expectedEndM > Math.max(hidden.toM, latestEndM(t, end)) + a.toleranceM) return breakNotProven(t, end, expectedEndM) ? 'cannot_tell' : 'break';
     return 'cannot_tell';
   }
   // (an end the trace cannot place closer than back to a reflection's rise reaches only from that rise)

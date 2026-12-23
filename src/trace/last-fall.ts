@@ -96,9 +96,9 @@ const QUIET_DB = 0.5;
 const TO_CONSTANT_DB = 3;
 
 /** The fall per kilometre over samples a to b (least squares) and its error, or null when they are too few. */
-export function slopeOf(s: FallSamples, a: number, b: number): { dbKm: number; se: number } | null {
+export function slopeOf(s: FallSamples, a: number, b: number, least = 32): { dbKm: number; se: number } | null {
   const n = b - a;
-  if (n < 32) return null;
+  if (n < least) return null;
   let sy = 0, sxy = 0, syy = 0;
   const mx = (n - 1) / 2, sxx = (n * (n * n - 1)) / 12;
   for (let i = 0; i < n; i++) { const y = s.trace[a + i]; sy += y; sxy += (i - mx) * y; }
