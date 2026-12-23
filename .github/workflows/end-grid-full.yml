@@ -4,9 +4,8 @@ name: End-of-fiber grid (full)
 # CI runs on every change, samples them). About 4,300 simulated shots plus the families, so it runs weekly and on
 # demand, not on each pull request.
 #
-# One family, "the edge of the allowance, a pulse longer than declared", is red on its named rows by the owner's decision
-# (2026-11-29: full run only, flagged, while the rows are open; test/end-families.ts, FULL_RUN_ONLY, says why). A red run here is expected until those rows
-# are fixed; any other red family is a regression.
+# Every family is expected to pass: a red run is a regression. (A family kept out of the default run while its rows are
+# open would be named in test/end-families.ts, FULL_RUN_ONLY; the list is empty.)
 
 on:
   schedule:
