@@ -9,7 +9,7 @@ import { analyzeTrace } from '../src/trace/analyze.js';
 import { continuityOf, darkBreak, lightEndOf, unclearBreak } from '../src/trace/continuity.js';
 import { applyLabels } from '../src/trace/labels.js';
 import { DARK_BREAK_WARNING } from '../src/tools/finding.js';
-import { beforeTailM, endDoubtAt, fallReads, loneSpikePast, strongReflectionAfter } from '../src/trace/end-doubt.js';
+import { beforeTailM, endDoubtAt, fallReads, loneSpikePast, strongReflectionAfter, notAnEcho } from '../src/trace/end-doubt.js';
 import { lastRunFloor, shownFlat } from '../src/trace/last-run-floor.js';
 import { grade } from '../src/span/grade.js';
 import { DEFAULT_PROFILE_ID, resolveProfile } from '../src/span/profiles.js';
@@ -293,6 +293,14 @@ describe('an end placed inside its own reflection does not flatter the fiber bef
   it('0.2 dB per km does not fail', async () => { const g = await graded(0.2); assert.ok(g.pass || g.notGraded, g.summary); });
 });
 
+describe('an echo starts no receiver tail', () => {
+  // (the reflections of a healthy fiber of 1,256 m whose connector loss read as a FAIL: the last one is the echo of its end)
+  it('the reflection at twice the distance of another is left out, any other stays', () => {
+    assert.deepEqual([2512.5, 1256.8, 1254.8].filter(notAnEcho(1.02)), [1256.8, 1254.8]);
+    assert.deepEqual([2400, 1256.8].filter(notAnEcho(1.02)), [2400, 1256.8]);
+  });
+});
+
 describe('what the fit before the end leaves out never passes a fiber (FL4 in the 2.4.1 review)', () => {
   // (30 ns, 1,500 m; a 4 dB connector n pulse widths before the open end, not in the OTDR's table)
   const shot = (o: { n: number; loss: number; endRefl: boolean }) => {
@@ -310,14 +318,28 @@ describe('what the fit before the end leaves out never passes a fiber (FL4 in th
 
 describe('a slope that only a part of a cut-short record makes fails no fiber (FL7 in the 2.4.1 review)', () => {
   // (light from past the range folds back as a lump on the second quarter; the fiber itself falls 0.21 dB per km, or 0.6)
-  const lit = async (att: number, lump: number) => {
-    const g = gauss(37), y = Array.from({ length: 3000 }, (_, x) => (x < 5 ? -6 : 10 * Math.log10(10 ** ((-20 - (att * x) / 1000) / 10) + (lump && x > 300 && x < 330 ? 10 ** ((-20 + lump) / 10) : 0))) + 0.02 * g());
+  // (and can leave the trace lower behind it: the line over the whole record then reads a span loss the fiber does not have)
+  const lit = async (att: number, lump: number, lower = 0, n = 3000, to = 330) => {
+    const g = gauss(37), y = Array.from({ length: n }, (_, x) => (x < 5 ? -6 : 10 * Math.log10(10 ** ((-20 - (att * x) / 1000 - (x >= to ? lower : 0)) / 10) + (lump && x > to - (n < 3000 ? 15 : 30) && x < to ? 10 ** ((-20 + lump) / 10) : 0))) + 0.02 * g());
     const { stored } = await analyzeBytes(ctx, writeSor({ wavelengthNm: 1550, pulseNs: 100, groupIndex: 1.4682, backscatterCoefDb: -81.9, spacingM: 1, samplesDb: y, averagingTimeS: 30, events: [] }), 'fold.sor');
-    return (await gradeStored(stored, {})).grade.checks.filter((c) => /attenuation/.test(c.name));
+    return (await gradeStored(stored, {})).grade.checks.filter((c) => /attenuation|span loss/.test(c.name));
   };
   it('a lump on good fiber: not a fail; an even 0.6 dB per km: still a fail', async () => {
     const good = await lit(0.21, 14); assert.ok(good.every((c) => c.pass !== false), JSON.stringify(good));
+    const low = await lit(0.21, 5, 1.8, 1500, 240); assert.ok(low.every((c) => c.pass !== false), JSON.stringify(low));
     assert.ok((await lit(0.6, 0)).some((c) => c.pass === false));
+  });
+});
+
+describe('a span loss over the budget on one of the two lines before the end only makes no FAIL', () => {
+  it('both lines over: a FAIL; one of them within: not graded; within on both: a PASS', () => {
+    const bytes = writeSor({ wavelengthNm: 1550, pulseNs: 100, groupIndex: 1.4682, backscatterCoefDb: -81.9, spacingM: 1, samplesDb: Array.from({ length: 6000 }, (_, x) => (x < 5 ? -6 : x < 4000 ? -20 - 0.0002 * x : -50) + 0.01 * Math.sin(x)), averagingTimeS: 30,
+      events: [{ distanceM: 4000, spliceLossDb: 0, reflectanceDb: null, slopeDbPerKm: 0.2, isEnd: true, kind: 'nonreflective' }] });
+    const t = analyzeTrace(parseSor(bytes)), span = defineSpan(t, { sor: parseSor(bytes) }), limits = resolveProfile(DEFAULT_PROFILE_ID);
+    const budget = (levelDb: number, oneLineDb?: number) => grade(t, { ...span, loss: { ...span.loss, levelDb, levelUncertaintyDb: 0.01, oneLineDb } }, limits, 1550).checks.find((c) => c.name === 'span loss vs budget')!;
+    const over = budget(0).limit! + 1;
+    assert.equal(budget(over).pass, false); assert.equal(budget(over, 0.5).pass, false);
+    assert.equal(budget(over, 1.5).pass, null); assert.equal(budget(over - 1.2, 1.5).pass, true);
   });
 });
 
@@ -375,9 +397,11 @@ describe('a receiver tail that fills a short record is no fiber, and fails none'
     assert.ok(bad.checks.some((c) => /attenuation/.test(c.name) && c.pass === false && Math.abs(c.value! - 0.6) < 0.05), JSON.stringify(bad.checks.map((c) => [c.name, c.value, c.pass])));
   });
   it('an attenuation clearly over the limit still fails, with a tail or with fiber past the marker, and one under it does not', async () => {
+    // (the attenuation checks alone: the made reflection at 4,000 m is over its own limit, whatever the fiber does)
+    const failed = async (att: number, past: 'tail' | 'fiber') => (await graded(short({ att, past }))).g.checks.filter((c) => /attenuation/.test(c.name) && c.pass === false).map((c) => c.value!);
     for (const past of ['tail', 'fiber'] as const) {
-      for (const att of [0.6, 1]) assert.equal(((g) => g.pass || g.notGraded === true)((await graded(short({ att, past }))).g), false, `${att} dB per km, ${past}`);
-      const ok = (await graded(short({ att: 0.3, past }))).g; assert.ok(ok.pass || ok.notGraded, ok.summary);
+      for (const att of [0.6, 1]) { const f = await failed(att, past); assert.ok(f.length > 0 && Math.abs(f[0] - att) < 0.1 * att, `${att} dB per km, ${past}: ${f}`); }
+      assert.deepEqual(await failed(0.3, past), [], past);
     }
   });
 });
