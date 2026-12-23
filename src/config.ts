@@ -537,7 +537,7 @@ export function readVersion(): string {
  * Validate the environment. `local: true` is for in-process entry points that serve no network API
  * (MCP over stdio, the CLI, the eval): auth settings are ignored there and forced to disabled.
  */
-/** The second opinion's model when ANTHROPIC_REVIEW_MODEL is not set (docs/models.md: fewer false alarms on clean traces than Sonnet). */
+/** The second opinion's model when ANTHROPIC_REVIEW_MODEL is not set (docs/models.md: Opus 5.6 raised 0.20 false alarms per clean trace on 2026-12-22, bar 0.3; Sonnet 5.6 was not run, and Sonnet 5.5 raised 0.39). */
 export const DEFAULT_REVIEW_MODEL = 'claude-opus-5-6';
 
 export function loadConfig(env: Record<string, string | undefined> = process.env, opts: { local?: boolean } = {}): Config {
