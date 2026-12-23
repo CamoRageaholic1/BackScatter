@@ -229,8 +229,26 @@ Dead zones come from the Backscatter engine's receiver model for the pulse and w
 - pubOTDR wiki, [The OTDR Data Format](https://github.com/sid5432/pubOTDR/wiki/The-OTDR-(Optical-Time-Domain-Reflectometer)-Data-Format) (SR-4731 fiber type codes)
 - Fluke Networks, [OLTS & OTDR: A Complete Testing Strategy](https://www.flukenetworks.com/edocs/olts-otdr-complete-testing-strategy)
 
+## When a fiber is NOT GRADED
+
+A grade is only as good as what the shot shows. Where a reading cannot be trusted it neither passes nor fails the fiber: the fiber is `NOT GRADED` (`notGraded: true`, `pass: false`) and `summary` and `reasons` say why. A check that fails on a reading that can be trusted still makes a FAIL, and so does a break against the expected length.
+
+| What the shot shows | What to do |
+|---|---|
+| The end of the fiber is not shown, and no expected length was given | Enter the expected length, or shoot with a longer range (1.5 to 2 times the fiber length) |
+| No end was found, and the last listed event is over a limit or has no loss reading, with no light shown past it | Look at the plot; label the event as the end, or shoot with a longer range. A 1:2 splitter reads about 3.5 dB: label it as a splitter |
+| The OTDR's own list has an event over a limit past the place the fiber is taken to end | Look at that event on the plot; shoot again or enter the expected length |
+| A loss is over its limit by less than twice its own noise | More averaging or a longer pulse |
+| The samples show a drop over the splice limit that no listed event explains | Look at the named place and add the event by hand |
+| A connector inside the span has no loss reading, or a loss of 0 dB flagged `close-events` (two events too close together to measure) | A shorter pulse, or shoot from the other end |
+| The loss of the fiber, or the attenuation of a section, reads below zero | A shorter pulse, or shoot from the other end: a strong reflection probably covers the end |
+| What is over a limit lies where the trace can be the receiver recovering from a strong reflection | A longer range, or label the reflection as the end |
+
+**A loss below zero.** A fiber without an amplifier cannot gain light, but a one-way trace steps up where the next fiber scatters more (a gainer). So a reading below zero counts as no measurement only when it is below zero by more than twice its noise after adding back the larger of two figures: the gainers in the event list (the joint to the launch cable included), or 0.65 dB. The 0.65 dB is half the largest backscatter difference between the single-mode fiber types in this repository's simulator (`FIBER_TYPES` in `vendor/engine.cjs`: legacy fiber against G.655, 1.2 to 1.3 dB at 1310, 1550, 1625 and 1650 nm); an OTDR shows half of the difference ([multi-trace.md](multi-trace.md) has the source). It is one figure for the whole fiber, however many joints it has, because the steps add up to the step from the first fiber to the last. For the slope of one section it is turned into dB/km for a step in the middle of the section. Multimode has no such figure in the table, so there a reading below zero is graded as before.
+
 ## Known limits
 
+- Multimode: a loss of the fiber that reads below zero is not recognized as no measurement, so it can pass.
 - One-way traces: splice losses between dissimilar fibers read high or low (a gainer); grade those from the bidirectional average (the multi-trace module).
 - A record that ends before the trace comes down to the noise floor (the OTDR's range set shorter than the fiber) is recognized from its samples and reads cannot tell and `NOT GRADED` (or FAIL, when another check fails): never a pass, and never a break at the end of the record ([api.md](api.md) has the rule). The recognition has limits:
   - A long pulse whose trace has already faded into noise by the end of its record is not a lit record, and it can still read as a break where it fades, though the fiber goes on. In simulated 10 us shots at 1310 nm of 120 and 160 km fibers with the range set to 100 to 140 km, 7 of 30 read as a break, all at low confidence; the other 23 read cannot tell.

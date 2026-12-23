@@ -8,8 +8,29 @@ Entries are written by hand: nothing generates them from `git log` or the tag me
 
 ## [2.4.1] - DATE TO BE SET BY THE LEAD
 
+**What you will notice first: some fibers that said PASS or FAIL in 2.4.0 now say NOT GRADED or cannot tell.** The fiber has not changed. 2.4.0 gave a verdict on some shots that do not show enough for one: the end of the fiber was not on the trace, a strong reflection covered the last stretch, or a loss could not be read out of the noise. A bad fiber could pass that way, and a good one could fail. The answer now gives the reason and the place, and what to do about it:
+
+- **Enter the expected length.** It lets the trace show whether the fiber is whole up to there.
+- **Set a longer range,** 1.5 to 2 times the fiber length, when the trace stops before the end or just after it.
+- **Use a shorter pulse** when a connector sits close to another one or to the end.
+- **Use more averaging or a longer pulse** when the loss is lost in the noise.
+- **Shoot from the other end** when a strong reflection covers the last stretch.
+- **Add the event by hand** when you can see it on the plot and it is not in the list, and label a 1:2 splitter as a splitter.
+
+NOT GRADED is not a pass, and it is not a sign of a bad fiber. A break against the expected length is still a FAIL. How many verdicts changed on the simulated test shots: **[PLACEHOLDER 2.4.1: counts from the candidate.]**
+
 ### Changed
 
+- **When a fiber is NOT GRADED instead of PASS or FAIL.** A failed check that can be trusted still fails the fiber. [docs/pass-fail.md](docs/pass-fail.md#when-a-fiber-is-not-graded) has the rules in full. **[PLACEHOLDER 2.4.1: check this list against the final guard commit.]**
+  - The trace does not show where the fiber ends, and no expected length was given.
+  - No end of the fiber was found, and the last listed event is over a limit or has no loss reading. Where light is shown past it, it is graded like any other event.
+  - The OTDR's own list has an event over a limit past the place the fiber is taken to end.
+  - A loss reads over its limit by less than twice its own noise.
+  - The samples show a loss over the splice limit that no listed event explains. The answer names its size and its place.
+  - A connector inside the fiber has no loss reading, also where the analysis wrote 0 dB because two events are too close together.
+  - The loss of a single-mode fiber reads below zero by more than its noise and more than a joint to other fiber can explain.
+  - What is over a limit lies where the trace can be the instrument recovering from a strong reflection.
+- A connector under the OTDR's end marker is graded when the samples show light going on past it. In 2.4.0 it was taken for the far end, and a bad one could pass.
 - The default models on the Anthropic API are now Claude Sonnet 5.6 (`claude-sonnet-5-6`, `ANTHROPIC_MODEL`, fault finding) and Claude Opus 5.6 (`claude-opus-5-6`, `ANTHROPIC_REVIEW_MODEL`, the AI second opinion), instead of the 5.5 models. In the second opinion's evaluation Opus 5.6 passes every bar: 0.20 false alarms per clean trace (bar 0.3; Opus 5.5 had 0.27), 100% of the hidden events of 0.5 dB or more, 90.3% of all seeded cases, no invalid output, p95 latency 8.7 s. Sonnet 5.6 has not been through it (Sonnet 5.5 had 0.39 false alarms per clean trace) ([docs/models.md](docs/models.md#ai-second-opinion)). **Upgrade note:** a deployment that does not set these two settings moves to the new models. To stay on the old ones, set `ANTHROPIC_MODEL=claude-sonnet-5-5` and `ANTHROPIC_REVIEW_MODEL=claude-opus-5-5`.
 
 ### Security
@@ -18,7 +39,7 @@ Entries are written by hand: nothing generates them from `git log` or the tag me
 
 ### Fixed
 
-- A record that ends while the fiber is still lit (the OTDR's range set shorter than the fiber) now answers cannot tell. In 2.4.0 it could read reaches and PASS, or a break near the end of the record. The light is seen to the end of the record and no further, so the answer is `continuity: cannot_tell` at low confidence and `NOT GRADED` (or FAIL, when another check fails), with or without an expected length; it names where the record ends and says to shoot again with a longer range (1.5 to 2 times the fiber length). The analysis reads this on the samples, and a reflection, a gainer, or a loss of 3 dB or more near the end of the record with light going on past it is not taken for the end of the light. A small drop into a real noise floor near the end of the record is still the end of the fiber. **[PLACEHOLDER 2.4.1, splitters: say how far splitters near the end of the record are covered, after the fix.]** `test/record-ends-lit.test.ts`, `test/record-ends-lit-review.test.ts`, `test/record-ends-lit-final.test.ts`, `test/record-ends-lit-tail.test.ts`; the rule is in [docs/api.md](docs/api.md).
+- A record that ends while the fiber is still lit (the OTDR's range set shorter than the fiber) now answers cannot tell where the samples show the light up to the end of the record (Known limits names a case where they do not). In 2.4.0 it could read reaches and PASS, or a break near the end of the record. The light is seen to the end of the record and no further, so the answer is `continuity: cannot_tell` at low confidence and `NOT GRADED` (or FAIL, when another check fails), with or without an expected length; it names where the record ends and says to shoot again with a longer range (1.5 to 2 times the fiber length). The analysis reads this on the samples, and a reflection, a gainer, or a loss of 3 dB or more near the end of the record with light going on past it is not taken for the end of the light. A small drop into a real noise floor near the end of the record is still the end of the fiber. **[PLACEHOLDER 2.4.1, splitters: say how far splitters near the end of the record are covered, after the fix.]** `test/record-ends-lit.test.ts`, `test/record-ends-lit-review.test.ts`, `test/record-ends-lit-final.test.ts`, `test/record-ends-lit-tail.test.ts`; the rule is in [docs/api.md](docs/api.md).
 - What a client sees on such a record: the trace's `endM` is `null`; an event of type `end` flagged `end-of-record` and `end-unconfirmed` says where the light is last seen; the tool output carries `end_of_record: true`; a cable row is `unknown` with `far-end-not-confirmed`, and the fiber no longer sets the batch's length; comparisons do not take it for a shorter fiber; shot quality reports `end-not-found`; the `.sor` export leaves out the end-of-record event the analysis added.
 - A trace with no end found that falls 3 dB or more and stays down close to the end of its record gets an end at the fall (`end-near-record-end`), so it no longer reads as reaching past it. When too little of the record is left to confirm the fall, the end is unconfirmed and a warning says so.
 - `stop_reason: schema_enforcement_failed` from the Anthropic API (Claude Sonnet 5.6 and Opus 5.6: the output never matched its schema) is handled. In `/v1/ask` it ends the model's run, the cut-off tool call never runs, and the answer is the deterministic one with the reason. In the AI second opinion the answer is discarded and asked for once more; a second failure is `invalid_output`.
