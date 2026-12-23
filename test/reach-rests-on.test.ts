@@ -10,7 +10,7 @@ import { writeSor } from '../src/sor/write.js';
 import { defaultDeps } from '../src/tools/deps.js';
 import { findFault } from '../src/tools/finding.js';
 import { analyzeBytes } from '../src/tools/service.js';
-import { reachRestsOn, reachesPastBackscatter, shortWithinRecords } from '../src/trace/continuity.js';
+import { reachRestsOn, reachesPastBackscatter, shortfallData, shortWithinRecords } from '../src/trace/continuity.js';
 import { testConfig, testCtx } from './service-doubles.js';
 
 const ctx = testCtx({}, defaultDeps(testConfig({})));
@@ -72,5 +72,12 @@ describe('the reflection a reaching is said to rest on', () => {
     assert.deepEqual(s(960), { shortM: 40, endM: 960, allowedM: 50 });
     assert.equal(s(995), null);
     assert.equal(shortWithinRecords({ ...t0, lightReflectedAtM: 400, lastLightM: 998 } as never, 1000, 0), null);
+  });
+  it('as data, the shortfall comes from the last light or not at all, never from a connector on the way', () => {
+    const d = (r: number, last?: number) => shortfallData({ ...t0, lightReflectedAtM: r, lastLightM: last } as never, 1000, 0);
+    assert.deepEqual(d(960, 960), { shortM: 40, allowedM: 50 });
+    assert.deepEqual(d(400, 960), { shortM: 40, allowedM: 50 });
+    assert.equal(d(400, 998), null);
+    assert.equal(d(995, 995), null);
   });
 });

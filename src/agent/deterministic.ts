@@ -95,7 +95,7 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
   const named = seenM !== null && tableEndM !== null && typeof f.plus_minus_m === 'number' && Math.abs(tableEndM - seenM) > 0.5 * f.plus_minus_m
     ? ` (the event table's end is at ${dist(tableEndM, true)}${launch ? ' past the end of the launch cable' : ''})` : '';
   // a fiber that reaches only by the allowance for records that are a little off says so, in numbers
-  const byRecords = typeof d.short_of_expected_m === 'number' && typeof d.records_allowance_m === 'number'
+  const byRecords = typeof d.short_of_expected_m === 'number' && typeof d.records_allowance_m === 'number' && d.short_of_expected_m <= d.records_allowance_m
     ? `, ${dist(d.short_of_expected_m, true)} short of it: inside the ${dist(d.records_allowance_m, true)} allowed for records that are a little off (2 % of the expected length, at least ${dist(50)})` : '';
   // cannot tell because a strong reflection's receiver tail hides the fiber after it (src/trace/continuity.ts)
   const hiddenTail = cannot && typeof d.hidden_from_past_launch_m === 'number' && typeof d.hidden_length_m === 'number'
@@ -114,7 +114,7 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
   const bsTo = typeof d.backscatter_seen_to_past_launch_m === 'number' ? d.backscatter_seen_to_past_launch_m : null;
   // (the same, resting on the last light the trace shows and on no reflection)
   const litTo = typeof d.light_shown_to_past_launch_m === 'number' ? d.light_shown_to_past_launch_m : null;
-  const reflRecords = (reflAt !== null || litTo !== null) && typeof d.short_of_expected_m === 'number' && typeof d.records_allowance_m === 'number'
+  const reflRecords = (reflAt !== null || litTo !== null) && typeof d.short_of_expected_m === 'number' && typeof d.records_allowance_m === 'number' && d.short_of_expected_m <= d.records_allowance_m
     ? `, ${dist(d.short_of_expected_m, true)} short of the expected length: inside the ${dist(d.records_allowance_m, true)} allowed for records that are a little off (2 % of the expected length, at least ${dist(50)})` : '';
   const byReflection = reflAt !== null
     ? ` ${bsTo !== null ? `The backscatter is seen to ${dist(bsTo, true)}${lc} and is lost in the noise after it; a` : 'No backscatter is seen to the far end; a'} reflection at ${dist(reflAt, true)}${lc} shows the light reaching the far end${reflRecords}.`

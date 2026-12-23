@@ -7,7 +7,7 @@ import type { StoredTrace } from '../store.js';
 import { farRangeWords, noEventText, pointRange, recordShortOf, type FaultFinding } from './finding.js';
 import { fmtDist, reunitText } from '../units.js';
 import { cleanList, cleanText, round, untrustedBlock } from './sanitize.js';
-import { endDoubtOf, lastSampleOf, noEndShortfall, hiddenShortfall, lightEndOf, markedPastLightM, notSeenOnTrace, proofShortfall, recordEndOf, recordEndsLit, seenToM, shortWithinRecords, unresolvedShortfall, reachRestsOn } from '../trace/continuity.js';
+import { endDoubtOf, lastSampleOf, noEndShortfall, hiddenShortfall, lightEndOf, markedPastLightM, notSeenOnTrace, proofShortfall, recordEndOf, recordEndsLit, seenToM, shortfallData, unresolvedShortfall, reachesPastBackscatter, reachRestsOn } from '../trace/continuity.js';
 
 export const MAX_EVENTS = 24;
 
@@ -191,11 +191,9 @@ export function compactFinding(f: FaultFinding): { summary: string; data: Record
     // reaching shown past where the backscatter is lost: by a reflection at the far end, or by the last light the trace shows
     // (and the allowance is measured from the reflection, not from where the trace's end is placed)
     const rests = reachRestsOn(t, expEnd, f.point.launchM);
-    if (rests) {
-      data[rests.by === 'reflection' ? 'reached_by_reflection_past_launch_m' : 'light_shown_to_past_launch_m'] = round(rests.atM - f.point.launchM, 1);
-      if (t.lightProvenToM !== undefined) data.backscatter_seen_to_past_launch_m = round(t.lightProvenToM - f.point.launchM, 1);
-    }
-    const short = f.continuity === 'reaches' ? shortWithinRecords(t, expEnd, f.point.launchM) : null;
+    if (rests) data[rests.by === 'reflection' ? 'reached_by_reflection_past_launch_m' : 'light_shown_to_past_launch_m'] = round(rests.atM - f.point.launchM, 1);
+    if (reachesPastBackscatter(t, expEnd) && t.lightProvenToM !== undefined) data.backscatter_seen_to_past_launch_m = round(t.lightProvenToM - f.point.launchM, 1);
+    const short = f.continuity === 'reaches' ? shortfallData(t, expEnd, f.point.launchM) : null;
     if (short) {
       data.short_of_expected_m = round(short.shortM, 1);
       data.records_allowance_m = round(short.allowedM, 1);

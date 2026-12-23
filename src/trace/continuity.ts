@@ -422,6 +422,20 @@ export function continuityOf(t: AnalyzedTrace, expectedEndM: number | null): Con
 }
 
 /**
+ * The shortfall and the allowance as data: given wherever the end shown (or a reflection past the backscatter) lies more than the shot's +/- short of the
+ * expected end. Measured from the last light where reaching rests on that; null where it could only be measured from a reflection that is
+ * not the end.
+ */
+export function shortfallData(t: AnalyzedTrace, expectedEndM: number, launchM: number): { shortM: number; allowedM: number } | null {
+  const end = lightEndOf(t);
+  if (!end) return null;
+  const past = reachesPastBackscatter(t, expectedEndM), a = endAllowance(t, expectedEndM), shown = past ? t.lightReflectedAtM! : seenToM(t, end);
+  if (expectedEndM - shown <= a.plusMinusM) return null;
+  const from = past ? reachRestsOn(t, expectedEndM, launchM)?.atM ?? null : shown, shortM = from === null ? null : expectedEndM - from;
+  return shortM !== null && shortM > a.plusMinusM ? { shortM, allowedM: a.recordsM } : null;
+}
+
+/**
  * How far short of the expected end a fiber that reaches it is seen to end, when that is more than the shot's +/-: it reaches
  * by the allowance for records that are a little off, and every surface that says so gives the number. Null otherwise.
  */
