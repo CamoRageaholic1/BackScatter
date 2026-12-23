@@ -5,7 +5,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { analyzeTrace } from '../src/trace/analyze.js';
-import { continuityOf } from '../src/trace/continuity.js';
+import { continuityOf, darkBreak, lightEndOf } from '../src/trace/continuity.js';
+import { applyLabels } from '../src/trace/labels.js';
+import { DARK_BREAK_WARNING } from '../src/tools/finding.js';
 import { endDoubtAt, loneSpikePast } from '../src/trace/end-doubt.js';
 import { lastRunFloor, shownFlat } from '../src/trace/last-run-floor.js';
 import { parseSor } from '../src/sor/parse.js';
@@ -128,3 +130,49 @@ describe('the answer', () => {
     assert.ok(a.warnings.some((w) => /still falls as fiber does: this trace is not proof of a break/.test(w)), a.warnings.join('\n'));
   });
 });
+
+describe('a break with no reflection of its own: a break, or a splitter whose branches are too weak to see', () => {
+  const dark = (seed: number) => shot({ fiberM: 20000, recordM: 60000, seed });
+  it('stays a break, at low confidence, and says so; a reflective one does not', async () => {
+    const a = await askDeterministic(dark(5), 40000);
+    assert.equal(a.outcome, 'break', a.text);
+    assert.equal(a.confidence, 'low');
+    assert.ok(a.warnings.includes(DARK_BREAK_WARNING), a.warnings.join('\n'));
+    assert.ok(a.text.includes(DARK_BREAK_WARNING), a.text);
+    const r = await askDeterministic(shot({ fiberM: 20000, recordM: 60000, refl: 14 }), 40000);
+    assert.equal(r.outcome, 'break', r.text);
+    assert.ok(!r.warnings.includes(DARK_BREAK_WARNING), r.warnings.join('\n'));
+  });
+  it('a reflection a splitter can have (-40 dB) counts as none, a stronger one does not', () => {
+    const t = read(dark(5)), e = lightEndOf(t)!;
+    const at = (reflDb: number | null, flags: string[] = []) => darkBreak({ ...t, events: t.events.map((x) => (x === e ? { ...e, reflDb, flags } : x)) }, { ...e, reflDb, flags }, 40000);
+    assert.equal(at(null), true); assert.equal(at(-40), true); assert.equal(at(-30), false); assert.equal(at(null, ['end-at-reflection-top']), false);
+  });
+  it('an older end before the labeled splitter is not the end: light reached the splitter', () => {
+    const t = read(dark(5)), e = lightEndOf(t)!, other = { ...e, id: 'eng-90', xM: 12000 };
+    const v = applyLabels({ ...t, events: [...t.events, other].sort((x, y) => x.xM - y.xM) }, { [e.id]: 'splitter' });
+    assert.equal(lightEndOf(v), null);
+    assert.equal(continuityOf(v, 40000), 'cannot_tell');
+  });
+  for (const seed of [5, 6, 7]) it(`labeled a splitter by a person it is cannot tell, never reaches or PASS (seed ${seed})`, () => {
+    const t = read(dark(seed)), v = applyLabels(t, { [lightEndOf(t)!.id]: 'splitter' });
+    for (const exp of [40000, 30000, 21500]) assert.equal(continuityOf(v, exp), 'cannot_tell', String(exp));
+  });
+});
+
+describe('fiber past an end at a reflection', () => {
+  const dx = 4, W = 100;
+  const of = (n: number, f: (x: number) => number, noise = 0.05) => { const g = gauss(3); return { trace: Float32Array.from({ length: n }, (_, i) => f(i * dx) + noise * g()), n, dx, x0M: 0, pulseWidthM: W, maxDbKm: 0.5, nominalDbKm: 0.2 }; };
+  it('past the tail it falls as fiber to its own end: no proof of a break', () => {
+    assert.equal(endDoubtAt(of(5000, (x) => (x < 5000 ? -20 - 0.0002 * x : x < 15000 ? -22 - 0.0002 * x : -40)), 5000, false, false, 5600), 'fiber-goes-on-past-end');
+  });
+  it('a floor falling as fiber over a part of it only, with no end after it, is no fiber', () => {
+    assert.equal(endDoubtAt(of(5000, (x) => (x < 5000 ? -20 - 0.0002 * x : -38 - 0.0002 * Math.min(x - 5000, 9000))), 5000, false), null);
+  });
+  it('a coarse record whose last samples hold the fall: the floor is read after it', () => {
+    const g = gauss(4), y = Float32Array.from({ length: 124 }, (_, i) => (i < 108 ? -20 - 0.2 * i + 0.02 * g() : -54 + 1.5 * g()));
+    const f = lastRunFloor(y, 2.4, 0, 850, null, -40);
+    assert.ok(f && Math.abs(f.floorDb + 54) < 1.5, JSON.stringify(f));
+  });
+});
+
