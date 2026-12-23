@@ -22,6 +22,7 @@
  */
 import type { AnalyzedTrace, EventRole, TraceEvent, TraceEventType } from '../contract.js';
 import { BSEngine } from '../engine.js';
+import { backscatterProofAtM, isSplitter, pulseWidthOf } from '../trace/continuity.js';
 import { attenuationLimit, modeForWavelength, sourceText, type ConnectorKind, type FiberMode, type Limit, type Profile } from './profiles.js';
 import { isReflective, type Span, type SpanStep } from './span.js';
 import { fmtDist as fm } from '../units.js';
@@ -251,6 +252,17 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
     if (last && last.role !== 'end' && last.flags.includes(LIGHT_PAST)) {
       gradeEvent(last, 'inside');
       note(`The fiber is taken to end at ${fm(last.xM)} (${last.id}), but the trace shows light past it: that is a connector, and the fiber after it is not graded. Check the length of this fiber.`);
+    } else if (last && t.endM === null && !last.role && last.type !== 'end' && !isSplitter(last)) {
+      // (no end of the fiber was found and the span stops at the last listed event: with light proven past it, it is an event
+      // like any other; without, it can be the end itself, and what would fail it decides nothing)
+      const past = backscatterProofAtM(t) > last.xM + Math.max(4 * pulseWidthOf(t), 50);
+      gradeEvent(last, 'inside');
+      const own = eventGrades[eventGrades.length - 1].checks, failed = own.filter((c) => c.pass === false), over = [...failed, ...own.filter((c) => c.tooNoisy)];
+      if (!past) eventGrades.pop();
+      note(past ? `No end of the fiber was found after ${fm(last.xM)} (${last.id}): the fiber after that event is not graded.` : 'No receive cable: the last connector is not graded.');
+      if (!(past && failed.length) && (over.length || own.some((c) => c.value === null && c.pass === null))) {
+        doubt = `No end of the fiber was found, and the last event in the list, ${last.id} at ${fm(last.xM)}, ${over.length ? 'reads over a limit' : 'has no loss reading'}: the trace does not show whether it is the end of the fiber or an event on it. The fiber is not graded.${over.some((c) => c.name !== 'reflectance') ? ' If it is a splitter (a 1:2 reads about 3.5 dB), label it as one.' : ''} Look at the trace there, and shoot again with a longer range and more averaging, or from the far end.`;
+      }
     } else note('No receive cable: the last connector is not graded.');
     const lim = last ? rv[opts.connectorKindByEvent?.[last.id] ?? kindDefault].value : 0;
     if (last && last.role !== 'end' && last.flags.includes(MAYBE_PAST) && (last.saturated || (last.reflDb !== null && last.reflDb > lim))) {
