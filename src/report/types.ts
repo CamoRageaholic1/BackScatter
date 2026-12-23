@@ -89,8 +89,8 @@ export interface FiberReportInput {
   notes?: string[];
   /** Display meters of the end of the launch cable (0 or absent: none detected). The events CSV adds a past-the-launch-cable distance column from it. */
   launchM?: number;
-  /** The OTDR was set to count from the end of the launch cable (user offset): its readings do not include the launch cable. */
-  zeroAtLaunchEnd?: boolean;
+  /** The zero point set on the OTDR, m past its port (the file's user offset; absent: none). Its readings count from there. Whether that is the end of the launch cable the file does not say. */
+  zeroPointM?: number;
   /** The fault event: marked FAULT in the event table and on the plot (a label of role fault does the same). */
   fault?: { eventId?: string; xM?: number };
   /** When the report was made (PDF creation date and footer). Default: now. Pass it for byte-identical output. */
@@ -103,8 +103,10 @@ export interface CableFiberRow {
   fileName?: string;
   wavelengthNm?: number | number[] | null;
   lengthM?: number | null;
-  /** The OTDR was set to count from the end of the launch cable (user offset) on this fiber's shot: faultM and worst.xM count from there. */
-  zeroAtLaunchEnd?: boolean;
+  /** The zero point set on the OTDR for this fiber's shot, m past its port (the file's user offset; absent: none): faultM and worst.xM count from there. */
+  zeroPointM?: number;
+  /** lengthM counts from that zero point too: no launch cable beyond it is known (entered, labeled or detected). */
+  lengthFromZeroPoint?: boolean;
   lossDb?: number | null;
   dbPerKm?: number | null;
   events?: number | null;
