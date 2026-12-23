@@ -1641,7 +1641,7 @@
       tb.appendChild(h('tr', null, emptyCell));
       return;
     }
-    $('ev-hint').textContent = evs.length + ' events' + (labels.length ? ', ' + labels.length + ' labeled by hand' : '') + '. Select a row to zoom to it';
+    $('ev-hint').textContent = evs.length + (evs.length === 1 ? ' event' : ' events') + (labels.length ? ', ' + labels.length + ' labeled by hand' : '') + '. Select a row to zoom to it';
     evs.forEach(function (e) {
       var lab = labelOf(e.id), mk = marks[e.id], man = e.source === 'manual';
       var engType = lab ? lab.engineType : e.type;
@@ -2499,6 +2499,7 @@
     lenEl.appendChild(document.createTextNode(len));
     if (lenL > 0 && len !== '-') lenEl.appendChild(h('span', { class: 'rf-basis', text: g && g.span && !g.span.start.cable ? 'from the OTDR port' : 'past the launch cable' }));
     $('rf-prof').textContent = g ? g.grade.profile.name : '-';
+    $('zfault').disabled = !findingEvent();
     renderGradeHint();
     syncOpenPf();
     // The open trace's cable row says what the bar says, so it redraws with it (an Out of date cue clears in both at once).
