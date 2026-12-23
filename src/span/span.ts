@@ -33,6 +33,9 @@ export class SpanError extends Error {
   constructor(message: string) { super(message); this.name = 'SpanError'; }
 }
 
+/** The trace itself shows no fiber to grade: no cable setting of the caller's is wrong, so it is an answer and no refusal. */
+export class NoSpanError extends SpanError {}
+
 /** Trace samples in display dB, with the display distance of sample 0. */
 export interface SpanSamples { samplesDb: ArrayLike<number>; spacingM: number; offsetM?: number }
 
@@ -296,7 +299,7 @@ export function defineSpan(t: AnalyzedTrace, opts: SpanOptions = {}): Span {
     end = { xM: receiveEvent ? receiveEvent.xM : farEndX, eventId: receiveEvent?.id ?? null, source: 'far-end', cable: false, note: 'No receive cable given: the span ends at the far end of the fiber.' };
   } else {
     const last = real.filter((e) => e.type !== 'front' && !e.flags.includes('beyond-end')).pop();
-    if (!last) throw new SpanError('This trace has no far end and no events after the front panel: there is no span to define.');
+    if (!last) throw new NoSpanError('This trace shows no end of the fiber and no event after the OTDR port, so there is nothing on it to grade. Check the range, the pulse width and the averaging time, and shoot again.');
     receiveEvent = last;
     farEndX = last.xM;
     farEndEvent = last;
@@ -319,6 +322,9 @@ export function defineSpan(t: AnalyzedTrace, opts: SpanOptions = {}): Span {
     }
   }
   if (!(end.xM > start.xM + tolIn)) {
+    if (opts.launchEnd === undefined && opts.receiveStart === undefined && opts.receiveCableM === undefined) {
+      throw new NoSpanError(`The last event on this trace is the end of the launch cable (${fm(start.xM)}): no fiber is seen past it to grade. If there is no launch cable, change the label of that event; if there is, check the connection there and shoot again with a longer range.`);
+    }
     throw new SpanError(`The span end (${fm(end.xM)}) must come after the span start (${fm(start.xM)}): check the launch cable end and the receive cable start.`);
   }
   if (launchEvent && receiveEvent && launchEvent.id === receiveEvent.id) throw new SpanError(`The launch cable end and the receive cable start are the same event (${launchEvent.id}).`);
