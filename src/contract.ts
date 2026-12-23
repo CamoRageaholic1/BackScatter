@@ -59,6 +59,8 @@ export interface SorFile {
     samplesDb: Float32Array;          // FIRST trace, display dB (0 at top, negative downward), one per sample
     spacingM: number;                 // display meters per sample (file IOR)
     n: number;
+    /** (optional) the spacing can be ten times off, and the file does not show which it is: no distance on this trace counts */
+    scaleUnknown?: true;
   };
   checksum: { stored: number | null; computed: number; ok: boolean | null };
   vendorBlocks: string[];
@@ -121,6 +123,8 @@ export interface AnalyzedTrace {
   lastLightM?: number;
   /** (optional) no event past the OTDR port, and the trace is a flat noise floor from there on (src/trace/dark-port.ts) */
   darkFromPort?: true;
+  /** (optional) the distances can be ten times off (SorFile.data.scaleUnknown): no event is placed, by the analysis or by a person, and nothing is graded */
+  scaleUnknown?: true;
   /** the largest drop in the samples between two events that no event explains (src/trace/unlisted-loss.ts), display m */
   unlistedLoss?: { xM: number; lossDb: number; seDb: number };
   /** a reflection past the end of the light that is no echo (display m): the light got past what was taken for the end (src/trace/unlisted-reflection.ts) */

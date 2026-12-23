@@ -6,6 +6,10 @@
  * launch cable length) past the front panel. So x(i) = AO - UO + i * dx in display metres. This
  * matches Noyes/AFL, EXFO, Anritsu and OptixS files checked against their own trace data.
  *
+ * The front panel offset (FPO) is the time from the first data point to the front panel, so where both are given AO = -FPO. Some
+ * units (seen: Noyes OFL250, Anritsu MT9085) leave AO at 0 and give only FPO: sample 0 then sits FPO before the front panel, and
+ * every reflection stands FPO past its key event. That is used only when the reflections show it.
+ *
  * Files re-saved by PC software do not always keep the two consistent (seen: a FastReporter
  * re-save that moved the samples by -AO but kept AO in the header). So the header frame is checked
  * against the trace: reflective key events must sit on reflections. When a small set of known
@@ -20,6 +24,7 @@ export interface FrameInput {
   pulseWidthM: number;
   acquisitionOffsetM: number;
   userOffsetM: number;
+  frontPanelOffsetM: number;
 }
 export interface FrameScore { name: string; offsetM: number; score: number; hits: number; tested: number }
 export interface FrameResult { offsetM: number; source: 'header' | 'aligned'; warnings: string[]; scores: FrameScore[] }
@@ -61,12 +66,35 @@ function peakHeight(y: Float32Array, dx: number, wS: number, d: number, o: numbe
   return Math.max(0, pk - base);
 }
 
+/** How far past a key event (at sample `k`) the trace starts to climb, in samples, looking up to `far` samples on; null without a climb. */
+function climbAfter(y: Float32Array, k: number, wS: number, far: number): number | null {
+  const lead = Math.max(2, Math.ceil(0.25 * wS)), from = Math.max(0, Math.floor(k) - lead);
+  const before = Array.from(y.subarray(Math.max(0, from - 32), Math.min(y.length, from + 4)));
+  if (before.length < 4 || k > y.length - 4) return null;
+  const base = median(before), noise = median(before.map((v) => Math.abs(v - base)));
+  const need = base + Math.max(0.5, 8 * noise);
+  for (let i = from; i <= Math.min(y.length - 1, k + Math.min(far + wS, MAX_WIN)); i++) if (y[i] > need) return i - k;
+  return null;
+}
+
 export function chooseTraceOffset(inp: FrameInput): FrameResult {
   const { samplesDb: y, spacingM: dx, events } = inp;
   const ao = Number.isFinite(inp.acquisitionOffsetM) ? inp.acquisitionOffsetM : 0;
   const uo = Number.isFinite(inp.userOffsetM) ? inp.userOffsetM : 0;
-  const header = ao - uo;
-  const out: FrameResult = { offsetM: header, source: 'header', warnings: [], scores: [] };
+  let header = ao - uo;
+  const fpo = inp.frontPanelOffsetM;
+  const unplaced: string[] = [];
+  if (ao === 0 && fpo > 0 && dx > 0) {
+    const w = Math.max(1, inp.pulseWidthM / dx), tol = Math.max(2, 0.25 * w, 1 / dx), shift = fpo / dx;
+    const climbs = events.filter((e) => e.kind === 'reflective' || e.kind === 'saturated').slice(0, MAX_TESTED)
+      .map((e) => climbAfter(y, (e.distanceM + uo) / dx, w, shift)).filter((c): c is number => c !== null);
+    const at = (d: number) => climbs.filter((c) => Math.abs(c - d) <= tol && Math.abs(c - d) < Math.abs(c - (shift - d))).length;
+    if (at(shift) > 0 && at(0) === 0) header = -fpo - uo;
+    else if (at(0) === 0 && fpo > Math.max(inp.pulseWidthM, 2 * dx, 1)) {
+      unplaced.push(`The file gives a front panel offset of ${fpo.toFixed(1)} m and no acquisition offset, and no reflection on the trace shows whether it counts: places read off the trace may be up to that much too far out.`);
+    }
+  }
+  const out: FrameResult = { offsetM: header, source: 'header', warnings: unplaced, scores: [] };
   // the strongest reflections are the ones that show on the trace; a few dozen decide the frame
   const refl = events.filter((e) => (e.kind === 'reflective' || e.kind === 'saturated') && e.reflectanceDb !== null && Number.isFinite(e.distanceM))
     .sort((p, q) => (q.kind === 'saturated' ? 1 : 0) - (p.kind === 'saturated' ? 1 : 0) || (q.reflectanceDb! - p.reflectanceDb!))

@@ -28,7 +28,7 @@ const E3 = 'example3-anritsu-accessmastermt9085.sor';
 const M200 = 'M200_Sample_005_S13.sor';
 const E1 = 'example1-noyes-ofl280.sor';
 const E1_FAST = 'example1-noyes-ofl280-fastreporter-save.sor';
-const FAR = 'The fiber may run on as far as 8,166.8 m past the end of the launch cable.';
+const FAR = 'The fiber may run on as far as 8,157.6 m past the end of the launch cable.';
 
 /** The text of a PDF: every Flate stream inflated, every TJ / Tj hex string decoded. */
 function pdfText(b: Uint8Array): string {
@@ -87,14 +87,14 @@ function csvRows(body: string): Array<Record<string, string>> {
 }
 
 describe('A: the cable PDF keeps the range sentence of a fiber with a launch cable', () => {
-  it('example3 with M200, expected 8369 m: "may run on as far as 8,166.8 m past the end of the launch cable" is in the PDF', async () => {
+  it('example3 with M200, expected 8369 m: "may run on as far as 8,157.6 m past the end of the launch cable" is in the PDF', async () => {
     const r = await app.inject({ method: 'POST', url: '/v1/cable/report.pdf?units=m', headers: auth, payload: { trace_ids: [ids[E3], ids[M200]], expected_length_m: 8369 } });
     assert.equal(r.statusCode, 200);
     const text = pdfText(r.rawPayload);
     assert.match(text, /Ends at 6,974\.0 m past the end of the launch cable/, 'the long reason is still there');
-    assert.ok(text.includes('may run on as far as 8,166.8 m past the end of the launch cable'), text.slice(text.indexOf('Fibers')));
+    assert.ok(text.includes('may run on as far as 8,157.6 m past the end of the launch cable'), text.slice(text.indexOf('Fibers')));
     // the same sentence /v1/ask gives for that fiber
-    assert.ok((await ask(ids[E3], 8369)).grade.summary.includes('may run on as far as 8,166.8 m past the end of the launch cable'));
+    assert.ok((await ask(ids[E3], 8369)).grade.summary.includes('may run on as far as 8,157.6 m past the end of the launch cable'));
   });
 });
 
@@ -104,10 +104,10 @@ describe('B: a cannot-tell answer says its range on every surface', () => {
     assert.equal(a.finding.continuity, 'cannot_tell');
     assert.equal(a.grade, null);
     // the fields: OTDR scale, the +/- included
-    assert.ok(Math.abs(a.finding.range_to_m - 9187.7) < 0.06, String(a.finding.range_to_m));
+    assert.ok(Math.abs(a.finding.range_to_m - 9178.5) < 0.06, String(a.finding.range_to_m));
     // the words: past the launch cable, without the +/- (the unresolved branch's sentence)
-    assert.ok(a.answer.includes('may run on as far as 8,166.8 m past the end of the launch cable'), a.answer);
-    assert.ok(a.answer.includes('does not fall to the noise floor until 8,177.0 m past the end of the launch cable'), a.answer);
+    assert.ok(a.answer.includes('may run on as far as 8,157.6 m past the end of the launch cable'), a.answer);
+    assert.ok(a.answer.includes('does not fall to the noise floor until 8,167.8 m past the end of the launch cable'), a.answer);
     // the fiber CSV: the end row carries the same fields as the answer
     const csv = csvRows((await app.inject({ method: 'GET', url: `/v1/traces/${ids[E3]}/events.csv?units=m&expected_length_m=7323`, headers: auth })).body);
     const end = csv.filter((r) => r.type === 'end');
@@ -171,15 +171,15 @@ describe('B2: the cable batch reads the same continuity as /v1/ask', () => {
 const dataOf = (r: unknown): Record<string, unknown> => (r as { output: { data: Record<string, unknown> } }).output.data;
 
 describe('C: MCP find_fault says the far side of a cannot-tell answer', () => {
-  it('example3 at 7323 m: why_this_event carries "may run on as far as 8,166.8 m", and the fields say the same far side', async () => {
+  it('example3 at 7323 m: why_this_event carries "may run on as far as 8,157.6 m", and the fields say the same far side', async () => {
     const ctx = testCtx({}, defaultDeps(testConfig({})));
     const { stored } = await analyzeBytes(ctx, new Uint8Array(fixture(E3)), E3);
     const r = await callTool('find_fault', { trace_id: stored.id, expected_length_m: 7323, units: 'm' }, ctx, 'mcp');
     assert.equal(r.ok, true);
     const out = dataOf(r) as { continuity: string; why_this_event: string; finding: { range_far_past_launch_m: number } };
     assert.equal(out.continuity, 'cannot_tell');
-    assert.ok(out.why_this_event.includes('may run on as far as 8,166.8 m past the end of the launch cable'), out.why_this_event);
-    assert.equal(out.finding.range_far_past_launch_m, 8166.8);
+    assert.ok(out.why_this_event.includes('may run on as far as 8,157.6 m past the end of the launch cable'), out.why_this_event);
+    assert.equal(out.finding.range_far_past_launch_m, 8157.6);
     // a break's why_this_event is unchanged: no range sentence is added to it
     const brk = await callTool('find_fault', { trace_id: stored.id, expected_length_m: 8369, units: 'm' }, ctx, 'mcp');
     assert.doesNotMatch(String(dataOf(brk).why_this_event), /may run on as far as/);
