@@ -130,6 +130,25 @@ export function slopeOf(s: FallSamples, a: number, b: number, least = 32): { dbK
 export const PULSE_MARGIN = 1.25;
 /** The most (pulse widths) a weak reflection at a break holds the trace up before it is half way down. */
 const HELD_UP_W = 2.7;
+/** The part of it that is the pulse and a receiver as slow as the pulse is long; what is left is the receiver's decay, which a slow one makes longer. */
+const PULSE_AND_RECEIVER_W = 2;
+/** How far back (pulse widths) the receiver's decay is looked for: far more than any takes, so that a long even fall costs no time. */
+const DECAY_MOST_W = 8;
+
+/**
+ * How many samples before k, half way down a fall, the trace already falls at the receiver's own rate: after a reflection the
+ * receiver comes down in a straight line (dB), the longer the slower it is and the higher it starts. Read from the trace: back
+ * from k as long as it falls at least half as fast as at k.
+ */
+function decayBefore(s: FallSamples, first: number, k: number): number {
+  const W = Math.max(1, Math.round(s.pulseWidthM / s.dx)), h = Math.max(2, W >> 3), at = (i: number) => stats(s.trace, i - h, i + h + 1).med;
+  if (k + 3 * h + 1 > s.n || k - 3 * h < first) return 0;
+  const rate = (at(k - 2 * h) - at(k + 2 * h)) / 2;
+  if (rate <= 0) return 0;
+  let q = k;
+  while (k - q < DECAY_MOST_W * W && q - 3 * h >= first && at(q - 2 * h) - at(q) >= rate / 2) q -= h;
+  return k - q;
+}
 
 /**
  * The sample the light is shown to before a fall half way down at k. Nothing after a break shows before it, so that is where
@@ -139,7 +158,7 @@ const HELD_UP_W = 2.7;
  */
 function leavesLine(s: FallSamples, first: number, from: number, k: number): number {
   const W = Math.max(1, Math.round(s.pulseWidthM / s.dx)), h = Math.max(4, W >> 2), start = from - 4 * W - h, w = Math.max(64, 4 * W);
-  const a = Math.max(first, start - w), hidden = k - HELD_UP_W * W;
+  const a = Math.max(first, start - w), hidden = k - Math.max(HELD_UP_W * W, PULSE_AND_RECEIVER_W * W + decayBefore(s, first, k));
   if (start - a < 16) return hidden;
   // (a window's error from the noise of the line before it: a few samples of smoothed noise say little about their own)
   const line = reading(s.trace, a, start), mid = (a + start) / 2, perSample = (s.nominalDbKm / 1000) * s.dx;
