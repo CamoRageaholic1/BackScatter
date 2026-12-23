@@ -7,6 +7,10 @@ import { describe, it } from 'node:test';
 import type { SorFile, SorWriteInput } from '../src/contract.js';
 import { parseSor, SorParseError } from '../src/sor/parse.js';
 import { writeSor } from '../src/sor/write.js';
+import { defaultDeps } from '../src/tools/deps.js';
+import { findFault } from '../src/tools/finding.js';
+import { analyzeBytes } from '../src/tools/service.js';
+import { testConfig, testCtx } from './service-doubles.js';
 
 const DX = 0.5, FPO_UNITS = 400, IOR = 1.4682;
 /** 100 ps one way, in meters: 400 units are 8.17 m. */
@@ -110,5 +114,17 @@ describe('a level above 0 dB turns over at 65,536', () => {
       assert.ok(Array.from(s.data.samplesDb.slice(1500)).every((v) => v < 0), name);
       assert.ok(s.data.samplesDb[0]! < 0 && !s.warnings.some((w) => /above 0 dB/.test(w)), name);
     }
+  });
+});
+
+describe('the answer', () => {
+  it('an OFL250 file as the OTDR writes it reaches the length its own end marker gives: no break', async () => {
+    const ctx = testCtx({}, defaultDeps(testConfig()));
+    const file = patched(writeSor(input(FPO, { supplier: { mainframeId: 'OFL250' } })), { fpo: FPO_UNITS });
+    const { stored } = await analyzeBytes(ctx, file, 'x.sor');
+    near(stored.trace.endM!, 1000, 3);
+    const at = async (m: number) => (await findFault(ctx, { traceId: stored.id, expectedLengthM: m })).continuity;
+    assert.equal(await at(1000), 'reaches');
+    assert.equal(await at(1500), 'break');
   });
 });
