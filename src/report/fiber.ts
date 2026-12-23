@@ -183,7 +183,7 @@ export function fiberReportPdf(input: FiberReportInput): Uint8Array {
   const plotH = 185 + PLOT_EXTRA;
   const plot = drawTrace(pdf, { x: PAGE.left, y: pdf.y, w: CONTENT_W, h: plotH }, inp.trace, markers, span, file.lambda);
   pdf.y += plotH + 2;
-  const plotNote = [`Distances are OTDR readings, from the OTDR port (display ${unitSym() === 'ft' ? 'feet' : 'meters'} at the IOR set on the unit); a launch cable is included.`, plot.omittedLabels ? `${plot.omittedLabels} event label${plot.omittedLabels === 1 ? ' is' : 's are'} left off where events are close together; the table lists every event.` : ''].filter(Boolean).join(' ');
+  const plotNote = [`Distances are OTDR readings, from ${inp.zeroAtLaunchEnd ? 'the end of the launch cable, as set on the OTDR' : 'the OTDR port'} (display ${unitSym() === 'ft' ? 'feet' : 'meters'} at the IOR set on the unit)${inp.zeroAtLaunchEnd ? '' : '; a launch cable is included'}.`, plot.omittedLabels ? `${plot.omittedLabels} event label${plot.omittedLabels === 1 ? ' is' : 's are'} left off where events are close together; the table lists every event.` : ''].filter(Boolean).join(' ');
   pdf.text(plotNote, PAGE.left, pdf.y, { size: 6.5, color: INK.muted }, CONTENT_W);
   pdf.y += 14;
 

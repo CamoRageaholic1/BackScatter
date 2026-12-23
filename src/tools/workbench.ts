@@ -16,6 +16,7 @@ import type { AnalyzedTrace, SorFile, TraceEvent } from '../contract.js';
 import type { ManualEvent } from '../measure/measure.js';
 import { bendCheck, bidirectional, cableSummary, compareBaseline } from '../multi/index.js';
 import { shotQuality, worstSeverity, type Finding } from '../quality/quality.js';
+import { timeToM } from '../sor/parse.js';
 import { cableCsv, cableReportPdf, CONTENT_TYPES, eventsCsv, fiberInputFromTrace, fiberReportPdf, safeDownloadName, sorWithEvents } from '../report/index.js';
 import type { CableReportInput, FiberReportInput, ReportEvent, ReportJob } from '../report/index.js';
 import { grade, MARKED_END_NOTE, type GradeOptions, type GradeResult } from '../span/grade.js';
@@ -570,6 +571,12 @@ export interface FileOut {
   expectedLengthM?: number | null;
 }
 
+/** Whether the OTDR was set to count from the end of the launch cable (a user offset in the file), by the rule the analysis reads it with. */
+function zeroAtLaunchEnd(sor: SorFile): boolean {
+  const n = sor.fixed.groupIndex;
+  return timeToM(sor.general.userOffset, n >= 1.3 && n <= 1.7 ? n : 1.4682) > 1;
+}
+
 function reportEvents(t: AnalyzedTrace, g: GradeResult | null): ReportEvent[] {
   const byId = new Map((g?.events ?? []).map((e) => [e.eventId, e]));
   return t.events
@@ -658,6 +665,7 @@ export async function fiberFile(ctx: ServiceCtx, traceId: string, format: FiberF
     job: { ...(a.job ?? {}), ...(g ? { profileName: g.grade.profile.name } : {}) },
     events,
     launchM: launchOf(t),
+    ...(zeroAtLaunchEnd(s.sor) ? { zeroAtLaunchEnd: true } : {}),
     ...(g?.span ? { span: { startM: g.span.start.xM, endM: g.span.end.xM, lengthM: g.span.lengthM, lossDb: g.span.loss.levelDb ?? g.span.loss.sumDb } } : {}),
     ...(brk ? { verdict: { pass: false, reasons: [brk.summary, ...(g?.grade.reasons ?? [])] }, fault: { eventId: brk.eventId, xM: brk.xM } } : g && !g.grade.notGraded ? { verdict: { pass: g.grade.pass, reasons: g.grade.reasons } } : g ? { notGraded: cleanText(g.grade.reasons[0] ?? g.grade.summary, 700) } : {}),
     notes: cleanList([...(noFaultNote ? [noFaultNote] : []), ...(unsure && unsure.words ? [unsure.words] : []),
@@ -687,6 +695,7 @@ export async function cableFile(ctx: ServiceCtx, a: CableArgs & { format: 'pdf' 
         fileName: s?.fileName,
         wavelengthNm: r.wavelengthNm,
         lengthM: r.lengthM,
+        ...(s && zeroAtLaunchEnd(s.sor) ? { zeroAtLaunchEnd: true } : {}),
         lossDb: r.totalLossDb,
         events: r.eventCount,
         worst: r.worstEvent ? { id: r.worstEvent.eventId, xM: r.worstEvent.xM, lossDb: r.worstEvent.lossDb, what: r.worstEvent.type } : null,

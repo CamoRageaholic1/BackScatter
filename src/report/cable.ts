@@ -191,8 +191,16 @@ export function cableReportPdf(input: CableReportInput): Uint8Array {
       pdf.y += h;
     }
     pdf.y += 2;
-    pdf.text(`Distances are OTDR readings, from the OTDR port (display ${unitSym() === 'ft' ? 'feet' : 'meters'} on the OTDR, file IOR); a launch cable is included. Locate them on the as-built before digging.`, PAGE.left, pdf.y, { size: 6.5, color: INK.muted }, CONTENT_W);
-    pdf.y += 12;
+    // (two starting points in one report: taking the launch cable off a distance that does not hold it puts the dig in the wrong place)
+    const shown = `(display ${unitSym() === 'ft' ? 'feet' : 'meters'} on the OTDR, file IOR)`, AS_SET = 'from the end of the launch cable, as set on the OTDR';
+    const set = fibers.filter((f) => f.zeroAtLaunchEnd), ids = set.slice(0, 12).map((f) => pdfText(f.fiberId, 16) || '-').join(', ') + (set.length > 12 ? ', ...' : '');
+    const from = !set.length ? `from the OTDR port ${shown}, launch cable included` : set.length === fibers.length ? `${AS_SET} ${shown}`
+      : `from the OTDR port ${shown}, launch cable included, but on fiber${set.length === 1 ? '' : 's'} ${ids} ${AS_SET}`;
+    const where = `'Fault at' and 'Worst event' are OTDR readings ${from}. 'Length' and the distance under 'Likely cable damage' count from the start of the fiber, launch cable not included. Locate them on the as-built before digging.`;
+    const whereLines = pdf.wrap(where, CONTENT_W, { size: 6.5 });
+    pdf.ensure(whereLines.length * 8);
+    for (const l of whereLines) { pdf.text(l, PAGE.left, pdf.y, { size: 6.5, color: INK.muted }, CONTENT_W); pdf.y += 8; }
+    pdf.y += 4;
   }
 
   const notes = (Array.isArray(inp.notes) ? inp.notes : []).slice(0, 30).map((n) => pdfText(n, 600)).filter(Boolean);
