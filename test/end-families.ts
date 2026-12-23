@@ -470,6 +470,8 @@ const EDGE_SCENARIOS: Record<string, EdgeScenario> = {
   // (round fourteen's review, follow-up 1: the shot's pulse 10 and 20 % longer than the file declares, its e13; the
   // simulator draws the trace with the receiver model the analysis assumes, so only a mismatch shows the model's margin)
   'the edge of the allowance, a pulse longer than declared': { pulses: [1000, 3000, 10000, 20000], pulseX: [1.1, 1.2], tag: 'a longer pulse than declared' },
+  // (the most the margin allows for, PULSE_MARGIN in src/trace/last-fall.ts, at the pulse that needs the most of it)
+  'the edge of the allowance, a pulse 25 % longer than declared': { pulses: [20000], pulseX: [1.25], tag: 'a pulse 25 % longer than declared' },
   // (round fourteen's review, follow-up 5: the same shapes drawn with two other noise seeds)
   'the edge of the allowance, seed 4': { pulses: [30, 100, 300, 1000, 3000], seed: 4, tag: 'seed 4' },
   'the edge of the allowance, seed 7': { pulses: [30, 100, 300, 1000, 3000], seed: 7, tag: 'seed 7' },
@@ -597,19 +599,20 @@ export const FAMILIES: Record<string, () => Generator<FamilyCase>> = {
  * only while open). The full run judges every run of them as any family, red where they are wrong; nothing here is
  * pinned or skipped there. The flag comes off when the rows are fixed.
  */
-export const FULL_RUN_ONLY: Readonly<Record<string, string>> = {
-  // the open limit of the receiver model: 53 runs read wrong, 32 grade PASS (3 us, a 3 dB -45 dB connector 1.5 W before
-  // a -30 dB break, the pulse 10 and 20 % longer) and 21 reaches with FAIL (20 us, the pulse 20 % longer, a 0.3 dB -20 dB
-  // connector 3 W before a -14.7 dB break: the break merged into the connector's tail and its 2B - A echo read as light).
-  // It comes off when the echo-position piece (a break merged into another event) and the measured rise lag (riseD) fix them.
-  'the edge of the allowance, a pulse longer than declared': 'open: 53 named runs wrong until the echo-position piece and the measured rise lag',
-};
+export const FULL_RUN_ONLY: Readonly<Record<string, string>> = {};
 
 /**
  * Family cases the default suite always runs (the sampled stride misses them), each the gate for one term of the
  * rule: the term's name, the family and the case's name.
  */
 export const FAMILY_GATES: Array<{ term: string; family: string; name: string }> = [
+  // the real pulse can be longer than the file declares (PULSE_MARGIN, src/trace/last-fall.ts): cases for each place
+  // where a proof of light turned the declared pulse into a distance. Without its term, each reads reaches
+  { term: "a longer pulse: the rise", family: 'the edge of the allowance, a pulse longer than declared', name: '3000 ns, 3 dB -45 dB connector 1.5 W before a -30 dB break at 9000 m, table end -30 dB and expected 308.8 m past it, the pulse 20 % longer than declared' },
+  { term: "a longer pulse: a reflection's own fall", family: 'the edge of the allowance, a pulse longer than declared', name: '10000 ns, 0.3 dB -35 dB connector 4 W before a -14.7 dB break at 25000 m, table end (no reflectance) and expected 1027.0 m past it, the pulse 20 % longer than declared' },
+  { term: "a longer pulse: the last fall", family: 'the edge of the allowance, a pulse longer than declared', name: '20000 ns, 0.3 dB -20 dB connector 1 W before a -14.7 dB break at 40000 m, table end (no reflectance) and expected 2051.9 m past it, the pulse 20 % longer than declared' },
+  { term: "a longer pulse: an echo of a break in no list", family: 'the edge of the allowance, a pulse longer than declared', name: '20000 ns, 0.3 dB -20 dB connector 3 W before a -14.7 dB break at 40000 m, table end (no reflectance) and expected 2450.3 m past it, the pulse 20 % longer than declared' },
+  { term: "a longer pulse: a reflection's own fall", family: 'the edge of the allowance, a pulse 25 % longer than declared', name: '20000 ns, 0.3 dB -20 dB connector 2 W before a -14.7 dB break at 40000 m, table end -14.7 dB and expected 2047.9 m past it, the pulse 25 % longer than declared' },
   // the backscatter proof shows light at its last window's start, not its end (lastProofAtOrBefore): at 20 us the
   // window sits on the trailing edge past the break, and the range read off the tail must still reach back to it
   { term: 'proof window', family: 'echo on the expected end', name: '20000 ns, -45 dB break at 40000 m, port -35 dB, -20 dB connector at 27749 m, expected 2B +2 allowance, end on the echo' },

@@ -6,6 +6,10 @@ Entries are written by hand: nothing generates them from `git log` or the tag me
 
 ## [Unreleased]
 
+### Fixed
+
+- Fewer broken fibers read as reaching their expected length, or PASS, when the OTDR's real pulse is longer than its file says or its receiver is slow (a connector shortly before the break, long pulses): the light is now read further back from the last fall of the trace, by the longer pulse and by the receiver's own fall as the trace shows it. A few good fibers whose light is seen only just to the edge of the allowance now read cannot tell. It is not ruled out: a break just past the allowed difference to the record length can still read as reaching the end on pulses of 10 us and longer. **[PLACEHOLDER 2.4.1, long pulse: the counts from the final tree.]**
+
 ## [2.4.0] - 2026-12-15
 
 The terms of use move to version 2026-12-15 (the text changed in this release: see Added and Changed), so every browser is asked to agree again.
