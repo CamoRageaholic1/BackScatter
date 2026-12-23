@@ -4,6 +4,8 @@
  * a record lit to its last sample has none. It is a proof of light up to the fall and of nothing past it, and it is read
  * on medians, so a reflection, a noise peak or constant padding is neither light nor a fall.
  */
+import { slidingWindow } from './sliding-window.js';
+
 export interface FallSamples {
   /** the level samples (dB), padding included */
   trace: ArrayLike<number>;
@@ -63,22 +65,37 @@ export function lastFallM(s: FallSamples, asProof = true, late?: { byM: number }
   const w = Math.max(64, 4 * W), first = 5 + 2 * W, h = Math.max(4, W >> 2);
   // from the end of the record back: the first place the trace before stands over everything after it
   const step = Math.max(1, Math.floor(Math.max(8, W) / 2));
-  const cache = new Map<number, { med: number; se: number }>();
+  // (the highest and the lowest sample first, then the medians, then their errors: each takes several times as long as the
+  // one before, and few places fall far enough to ask for the next)
+  const highest = (a: number, b: number) => { let v = -Infinity; for (let q = a; q < b; q++) if (y[q] > v) v = y[q]; return v; };
+  const lowest = (a: number, b: number) => { let v = Infinity; for (let q = a; q < b; q++) if (y[q] < v) v = y[q]; return v; };
+  const tops = new Map<number, number>();
+  const cache = new Map<number, number>(), befores = new Map<number, { med: number; se: number }>();
   let judged = 0;
   for (let i = n - SHORT_MIN_SAMPLES; i - W - 16 >= first; i -= step) {
-    const after = reading(y, i, Math.min(n, i + w));
+    const least = lowest(i, Math.min(n, i + w));
+    let afterMed: number | null = null;
+    let after: { med: number; se: number } | null = null;
     for (const apart of [0, w >> 1, w, 2 * w]) {
       const to = i - W - Math.ceil(apart / step) * step;
       if (to - 16 < first) break;
       const from = Math.max(first, to - w);
-      let before = cache.get(to);
-      if (!before) cache.set(to, (before = reading(y, from, to)));
-      const fiber = (s.maxDbKm / 1000) * dx * (Math.min(n, i + w) - from) / 2;
-      const fall = before.med - after.med;
-      if (fall < (n - i < FALL_MIN_SAMPLES ? SHORT_FALL_DB : FALL_MIN_DB) + fiber || fall < FALL_SIGMA * Math.hypot(before.se, after.se)) continue;
+      const fiber = (s.maxDbKm / 1000) * dx * (Math.min(n, i + w) - from) / 2, enough = (n - i < FALL_MIN_SAMPLES ? SHORT_FALL_DB : FALL_MIN_DB) + fiber;
+      let most = tops.get(to);
+      if (most === undefined) tops.set(to, (most = highest(from, to)));
+      if (most - least < enough) continue;
+      let beforeMed = cache.get(to);
+      if (beforeMed === undefined) cache.set(to, (beforeMed = stats(y, from, to).med));
+      afterMed ??= stats(y, i, Math.min(n, i + w)).med;
+      const fall = beforeMed - afterMed;
+      if (fall < enough) continue;
+      let before = befores.get(to);
+      if (!before) befores.set(to, (before = reading(y, from, to)));
+      after ??= reading(y, i, Math.min(n, i + w));
+      if (fall < FALL_SIGMA * Math.hypot(before.se, after.se)) continue;
       // where the trace goes from the one level to the other, on every sample between (each held to the two levels): the
       // split with the most over half way down before it and under it after. One short window would follow a noise crest.
-      const half = (before.med + after.med) / 2, at = (k: number) => stats(y, k - h, k + h + 1).med;
+      const half = (before.med + after.med) / 2, win = slidingWindow(y, n), at = (k: number) => win.kth(k - h, k + h + 1, h);
       let k = from + h, sum = 0, best = -Infinity;
       for (let q = from; q < Math.min(n - h, i + w); q++) {
         sum += Math.max(after.med, Math.min(before.med, y[q])) - half;
@@ -164,8 +181,10 @@ function leavesLine(s: FallSamples, first: number, from: number, k: number): num
   const line = reading(s.trace, a, start), mid = (a + start) / 2, perSample = (s.nominalDbKm / 1000) * s.dx;
   const off = 4 * line.se * Math.sqrt(1 + (start - a) / h);
   if (off > 1) return hidden;
+  const win = slidingWindow(s.trace, s.n);
   for (let u = start; u <= k; u++) {
-    if (Math.abs(stats(s.trace, u, Math.min(s.n, u + h)).med - (line.med - perSample * (u + h / 2 - mid))) > Math.max(0.3, off)) return u - W / 2;
+    const to = Math.min(s.n, u + h);
+    if (Math.abs(win.kth(u, to, (to - u) >> 1) - (line.med - perSample * (u + h / 2 - mid))) > Math.max(0.3, off)) return u - W / 2;
   }
   return hidden;
 }
