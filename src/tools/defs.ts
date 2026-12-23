@@ -105,7 +105,7 @@ const findFaultTool: ToolDef = {
   name: 'find_fault',
   title: 'Find the fault (one shot)',
   description:
-    'One-shot answer: the outcome (break only when the light ends short of the expected length), the picked event along the fiber (display distance, past the launch cable, +/-), ' +
+    'One-shot answer: the outcome (break only when the light ends short of the expected length; no_event: nothing found, no distance), the picked event along the fiber (display distance, past the launch cable, +/-), ' +
     'loss, reflectance, verdict, worst shot-quality finding, next steps, alternatives and report_finding_args. Call this first.',
   surfaces: ['mcp', 'agent'],
   schema: () => z.object({ trace_id: TraceId, expected_length_m: ExpectedLength.optional() }),

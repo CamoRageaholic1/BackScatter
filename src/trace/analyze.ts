@@ -10,6 +10,7 @@
  */
 import { beforeFlatM, lastLightM } from './last-fall.js';
 import { beforeTailM, endDoubtAt, fallReads, loneSpikePast } from './end-doubt.js';
+import { darkFromPort } from './dark-port.js';
 import { lossAcross } from './connector-loss.js';
 import { lossNoiseDb } from './loss-noise.js';
 import { pastEvent } from './on-fiber.js';
@@ -2255,6 +2256,7 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
       if (l) e.lossAcross = l;
     }
   }
+  if (!outOfWork && out.events.every((e) => e.type === 'front') && darkFromPort(fallSamples, out.events[0]?.xM ?? 0)) out.darkFromPort = true;
   if (res.levels.floorFromLastRun) out.floorFromLastRun = true;
   // How well each loss can be read on this trace (loss-noise.ts): the grade never fails one over its limit by less.
   if (!outOfWork) {

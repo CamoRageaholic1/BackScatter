@@ -14,6 +14,7 @@
  *   reaches_expected  the fiber reaches the expected length and the picked event is under its limits
  *   event_of_concern  a loss or reflectance over its limit, or within a small margin of it ("marginal")
  *   marked_fault      a person marked this event as the fault
+ *   no_event          no event past the OTDR port: no distance and no event is named (noEventSeen)
  *   no_clear_fault    no expected length, no end of the light, and nothing near a limit
  *
  * Deterministic: every number here is code. The agent's report_finding must copy report_finding_args from
@@ -65,8 +66,8 @@ export interface FindingPoint {
 /** A side of the range closer to the position than this (m) is the plain +/- (display rounding). */
 const RANGE_SLACK_M = 1;
 
-export type FindingOutcome = 'break' | 'end_of_fiber' | 'reaches_expected' | 'event_of_concern' | 'marked_fault' | 'no_clear_fault';
-export const FINDING_OUTCOMES: readonly FindingOutcome[] = ['break', 'end_of_fiber', 'reaches_expected', 'event_of_concern', 'marked_fault', 'no_clear_fault'];
+export type FindingOutcome = 'break' | 'end_of_fiber' | 'reaches_expected' | 'event_of_concern' | 'marked_fault' | 'no_clear_fault' | 'no_event';
+export const FINDING_OUTCOMES: readonly FindingOutcome[] = ['break', 'end_of_fiber', 'reaches_expected', 'event_of_concern', 'marked_fault', 'no_clear_fault', 'no_event'];
 
 /** How the picked event reads against its limit (the default grade's check, else the pick's own loss limit). */
 export interface Concern {
@@ -389,7 +390,31 @@ function pickContinuity(t: AnalyzedTrace, e: TraceEvent, expectedEndM: number): 
 }
 
 /** Which kind of answer the picked event is. A verdict never comes from this: only from the grade or the ends-short check. */
+/** The trace holds no event past the OTDR port. The port is where the shot starts: it is never the fault, and no distance is given. */
+export function noEventSeen(t: AnalyzedTrace): boolean {
+  return t.events.every((e) => e.type === 'front');
+}
+
+/** What to do about a trace with no event: the shot and the connection at the OTDR, never a place along the fiber. */
+export function noEventSteps(t: AnalyzedTrace): string[] {
+  const port = 'Check the connection at the OTDR: clean and scope the port and the patch cord, and try another patch cord.';
+  const shot = 'Shoot again with the range set to 1.5 to 2 times the fiber length, and with a longer pulse or more averaging.';
+  return t.darkFromPort ? [port, shot, 'Shoot the fiber from the far end too: light from there shows whether the fiber is whole up to this port.']
+    : ['If the plot shows an event or the end of the fiber, add an event there by hand: the answer and the grade then use it.', shot, port];
+}
+
+/** The answer on a trace with no event, in one or two sentences: the one wording every output uses. */
+export function noEventText(t: AnalyzedTrace, reachesM: number | null): string {
+  if (reachesM !== null) return `No event found: the fiber reaches its expected length (${fmtDist(reachesM, true)}), and no splice, connector or break shows on the way.`;
+  return t.darkFromPort
+    ? 'No event found, and no light is seen past the OTDR port. A bad or unmated patch cord, a break right at the port, or a pulse too weak for this fiber look the same on this trace, so it cannot tell which.'
+    : 'No event found: the analysis placed no splice, connector, break or end of the fiber on this trace, so it cannot tell whether the fiber is good. If the recording stops just after the end of the fiber, set the range to 1.5 to 2 times the length.';
+}
+
+const PORT_ONLY: TraceEvent = { id: 'port', source: 'engine', type: 'front', xM: 0, lossDb: null, reflDb: null, saturated: false, attBeforeDbPerKm: null, flags: [], index: 0 };
+
 export function outcomeOf(t: AnalyzedTrace, e: TraceEvent, expectedEndM: number | null, concern: Concern | null): FindingOutcome {
+  if (noEventSeen(t)) return 'no_event';
   if (e.role === 'fault') return 'marked_fault';
   if (e.type === 'end') {
     if (expectedEndM === null) return 'end_of_fiber';
@@ -569,8 +594,9 @@ function launchWarning(stored: StoredTrace): string | null {
  * 811 line (fixed text, after the cap, so no step pushes it out): every answer gives a place along the fiber, and the duty to
  * call before digging is the excavator's, so it travels with the answer to /v1/ask, the MCP tools, the CLI and the page.
  */
-export function nextStepsFor(f: Pick<FaultFinding, 'point' | 'fault' | 'quality' | 'expectedLengthM' | 'confidence' | 'outcome'>, lowSignal = false, gainer = false, unresolved = false, noEnd = false, shortRecord = false, doubted = false): string[] {
+export function nextStepsFor(f: Pick<FaultFinding, 'stored' | 'point' | 'fault' | 'quality' | 'expectedLengthM' | 'confidence' | 'outcome'>, lowSignal = false, gainer = false, unresolved = false, noEnd = false, shortRecord = false, doubted = false): string[] {
   const e = f.point.event;
+  if (f.outcome === 'no_event') return noEventSteps(f.stored.trace);
   const past = fmtDist(f.point.pastLaunchM, true);
   const pm = fmtDist(f.point.plusMinusM);
   // With no launch cable there is one plain number: no basis label.
@@ -631,7 +657,7 @@ export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<Faul
   const expectedLengthM = checkExpected(a.expectedLengthM ?? stored.expectedM);
   const launchM = launchOf(t);
   const expectedEndM = expectedLengthM !== null ? launchM + expectedLengthM : null;
-  const pick = refinePick(ctx.deps, t, expectedEndM);
+  const pick = refinePick(ctx.deps, t, expectedEndM) ?? (noEventSeen(t) ? { fault: { event: t.events[0] ?? PORT_ONLY, why: '', alternatives: [] }, notes: [], lowSignal: true } : null);
   if (!pick) throw new ServiceError(422, 'no_fault', 'No fault event could be picked from this trace (no events and no fiber end).');
   const fault = pick.fault;
   const point = pointOf(stored, fault.event, expectedEndM);
@@ -661,7 +687,8 @@ export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<Faul
   const g0 = gainers.find((g) => g.event.id !== fault.event.id && !alts.some((x) => x.event.id === g.event.id));
   if (g0) alts.push({ event: g0.event, why: `possible gainer (reads ${g0.lossDb.toFixed(2)} dB from this end): a splice between two fiber types; its true loss needs the two-way average` });
   const alternatives = alts.map((x) => ({ event: x.event, why: cleanText(x.why, 200), pastLaunchM: x.event.xM - launchM }));
-  const base = { point, fault, quality, expectedLengthM, confidence, outcome };
+  if (outcome === 'no_event') confidence = 'low';
+  const base = { stored, point, fault, quality, expectedLengthM, confidence, outcome };
   const end = lightEnd(t);
   return {
     stored, outcome, concern, fiberEndPastLaunchM: end ? (continuityAt(t, expectedEndM) === 'cannot_tell' ? seenTo(t, end) : end.xM) - launchM : null, reachesExpected: reaches(t, expectedEndM), continuity: continuityAt(t, expectedEndM), how: 'find_fault', fault, point, alternatives, grade, quality,
@@ -714,7 +741,8 @@ export async function describeEvent(ctx: ServiceCtx, a: { traceId: string; event
   const alternatives = g0
     ? [{ event: g0.event, why: cleanText(`possible gainer (reads ${g0.lossDb.toFixed(2)} dB from this end): a splice between two fiber types; its true loss needs the two-way average`, 200), pastLaunchM: g0.event.xM - launchM }]
     : [];
-  const base = { point, fault, quality, expectedLengthM, confidence, outcome };
+  if (outcome === 'no_event') confidence = 'low';
+  const base = { stored, point, fault, quality, expectedLengthM, confidence, outcome };
   const end = lightEnd(t);
   return {
     stored, outcome, concern, fiberEndPastLaunchM: end ? (continuityAt(t, expectedEndM) === 'cannot_tell' ? seenTo(t, end) : end.xM) - launchM : null, reachesExpected: reaches(t, expectedEndM), continuity: continuityAt(t, expectedEndM), how: 'describe_event', fault, point, alternatives, grade, quality,

@@ -4,7 +4,7 @@
  */
 import type { FaultPick, TraceEvent } from '../contract.js';
 import type { StoredTrace } from '../store.js';
-import { farRangeWords, pointRange, recordShortOf, type FaultFinding } from './finding.js';
+import { farRangeWords, noEventText, pointRange, recordShortOf, type FaultFinding } from './finding.js';
 import { fmtDist, reunitText } from '../units.js';
 import { cleanList, cleanText, round, untrustedBlock } from './sanitize.js';
 import { endDoubtOf, lastSampleOf, noEndShortfall, endAllowance, hiddenShortfall, lightEndOf, notSeenOnTrace, proofShortfall, recordEndOf, recordEndsLit, seenToM, shortWithinRecords, unresolvedShortfall, reachesByReflectionAlone } from '../trace/continuity.js';
@@ -115,11 +115,27 @@ export const OUTCOME_MEANS: Record<FaultFinding['outcome'], string> = {
   reaches_expected: 'The fiber reaches its expected length. No break found; the event is under its limits.',
   event_of_concern: 'A loss or reflectance over or near its limit. Not a break.',
   marked_fault: 'A person marked this event as the fault.',
+  no_event: 'No event past the OTDR port was found: there is no fault position to report, and this is no proof that the fiber is good. Do not name the port or any distance as the fault.',
   no_clear_fault: 'No end of the light and nothing near a limit: no clear fault.',
 };
 
+/** No event past the port: no event id, no distance and nothing to report with report_finding. */
+function compactNoEvent(f: FaultFinding): { summary: string; data: Record<string, unknown> } {
+  const t = f.stored.trace, warnings = cleanList(f.warnings, 8, 600);
+  const data: Record<string, unknown> = {
+    trace_id: t.id, outcome: f.outcome, outcome_means: OUTCOME_MEANS.no_event, finding: null, continuity: f.continuity === 'reaches' ? 'reaches' : 'cannot_tell',
+    no_event_text: noEventText(t, f.continuity === 'reaches' ? f.expectedLengthM : null),
+    ...(t.darkFromPort ? { no_light_past_port: true } : {}),
+    ...(f.expectedLengthM !== null ? { expected_length_m: round(f.expectedLengthM, 1) } : {}),
+    ...(f.reachesExpected !== null ? { reaches_expected_length: f.reachesExpected } : {}),
+    confidence: f.confidence, grade: f.grade, worst_quality_finding: f.quality, next_steps: f.nextSteps, ...(warnings.length ? { warnings } : {}),
+  };
+  return { summary: `Outcome no_event: ${t.darkFromPort ? 'no light is seen past the OTDR port' : 'no event found past the OTDR port'}. There is no finding to report.`, data };
+}
+
 export function compactFinding(f: FaultFinding): { summary: string; data: Record<string, unknown> } {
   const t = f.stored.trace;
+  if (f.outcome === 'no_event') return compactNoEvent(f);
   const e = f.point.event;
   const data: Record<string, unknown> = {
     trace_id: t.id,

@@ -35,7 +35,7 @@ export interface AskFinding {
   loss_db: number | null;
   refl_db: number | null;
   confidence: 'high' | 'medium' | 'low';
-  /** what kind of answer (break, end_of_fiber, reaches_expected, event_of_concern, marked_fault, no_clear_fault); null for a position-only pick */
+  /** what kind of answer (break, end_of_fiber, reaches_expected, event_of_concern, marked_fault, no_clear_fault, no_event); null for a position-only pick */
   outcome: FindingOutcome | null;
   /** the first sentences of the explanation: the outcome and where, no verdict or next steps */
   headline: string;
@@ -73,6 +73,8 @@ export interface AskResult {
   /** the answer's first sentences (the outcome and where), for a headline; no verdict or next steps */
   headline: string;
   finding: AskFinding | null;
+  /** only when there is no finding because the trace holds no event (outcome no_event): cannot_tell, or reaches when the light is shown to the expected length */
+  continuity?: 'reaches' | 'cannot_tell';
   /** The deterministic numbers (the compact find_fault / describe_event result) behind the finding. */
   fault: Record<string, unknown> | null;
   /** Plain next steps for the tech, templated from the finding (never model text). */

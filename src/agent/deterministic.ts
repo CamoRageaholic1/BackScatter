@@ -47,6 +47,7 @@ function concernFrom(d: Record<string, unknown>): AskFinding['concern'] {
  * called a fault or a break here: only the `break` outcome (the light ends short of the expected length) is.
  */
 export function headlineFromCompact(d: Record<string, unknown>): string {
+  if (outcomeFrom(d) === 'no_event') return cleanText(d.no_event_text, 400);
   const f = (d.finding ?? {}) as Record<string, unknown>;
   const type = String(f.type ?? 'unknown');
   const what = WHAT[type] ?? WHAT.unknown;
@@ -276,8 +277,9 @@ async function deterministicAskIn(ctx: ServiceCtx, a: { traceId: string; expecte
     answer: templateFromCompact(c.data),
     outcome: f.outcome,
     headline: headlineFromCompact(c.data),
-    finding: askFindingOf(c.data, 'deterministic', f.confidence),
-    fault: { ...findingNumbers(f), report_finding_args: c.data.report_finding_args },
+    ...(f.outcome === 'no_event'
+      ? { finding: null, continuity: c.data.continuity as 'reaches' | 'cannot_tell', fault: null }
+      : { finding: askFindingOf(c.data, 'deterministic', f.confidence), fault: { ...findingNumbers(f), report_finding_args: c.data.report_finding_args } }),
     nextSteps: f.nextSteps,
     grade: f.grade,
     toolTrace: [{ step: 1, tool: 'find_fault', args: brief({ trace_id: a.traceId, ...(a.expectedLengthM !== undefined ? { expected_length_m: a.expectedLengthM } : {}) }), ok: true, ms, summary: brief(c.summary, 400) }],
