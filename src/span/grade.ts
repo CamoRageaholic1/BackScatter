@@ -281,7 +281,7 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
     // no loss is read there. A splitter the code knows stays as it was, and an event by hand with a loss stands for it.)
     if (position === 'inside' && gAs !== 'not-graded' && e.lossDb === null && doubt === null && e.flags.includes('otdr-end-marker') && e.flags.includes('light-continues') && !isSplitter(e)
       && !t.events.some((m) => m.source === 'manual' && m.lossDb !== null && Math.abs(m.xM - e.xM) <= 4 * W)) {
-      doubt = `${MARKED_LOSS}${fm(e.xM)} (${e.id}), was not read: the OTDR set its end mark here and gave no loss, and the fiber goes on past it. That says nothing about the event itself, good or bad, so the fiber is not graded. Put a cursor on it on the plot and add the event by hand: its loss is then read there and graded. Or shoot from the other end.`;
+      doubt = `${MARKED_LOSS}${fm(e.xM)} (${e.id}), was not read: the OTDR set its end mark here and gave no loss, and the fiber goes on past it. That says nothing about the event itself, good or bad, so the fiber is not graded. Shoot from the other end. If the place is well before the end of the fiber, you can also put a cursor on it on the plot and add the event by hand ("Add event at A"); the service reads its loss there.`;
     }
     eventGrades.push({ eventId: e.id, xM: e.xM, role: e.role ?? null, type: e.type, position, gradedAs: gAs, checks });
   };
@@ -513,7 +513,7 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
   // (a reflection the samples show and no list holds: a connector nobody graded)
   const r = t.unlistedReflection && !byHand(t.unlistedReflection.xM) ? t.unlistedReflection : undefined, rLim = rv[kindDefault];
   const reflUnlisted = r && r.xM > span.start.xM && r.xM < span.end.xM && r.reflDb > rLim.value ? `a reflection of ${r.saturated ? 'at least' : 'about'} ${f1(r.reflDb)} dB at ${fm(r.xM)} ${NOT_LISTED}` : null;
-  if (reflUnlisted && (doubt === null || !doubt.includes(NOT_LISTED))) doubt = `The trace shows ${reflUnlisted}, and it is over the ${f1(rLim.value)} dB ${KIND_WORD[kindDefault]} connector limit (${src(rLim)}). Inspect and clean the connector there, or add the event by hand; the fiber is not graded without it.`;
+  if (reflUnlisted && (doubt === null || !doubt.includes(NOT_LISTED))) doubt = `On the trace, ${reflUnlisted}, and it is over the ${f1(rLim.value)} dB ${KIND_WORD[kindDefault]} connector limit (${src(rLim)}). Inspect and clean the connector there, or add the event by hand; the fiber is not graded without it.`;
   // (a negative reading can be the only check there was: the reason is still the reading, and a break still fails the fiber)
   const undecided = doubt !== null && (pass || (graded.length === 0 && open.length === 0 && doubt.includes(NEGATIVE)));
   // (where to look comes before why the readings were not graded)
