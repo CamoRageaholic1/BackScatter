@@ -207,10 +207,14 @@ There is no written compatibility or deprecation policy yet. Versions are number
 **Docker Compose:**
 
 ```sh
-git fetch --tags && git checkout v2.3.2        # the version you want
-docker compose up -d --build
-curl -s http://127.0.0.1:8080/v1/status | jq .version
+git fetch --tags && git checkout v2.4.1        # the version you want
+docker compose up -d --build --wait
+docker compose exec backscatter-api node -p 'require("/app/package.json").version'
 ```
+
+The last line prints the version that runs. It needs no key and no sign-in.
+
+**If `git checkout` refuses** because your changes to `docker-compose.yml` would be overwritten: see them with `git diff docker-compose.yml` and write them into a file of your own, `docker-compose.override.yml` ([docker.md](docker.md#keep-traces-on-disk) has the one for `PERSIST_DIR`). Then `git checkout -- docker-compose.yml`, which throws the changes in the old file away, and start again.
 
 **EKS:** change the code or `IMAGE_TAG`, run `./deploy.sh image` and then `./deploy.sh apply` ([eks.md](eks.md#updating)). The Deployment replaces its one pod with the `Recreate` strategy: the old pod stops first (up to 270 s, see [eks.md](eks.md#shutdown)), then the new one mounts the trace volume and must pass `/healthz`. There is a gap with no pod behind the load balancer on every rollout. Traces are on the volume, so they survive; the first rollout onto this volume starts empty ([eks.md](eks.md#upgrading-a-deployment-that-has-no-trace-volume)).
 
@@ -220,10 +224,10 @@ curl -s http://127.0.0.1:8080/v1/status | jq .version
 
 - Compose: `docker tag backscatter-api:previous backscatter-api:local`, then `docker compose up -d --no-build`.
 - EKS: set `IMAGE_TAG` in `site.env` to the previous tag and run `./deploy.sh apply`. The Deployment also keeps its last three revisions (`kubectl -n backscatter rollout undo deploy/backscatter-api`).
-- The commands above were not run for this page; rehearse once before you rely on them.
-- Persisted traces: a new version analyzes a persisted file again when it reads it, so an upgrade brings the new analysis to old traces. Whether an older version can read metadata written by a newer one has not been tested.
+- The EKS commands above were not run for this page; rehearse once before you rely on them.
+- Persisted traces: a new version analyzes a persisted file again when it reads it, so an upgrade brings the new analysis to old traces.
 
-**Things that bit past upgrades.** Since 2.3.1 the image runs as user `bsapi` (uid 10001); 2.3.0 ran as uid 1000. A `PERSIST_DIR` volume written by the older image must be made owned by 10001 (`chown -R 10001:10001`) or the service cannot read or write it. `TRACE_MAX_PER_KEY` went from 50 to 200 in 2.3.1.
+**Things that bit past upgrades.** Since 2.3.1 the image runs as user `bsapi` (uid 10001); 2.3.0 ran as uid 1000. A `PERSIST_DIR` volume written by the older image must be made owned by 10001 ([docker.md](docker.md#keep-traces-on-disk) has the command); since 2.4.1 the service does not start until it is. `TRACE_MAX_PER_KEY` went from 50 to 200 in 2.3.1.
 
 ## Before a release
 
@@ -235,7 +239,7 @@ Run these in order from a clean checkout on Node 26 (the version the image ships
 4. `npm audit --omit=dev --audit-level=high`.
 5. `docker build -t backscatter-api:<version> .`, then record what it carries and keep the three files with the release:
    - `docker run --rm --entrypoint cat backscatter-api:<version> /app/sbom.cdx.json > sbom.cdx.json` (the npm packages);
-   - `docker run --rm --entrypoint apk backscatter-api:<version> info -v | sort > os-packages.txt` (the OS packages, all from the pinned base);
+   - `docker run --rm --entrypoint apk backscatter-api:<version> info -v | sort > os-packages.txt` (the OS packages; the three busybox ones float to the newest on Alpine 3.25 at build time, so this is where a release says which ones it shipped);
    - `docker run --rm --entrypoint node backscatter-api:<version> -p "process.versions.node + ' openssl ' + process.versions.openssl + ' zlib ' + process.versions.zlib" > node-bundled.txt` (the OpenSSL and zlib inside Node, which Trivy does not assess).
 6. `npm run scan -- --release backscatter-api:<version>`. It fails when Trivy is not installed and downloads its vulnerability database on first use. What it gates:
    - the repository: HIGH and CRITICAL vulnerabilities in the lockfile's packages, and any secret or misconfiguration at any severity;

@@ -34,6 +34,26 @@ const tdb: TestDb = await sharedTestDb();
 after(async () => tdb.close());
 const kit = databaseKit(tdb);
 
+// The test database itself: many apps share one PGlite connection, each in its own schema, and their timers overlap.
+describe(`the test database (${tdb.kind})`, () => {
+  it('a statement or a transaction runs in its own schema while another schema is used at the same time', async () => {
+    const [a, b] = [await tdb.scratch(), await tdb.scratch()];
+    await a.exec('CREATE TABLE only_a (n int)');
+    await b.exec('CREATE TABLE only_b (n int)');
+    for (let i = 0; i < 20; i++) {
+      await a.query('SELECT 1');
+      await Promise.all([
+        b.query('INSERT INTO only_b VALUES (1)'),
+        a.query('INSERT INTO only_a VALUES (1)'),
+        a.transaction((tx) => tx.query('INSERT INTO only_a VALUES (1)')),
+        b.exec('INSERT INTO only_b VALUES (1)'),
+      ]);
+    }
+    assert.equal((await a.query<{ n: number }>('SELECT count(*)::int AS n FROM only_a')).rows[0].n, 40);
+    assert.equal((await b.query<{ n: number }>('SELECT count(*)::int AS n FROM only_b')).rows[0].n, 40);
+  });
+});
+
 contractSuite(kit);
 raceSuite(kit);
 latencySuite(kit);

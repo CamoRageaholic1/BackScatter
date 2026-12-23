@@ -7,12 +7,13 @@ filesystem. Compose adds no capabilities and publishes the port on 127.0.0.1 onl
 ## First run
 
 ```sh
-cd backscatter-api
+cd backscatter                  # the folder git clone made
 cp .env.example .env            # optional settings (units, limits, AI); nothing is required to start
 mkdir -p secrets                # key files (gitignored), mounted read-only at /run/secrets
-docker compose up -d --build
-open http://127.0.0.1:8080      # no key: Compose runs AUTH_MODE=local, which answers this computer only
+docker compose up -d --build --wait
 ```
+
+Then open <http://127.0.0.1:8080> in a browser. It asks for no key: Compose runs `AUTH_MODE=local`, which answers this computer only.
 
 `AUTH_MODE=local` needs no key because it only serves this computer: the page must be opened as
 `127.0.0.1` or `localhost`, the connection must come from this machine (the port is published on
@@ -25,6 +26,26 @@ open http://127.0.0.1:8080      # no key: Compose runs AUTH_MODE=local, which an
 `docker compose ps` should show the service healthy. Logs: `docker compose logs -f`. Stop: `docker compose down`.
 
 **Stopping.** On `SIGTERM` the service stops taking requests, lets running ones finish and ends what is left at `SHUTDOWN_DEADLINE_MS` (200 s by default, [operations.md](operations.md#stopping)). `docker stop` waits only 10 s before it kills the container, which would cut a running ask with no answer and no audit record. The Compose file sets `stop_grace_period: 240s` (the deadline plus 40 s). With plain Docker use `docker stop -t 240 <container>` (or `docker run --stop-timeout 240`). If you raise `AGENT_DEADLINE_MS`, `REVIEW_DEADLINE_MS` or `ANALYZE_*`, use the new deadline plus 40 s in both. With nothing running, it stops in well under a second.
+
+## Keep traces on disk
+
+Traces are held in memory and are gone after a restart. To keep them over restarts and upgrades (each one still goes when `TRACE_TTL_MIN` is up), give the service a volume. Put it in a file of your own, `docker-compose.override.yml`, which Compose reads by itself. Do not change `docker-compose.yml`: git would then refuse the next version. **If you already have a `docker-compose.override.yml`, add the lines to it by hand:** the first command below replaces the file.
+
+```sh
+cat > docker-compose.override.yml <<'END'
+services:
+  backscatter-api:
+    volumes: ["traces:/data/traces"]
+volumes:
+  traces: {}
+END
+echo 'PERSIST_DIR=/data/traces' >> .env
+docker compose build
+docker compose run --rm --no-deps --user 0 --cap-add CHOWN --cap-add DAC_OVERRIDE --entrypoint chown backscatter-api -R 10001:10001 /data/traces
+docker compose up -d --wait
+```
+
+The `chown` line is needed once: a new volume belongs to root, and the service runs as user 10001. Without it the service does not start and says who must own the folder. The same line repairs a volume that an image before 2.3.1 wrote. Other files and folders in there do not stop the start; a folder that the service cannot use and does not know as its own gets a warning in the log.
 
 ## The CLI in the container
 
@@ -46,7 +67,7 @@ Put a key in a file under `./secrets` and point at it from `.env`, for example `
 ## Behind a TLS-inspecting proxy
 
 If `npm ci` fails during the build with a certificate error, pass the proxy's CA as a build secret (used
-for `npm ci` only, never stored in a layer):
+for `npm ci` and for the `apk upgrade` step in the runtime stage, never stored in a layer):
 
 ```sh
 docker build --secret id=build_ca,src=/path/to/corp-ca.pem -t backscatter-api:local .
@@ -57,9 +78,9 @@ docker build --secret id=build_ca,src=/path/to/corp-ca.pem -t backscatter-api:lo
 - The container runs with `ENVIRONMENT=production`: API keys are required in `apikey` mode (`local` and `lan` take none; `proxy` takes them optionally) and test-only settings are refused. The AI client reaches only `api.anthropic.com` or Bedrock Mantle, or a host you name in `AI_ALLOWED_HOSTS`.
 - `secrets/` and `.env` stay on your machine; `.dockerignore` keeps them out of the image and `.gitignore` keeps
   them out of git.
-- The image carries no customer data. Traces live in memory and are dropped after `TRACE_TTL_MIN` unless you set `PERSIST_DIR` to a volume.
+- The image carries no customer data. Traces live in memory and are dropped after `TRACE_TTL_MIN` unless you set `PERSIST_DIR` to a volume ([above](#keep-traces-on-disk)).
 - The image carries `/app/LICENSE` and `/app/THIRD-PARTY-NOTICES.txt`, written during the build from the packages it ships.
-- The image carries `/app/sbom.cdx.json`, a CycloneDX software bill of materials of the npm packages it ships (the runtime packages only, listed from the pruned `node_modules`). Read it with `docker run --rm --entrypoint cat backscatter-api /app/sbom.cdx.json`. `npm run sbom` makes the same list from the lockfile without a Docker build, and `node scripts/check-sbom.mjs sbom.cdx.json node_modules` checks an SBOM against an installed `node_modules` (every package present, nothing extra). It does not list the Alpine and Node layers, the vendored engine or the fonts. Those come from the base image, which the Dockerfile pins by digest (`node:26-alpine@sha256:...`; see [The base image and its licenses](#the-base-image-and-its-licenses)). To move the pin, look the tag up again and change both `FROM` lines (the Dockerfile header has the command). What the OS layer really carries is read from the built image: `docker run --rm --entrypoint apk backscatter-api info -v`.
+- The image carries `/app/sbom.cdx.json`, a CycloneDX software bill of materials of the npm packages it ships (the runtime packages only, listed from the pruned `node_modules`). Read it with `docker run --rm --entrypoint cat backscatter-api /app/sbom.cdx.json`. `npm run sbom` makes the same list from the lockfile without a Docker build, and `node scripts/check-sbom.mjs sbom.cdx.json node_modules` checks an SBOM against an installed `node_modules` (every package present, nothing extra). It does not list the Alpine and Node layers, the vendored engine or the fonts. Those come from the base image, which the Dockerfile pins by digest (`node:26-alpine@sha256:...`), except for three busybox packages that float (see [The base image and its licenses](#the-base-image-and-its-licenses)). To move the pin, look the tag up again and change both `FROM` lines (the Dockerfile header has the command). What the OS layer really carries is read from the built image: `docker run --rm --entrypoint apk backscatter-api info -v`.
 
 ## CI image job
 
@@ -69,7 +90,9 @@ The `docker` job of `.github/workflows/ci.yml` runs on every pull request and pu
 
 The image is built on the official `node:26-alpine` image, pinned by digest in the [Dockerfile](../Dockerfile). A Docker image hands over everything in it, so the image carries more than this repository's code and the npm packages.
 
-The build installs and upgrades no Alpine package, so the digest fixes the whole OS layer: two builds of one commit carry the same OS packages. On 2026-12-15 the pinned base (Alpine 3.25) already carried the fixed OpenSSL (`libcrypto3` and `libssl3` 3.5.10-r0) and `zlib` 1.4-r0 that 2.3.2's build had to upgrade on Alpine 3.24, so that step is gone. Read what an image carries from the image: `docker run --rm --entrypoint apk <image> info -v`. The release checklist saves that listing, and the CI `docker` job prints it.
+The build upgrades three Alpine packages that the pinned base still ships with a published fix outstanding: `busybox`, `busybox-binsh` and `ssl_client` 1.38.0-r9, which have CVE-2026-124747 (HIGH, a heap overflow in wget's FTP resume, fixed in 1.38.0-r12). The newest `node:26-alpine` on 2026-12-22 carried r9 too. The service never uses wget over FTP; the packages are upgraded so the image carries no package with a known HIGH fix outstanding. That step needs the Alpine package mirror (`cdn.alpinelinux.org`) at build time and reads the same `build_ca` build secret as `npm ci`: the secret is joined to the system certificate bundle in a temporary file system and apk is pointed at that file, so the proxy's CA is added to the public roots, not put in their place, and neither the secret nor the joined file reaches a layer. That path has not been tried behind a TLS-inspecting proxy. The step goes away when a newer base digest carries the fix.
+
+**Those three packages float.** They take whatever is newest on the base's Alpine branch (3.25) when the image is built (1.38.0-r13 on 2026-12-22), so the digest does not fix the whole image: two builds from the same commit and digest can carry different versions of them. Their versions are not pinned on purpose. Alpine's branch repositories keep only the current version of each package, so a pin would break the build the day Alpine replaces that version and would hold back the next fix. Everything else in the OS layer is what the digest says. Read what an image carries from the image: `docker run --rm --entrypoint apk <image> info -v`. The release checklist saves that listing, and the CI `docker` job prints it.
 
 **What Trivy does not see.** Trivy reads the OS package database and the npm packages. The OpenSSL and zlib compiled into the Node binary (OpenSSL 3.5.10 and zlib 1.4 in Node 26.15.0 on 2026-12-15; `node -p "process.versions"` in the image shows them) are not in that database, so a scan neither finds nor clears them. They follow Node's own security releases, which reach this image when the base digest moves.
 
@@ -77,6 +100,6 @@ The build installs and upgrades no Alpine package, so the digest fixes the whole
 
 - **Covered:** the npm packages the service runs on and the IBM Plex fonts. `/app/THIRD-PARTY-NOTICES.txt` carries their license texts, and `/app/sbom.cdx.json` lists the packages. `npm run check:licenses` checks that every runtime package and font has its license text, that none is AGPL, SSPL or a GPL variant, and that every license is on a short allowlist (anything else needs a person to decide). The CI workflow runs it on the runtime-only install, and the Dockerfile's build stage runs it on the pruned tree and the notices that build writes, so an image that fails it is not built.
 - **Not covered:** the base image's own layers. The bill of materials and the notices do not list or reproduce the Alpine Linux packages (the C library, BusyBox and the rest of the Alpine base) or the Node.js runtime and the libraries built into it. Each has its own licenses, some of them copyleft.
-- **Where those projects publish their sources:** the Alpine Linux project publishes the build files for its packages, and the Node.js project publishes the Node.js source code, each on its own public project site. The official image's own build files are public too. Find them through the project sites, and use the digest in the Dockerfile and the package listing from `apk info -v` to know what to look up. This repository does not copy them.
+- **Where those projects publish their sources:** the Alpine Linux project publishes the build files for its packages, and the Node.js project publishes the Node.js source code, each on its own public project site. The official image's own build files are public too. Find them through the project sites, and use the digest in the Dockerfile, with the package listing from `apk info -v` for the three that float, to know what to look up. This repository does not copy them.
 
 This note says what is and is not covered. It does not claim to satisfy any license. What a customer must be given when an image is handed over is a question for a lawyer ([vendor-checklist.md](vendor-checklist.md)).

@@ -7,7 +7,7 @@
  *   deleted when the entry expires or is deleted. Nothing else ever touches the disk.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, existsSync, fchmodSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
+import { accessSync, closeSync, constants, existsSync, fchmodSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AnalyzedTrace, SorFile } from './contract.js';
 import { cleanLabels, type Labels } from './trace/labels.js';
@@ -193,6 +193,62 @@ const LIST_MARGIN = 8;
 /** A metadata file larger than this is not ours; listRows skips it unread. */
 const MAX_META_BYTES = 1024 * 1024;
 const OWNER_RE = /^[a-z0-9_-]{1,40}$/;
+/** The names the server itself gives: no key (`anon`), an API key (`keyIdOf`), a signed-in person (`idOf` in src/http/gate.ts). */
+const MADE_OWNER_RE = /^(anon|k[a-f0-9]{10}|u[a-f0-9]{15})$/;
+const TRACE_FILE_RE = /^[a-f0-9]{16}\.(sor|json)$/;
+
+/** Is this folder surely one of ours: by its name, or by the trace files in it, where they can be seen? */
+function isOwnerDir(dir: string, name: string): boolean {
+  if (MADE_OWNER_RE.test(name)) return true;
+  try {
+    return readdirSync(join(dir, name)).some((f) => TRACE_FILE_RE.test(f));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Can this process keep traces under `dir`? Makes it if it is missing, then writes there. Throws with who must own the folder,
+ * so a wrong owner stops the start and is not found out by the first upload (a new Docker volume belongs to root). The folders of
+ * the people who have traces already are checked too: an image before 2.3.1 made them as another user. What else lies there does
+ * not stop the start: files and links are ignored, and a folder that may not be ours gets a warning. Nor does a full disk: the
+ * service still reads, and makes room as traces expire.
+ */
+export function checkPersistDir(dir: string): void {
+  let at = dir;
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    try {
+      rmdirSync(mkdtempSync(join(dir, '.write-check-')));
+    } catch (err) {
+      if (!['ENOSPC', 'EDQUOT'].includes((err as NodeJS.ErrnoException).code ?? '')) throw err;
+    }
+    for (const { name } of readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory() && OWNER_RE.test(d.name))) {
+      const sub = join(dir, name);
+      try {
+        accessSync(sub, constants.R_OK | constants.W_OK | constants.X_OK);
+      } catch (err) {
+        if (isOwnerDir(dir, name)) {
+          at = sub;
+          throw err;
+        }
+        const code = (err as NodeJS.ErrnoException).code ?? 'unknown error';
+        console.warn(`trace store: PERSIST_DIR holds a folder the service cannot read and write, ${sub} (${code}). It does not look like one of the service's own, so it is left alone. If it holds traces, they are not found: see docs/docker.md, "Keep traces on disk"`);
+      }
+    }
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code ?? 'unknown error';
+    const uid = process.getuid?.();
+    const who = uid === undefined ? 'the user the service runs as' : `user ${uid}, which the service runs as`;
+    const fix =
+      code === 'EROFS'
+        ? 'It is on a read-only disk: mount a writable folder or volume there.'
+        : code === 'ENOTDIR' || code === 'EEXIST'
+          ? 'Something on this path is a file, not a folder.'
+          : `The folder and everything in it must belong to ${who}; a new Docker volume belongs to root. How to change it: docs/docker.md, "Keep traces on disk".`;
+    throw new Error(`PERSIST_DIR: the service cannot read and write ${at} (${code}). ${fix}`);
+  }
+}
 const ID_RE = /^[a-f0-9]{16}$/;
 
 /** A temporary file of an unfinished write: <id>.<sor|json>.<hex>.tmp (never ends in .sor or .json, so no listing sees it). */
@@ -289,7 +345,7 @@ export class TraceStore {
       analyzeAsync: opts.analyzeAsync ?? null,
     };
     if (this.opts.persistDir) {
-      mkdirSync(this.opts.persistDir, { recursive: true, mode: 0o700 });
+      checkPersistDir(this.opts.persistDir);
     }
     if (this.opts.sweepIntervalMs > 0) {
       this.timer = setInterval(() => this.sweep(), this.opts.sweepIntervalMs);

@@ -6,9 +6,63 @@ Entries are written by hand: nothing generates them from `git log` or the tag me
 
 ## [Unreleased]
 
+## [2.4.1] - DATE TO BE SET BY THE LEAD
+
+**What you will notice first: some fibers that said PASS or FAIL in 2.4.0 now say NOT GRADED or cannot tell.** The fiber has not changed. 2.4.0 gave a verdict on some shots that do not show enough for one: the end of the fiber was not on the trace, a strong reflection covered the last stretch, or a loss could not be read out of the noise. A bad fiber could pass that way, and a good one could fail. The answer now gives the reason and the place, and what to do about it:
+
+- **Enter the expected length.** It lets the trace show whether the fiber is whole up to there. This is the step that helps most: without a length about **[PLACEHOLDER 2.4.1: 1 in 12 to 20, from the final run]** healthy fibers that passed before now say NOT GRADED, and with one almost none.
+- **Set a longer range,** 1.5 to 2 times the fiber length, when the trace stops before the end or just after it. The trace should go on for at least 4 pulse widths past the end of the fiber.
+- **Use a shorter pulse** when a connector sits close to another one or to the end.
+- **Use more averaging or a longer pulse** when the loss is lost in the noise.
+- **Shoot from the other end** when a strong reflection covers the last stretch.
+- **Add the event by hand** when you can see it on the plot and it is not in the list, and label a 1:2 splitter as a splitter.
+
+NOT GRADED is not a pass, and it is not a sign of a bad fiber. A break against the expected length is still a FAIL. How many verdicts changed on the simulated test shots: **[PLACEHOLDER 2.4.1: counts from the candidate.]**
+
+### Changed
+
+- **When a fiber is NOT GRADED instead of PASS or FAIL.** A failed check that can be trusted still fails the fiber. [docs/pass-fail.md](docs/pass-fail.md#when-a-fiber-is-not-graded) has the rules in full. **[PLACEHOLDER 2.4.1: check this list against the final guard commit.]**
+  - The trace does not show where the fiber ends, and no expected length was given.
+  - No end of the fiber was found, and the last listed event is over a limit or has no loss reading. Where light is shown past it, it is graded like any other event.
+  - The OTDR's own list has an event over a limit past the place the fiber is taken to end.
+  - A loss reads over its limit by less than twice its own noise.
+  - The samples show a loss over the splice limit that no listed event explains. The answer names its size and its place.
+  - The samples show a reflection over the connector's limit that no listed event stands for. The answer names its size and its place. Echoes of other reflections do not count.
+  - No expected length was given, and the OTDR's end marker stands well past the place where this trace shows the light ending. The file and the trace disagree, so a PASS up to that place proves nothing.
+  - No expected length was given, and the trace shows a reflection past the place taken for the end that is no echo: light gets past that place, so it can be a connector and not the end.
+  - An event added by hand at a named place settles it: the fiber is then graded with that event.
+  - A connector inside the fiber has no loss reading, also where the analysis wrote 0 dB because two events are too close together.
+  - The OTDR set its end mark on an event, the fiber goes on past it, and no loss was read there. This says nothing about the event itself, and a fiber with a good one reads NOT GRADED too. The answer names the place: add the event there by hand, and its loss is read and graded.
+  - The loss of a single-mode fiber reads below zero by more than its noise and more than a joint to other fiber can explain.
+  - What is over a limit lies where the trace can be the instrument recovering from a strong reflection.
+- **An end that only the OTDR marks is called that.** Where the OTDR's list puts the end at a place this trace shows no light reaching, the answer now reads "The OTDR marks the end at ..., but this trace shows light only to ..." and gives no plus or minus, on the page, in the API, over MCP, on the command line and in the cable list. 2.4.0 said the light ends there. The outcome, the grade and the confidence are the same.
+- A connector under the OTDR's end marker is graded when the samples show light going on past it. In 2.4.0 it was taken for the far end, and a bad one could pass.
+- The default models on the Anthropic API are now Claude Sonnet 5.6 (`claude-sonnet-5-6`, `ANTHROPIC_MODEL`, fault finding) and Claude Opus 5.6 (`claude-opus-5-6`, `ANTHROPIC_REVIEW_MODEL`, the AI second opinion), instead of the 5.5 models. In the second opinion's evaluation Opus 5.6 passes every bar: 0.20 false alarms per clean trace (bar 0.3; Opus 5.5 had 0.27), 100% of the hidden events of 0.5 dB or more, 90.3% of all seeded cases, no invalid output, p95 latency 8.7 s. Sonnet 5.6 has not been through it (Sonnet 5.5 had 0.39 false alarms per clean trace) ([docs/models.md](docs/models.md#ai-second-opinion)). **Upgrade note:** a deployment that does not set these two settings moves to the new models. To stay on the old ones, set `ANTHROPIC_MODEL=claude-sonnet-5-5` and `ANTHROPIC_REVIEW_MODEL=claude-opus-5-5`.
+
+### Security
+
+- The image build upgrades `busybox`, `busybox-binsh` and `ssl_client`, which the pinned base image ships at 1.38.0-r9 with CVE-2026-124747 (high: `wget`'s FTP resume, which the service does not use). They are not pinned: a build takes the newest on Alpine 3.25 (1.38.0-r13 on 2026-12-22).
+
 ### Fixed
 
-- Fewer broken fibers read as reaching their expected length, or PASS, when the OTDR's real pulse is longer than its file says or its receiver is slow (a connector shortly before the break, long pulses): the light is now read further back from the last fall of the trace, by the longer pulse and by the receiver's own fall as the trace shows it. A few good fibers whose light is seen only just to the edge of the allowance now read cannot tell. It is not ruled out: a break just past the allowed difference to the record length can still read as reaching the end on pulses of 10 us and longer. **[PLACEHOLDER 2.4.1, long pulse: the counts from the final tree.]**
+- A record that ends while the fiber is still lit (the OTDR's range set shorter than the fiber) now answers cannot tell where the samples show the light up to the end of the record (Known limits names a case where they do not). In 2.4.0 it could read reaches and PASS, or a break near the end of the record. The light is seen to the end of the record and no further, so the answer is `continuity: cannot_tell` at low confidence and `NOT GRADED` (or FAIL, when another check fails), with or without an expected length; it names where the record ends and says to shoot again with a longer range (1.5 to 2 times the fiber length). The analysis reads this on the samples, and a reflection, a gainer, or a loss of 3 dB or more near the end of the record with light going on past it is not taken for the end of the light. A small drop into a real noise floor near the end of the record is still the end of the fiber. **[PLACEHOLDER 2.4.1, splitters: say how far splitters near the end of the record are covered, after the fix.]** `test/record-ends-lit.test.ts`, `test/record-ends-lit-review.test.ts`, `test/record-ends-lit-final.test.ts`, `test/record-ends-lit-tail.test.ts`; the rule is in [docs/api.md](docs/api.md).
+- What a client sees on such a record: the trace's `endM` is `null`; an event of type `end` flagged `end-of-record` and `end-unconfirmed` says where the light is last seen; the tool output carries `end_of_record: true`; a cable row is `unknown` with `far-end-not-confirmed`, and the fiber no longer sets the batch's length; comparisons do not take it for a shorter fiber; shot quality reports `end-not-found`; the `.sor` export leaves out the end-of-record event the analysis added.
+- A broken fiber could read as reaching its expected length when the trace ended soon after the OTDR's end marker: noise near the marker was taken for light. The noise is now measured there too.
+- A trace with no end found that falls 3 dB or more and stays down close to the end of its record gets an end at the fall (`end-near-record-end`), so it no longer reads as reaching past it. When too little of the record is left to confirm the fall, the end is unconfirmed and a warning says so.
+- `stop_reason: schema_enforcement_failed` from the Anthropic API (Claude Sonnet 5.6 and Opus 5.6: the output never matched its schema) is handled. In `/v1/ask` it ends the model's run, the cut-off tool call never runs, and the answer is the deterministic one with the reason. In the AI second opinion the answer is discarded and asked for once more; a second failure is `invalid_output`.
+- Tests only: the database tests could run a statement in another test's schema, which failed CI at random with `503 store_unavailable`.
+- The service did not start with Docker Compose after `cp .env.example .env`, the first step of the quickstart: Compose takes a comment after an empty `NAME=` as the value, so `CONNECTION_TIMEOUT_MS` and `SHUTDOWN_DEADLINE_MS` held text ("expected an integer"). The comments in `.env.example` are now on the line above, and the message names the cause. **Upgrade note:** in a `.env` copied from an earlier `.env.example`, delete the comment after every empty `NAME=`. `LEGAL_NAME`, `CONTACT_EMAIL`, `PUBLIC_URL`, `CORS_ORIGINS`, `AUDIT_LOG` and `PERSIST_DIR` stop the start in the same way, one after the other.
+- With `PERSIST_DIR` on a folder the service may not write, such as a new Docker volume, which belongs to root, every upload answered `500 internal_error` and nothing was kept. The service now writes there at startup and stops when it cannot, with the user who must own the folder; the folders of people who already have traces are checked too. Files, links and other people's folders in there do not stop it; a folder it cannot use and does not know as its own is named in a warning. [docs/docker.md](docs/docker.md#keep-traces-on-disk) has the commands. **Upgrade note:** the comment in `docker-compose.yml` told you to add the volume in that file, and git then refuses to change the version. Move your own lines to `docker-compose.override.yml` ([docs/operations.md](docs/operations.md#upgrade-and-rollback)).
+- The upgrade guide's version check printed `null` on an install that needs a key or a sign-in. It now asks the container.
+- A trace on which no stretch of fiber to grade is found (no end of the fiber and no event after the OTDR port, or the end of the launch cable as the last event) is `NOT GRADED` with the reason and what to do, on `POST /v1/traces/:id/grade` and the MCP tool `grade_trace`. In 2.4.0 it was refused with 422 `span_invalid`, which told the user to check cable settings nobody had given. **For API clients: `span` is `null` in that reply.** `span_invalid` stays for cable settings that do not fit the trace. `test/no-span.test.ts`, `test/no-span-surfaces.test.ts`.
+- A trace with no event past the OTDR port answers `No event found` with what to do. 2.4.0 named the port itself as the finding, "0.0 ft: check the splice case". **For anyone who reads `/v1/ask` or the MCP tool `find_fault` in a script:** `finding` and `fault` are `null` then, `outcome` is the new value `no_event`, and `continuity` is at the top level instead of inside `finding`. `finding` could be `null` before, but only when the finding failed; this case is far more common (about 1 in 20 of our simulated test records, most of them made to be hard). Check `outcome` before you read a field of `finding` ([docs/api.md](docs/api.md)).
+- The page gives the real reason for `Not graded`. It said that no limit applies at the wavelength, whatever the reason was.
+- Fewer broken fibers read as reaching their expected length, or PASS, when the OTDR's real pulse is longer than its file says or its receiver is slow (a connector shortly before the break, long pulses): the light is now read further back from the last fall of the trace, by the longer pulse and by the receiver's own fall as the trace shows it. A few good fibers whose light is seen only just to the edge of the allowance now read cannot tell. It is not ruled out: a break up to about half a pulse width past the allowed difference to the expected length can still read as reaching the end. **[PLACEHOLDER 2.4.1, long pulse: the counts from the final tree.]**
+
+### Known limits
+
+- A long pulse whose trace has already faded into noise by the end of its record can still read as a break, though the fiber goes on: seen on simulated 10 us shots, at low confidence. Set the range to 1.5 to 2 times the fiber length ([docs/pass-fail.md](docs/pass-fail.md#known-limits)).
+- **[PLACEHOLDER 2.4.1, splitters: the final numbers from the lead.]**
 
 ## [2.4.0] - 2026-12-15
 
