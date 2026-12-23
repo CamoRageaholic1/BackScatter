@@ -29,7 +29,7 @@ Then open <http://127.0.0.1:8080> in a browser. It asks for no key: Compose runs
 
 ## Keep traces on disk
 
-Traces are held in memory and are gone after a restart. To keep them over restarts and upgrades (each one still goes when `TRACE_TTL_MIN` is up), give the service a volume. Put it in a file of your own, `docker-compose.override.yml`, which Compose reads by itself. Do not change `docker-compose.yml`: git would then refuse the next version.
+Traces are held in memory and are gone after a restart. To keep them over restarts and upgrades (each one still goes when `TRACE_TTL_MIN` is up), give the service a volume. Put it in a file of your own, `docker-compose.override.yml`, which Compose reads by itself. Do not change `docker-compose.yml`: git would then refuse the next version. **If you already have a `docker-compose.override.yml`, add the lines to it by hand:** the first command below replaces the file.
 
 ```sh
 cat > docker-compose.override.yml <<'END'
@@ -45,9 +45,7 @@ docker compose run --rm --no-deps --user 0 --cap-add CHOWN --cap-add DAC_OVERRID
 docker compose up -d --wait
 ```
 
-If you already have a `docker-compose.override.yml`, add these lines to it by hand: the first command replaces the file.
-
-The `chown` line is needed once: a new volume belongs to root, and the service runs as user 10001. Without it the service does not start and says who must own the folder. The same line repairs a volume that an image before 2.3.1 wrote.
+The `chown` line is needed once: a new volume belongs to root, and the service runs as user 10001. Without it the service does not start and says who must own the folder. The same line repairs a volume that an image before 2.3.1 wrote. Other files and folders in there do not stop the start; a folder that the service cannot use and does not know as its own gets a warning in the log.
 
 ## The CLI in the container
 
