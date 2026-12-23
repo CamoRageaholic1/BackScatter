@@ -1860,7 +1860,7 @@
   // comes from the server's outcome: only "break" says break.
   var OUTCOME_TITLE = { 'break': 'Break', end_of_fiber: 'End of the light', reaches_expected: 'No break found', event_of_concern: 'Event of concern', marked_fault: 'Marked fault', no_clear_fault: 'No clear fault' };
   var OUTCOME_SHORT = { 'break': 'Break', end_of_fiber: 'Light ends', reaches_expected: 'No break', event_of_concern: 'Concern', marked_fault: 'Fault', no_clear_fault: 'Largest event' };
-  function isMarginal(f) { return !!(f && f.outcome === 'event_of_concern' && f.concern && f.concern.marginal); }
+  function isMarginal(f) { return !!(f && f.outcome === 'event_of_concern' && f.concern && f.concern.marginal && !f.concern.not_held); }
   // The OTDR marked the end and the trace does not show it: never said as an end that was seen, and its +/- means nothing.
   function markedOnly(f) { return !!f && typeof f.light_seen_to_past_launch_m === 'number'; }
   function outcomeTitle(f) { return !f ? '' : f.outcome === 'end_of_fiber' && markedOnly(f) ? 'End marked by the OTDR' : isMarginal(f) ? 'Marginal event' : OUTCOME_TITLE[f.outcome] || 'The pick'; }
@@ -1885,7 +1885,7 @@
     if (f.outcome === 'event_of_concern') {
       var refl = f.concern && f.concern.check === 'reflectance';
       var where = f.type === 'nonreflective' ? 'a splice or bend' : f.type === 'reflective' ? 'a connector' : 'an event';
-      return (isMarginal(f) ? 'Marginal ' + (refl ? 'reflectance' : 'loss') : (refl ? 'Reflectance' : 'Loss') + ' over the limit') + ' at ' + where;
+      return (isMarginal(f) ? 'Marginal ' + (refl ? 'reflectance' : 'loss') : (refl ? 'Reflectance' : 'Loss') + (!f.concern || !f.concern.not_held ? ' over the limit' : f.concern.not_held.indexOf('not graded') === 0 ? ', not graded,' : ', within the limit used,')) + ' at ' + where;
     }
     if (f.outcome === 'marked_fault') return 'Marked by hand as the fault';
     if (f.outcome === 'no_clear_fault') return 'No clear fault. This is the largest event';
@@ -1898,11 +1898,13 @@
   // warning that reads "low confidence the fiber is fine", the opposite of what is meant. So when every warning is such a note,
   // and nothing else is wrong (no concern, no failed shot, no AI disagreement), the answer is calm: no confidence chip, no
   // alarm box. Any other warning (a possible gainer, a guessed launch cable, the far-end equipment taken as the end, a bad FDP
-  // port, a fade into the noise) is a real caution and keeps the caution style.
+  // port, a fade into the noise, a grade that names a fault or a doubt: "The grade of this trace is FAIL: ...") is a real
+  // caution and keeps the caution style.
   function isNoFaultNote(w) { return /^The fiber reaches the far end and no event reaches 0\.\d+ dB/.test(String(w || '')); }
   function isCalm(f, ask) {
     if (!f || f.outcome !== 'reaches_expected' || f.concern || f.continuity === 'cannot_tell') return false;
     if (!ask || ask.disagreement) return false;
+    if (ask.grade && ask.grade.pass === false) return false; // (the grade fails, for an event the answer does not name)
     var q = ask.fault && ask.fault.worst_quality_finding;
     if (q && q.severity === 'fail') return false;
     return (ask.warnings || []).every(isNoFaultNote);
@@ -2099,8 +2101,8 @@
       else fact('Confidence', h('span', { class: 'badge ' + (CONF_BADGE[f.confidence] || 'b-neutral'), text: cap(f.confidence) }));
       fact('Found by', f.source === 'model' ? 'the AI, checked against the trace analysis' : 'the trace analysis');
       fact('OTDR reads', DM(f.display_m) + (f.launch_m > 0 ? ', launch cable ' + D(f.launch_m) : ', no launch cable'));
-      if (f.loss_db !== null) fact('Loss', fmt(f.loss_db, 2) + ' dB' + (f.concern && f.concern.check === 'event loss' ? ' (limit ' + fmt(f.concern.limit, 2) + ' dB)' : ''));
-      if (f.refl_db !== null) fact('Reflectance', fmt(f.refl_db, 1) + ' dB' + (f.concern && f.concern.check === 'reflectance' ? ' (limit ' + fmt(f.concern.limit, 1) + ' dB)' : ''));
+      if (f.loss_db !== null) fact('Loss', fmt(f.loss_db, 2) + ' dB' + (f.concern && f.concern.check === 'event loss' ? (f.concern.not_held ? ' (' + f.concern.not_held + ')' : ' (limit ' + fmt(f.concern.limit, 2) + ' dB)') : ''));
+      if (f.refl_db !== null) fact('Reflectance', fmt(f.refl_db, 1) + ' dB' + (f.concern && f.concern.check === 'reflectance' ? (f.concern.not_held ? ' (' + f.concern.not_held + ')' : ' (limit ' + fmt(f.concern.limit, 1) + ' dB)') : ''));
       fact('Verdict', cardVerdict(f));
       out.appendChild(facts);
       if (ev) out.appendChild(h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn small', text: 'Show on the trace', onclick: function () { focusOn(ev.xM); } })));
@@ -2523,7 +2525,7 @@
     fact('Length', lengthWord(f));
     if (f.concern) {
       var d = f.concern.check === 'reflectance' ? 1 : 2;
-      fact(f.concern.check === 'reflectance' ? 'Reflectance' : 'Loss', fmt(f.concern.value, d) + ' dB, limit ' + fmt(f.concern.limit, d) + ' dB');
+      fact(f.concern.check === 'reflectance' ? 'Reflectance' : 'Loss', fmt(f.concern.value, d) + ' dB, ' + (f.concern.not_held || 'limit ' + fmt(f.concern.limit, d) + ' dB'));
     }
     // The first next step, with the rest one press away in Fault finding.
     var ns = askSteps(ask);

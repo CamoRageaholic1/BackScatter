@@ -138,6 +138,40 @@ const UNREAD_LOSS = 'The loss of the connector at ';
 /** The same for the event under the OTDR's end marker on a fiber that goes on past it. */
 const MARKED_LOSS = 'The loss at the OTDR\'s end marker, ';
 
+/** What an answer says instead of "no clear fault" (src/tools/finding.ts): a sentence, and the first next step. */
+export interface GradeSays { unread?: string; says: string; step: string }
+/** The first sentence of a reason without its full stop (a number's own point is not one). */
+const firstOf = (r: string): string => r.split(/\.(?=\s+[A-Z(])/)[0].replace(/\.$/, '');
+const capital = (x: string): string => x.charAt(0).toUpperCase() + x.slice(1);
+
+/**
+ * "No clear fault" is said only when the grade of the same trace names no fault and no doubt. Null: it names none (a PASS).
+ * Else its first reason, in the grade's own words: the place that fails, what was not read, or why nothing was graded.
+ */
+export function gradeSays(g: Pick<GradeResult, 'pass' | 'notGraded' | 'summary' | 'reasons' | 'notes'>): GradeSays | null {
+  if (g.pass) return null;
+  const r = g.reasons[0] ?? g.summary;
+  if (!g.notGraded) {
+    // ("sor-2 at 1,532.4 m, graded as a splice: 3.36 dB is over the 0.30 dB splice limit: re-splice it.")
+    const m = /^(.* (?:limit|budget|minimum)(?: at \d+ nm)?)(?: \([^)]*(?:\([^)]*\)[^)]*)*\))?: (.*)$/.exec(firstOf(r));
+    const what = m ? m[1] : firstOf(r);
+    return { says: `The grade of this trace is FAIL: ${what}.`, step: `No break found, but the grade is FAIL: ${what}.${m ? ` ${capital(m[2])}.` : ''}` };
+  }
+  const open = (what: string, step: string): GradeSays => ({ unread: what, says: `${capital(what)}, so this trace cannot say there is no fault.`, step: `No break found, but ${what}. ${step}` });
+  if (r.startsWith(MARKED_LOSS)) return open(`the loss at ${r.slice(MARKED_LOSS.length).split(' (')[0]} was not read`, 'Shoot from the other end, or, well before the end of the fiber, put a cursor there on the plot and add the event by hand ("Add event at A").');
+  const m = new RegExp(`^(?:On the trace, a|A) ((loss|reflection) of .* ${NOT_LISTED}), and it is over`).exec(r);
+  if (m) return open(`a ${m[1]}`, m[2] === 'loss' ? 'Look at the trace there and add the event by hand.' : 'Inspect and clean the connector there, or add the event by hand.');
+  // (nothing to grade against is no suspicion: said as it is, and the usual next step stays)
+  if (g.summary.startsWith('NOT GRADED: no check could be graded')) {
+    const nm = g.notes.map((n) => /has no attenuation limit at (\d+) nm/.exec(n)?.[1]).find(Boolean);
+    const why = nm ? `There are no attenuation limits for ${nm} nm, so nothing was graded.` : 'Nothing on this trace could be graded.';
+    return { says: why, step: `No break found. ${why} If service is still down, check the far-end equipment and connection, the other wavelength, and the connectors at both ends.` };
+  }
+  const short = /^NOT GRADED: (.*)\.$/.exec(g.summary)?.[1] ?? firstOf(r);
+  const todo = r.split(/\.\s+(?=[A-Z])/).find((x) => /^(Shoot|Enter|Look|Inspect|Measure)\b/.test(x)) ?? /\b(shoot again .*)$/.exec(r)?.[1];
+  return { says: `The fiber is not graded: ${short}.`, step: `No break found, but the fiber is not graded: ${short}.${todo ? ` ${capital(todo.replace(/\.$/, ''))}.` : ''}` };
+}
+
 /**
  * The event at the OTDR's end marker on a trace that does not confirm the end (GradeOptions.endUnconfirmed): very likely the
  * far end itself, whose open reflection is no connector's. An event there with a loss of its own, a label, or light seen
@@ -145,6 +179,9 @@ const MARKED_LOSS = 'The loss at the OTDR\'s end marker, ';
  */
 const markedEnd = (e: TraceEvent): boolean => !e.role && e.flags.includes('otdr-end-marker') && !e.lossDb;
 const unconfirmedEndAt = (e: TraceEvent, endUnconfirmed: boolean): boolean => endUnconfirmed && markedEnd(e) && !e.flags.includes(LIGHT_PAST);
+
+/** The words by which the answer tells the open end apart from the other excused readings (notHeldAgainst). */
+const OPEN_END = 'very likely the open end of the fiber';
 
 function gradedAsOf(e: TraceEvent, position: EventGrade['position'], refCords: boolean, endUnconfirmed: boolean): GradedAs {
   const boundary = position !== 'inside';
@@ -210,7 +247,7 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
     // (the reflection what may be the receiver's recovery starts from is very likely the fiber's own open end, and an event further on a kink in
     // the recovery: no light is shown past it)
     const ownEnd = !e.role && !e.flags.includes(LIGHT_PAST) && openTail !== undefined && e.xM >= openTail.fromM - 2 * W, atEnd = ownEnd && e.xM <= openTail!.fromM + 2 * W;
-    const OWN_END = 'The trace past it can be the instrument recovering from this reflection, so it is very likely the open end of the fiber and not a connector: it is not failed. Shoot again with a longer range (1.5 to 2 times the fiber length), or label it as the end.';
+    const OWN_END = `The trace past it can be the instrument recovering from this reflection, so it is ${OPEN_END} and not a connector: it is not failed. Shoot again with a longer range (1.5 to 2 times the fiber length), or label it as the end.`;
     const IN_TAIL = `The trace past ${fm(openTail?.fromM ?? 0)} can be the instrument recovering from the reflection there and not fiber, so this is not failed. Shoot again with a longer range (1.5 to 2 times the fiber length).`;
     const checks: Check[] = [];
     const where = `${e.id} at ${fm(e.xM)}`;
@@ -535,4 +572,26 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
     summary: undecided ? (reflUnlisted && doubt!.includes(reflUnlisted) ? `NOT GRADED: ${reflUnlisted}.` : doubt!.includes(NOT_LISTED) ? `NOT GRADED: a loss of about ${f1(u!.lossDb)} dB at ${fm(u!.xM)} ${NOT_LISTED}.` : doubt!.includes(NEGATIVE) ? `NOT GRADED: the loss of the fiber ${NEGATIVE}.` : doubt!.startsWith(UNREAD_LOSS) ? `NOT GRADED: ${doubt!.split(': ')[0].replace(UNREAD_LOSS, 'the loss of the connector at ')}.` : doubt!.startsWith(MARKED_LOSS) ? `NOT GRADED: ${doubt!.split(': ')[0].replace(MARKED_LOSS, 'the loss at the OTDR\'s end marker, ')}.` : doubt!.includes(NO_LOSS) ? `NOT GRADED: ${NO_LOSS}.` : 'NOT GRADED: the trace does not show whether the last event is the end of the fiber or a connector on it.') : summary,
     reasons: undecided ? [doubt!] : reasons, notes, checks, events: eventGrades, budget,
   };
+}
+
+/**
+ * Why the grade of a fiber does not hold a loss or reflectance over its limit against one of its events, in a few words for the
+ * answer that names the event: it excused the reading, or has no check for it. Null when the check fails, as the answer then says.
+ */
+export function notHeldAgainst(g: GradeResult, span: Pick<Span, 'start' | 'end'> | null, e: TraceEvent, what: 'loss' | 'reflectance'): string | null {
+  const own = g.events.find((x) => x.eventId === e.id);
+  const mine = (own?.checks ?? []).filter((c) => (what === 'reflectance') === (c.name === 'reflectance'));
+  if (mine.some((c) => c.pass === false)) return null;
+  const open = mine.find((c) => c.onTail || c.tooNoisy);
+  if (open?.onTail) return open.why.includes(OPEN_END) ? 'not graded: it may be the open end of the fiber' : 'not graded: it may be the instrument recovering from a reflection';
+  if (open) return 'not graded: it is over the limit by less than the noise of the reading';
+  if (own?.gradedAs === 'splitter' && mine.some((c) => c.pass === null)) return e.role === 'splitter' ? 'not graded: it is labeled as a splitter' : 'not graded: the service takes it for a splitter. If there is none, label it as a splice';
+  const passed = mine.find((c) => c.pass === true);
+  if (passed) return `within the ${passed.limit!.toFixed(what === 'loss' ? 2 : 1)} dB limit the grade uses`;
+  if (!span) return 'not graded: no stretch of fiber to grade was found';
+  if (e.type !== 'launch' && e.xM < span.start.xM - 1) return 'not graded: this event lies before the start of the graded stretch, in the launch cable';
+  if (e.type === 'launch' || e.xM <= span.start.xM + 1) return 'not graded: this event is the launch connector';
+  if (Math.abs(e.xM - span.end.xM) < 1) return 'not graded: the graded stretch ends at this event';
+  if (e.xM > span.end.xM) return 'not graded: this event lies past the end of the graded stretch';
+  return 'not graded: the grade has no check for this event';
 }

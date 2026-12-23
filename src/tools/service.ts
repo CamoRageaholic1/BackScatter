@@ -418,6 +418,9 @@ export interface RefinedPick {
   lowSignal: boolean;
 }
 
+/** How the note ends when no event is worth naming; findFault says it otherwise where the grade names something nobody read. */
+export const NO_CLEAR_FAULT = 'and no event reaches 0.15 dB: no clear fault on this trace. Check the far-end equipment, the other wavelength, and the connectors at both ends.';
+
 /**
  * pickFaultEvent with the expected far end of the fiber (display m, from the expected length the caller
  * gave), plus guarded refinements that need it. They change nothing when the trace breaks short of the
@@ -560,7 +563,7 @@ export function refinePick(deps: Pick<Deps, 'pickFaultEvent'>, t: AnalyzedTrace,
     if (!strong) notes.push(`${reachWords} and no event reaches 0.5 dB; this is the largest loss (${loss.toFixed(2)} dB). Low confidence: confirm from the other end or at another wavelength.`);
     return { fault: asPick(top, `Largest loss on a fiber that ${short ? 'is not seen as far as' : 'reaches'} its far end: ${loss.toFixed(2)} dB at ${pastLaunchText(t, top.xM)}.`), notes, lowSignal: !strong };
   }
-  notes.push(`${reachWords} and no event reaches 0.15 dB: no clear fault on this trace. Check the far-end equipment, the other wavelength, and the connectors at both ends.`);
+  notes.push(`${reachWords} ${NO_CLEAR_FAULT}`);
   // (on a fiber that reaches, nothing to point at is the answer, not a doubt about it: the confidence follows
   // the answer; where the light is not seen as far as the far end it stays low)
   return { fault, notes, lowSignal: short };

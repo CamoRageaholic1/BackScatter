@@ -38,7 +38,7 @@ export function outcomeFrom(d: Record<string, unknown>): FindingOutcome | null {
 function concernFrom(d: Record<string, unknown>): AskFinding['concern'] {
   const c = d.concern as Record<string, unknown> | undefined;
   if (!c || (c.check !== 'event loss' && c.check !== 'reflectance') || typeof c.value !== 'number' || typeof c.limit !== 'number') return null;
-  return { check: c.check, value: c.value, limit: c.limit, over: c.over === true, marginal: c.marginal === true };
+  return { check: c.check, value: c.value, limit: c.limit, over: c.over === true, marginal: c.marginal === true, ...(typeof c.not_held === 'string' ? { not_held: c.not_held } : {}) };
 }
 
 /**
@@ -95,7 +95,7 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
   const named = seenM !== null && tableEndM !== null && typeof f.plus_minus_m === 'number' && Math.abs(tableEndM - seenM) > 0.5 * f.plus_minus_m
     ? ` (the event table's end is at ${dist(tableEndM, true)}${launch ? ' past the end of the launch cable' : ''})` : '';
   // a fiber that reaches only by the allowance for records that are a little off says so, in numbers
-  const byRecords = typeof d.short_of_expected_m === 'number' && typeof d.records_allowance_m === 'number'
+  const byRecords = typeof d.short_of_expected_m === 'number' && typeof d.records_allowance_m === 'number' && d.short_of_expected_m <= d.records_allowance_m
     ? `, ${dist(d.short_of_expected_m, true)} short of it: inside the ${dist(d.records_allowance_m, true)} allowed for records that are a little off (2 % of the expected length, at least ${dist(50)})` : '';
   // cannot tell because a strong reflection's receiver tail hides the fiber after it (src/trace/continuity.ts)
   const hiddenTail = cannot && typeof d.hidden_from_past_launch_m === 'number' && typeof d.hidden_length_m === 'number'
@@ -112,10 +112,14 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
   const proofText = (where: string) => `the light is proven only to ${dist(provenTo!, true)}${lc}: the ${proofKind} ${where} is not proof that the fiber under it is whole, so this trace cannot show whether the fiber goes on to its expected length (${dist(exp, true)}) or breaks before it.`;
   const reflAt = typeof d.reached_by_reflection_past_launch_m === 'number' ? d.reached_by_reflection_past_launch_m : null;
   const bsTo = typeof d.backscatter_seen_to_past_launch_m === 'number' ? d.backscatter_seen_to_past_launch_m : null;
-  const reflRecords = reflAt !== null && typeof d.short_of_expected_m === 'number' && typeof d.records_allowance_m === 'number'
+  // (the same, resting on the last light the trace shows and on no reflection)
+  const litTo = typeof d.light_shown_to_past_launch_m === 'number' ? d.light_shown_to_past_launch_m : null;
+  const reflRecords = (reflAt !== null || litTo !== null) && typeof d.short_of_expected_m === 'number' && typeof d.records_allowance_m === 'number' && d.short_of_expected_m <= d.records_allowance_m
     ? `, ${dist(d.short_of_expected_m, true)} short of the expected length: inside the ${dist(d.records_allowance_m, true)} allowed for records that are a little off (2 % of the expected length, at least ${dist(50)})` : '';
   const byReflection = reflAt !== null
-    ? ` ${bsTo !== null ? `The backscatter is seen to ${dist(bsTo, true)}${lc} and is lost in the noise after it; a` : 'No backscatter is seen to the far end; a'} reflection at ${dist(reflAt, true)}${lc} shows the light reaching the far end${reflRecords}.` : '';
+    ? ` ${bsTo !== null ? `The backscatter is seen to ${dist(bsTo, true)}${lc} and is lost in the noise after it; a` : 'No backscatter is seen to the far end; a'} reflection at ${dist(reflAt, true)}${lc} shows the light reaching the far end${reflRecords}.`
+    // (a receiver still recovering can look like light there, decibels over the noise: said as what it looks like, whatever the confidence)
+    : litTo !== null ? ` ${bsTo !== null && bsTo < litTo ? `The trace looks like fiber to about ${dist(bsTo, true)}${lc}; what` : 'What'} looks like the last light is at ${dist(litTo, true)}${lc}, but it can also be the instrument recovering from a reflection: confirm it from the far end before you rely on it.${reflRecords ? ` That is ${reflRecords.slice(2)}.` : ''}` : '';
   // (a fiber that reaches only by the records allowance says so whatever the picked event is)
   // cannot tell because the light is seen to the end of the record, which ends before the trace reaches the noise floor
   // (src/trace/analyze.ts: the range set shorter than the fiber): where the record ends is where the light is last seen
@@ -184,8 +188,10 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
       const fixed = (x: unknown, dp: number) => (typeof x === 'number' && Number.isFinite(x) ? x.toFixed(dp) : '?');
       const v = `${fixed(c.value, check === 'reflectance' ? 1 : 2)} dB`;
       const lim = `${fixed(c.limit, check === 'reflectance' ? 1 : 2)} dB`;
-      const rel = c.over === true ? (c.marginal === true ? `just over the ${lim} limit (marginal)` : `over the ${lim} limit`) : `close to the ${lim} limit (marginal)`;
-      return `${reached}${reached && byReflection ? byReflection.trim() + ' ' : ''}${notConfirmed}${c.marginal === true ? 'Marginal event' : 'Event of concern'}, not a break: ${what}, event ${id}, at ${at}. Its ${check} reads ${v}, ${rel}.`;
+      // (a reading the grade excused or did not check is never said to be over the limit)
+      const held = typeof c.not_held === 'string' ? c.not_held : null;
+      const rel = held ?? (c.over === true ? (c.marginal === true ? `just over the ${lim} limit (marginal)` : `over the ${lim} limit`) : `close to the ${lim} limit (marginal)`);
+      return `${reached}${reached && byReflection ? byReflection.trim() + ' ' : ''}${notConfirmed}${c.marginal === true && !held ? 'Marginal event' : 'Event of concern'}${held && !reached && /open end of the fiber|stretch ends at/.test(held) ? '' : ', not a break'}: ${what}, event ${id}, at ${at}. Its ${check} reads ${v}, ${rel}.`;
     }
     case 'marked_fault':
       return `Marked by hand as the fault: ${what}, event ${id}, at ${at}.`;

@@ -8,7 +8,7 @@ import { describe, it } from 'node:test';
 import { defaultDeps } from '../src/tools/deps.js';
 import { findFault, PAST_SPLITTER_WARNING } from '../src/tools/finding.js';
 import { analyzeBytes } from '../src/tools/service.js';
-import { isSplitter, reachesByReflectionAlone, SPLITTER_STEP_DB } from '../src/trace/continuity.js';
+import { isSplitter, reachesPastBackscatter, SPLITTER_STEP_DB } from '../src/trace/continuity.js';
 import { allGridCases } from './end-grid-cases.js';
 import { testConfig, testCtx } from './service-doubles.js';
 
@@ -26,7 +26,7 @@ describe('the past-splitter warning', () => {
   it('a fiber reaching past a splitter on the backscatter: the warning, and the confidence as without it', async () => {
     const { f, t, exp } = await answer('healthy behind a 1:32 splitter, 1000 ns');
     assert.equal(f.continuity, 'reaches');
-    assert.equal(reachesByReflectionAlone(t, exp), false);
+    assert.equal(reachesPastBackscatter(t, exp), false);
     assert.deepEqual(f.warnings, [PAST_SPLITTER_WARNING]);
     assert.equal(f.confidence, 'high');
   });
@@ -34,7 +34,7 @@ describe('the past-splitter warning', () => {
   it('a fiber reaching past a splitter on the far end\'s reflection alone: the same warning, once', async () => {
     const { f, t, exp } = await answer('healthy behind a 1:128 splitter, 1000 ns');
     assert.equal(f.continuity, 'reaches');
-    assert.equal(reachesByReflectionAlone(t, exp), true);
+    assert.equal(reachesPastBackscatter(t, exp), true);
     assert.equal(f.warnings.filter((w) => w === PAST_SPLITTER_WARNING).length, 1);
     // (R9: reaching on the reflection alone is no surer than a864fd0 made it, low)
     assert.equal(f.confidence, 'low');
