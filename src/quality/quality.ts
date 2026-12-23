@@ -26,7 +26,7 @@ import { BSEngine } from '../engine.js';
 import { timeToM } from '../sor/parse.js';
 import { modeForWavelength, type FiberMode } from '../span/profiles.js';
 import { deadZonesFor, isGhost, isReflective, meanLevel, samplesFor, type Span } from '../span/span.js';
-import { recordEndsLit } from '../trace/continuity.js';
+import { endAllowance, recordEndsLit } from '../trace/continuity.js';
 import { fmtDist as fm, reunitText } from '../units.js';
 
 export type Severity = 'info' | 'warn' | 'fail';
@@ -249,7 +249,7 @@ export function shotQuality(t: AnalyzedTrace, sor: SorFile | null, opts: Quality
     });
   } else {
     snr = endSnr(t, sor)?.snrDb ?? null;
-    const tolEnd = exp !== null ? Math.max(0.02 * exp, 50, 2 * W) : 0;
+    const tolEnd = exp !== null ? Math.max(endAllowance(t, exp).recordsM, 2 * W) : 0;
     const short = exp !== null && endM < exp - tolEnd;
     if (snr !== null) {
       const basis = L0 > 0 ? ' past the end of the launch cable' : '';

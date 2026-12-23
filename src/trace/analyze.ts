@@ -23,7 +23,7 @@ import { timeToM } from '../sor/parse.js';
 import { writeSor } from '../sor/write.js';
 import { estimateBackscatterStart, estimateDetectionNoise, estimateEndTail, estimateFloor, estimateSaturation, floorClip, kthSmallest, median, paddingAtEnd, type DetectionNoise, type TailEstimate } from './levels.js';
 import { fmtDist as fm } from '../units.js';
-import { endIsDark, lightEndOf, proofWindowM, seenToM, SPLITTER_STEP_DB } from './continuity.js';
+import { endAllowance, endIsDark, lightEndOf, proofWindowM, seenToM, SPLITTER_STEP_DB } from './continuity.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -2410,7 +2410,7 @@ export function pickFaultEvent(t: AnalyzedTrace, opts: PickOptions = {}): FaultP
   const tol = Math.max(2 * W, 5, 2 * t.meta.spacingM);
   const launchX = t.launch.detected && t.launch.xM !== null ? t.launch.xM : null;
   const exp = opts.expectedEndM !== undefined && Number.isFinite(opts.expectedEndM) ? opts.expectedEndM : null;
-  const tolEnd = exp !== null ? Math.max(0.02 * exp, 50, 2 * tol) : 0;
+  const tolEnd = exp !== null ? Math.max(endAllowance(t, exp).recordsM, 2 * tol) : 0;
   // the front, ghosts, and anything inside the launch cable are never the fault; the launch end
   // itself is (the first connector of the fiber under test). An end of fiber is left out only when a
   // person labeled it a ghost ('ignored'): the possible-ghost heuristic never removes where the light
