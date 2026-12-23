@@ -53,8 +53,9 @@ describe('cannot tell on every verdict surface', () => {
     assert.equal(g.grade.notGraded, true);
     assert.equal(g.grade.pass, false);
     assert.match(g.grade.summary, /^NOT GRADED/);
-    // without an expected length the grade is the profile's alone (no continuity claim)
-    assert.equal((await gradeTrace(ctx, id, {})).grade.continuity, undefined);
+    // without an expected length the trace has to show the end itself, and here the light fades 14 km short of it: no PASS either (2.4.1)
+    const alone = (await gradeTrace(ctx, id, {})).grade;
+    assert.deepEqual([alone.pass, alone.notGraded, alone.continuity], [false, true, 'cannot_tell'], alone.summary);
     const pdf = pdfText((await fiberFile(ctx, id, 'pdf', { expected_length_m: LEN })).bytes);
     assert.ok(pdf.length > 100, 'the PDF has text');
     assert.doesNotMatch(pdf, /PASS|checks pass/);

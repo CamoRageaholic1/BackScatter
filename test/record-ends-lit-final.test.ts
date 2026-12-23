@@ -133,11 +133,13 @@ describe('M1: a real end with a clean step at a long pulse, into a smooth floor,
       assert.doesNotMatch(String(d.why_this_event), /The record ends at/, short(d));
     });
   }
-  it('L1 with no expected length: the far end at 60 km and a PASS, as before', async () => {
+  // (2.4.1: light is proven to 49 km only, so with its own 60 km the fiber was NOT GRADED already; without a length it no longer says more)
+  it('L1: the far end at 60 km, and no PASS with its length or without one', async () => {
     const id = await idOf(stepped(10000, 4, 22500, 93, 60000, 4));
-    const g = (await gradeStored(await getStored(ctx, id), {})).grade;
-    assert.equal(g.pass, true, g.summary);
-    assert.notEqual(g.notGraded, true, g.summary);
+    for (const args of [{}, { expected_length_m: 60000 }]) {
+      const g = (await gradeStored(await getStored(ctx, id), args)).grade;
+      assert.deepEqual([g.pass, g.notGraded, g.continuity], [false, true, 'cannot_tell'], g.summary);
+    }
   });
 });
 

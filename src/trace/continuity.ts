@@ -413,3 +413,15 @@ export function shortWithinRecords(t: AnalyzedTrace, expectedEndM: number): { sh
   const a = endAllowance(t, expectedEndM), shortM = expectedEndM - endM;
   return shortM > a.plusMinusM ? { shortM, endM, allowedM: a.recordsM } : null;
 }
+
+/**
+ * With no expected length: the trace itself does not show where the fiber ends, by the same rules that judge an end against
+ * an expected one. No end was found, the samples speak against it, or they do not prove light as far as it. Never said of a trace with a splitter
+ * (isSplitter): what a splitter may change is the owner's decision.
+ */
+export function endNotShown(t: AnalyzedTrace): boolean {
+  if (t.events.some(isSplitter)) return false;
+  const end = lightEndOf(t);
+  if (t.endM === null || !end) return true;
+  return endDoubtOf(t, end, null) !== null || continuityOf(t, seenToM(t, end)) !== 'reaches';
+}
