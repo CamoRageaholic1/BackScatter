@@ -10,6 +10,9 @@ import { applyLabels } from '../src/trace/labels.js';
 import { DARK_BREAK_WARNING } from '../src/tools/finding.js';
 import { endDoubtAt, loneSpikePast } from '../src/trace/end-doubt.js';
 import { lastRunFloor, shownFlat } from '../src/trace/last-run-floor.js';
+import { grade } from '../src/span/grade.js';
+import { DEFAULT_PROFILE_ID, resolveProfile } from '../src/span/profiles.js';
+import { defineSpan } from '../src/span/span.js';
 import { parseSor } from '../src/sor/parse.js';
 import { writeSor } from '../src/sor/write.js';
 import { templateAnswer } from '../src/agent/deterministic.js';
@@ -17,6 +20,7 @@ import type { AnalyzedTrace } from '../src/contract.js';
 import { defaultDeps } from '../src/tools/deps.js';
 import { findFault } from '../src/tools/finding.js';
 import { analyzeBytes, getStored } from '../src/tools/service.js';
+import { gradeStored } from '../src/tools/workbench.js';
 import { testConfig, testCtx } from './service-doubles.js';
 
 const ctx = testCtx({}, defaultDeps(testConfig({})));
@@ -176,3 +180,37 @@ describe('fiber past an end at a reflection', () => {
   });
 });
 
+
+describe('a loss over its limit by less than its own noise is not graded', () => {
+  const noisy = (lossDb: number, floorDb: number, seed = 5) => read(shot({ fiberM: 20000, recordM: 60000, floorDb, seed, refl: 8, loss: (x) => (x > 12000 ? lossDb : 0) }));
+  const splice = (lossDb: number, lossSeDb: number) => ({ id: 'sor-7', source: 'sor' as const, index: 7, xM: 12000, type: 'nonreflective' as const, lossDb, lossSeDb, reflDb: null, saturated: false, attBeforeDbPerKm: 0.2, flags: [] });
+  it('the error follows the noise, and a quiet trace reads a loss well', () => {
+    const se = (floorDb: number) => noisy(1, floorDb).events.find((e) => e.type === 'nonreflective' && Math.abs(e.xM - 12000) < 300)?.lossSeDb;
+    const quiet = se(-50), loud = se(-32);
+    assert.ok(quiet !== undefined && quiet < 0.02, String(quiet));
+    assert.ok(loud === undefined || loud > 3 * quiet!, String(loud));
+  });
+  it('0.42 dB against 0.30: not graded at +/- 0.2 dB, FAIL at +/- 0.05 dB; 1 dB fails either way', () => {
+    const t = noisy(0, -50), p = resolveProfile(DEFAULT_PROFILE_ID);
+    const all = (lossDb: number, lossSeDb: number) => {
+      const v = { ...t, events: [...t.events, splice(lossDb, lossSeDb)].sort((a, b) => a.xM - b.xM) };
+      return grade(v, defineSpan(v, {}), p, 1550);
+    };
+    const check = (lossDb: number, lossSeDb: number) => all(lossDb, lossSeDb).checks.find((c) => c.eventId === 'sor-7' && c.name === 'splice loss')!;
+    // (a reading over the limit is never a PASS of the fiber)
+    const g = all(0.42, 0.1);
+    assert.deepEqual([g.pass, g.notGraded], [false, true]); assert.match(g.summary, /^NOT GRADED/);
+    const open = check(0.42, 0.1);
+    assert.equal(open.pass, null); assert.match(open.why, /too noisy to grade; use more averaging or a longer pulse/);
+    assert.equal(check(0.42, 0.025).pass, false);
+    assert.equal(check(1, 0.1).pass, false);
+    assert.equal(check(0.2, 0.1).pass, true);
+  });
+  it('a broken fiber fails however noisy a loss on it reads', async () => {
+    const { stored } = await analyzeBytes(ctx, shot({ fiberM: 20000, recordM: 60000, floorDb: -50, refl: 8 }), 'x.sor');
+    const e = splice(0.42, 0.1), v = { ...stored, trace: { ...stored.trace, events: [...stored.trace.events, e].sort((a, b) => a.xM - b.xM) } };
+    const whole = (await gradeStored(v, { expected_length_m: 20000 })).grade, broken = (await gradeStored(v, { expected_length_m: 30000 })).grade;
+    assert.deepEqual([whole.continuity, whole.pass, whole.notGraded], ['reaches', false, true], whole.summary);
+    assert.deepEqual([broken.continuity, broken.pass, broken.notGraded], ['break', false, undefined], broken.summary);
+  });
+});

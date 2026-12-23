@@ -38,6 +38,8 @@ export interface Check {
   xM?: number;
   /** where the limit comes from */
   source?: string;
+  /** over the limit by less than the noise of the reading: not graded, and the fiber is no PASS */
+  tooNoisy?: true;
 }
 
 export type GradedAs = 'connector' | 'reference-connector' | 'splice' | 'mechanical-splice' | 'bend' | 'splitter' | 'fault' | 'not-graded';
@@ -95,6 +97,10 @@ export interface GradeResult {
 
 const f1 = (v: number) => (Math.round(v * 10) / 10).toFixed(1);
 const f2 = (v: number) => v.toFixed(2);
+
+/** Over its limit by less than its own noise (2 standard errors): the reading cannot fail the fiber, and is not graded. */
+const tooNoisy = (value: number, limit: number, se: number | null | undefined): boolean => value > limit && typeof se === 'number' && value - limit < 2 * se;
+const TOO_NOISY = 'too noisy to grade; use more averaging or a longer pulse';
 
 const KIND_WORD: Record<ConnectorKind, string> = { upc: 'UPC', apc: 'APC', multimode: 'multimode' };
 
@@ -178,10 +184,11 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
         checks.push({ ...base, name: 'event loss', value: e.lossDb, limit: null, unit: 'dB', pass: null, why: `${where}${by}: a splitter (${f2(e.lossDb)} dB). ${profile.name} has no splitter loss, so it is not graded; add eventLossMaxDb.splitter to the job profile for the split ratio you installed.` });
         note(`Splitter at ${fm(e.xM)} not graded (no splitter loss in the profile).`);
       } else {
-        const pass = e.lossDb <= lim.limit.value + 1e-9;
-        const what = gAs === 'bend' ? `marked by hand as a bend: ${f2(e.lossDb)} dB is ${pass ? 'under' : 'over'} the ${f2(lim.limit.value)} dB splice limit${pass ? ', so it passes, but a bend is not planned plant: find it before it gets worse' : ', so the fiber fails as a bend (look for a tight radius, a crush or ice at that spot)'}`
+        const noisy = tooNoisy(e.lossDb, lim.limit.value, e.lossSeDb), pass = noisy ? null : e.lossDb <= lim.limit.value + 1e-9;
+        if (noisy) note(`Loss at ${fm(e.xM)} (${e.id}) not graded: ${TOO_NOISY}.`);
+        const what = noisy ? `${f2(e.lossDb)} dB reads over the ${f2(lim.limit.value)} dB ${lim.word} limit by less than the noise of the reading (+/- ${f2(2 * e.lossSeDb!)} dB): ${TOO_NOISY}` : gAs === 'bend' ? `marked by hand as a bend: ${f2(e.lossDb)} dB is ${pass ? 'under' : 'over'} the ${f2(lim.limit.value)} dB splice limit${pass ? ', so it passes, but a bend is not planned plant: find it before it gets worse' : ', so the fiber fails as a bend (look for a tight radius, a crush or ice at that spot)'}`
           : `${f2(e.lossDb)} dB ${pass ? 'is within' : 'is over'} the ${f2(lim.limit.value)} dB ${lim.word} limit${pass ? '' : gAs === 'connector' || gAs === 'reference-connector' ? ': inspect and clean both ends, then re-test' : ': re-splice it'}`;
-        checks.push({ ...base, name: gAs === 'bend' ? 'bend loss' : `${lim.word.split(' (')[0]} loss`, value: e.lossDb, limit: lim.limit.value, unit: 'dB', pass, source: src(lim.limit), why: `${where}${by}, graded as a ${gAs.replace('-', ' ')}: ${what}.${engineOnly}` });
+        checks.push({ ...base, name: gAs === 'bend' ? 'bend loss' : `${lim.word.split(' (')[0]} loss`, value: e.lossDb, limit: lim.limit.value, unit: 'dB', pass, ...(noisy ? { tooNoisy: true as const } : {}), source: src(lim.limit), why: `${where}${by}, graded as a ${gAs.replace('-', ' ')}: ${what}.${engineOnly}` });
       }
     }
 
@@ -293,9 +300,11 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
       // (the span runs on past the marked end: its loss would count the fall at the end of the fiber as loss on it)
       checks.push({ name: 'span loss vs budget', value: lossDb, limit: limitDb, unit: 'dB', pass: null, source: src(b.connectorDb), why: `The span runs past the OTDR's end marker, which this trace does not confirm as the end of the fiber, so its ${f2(lossDb)} dB is not graded against the ${f2(limitDb)} dB budget.` });
     } else {
-      const pass = lossDb <= limitDb + 1e-9;
-      checks.push({ name: 'span loss vs budget', value: lossDb, limit: limitDb, unit: 'dB', pass, source: src(b.connectorDb),
-        why: `Span loss ${f2(lossDb)} dB (${method}, ${ends}) ${pass ? 'is within' : 'is over'} the ${f2(limitDb)} dB budget (${km.toFixed(3)} km x ${f2(attL.value)} dB/km + ${nConn} connector(s) + ${nSpl} splice(s)${nSplit ? ` + ${nSplit} splitter(s)` : ''}; ${counts})${pass ? '' : ': find the events over their limits first; if none are, the fiber itself is lossy (bends, stress) or the as-built counts are wrong'}.` });
+      const se = span.loss.levelDb !== null ? span.loss.levelUncertaintyDb : null, noisy = tooNoisy(lossDb, limitDb, se);
+      if (noisy) note(`Span loss not graded: ${TOO_NOISY}.`);
+      const pass = noisy ? null : lossDb <= limitDb + 1e-9;
+      checks.push({ name: 'span loss vs budget', value: lossDb, limit: limitDb, unit: 'dB', pass, ...(noisy ? { tooNoisy: true as const } : {}), source: src(b.connectorDb),
+        why: noisy ? `Span loss ${f2(lossDb)} dB reads over the ${f2(limitDb)} dB budget by less than the noise of the reading (+/- ${f2(2 * se!)} dB): ${TOO_NOISY}.` : `Span loss ${f2(lossDb)} dB (${method}, ${ends}) ${pass ? 'is within' : 'is over'} the ${f2(limitDb)} dB budget (${km.toFixed(3)} km x ${f2(attL.value)} dB/km + ${nConn} connector(s) + ${nSpl} splice(s)${nSplit ? ` + ${nSplit} splitter(s)` : ''}; ${counts})${pass ? '' : ': find the events over their limits first; if none are, the fiber itself is lossy (bends, stress) or the as-built counts are wrong'}.` });
     }
     budget = { limitDb, lossDb, connectors: nConn, splices: nSpl, splitters: nSplit, steps };
   } else if (!b) {
@@ -339,14 +348,16 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
   const graded = checks.filter((c) => c.pass !== null);
   const failed = graded.filter((c) => c.pass === false);
   // Nothing graded is not a pass: "PASS: 0 checks" would tell a tech a fiber is good on no evidence.
-  const notGraded = graded.length === 0;
+  // A loss that reads over its limit, but too noisy to fail on, is no pass either.
+  const open = failed.length === 0 ? checks.filter((c) => c.tooNoisy) : [];
+  const notGraded = graded.length === 0 || open.length > 0;
   const pass = !notGraded && failed.length === 0;
-  const reasons = notGraded
+  const reasons = open.length ? open.map((c) => c.why) : notGraded
     ? [`No check could be graded against ${profile.name} at ${lam} nm (${checks.length ? 'every check lacked a value or a limit' : 'no limits at this wavelength and no events in the span'}${notes.length ? `; ${notes.length} note(s)` : ''}): the fiber is not graded.`]
     : pass
     ? [`All ${graded.length} graded checks pass against ${profile.name} at ${lam} nm${notes.length ? ` (${notes.length} note(s): some items were not graded)` : ''}.`]
     : failed.map((c) => c.why);
-  const summary = notGraded
+  const summary = open.length ? `NOT GRADED (${profile.name}): ${open.length} loss reading${open.length > 1 ? 's' : ''} over the limit, but ${TOO_NOISY}.` : notGraded
     ? `NOT GRADED: no check could be graded against ${profile.name} at ${lam} nm.`
     : pass
     ? `PASS: ${graded.length} checks against ${profile.name} at ${lam} nm.`

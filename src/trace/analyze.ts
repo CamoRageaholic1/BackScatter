@@ -10,6 +10,7 @@
  */
 import { beforeFlatM, lastLightM } from './last-fall.js';
 import { endDoubtAt, loneSpikePast } from './end-doubt.js';
+import { lossNoiseDb } from './loss-noise.js';
 import type { AnalyzedTrace, FaultPick, SorFile, SorKeyEvent, SorWriteInput, TraceEvent, TraceEventType } from '../contract.js';
 import { BSEngine } from '../engine.js';
 import { atLambdaInClass, BSC_PLAUSIBLE_DB, MM_CABLED_MAX_ATT_DBKM, MM_OTDR_BSC_DB, MULTIMODE_FIBER, wavelengthClass } from './fiber.js';
@@ -2233,12 +2234,21 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
     }
   }
   if (res.levels.floorFromLastRun) out.floorFromLastRun = true;
+  // How well each loss can be read on this trace (loss-noise.ts): the grade never fails one over its limit by less.
+  if (!outOfWork) {
+    const s = { trace: res.trace, n: res.n - res.levels.padSamples, dx: res.dx, x0M: res.x0M, pulseWidthM: res.pulseWidthM, maxDbKm: fiberSlope.maxDbKm, nominalDbKm: fiberSlope.nominalDbKm };
+    out.events.forEach((e, i) => {
+      if (e.lossDb === null || e.type === 'end' || e.type === 'front') return;
+      const se = lossNoiseDb(s, e.xM, out.events[i - 1]?.xM ?? res.x0M, out.events[i + 1]?.xM ?? Infinity);
+      if (se !== null) e.lossSeDb = se;
+    });
+  }
   // What the samples say against the end as a break (end-doubt.ts); continuity.ts reads both. Adds no event and moves none.
   const doubted = lightEndOf(out);
   if (doubted && !outOfWork) {
     const s = { trace: res.trace, n: res.n - res.levels.padSamples, dx: res.dx, x0M: res.x0M, pulseWidthM: res.pulseWidthM, maxDbKm: fiberSlope.maxDbKm, nominalDbKm: fiberSlope.nominalDbKm };
     const dark = endIsDark(doubted), marked = res.levels.padSamples > 0 && sEv.some((e) => (e.type === 'end' || e.flags.includes('otdr-end-marker')) && Math.abs(e.xM - doubted.xM) <= Math.max(W, 4 * dx));
-    const why = endDoubtAt(s, doubted.xM, dark, marked, out.endTail && Math.abs(out.endTail.reflectionM - doubted.xM) <= Math.max(4 * W, 50) ? out.endTail.tailEndM : doubted.xM);
+    const why = endDoubtAt(s, doubted.xM, dark, marked, out.endTail && Math.abs(out.endTail.reflectionM - doubted.xM) <= Math.max(4 * W, 50) ? out.endTail.tailEndM : doubted.xM, seenToM(out, doubted));
     if (why) out.endDoubt = { endM: doubted.xM, why };
     const spike = dark ? loneSpikePast(s, doubted.xM) : null;
     if (spike !== null && !isEcho(spike, spike)) out.spikePastEnd = { endM: doubted.xM, xM: spike };
