@@ -120,14 +120,20 @@ describe('a short clipped floor after a break, whatever its clip level is called
     const events: Marks = [{ distanceM: o.len, spliceLossDb: 0, reflectanceDb: null, slopeDbPerKm: 0.2, isEnd: true, kind: 'nonreflective' }];
     return analyzeTrace(parseSor(writeSor({ wavelengthNm: 1550, pulseNs: o.pulseNs, groupIndex: 1.4682, backscatterCoefDb: -81.9, spacingM: o.dx, samplesDb: y, averagingTimeS: 30, events })), { keepResult: true });
   };
-  it('80 samples of it in 40,000: too few at the clip level to name it (as proof 3:4072)', () => {
-    const wrong: string[] = [];
+  // Accepted (the lead, 2026-12-22): this is a real break, and it can read cannot tell. The samples come back to one lowest value, as a
+  // clipped floor does, but reading that as a floor made healthy fibers read break in the middle, which is worse. It must
+  // still name the drop, and never read reaches.
+  it('80 samples of it in 40,000: too few at the clip level to name it (as proof 3:4072): break or cannot tell at the drop', () => {
+    let cannot = 0;
     for (let seed = 1; seed <= 10; seed++) {
       const t = shot({ pulseNs: 300, dx: 1.65, len: 66000, floorN: 80, snrDb: 7.5, clip: 0.5, avg: 8, seed });
       assert.equal((t as unknown as { result: { levels: { floorClipDb: number | null } } }).result.levels.floorClipDb, null);
-      if (continuityOf(t, 70000) !== 'break') wrong.push(`${seed} ${show(t)}`);
+      const c = continuityOf(t, 70000), end = t.events.filter((e) => e.type === 'end').at(-1)!;
+      assert.notEqual(c, 'reaches', `${seed} ${show(t)}`);
+      assert.ok(Math.abs(end.xM - 66000) < 31, `${seed} ${show(t)}`);
+      if (c === 'cannot_tell') { cannot++; assert.ok(end.flags.includes('quiet-after-drop'), `${seed} ${show(t)}`); }
     }
-    assert.deepEqual(wrong, []);
+    assert.ok(cannot > 0, 'none reads cannot tell any more: ask for break again here');
   });
   it('30 samples of it at 10 us and 211 m spacing: fewer than a noise window (as proof 3:1712)', () => {
     const wrong: string[] = [];

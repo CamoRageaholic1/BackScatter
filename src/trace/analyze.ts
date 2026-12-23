@@ -1086,7 +1086,8 @@ function afterDrop(res: SorEngineResult, fiber: FiberSlope, x: number, n: number
 /**
  * The samples after an end at display x never come down to a floor before the record ends: a drop of END_STEP_DB or more
  * to samples that are quiet to the last one (not noisy, where a spread without FLOOR_NOISE_MIN_DB of sample noise is a
- * step, such as a gainer, and not at a clip level, known or returned to again and again), with noise that fits light that lost that
+ * step, such as a gainer, and not at a known clip level; one the samples only return to, returnsToClip, is not enough here: it
+ * made healthy fibers read break), with noise that fits light that lost that
  * much (10^(s/5) times the noise before the drop, within FLOOR_NOISE_JUMP above it and FITS_LIGHT below it, the lower
  * bound only where the noise before is over the format's own steps), and neither falling faster than fiber can (a
  * reflection's tail) nor shown flat. That is what faint light past a splitter looks like. No fall to the floor is on the
@@ -1101,7 +1102,7 @@ function quietPast(res: SorEngineResult, fiber: FiberSlope, x: number): boolean 
   const m = n - i0, before = sampleNoise(res, b0, b1), after = sampleNoise(res, i0, n);
   if (before === null || after === null) return false;
   const step = median(res.trace, b0, b1) - median(res.trace, i0, n), grown = 10 ** (step / 5) * before;
-  if (step < END_STEP_DB || after > NOISE_SPREAD_DB || (after > FLOOR_NOISE_MIN_DB && noisy(res, i0, n)) || clipped(res, i0, n) || returnsToClip(res, i0, n)) return false;
+  if (step < END_STEP_DB || after > NOISE_SPREAD_DB || (after > FLOOR_NOISE_MIN_DB && noisy(res, i0, n)) || clipped(res, i0, n)) return false;
   if (after > FLOOR_NOISE_JUMP * grown || (before > 2 * SAMPLE_NOISE_MIN_DB && after < grown / FITS_LIGHT)) return false;
   const q = Math.floor(m / 3), fall = median(res.trace, i0, i0 + q) - median(res.trace, n - q, n), dist = (m - q) * dx;
   const err = 3 * Math.SQRT2 * 1.2533 * after / Math.sqrt(q);
