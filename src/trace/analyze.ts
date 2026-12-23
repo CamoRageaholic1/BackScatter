@@ -1533,7 +1533,7 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
   const proof = proof0 && heldAt! < proof0.toM ? { toM: heldAt!, atM: Math.min(proof0.atM, heldAt!) } : proof0, provenTo = proof?.toM ?? null;
   // (an event coded non-reflective whose number is no placeholder: what the samples show there, reflection.ts)
   for (const e of sEv) if (e.flags.includes(REFLECTION_UNCLEAR)) {
-    const peak = peakInSamples(fallSamples, e.xM, heightOfReflection(e.reflDb!, res.settings.bsc, res.settings.pulseNs / (res.rx?.peakFactor || 1)), [...sEv, ...eEv].filter((o) => o !== e && reflectionOf(o) === 'yes').map((o) => o.xM));
+    const peak = peakInSamples(fallSamples, e.xM, heightOfReflection(e.reflDb!, res.settings.bsc, res.settings.pulseNs / (res.rx?.peakFactor || 1)), e.lossDb ?? 0, [...sEv, ...eEv].filter((o) => o !== e && reflectionOf(o) === 'yes').map((o) => o.xM));
     if (peak !== null) e.flags = [...e.flags.filter((f) => f !== REFLECTION_UNCLEAR), ...(peak ? [] : [NO_REFLECTION])];
   }
   let endTail: AnalyzedTrace['endTail'];

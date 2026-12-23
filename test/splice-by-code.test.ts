@@ -85,6 +85,12 @@ describe('the code says non-reflective, the number says a reflection (above -60 
     assert.equal(g.events.find((x) => x.eventId === f.e.id)!.gradedAs, 'connector');
     assert.equal(word(g), 'PASS', g.summary);
   });
+  it('a peak no higher than the event\'s own loss is hidden by it: not proven absent, so not graded and no FAIL', async () => {
+    for (const loss of [0.46, 0.7]) for (const seed of [1, 2]) {
+      const g = await (await open({ loss, refl: -58, peak: -58, pulseNs: 1000, seed })).grade(LEN);
+      assert.equal(word(g), 'NOT GRADED', `${loss}: ${g.summary}`);
+    }
+  });
   it('the samples show that there is none: a splice', async () => {
     const g = await (await open({ loss: 0.5, refl: -45 })).grade(LEN);
     assert.equal(word(g), 'FAIL', g.summary);

@@ -43,9 +43,9 @@ const CLEAR_SD = 5, LEAST_DB = 0.1;
 /**
  * Whether the samples show the reflection of heightDb the number claims at xM: true, false (a peak of that height would stand clear of
  * the noise, and there is none), or null where it cannot be told: too low for the noise, too little fiber before it, or another
- * reflection so close that its peak or tail is in the way.
+ * reflection so close that its peak or tail is in the way, or an event whose own loss (lossDb) hides so small a peak.
  */
-export function peakInSamples(s: FallSamples, xM: number, heightDb: number, reflectionsM: readonly number[]): boolean | null {
+export function peakInSamples(s: FallSamples, xM: number, heightDb: number, lossDb: number, reflectionsM: readonly number[]): boolean | null {
   const W = s.pulseWidthM, at = (m: number) => Math.round((m - s.x0M) / s.dx), w = Math.max(2, Math.round(W / s.dx));
   // (one within a pulse width is this very reflection, as the other list has it)
   if (reflectionsM.some((r) => { const d = Math.abs(r - xM); return d > W + 2 * s.dx && d < 4 * W + 4 * s.dx; })) return null;
@@ -62,5 +62,6 @@ export function peakInSamples(s: FallSamples, xM: number, heightDb: number, refl
     for (let j = top; j <= Math.min(s.n - 1, top + 4 * w + 8); j++) if (y[j] < base + height / 2) return true;
     return null;
   }
-  return heightDb / 2 >= clear ? false : null;
+  // (the light behind the event is lower by its loss, and that takes as much off the peak: what is left has to be clear, or nothing is proven)
+  return (heightDb - Math.max(0, lossDb)) / 2 >= clear ? false : null;
 }
