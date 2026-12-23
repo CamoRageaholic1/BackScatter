@@ -7,7 +7,7 @@ import type { StoredTrace } from '../store.js';
 import { farRangeWords, noEventText, pointRange, recordShortOf, type FaultFinding } from './finding.js';
 import { fmtDist, reunitText } from '../units.js';
 import { cleanList, cleanText, round, untrustedBlock } from './sanitize.js';
-import { endDoubtOf, lastSampleOf, noEndShortfall, endAllowance, hiddenShortfall, lightEndOf, notSeenOnTrace, proofShortfall, recordEndOf, recordEndsLit, seenToM, shortWithinRecords, unresolvedShortfall, reachesByReflectionAlone } from '../trace/continuity.js';
+import { endDoubtOf, lastSampleOf, noEndShortfall, hiddenShortfall, lightEndOf, notSeenOnTrace, proofShortfall, recordEndOf, recordEndsLit, seenToM, shortWithinRecords, unresolvedShortfall, reachesByReflectionAlone } from '../trace/continuity.js';
 
 export const MAX_EVENTS = 24;
 
