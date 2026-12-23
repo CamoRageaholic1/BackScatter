@@ -29,8 +29,8 @@ import { allEvents, findEvent, getStored, launchOf, NO_CLEAR_FAULT, refinePick, 
 import type { ServiceCtx } from './types.js';
 import { currentUnits, fmtDist, reunitText } from '../units.js';
 import { markedPastLightM, darkBreak, unclearBreak, endDoubtOf, lastSampleOf, noEndShortfall, analysisStopped, atEndOfRecord, recordEndsLit, continuityOf, continuityOfEnd, endAllowance, endInterval, latestEndM, reachesByReflectionAlone, splitterBeforeEnd, endUnconfirmed, hiddenShortfall, proofShortfall, lightEndOf, notSeenOnTrace, seenToM, traceEndOf, unresolvedShortfall, type Continuity } from '../trace/continuity.js';
-import { NO_CLEAR_FAULT_WHY } from '../trace/analyze.js';
-import { unreadIn } from '../span/grade.js';
+import { NO_CLEAR_FAULT_WHY, NO_END_NO_FAULT_WHY } from '../trace/analyze.js';
+import { gradeSays, type GradeSays } from '../span/grade.js';
 import { gradeStored, qualityOf } from './workbench.js';
 import { DIG_SAFE_LINE } from '../report/text.js';
 import { runSampleJob, type GainerReading, type GainersJob } from './measure-job.js';
@@ -203,12 +203,12 @@ function checkExpected(v: number | undefined): number | null {
 async function around(stored: StoredTrace, expectedLengthM: number | null, expectedEndM: number | null) {
   let grade: FaultFinding['grade'] = null;
   let checks: GradeCheck[] = [];
-  let unread: ReturnType<typeof unreadIn> = null;
+  let says: GradeSays | null = null;
   try {
     const g = await gradeStored(stored, expectedLengthM !== null ? { expected_length_m: expectedLengthM } : {});
     // nothing graded: no verdict (null), as when the trace cannot be graded at all; the ends-short check still applies
     grade = g.grade.notGraded ? null : { pass: g.grade.pass, profile: g.grade.profile.name, summary: cleanText(g.grade.summary, 300) };
-    unread = unreadIn(g.grade);
+    says = gradeSays(g.grade);
     checks = g.grade.events.flatMap((e) => e.checks.map((c) => ({ ...c, eventId: c.eventId ?? e.eventId })));
   } catch {
     grade = null;
@@ -221,7 +221,7 @@ async function around(stored: StoredTrace, expectedLengthM: number | null, expec
   } catch {
     quality = null;
   }
-  return { grade, quality, checks, unread };
+  return { grade, quality, checks, says };
 }
 
 type GradeCheck = { name: string; value: number | null; limit: number | null; pass: boolean | null; eventId?: string };
@@ -601,7 +601,7 @@ function launchWarning(stored: StoredTrace): string | null {
  * 811 line (fixed text, after the cap, so no step pushes it out): every answer gives a place along the fiber, and the duty to
  * call before digging is the excavator's, so it travels with the answer to /v1/ask, the MCP tools, the CLI and the page.
  */
-export function nextStepsFor(f: Pick<FaultFinding, 'stored' | 'point' | 'fault' | 'quality' | 'expectedLengthM' | 'confidence' | 'outcome'>, lowSignal = false, gainer = false, unresolved = false, noEnd = false, shortRecord = false, doubted = false, unread: ReturnType<typeof unreadIn> = null): string[] {
+export function nextStepsFor(f: Pick<FaultFinding, 'stored' | 'point' | 'fault' | 'quality' | 'expectedLengthM' | 'confidence' | 'outcome'>, lowSignal = false, gainer = false, unresolved = false, noEnd = false, shortRecord = false, doubted = false, says: GradeSays | null = null): string[] {
   const e = f.point.event;
   if (f.outcome === 'no_event') {
     const t = f.stored.trace, len = f.expectedLengthM;
@@ -641,8 +641,8 @@ export function nextStepsFor(f: Pick<FaultFinding, 'stored' | 'point' | 'fault' 
     else steps.push('The trace fades into the noise before the expected far end: shoot again with a longer pulse or more averaging before calling it a break.');
     steps.push('Shoot the fiber from the far end too: the two distances should add up to the fiber length.');
   } else if (e.type === 'end') {
-    // (a loss nobody read: this trace cannot send the tech to the far end as if the fiber were good)
-    if (unread) steps.push(`No break found, but ${unread.what}. ${unread.step}`);
+    // (the grade names a fault or a doubt: this trace cannot send the tech to the far end as if the fiber were good)
+    if (says) steps.push(says.step);
     else steps.push('No break found. If service is still down, check the far-end equipment and connection, the other wavelength, and the connectors at both ends.');
   } else if (e.type === 'launch' || (f.point.launchM > 0 && Math.abs(e.xM - f.point.launchM) < 1)) {
     steps.push('Clean and scope the FDP port and the jumper at the launch end first, then shoot again.');
@@ -662,6 +662,9 @@ export function nextStepsFor(f: Pick<FaultFinding, 'stored' | 'point' | 'fault' 
   return [...cleanList(steps, 5, 300), DIG_SAFE_LINE];
 }
 
+/** The note on the largest event of a fiber that reaches (refinePick in service.ts). */
+const LARGEST_LOSS = / and no event reaches 0\.5 dB; this is the largest loss \((\d+\.\d+ dB)\)\./;
+
 /** The one-shot answer: the deterministic fault pick, along the fiber. */
 export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<FaultFinding> {
   const stored = a.stored ?? (await getStored(ctx, a.traceId));
@@ -675,15 +678,20 @@ export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<Faul
   const fault = { ...pick.fault };
   const point = pointOf(stored, fault.event, expectedEndM);
   const around0 = await around(stored, expectedLengthM, expectedEndM);
-  const quality = around0.quality, unread = around0.unread;
-  // (words only: "no clear fault" is no answer where the grade names a loss or a reflection that nobody read)
-  if (unread) {
-    const but = `but ${unread.what}, so this trace cannot say there is no fault.`;
-    pick.notes = pick.notes.map((n) => n.replace(NO_CLEAR_FAULT, `and no event in the list reaches 0.15 dB, ${but}`));
-    fault.why = fault.why.replace(NO_CLEAR_FAULT_WHY, `No event in the list before the far end comes near the connector / splice limits, ${but}`);
-  }
+  const quality = around0.quality, says = around0.says;
   const concern = concernOf(fault.event, around0.checks);
   const outcome = outcomeOf(t, fault.event, expectedEndM, concern);
+  // (words only: "no clear fault" is no answer where the grade of the same trace names a fault or a doubt)
+  if (says) {
+    const inList = (x: string) => (says.unread ? `${x}, but ${says.unread}, so this trace cannot say there is no fault.` : null);
+    pick.notes = pick.notes.map((n) => n.replace(` ${NO_CLEAR_FAULT}`, () => (inList(' and no event in the list reaches 0.15 dB') ?? `. ${says.says}`))
+      // ("reaches the far end" beside "the far end is not confirmed": the grade's sentence stands alone)
+      .replace(/^The fiber reaches the far end\. (?=The fiber is not graded: the far end is not confirmed)/, ''));
+    // (the largest loss under 0.5 dB, itself under its limit: the page reads that note as "no fault found")
+    if (!concern) pick.notes = pick.notes.map((n) => n.replace(LARGEST_LOSS, (_, db: string) => `. ${says.says} The event named here reads ${db}.`));
+    fault.why = fault.why.replace(NO_CLEAR_FAULT_WHY, () => inList('No event in the list before the far end comes near the connector / splice limits') ?? says.says)
+      .replace(NO_END_NO_FAULT_WHY, () => `No end of the fiber was found. ${says.says}`);
+  }
   const grade = noPassWithoutReaching(t, expectedEndM, outcome, continuityGrade(t, fault.event, expectedEndM, around0.grade, point));
   const gc = await possibleGainers(ctx, stored, fault.event);
   const gainers = gc.gainers;
@@ -711,7 +719,7 @@ export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<Faul
   const end = lightEnd(t);
   return {
     stored, outcome, concern, fiberEndPastLaunchM: end ? (continuityAt(t, expectedEndM) === 'cannot_tell' ? seenTo(t, end) : end.xM) - launchM : null, reachesExpected: reaches(t, expectedEndM), continuity: continuityAt(t, expectedEndM), how: 'find_fault', fault, point, alternatives, grade, quality,
-    nextSteps: nextStepsFor(base, pick.lowSignal, gainers.length > 0, !!(unresolvedShortfall(t, expectedEndM) || hiddenShortfall(t, expectedEndM) || proofShortfall(t, expectedEndM)), !!noEndShortfall(t, expectedEndM), recordShortOf(t, expectedEndM), doubtedShort(t, expectedEndM) !== null, around0.unread), warnings, confidence, expectedLengthM, labeled: labelsNote(t),
+    nextSteps: nextStepsFor(base, pick.lowSignal, gainers.length > 0, !!(unresolvedShortfall(t, expectedEndM) || hiddenShortfall(t, expectedEndM) || proofShortfall(t, expectedEndM)), !!noEndShortfall(t, expectedEndM), recordShortOf(t, expectedEndM), doubtedShort(t, expectedEndM) !== null, around0.says), warnings, confidence, expectedLengthM, labeled: labelsNote(t),
   };
 }
 
@@ -765,6 +773,6 @@ export async function describeEvent(ctx: ServiceCtx, a: { traceId: string; event
   const end = lightEnd(t);
   return {
     stored, outcome, concern, fiberEndPastLaunchM: end ? (continuityAt(t, expectedEndM) === 'cannot_tell' ? seenTo(t, end) : end.xM) - launchM : null, reachesExpected: reaches(t, expectedEndM), continuity: continuityAt(t, expectedEndM), how: 'describe_event', fault, point, alternatives, grade, quality,
-    nextSteps: nextStepsFor(base, false, gainers.length > 0, !!(unresolvedShortfall(t, expectedEndM) || hiddenShortfall(t, expectedEndM) || proofShortfall(t, expectedEndM)), !!noEndShortfall(t, expectedEndM), recordShortOf(t, expectedEndM), doubtedShort(t, expectedEndM) !== null, around0.unread), warnings, confidence, expectedLengthM, labeled: labelsNote(t),
+    nextSteps: nextStepsFor(base, false, gainers.length > 0, !!(unresolvedShortfall(t, expectedEndM) || hiddenShortfall(t, expectedEndM) || proofShortfall(t, expectedEndM)), !!noEndShortfall(t, expectedEndM), recordShortOf(t, expectedEndM), doubtedShort(t, expectedEndM) !== null, around0.says), warnings, confidence, expectedLengthM, labeled: labelsNote(t),
   };
 }

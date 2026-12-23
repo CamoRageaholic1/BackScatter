@@ -1,12 +1,13 @@
 /**
- * "No clear fault" is no answer where the grade names a loss or a reflection that nobody read: /v1/ask, MCP and the page say what
- * was not read and what to do. Words only: the outcome and the confidence are those of the healthy fiber. Simulated records only.
+ * "No clear fault" is said only when the grade of the same trace names no fault and no doubt: else /v1/ask, MCP and the page give
+ * the grade's first reason and what to do. Words only: the outcome and the confidence stay. Simulated records only.
  */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { buildApp } from '../src/http/app.js';
 import { simShot } from '../src/multi/sim.js';
 import { writeSor } from '../src/sor/write.js';
+import { gradeSays } from '../src/span/grade.js';
 import { defaultDeps } from '../src/tools/deps.js';
 import { findFault } from '../src/tools/finding.js';
 import { analyzeBytes } from '../src/tools/service.js';
@@ -90,13 +91,15 @@ describe('a loss nobody read is no "no clear fault"', () => {
   });
 });
 
-describe('the same for a loss or a reflection in no list (the grade\'s own sentence is read)', () => {
-  const found = async (more: object) => {
+describe('the general rule, over what the grade can say', () => {
+  const found = async (more: object, wavelength = 1550) => {
     const ctx = testCtx({}, defaultDeps(testConfig({})));
-    const st = (await analyzeBytes(ctx, simShot({ elements: [{ t: 'fiber', len: 5000 }, { t: 'end', refl: -45 }] }, { lambda: 1550, pulseNs: 100, seed: 4 }).bytes, 'r.sor')).stored;
-    return findFault(ctx, { traceId: st.id, expectedLengthM: 5000, stored: { ...st, trace: { ...st.trace, ...more } } });
+    const st = (await analyzeBytes(ctx, simShot({ elements: [{ t: 'fiber', len: 5000 }, { t: 'end', refl: -45 }] }, { lambda: wavelength, pulseNs: 100, seed: 4 }).bytes, 'r.sor')).stored;
+    const extra = typeof more === 'function' ? more(st.trace) : more;
+    return findFault(ctx, { traceId: st.id, expectedLengthM: 5000, stored: { ...st, trace: { ...st.trace, ...extra } } });
   };
-  it('names it, with the outcome and the confidence of the fiber without it', async () => {
+  const said = (f: Awaited<ReturnType<typeof found>>) => [...f.warnings, ...f.nextSteps, f.fault.why].join(' ');
+  it('a loss or a reflection in no list: named, with the outcome and the confidence of the fiber without it', async () => {
     const plain = await found({});
     assert.match(plain.warnings.join(' '), CLEAR);
     for (const [more, what, step] of [
@@ -106,8 +109,35 @@ describe('the same for a loss or a reflection in no list (the grade\'s own sente
       const f = await found(more);
       assert.match(f.warnings.join(' '), what);
       assert.match(f.nextSteps[0], step);
-      assert.doesNotMatch([...f.warnings, ...f.nextSteps, f.fault.why].join(' '), CLEAR);
+      assert.doesNotMatch(said(f), CLEAR);
       assert.deepEqual([f.outcome, f.confidence, f.concern, f.continuity], [plain.outcome, plain.confidence, plain.concern, plain.continuity]);
     }
+  });
+  it('a FAIL: its first reason and place, never "no event reaches 0.15 dB"', async () => {
+    // (a -20 dB connector with no loss read: over the reflectance limit, and no loss to rank)
+    const f = await found((t: any) => ({ events: [...t.events, { ...t.events[t.events.length - 1], id: 'sor-9', source: 'sor', xM: 3000, type: 'reflective', lossDb: null, lossSeDb: undefined, reflDb: -20, saturated: false, flags: [] }].sort((a: any, b: any) => a.xM - b.xM) }));
+    assert.equal(f.grade?.pass, false);
+    assert.equal(f.outcome, 'reaches_expected');
+    assert.match(f.warnings.join(' '), /^The fiber reaches the far end\. The grade of this trace is FAIL: sor-9 at 3,000(\.0)? m: reflectance -20\.0 dB is above the -35\.0 dB UPC connector limit\./);
+    assert.match(f.nextSteps[0], /^No break found, but the grade is FAIL: sor-9 at 3,000(\.0)? m: .* limit\. A dirty, scratched or unmated end face/);
+    assert.doesNotMatch(said(f), /no clear fault|0\.15 dB|If service is still down/i);
+  });
+  it('no limits for the wavelength: said as that, without alarm, and the usual next step stays', async () => {
+    const f = await found({}, 1650);
+    assert.equal(f.grade, null);
+    assert.match(f.warnings.join(' '), /There are no attenuation limits for 1650 nm, so nothing was graded\./);
+    assert.match(f.nextSteps[0], /^No break found\. There are no attenuation limits for 1650 nm, so nothing was graded\. If service is still down, check/);
+    assert.doesNotMatch(said(f), /no clear fault|, but /i);
+  });
+  it('the words of every other reason, and none for a PASS', () => {
+    const g = (summary: string, reason: string, more: object = {}) => gradeSays({ pass: false, notGraded: true, summary, reasons: [reason], notes: [], ...more } as any);
+    assert.equal(gradeSays({ pass: true, summary: 'PASS', reasons: ['x'], notes: ['The loss at the OTDR\'s end marker, 1 m (a)'] } as any), null);
+    assert.deepEqual(g('NOT GRADED: the loss of the connector at 542.4 m (eng-2) could not be measured.', 'The loss of the connector at 542.4 m (eng-2) could not be measured: the trace beside it is too short. The fiber is not graded. Shoot again with a shorter pulse or from the far end.'), {
+      says: 'The fiber is not graded: the loss of the connector at 542.4 m (eng-2) could not be measured.',
+      step: 'No break found, but the fiber is not graded: the loss of the connector at 542.4 m (eng-2) could not be measured. Shoot again with a shorter pulse or from the far end.' });
+    assert.equal(g('NOT GRADED (P): 1 loss reading over the limit, but too noisy.', 'eng-2 at 506.4 m: connector loss 3.54 dB would be over the 0.75 dB limit. The trace past it can be the instrument recovering. Shoot again with a longer range.')!.says,
+      'The fiber is not graded: eng-2 at 506.4 m: connector loss 3.54 dB would be over the 0.75 dB limit.');
+    assert.equal(g('FAIL: 1 of 2', 'Span loss 1.28 dB (level method, without a (b) c) is over the 0.38 dB budget (0.957 km x 0.40 dB/km + 0 connector(s)): find the events first.', { notGraded: undefined })!.step,
+      'No break found, but the grade is FAIL: Span loss 1.28 dB (level method, without a (b) c) is over the 0.38 dB budget. Find the events first.');
   });
 });
