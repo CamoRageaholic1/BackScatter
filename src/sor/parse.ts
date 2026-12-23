@@ -17,6 +17,12 @@
 import type { SorBlockInfo, SorEventKind, SorEventOrigin, SorFile, SorKeyEvent } from '../contract.js';
 import { crc16CcittFalse, crc16Xmodem } from './crc.js';
 import { chooseTraceOffset } from './frame.js';
+import { undoTurnover } from './turnover.js';
+
+/** The same in the cable list, which other people read without the trace beside it. */
+export const SCALE_UNKNOWN_ROW = 'The distances of this file cannot be trusted: they can be ten times off, so no place is given for this fiber and it is not graded. Save the trace again from the OTDR, or shoot again with another OTDR.';
+/** The warning on a file whose sample spacing can be ten times off (SorFile.data.scaleUnknown), and the reason it is not graded. */
+export const SCALE_UNKNOWN = 'The scale of this trace is not known: its distances can be ten times off, because neither the sample spacing in this Noyes OFL250 file nor a tenth of it fits the range the file gives. So no event, no break and no end of the fiber is placed on it, and it is not graded. Do not use the distances on the plot. Save the trace again from the OTDR, or shoot again with another OTDR.';
 
 export class SorParseError extends Error {
   readonly offset: number | null;
@@ -474,18 +480,34 @@ export function parseSor(input: Uint8Array): SorFile {
   }
 
   // ───────── spacing, frame
+  let scaleUnknown = false;
   let spacingM = spacingToM(dataSpacing[0], ior);
   if (clean(supplier.mainframeId) === 'OFL250') {
-    spacingM *= 0.1; // old Noyes/AFL OFL250 firmware writes the spacing 10x too large (pyotdr does the same)
-    warn('Noyes OFL250 data spacing corrected by 1/10 (known firmware quirk)');
+    // pyotdr takes a tenth of the spacing for every OFL250 ("off by factor of 10"), without a file or a reason. Files of firmware v1.2.0
+    // are right as they are. The range the file gives decides; with no answer from it the file is kept, and nothing is placed on it.
+    const fits = (dx: number) => Math.abs((samplesDb.length * dx) / timeToM(arRaw, ior) - 1) <= 0.05;
+    if (!fits(spacingM) && !fits(spacingM / 10)) {
+      scaleUnknown = true;
+      warn(SCALE_UNKNOWN);
+    } else if (!fits(spacingM)) {
+      spacingM /= 10;
+      warn('Noyes OFL250 data spacing corrected by 1/10 (only then does the record fit the range in the file)');
+    }
   }
   if (!(spacingM > 0) || !Number.isFinite(spacingM)) throw new SorParseError(`data spacing ${dataSpacing[0]} gives no usable sample spacing`);
   if (spacingM > 1000) warn(`sample spacing of ${spacingM.toFixed(1)} m is not plausible`);
 
+  const pulseWidthM = (C_M_PER_US * 1e-3 * (pulseWidthsNs[0] || 0)) / (2 * ior);
+  // (a trace in segments has a scale for each, and none of those files is known to turn over)
+  const apart = Math.max(16, Math.ceil((8 * pulseWidthM) / spacingM));
+  if (traces.length === 1 && undoTurnover(samplesDb, (65536 * (traces[0].scale || 1000)) / 1e6, apart)) {
+    warn('The signal goes above 0 dB, which this file format cannot hold: there the OTDR stored it a full turn lower. Those samples were read as above 0 dB.');
+  }
+
   const userOffsetM = timeToM(general.userOffset, ior);
   const aoM = timeToM(acquisitionOffset, ior);
   const frame = chooseTraceOffset({
-    samplesDb, spacingM, events, pulseWidthM: (C_M_PER_US * 1e-3 * (pulseWidthsNs[0] || 0)) / (2 * ior), acquisitionOffsetM: aoM, userOffsetM,
+    samplesDb, spacingM, events, pulseWidthM, acquisitionOffsetM: aoM, userOffsetM, frontPanelOffsetM: timeToM(frontPanelOffset, ior),
   });
   for (const w of frame.warnings) warn(w);
 
@@ -521,6 +543,7 @@ export function parseSor(input: Uint8Array): SorFile {
     n: samplesDb.length,
     offsetM: frame.offsetM,
     offsetSource: frame.source,
+    ...(scaleUnknown ? { scaleUnknown: true as const } : {}),
   };
 
   return {
