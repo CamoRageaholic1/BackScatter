@@ -32,7 +32,7 @@ NOT GRADED is not a pass, and it is not a sign of a bad fiber. A break against t
   - No expected length was given, and the trace shows a reflection past the place taken for the end that is no echo: light gets past that place, so it can be a connector and not the end.
   - An event added by hand at a named place settles it: the fiber is then graded with that event.
   - A connector inside the fiber has no loss reading, also where the analysis wrote 0 dB because two events are too close together.
-  - The OTDR set its end mark on an event, the fiber goes on past it, and no loss was read there. This says nothing about the event itself, and a fiber with a good one reads NOT GRADED too. The answer names the place: add the event there by hand, and its loss is read and graded.
+  - The OTDR set its end mark on an event, the fiber goes on past it, and no loss was read there. This says nothing about the event itself, and a fiber with a good one reads NOT GRADED too. The answer names the place: shoot from the other end, or, well before the end of the fiber, add the event by hand.
   - The loss of a single-mode fiber reads below zero by more than its noise and more than a joint to other fiber can explain.
   - What is over a limit lies where the trace can be the instrument recovering from a strong reflection.
 - **An end that only the OTDR marks is called that.** Where the OTDR's list puts the end at a place this trace shows no light reaching, the answer now reads "The OTDR marks the end at ..., but this trace shows light only to ..." and gives no plus or minus, on the page, in the API, over MCP, on the command line and in the cable list. 2.4.0 said the light ends there. The outcome, the grade and the confidence are the same.
@@ -60,6 +60,10 @@ NOT GRADED is not a pass, and it is not a sign of a bad fiber. A break against t
 
 ### Known limits
 
+- **A bad fiber can still read PASS in three cases** ([docs/pass-fail.md](docs/pass-fail.md#known-limits) has them in full). **[PLACEHOLDER 2.4.1: the three counts from the candidate.]**
+  - A bad connector or splice shortly before the end of the fiber (up to 50 m or 20 pulse widths). Shoot from the other end, or use a shorter pulse.
+  - A bad connector 1 to 4 pulse widths after a listed splice. Use a shorter pulse, and look at the plot there.
+  - Without an expected length, a bad connector taken for the end of the fiber. Always enter the expected length.
 - A long pulse whose trace has already faded into noise by the end of its record can still read as a break, though the fiber goes on: seen on simulated 10 us shots, at low confidence. Set the range to 1.5 to 2 times the fiber length ([docs/pass-fail.md](docs/pass-fail.md#known-limits)).
 - **[PLACEHOLDER 2.4.1, splitters: the final numbers from the lead.]**
 
