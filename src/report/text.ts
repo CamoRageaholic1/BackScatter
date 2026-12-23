@@ -147,3 +147,6 @@ export function safeDownloadName(parts: unknown[], ext: string, fallback = 'repo
   if (!base) base = fallback;
   return `${base}.${e}`;
 }
+
+/** What a zero point set on the OTDR means for its readings: true for a whole launch cable, for a short cord before one, and for one that was never entered. */
+export const ZERO_POINT = 'that length is already taken off, launch cable beyond that point is still included';

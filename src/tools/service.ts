@@ -343,7 +343,7 @@ export function publicTrace(t: AnalyzedTrace): Omit<AnalyzedTrace, 'result'> {
       dateIso: cleanText(m.dateIso, 40),
     },
     warnings: cleanList((t.warnings ?? []).map(reunitText), 30, 300),
-    launch: { ...t.launch, note: cleanText(t.launch?.note ? reunitText(t.launch.note) : t.launch?.note, 200) },
+    launch: { ...t.launch, note: cleanText(t.launch?.note ? reunitText(t.launch.note) : t.launch?.note, 400) },
   };
 }
 

@@ -1365,7 +1365,7 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
   if (opts.launchM !== undefined && opts.launchM > 0) {
     launch = { detected: true, xM: opts.launchM, note: `Launch cable length given: ${fm(opts.launchM)}. Subtract it from display distances.` };
   } else if (uoM > 1) {
-    launch = { detected: true, xM: 0, note: `The OTDR was set with a ${fm(uoM)} user offset (launch cable compensation): display ${fm(0)} is the far end of the launch cable, so distances already start at the first connector of the fiber under test.` };
+    launch = { detected: true, xM: 0, note: `The OTDR was set with a ${fm(uoM)} user offset: display 0 is ${fm(uoM)} past the OTDR port. If ${fm(uoM)} is the length of your launch cable, distances already start at the first connector of the fiber under test; launch cable beyond ${fm(uoM)} is still included.` };
   } else {
     const fs = sor.eventSummary.fiberStartM;
     if (fs !== null && fs > Math.max(2 * W, 5) && fs < 5000) {
