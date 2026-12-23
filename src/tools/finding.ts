@@ -30,7 +30,7 @@ import type { ServiceCtx } from './types.js';
 import { currentUnits, fmtDist, reunitText } from '../units.js';
 import { markedPastLightM, darkBreak, unclearBreak, endDoubtOf, lastSampleOf, noEndShortfall, analysisStopped, atEndOfRecord, recordEndsLit, continuityOf, continuityOfEnd, endAllowance, endInterval, latestEndM, reachesPastBackscatter, splitterBeforeEnd, endUnconfirmed, hiddenShortfall, proofShortfall, lightEndOf, notSeenOnTrace, seenToM, traceEndOf, unresolvedShortfall, type Continuity } from '../trace/continuity.js';
 import { NO_CLEAR_FAULT_WHY, NO_END_NO_FAULT_WHY } from '../trace/analyze.js';
-import { gradeSays, type GradeSays } from '../span/grade.js';
+import { gradeSays, notHeldAgainst, type GradeSays } from '../span/grade.js';
 import { gradeStored, qualityOf } from './workbench.js';
 import { DIG_SAFE_LINE } from '../report/text.js';
 import { runSampleJob, type GainerReading, type GainersJob } from './measure-job.js';
@@ -80,6 +80,8 @@ export interface Concern {
   over: boolean;
   /** within the margin of the limit, on either side (loss: 0.05 dB or 10 %; reflectance: 1 dB) */
   marginal: boolean;
+  /** over the limit, but the grade does not hold it against the fiber: why, in a few words (the answer says this instead of the limit) */
+  notHeld?: string;
 }
 
 export interface FaultFinding {
@@ -204,10 +206,12 @@ async function around(stored: StoredTrace, expectedLengthM: number | null, expec
   let grade: FaultFinding['grade'] = null;
   let checks: GradeCheck[] = [];
   let says: GradeSays | null = null;
+  let graded: Awaited<ReturnType<typeof gradeStored>> | null = null;
   try {
     const g = await gradeStored(stored, expectedLengthM !== null ? { expected_length_m: expectedLengthM } : {});
     // nothing graded: no verdict (null), as when the trace cannot be graded at all; the ends-short check still applies
     grade = g.grade.notGraded ? null : { pass: g.grade.pass, profile: g.grade.profile.name, summary: cleanText(g.grade.summary, 300) };
+    graded = g;
     says = gradeSays(g.grade);
     checks = g.grade.events.flatMap((e) => e.checks.map((c) => ({ ...c, eventId: c.eventId ?? e.eventId })));
   } catch {
@@ -221,7 +225,12 @@ async function around(stored: StoredTrace, expectedLengthM: number | null, expec
   } catch {
     quality = null;
   }
-  return { grade, quality, checks, says };
+  // the event against its limits, in the words of this grade
+  const concernFor = (e: TraceEvent): Concern | null => {
+    const c = concernOf(e, checks), why = c?.over && graded ? notHeldAgainst(graded.grade, graded.span, e, c.check === 'reflectance' ? 'reflectance' : 'loss') : null;
+    return c && why ? { ...c, notHeld: why } : c;
+  };
+  return { grade, quality, checks, says, concernFor };
 }
 
 type GradeCheck = { name: string; value: number | null; limit: number | null; pass: boolean | null; eventId?: string };
@@ -679,7 +688,7 @@ export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<Faul
   const point = pointOf(stored, fault.event, expectedEndM);
   const around0 = await around(stored, expectedLengthM, expectedEndM);
   const quality = around0.quality, says = around0.says;
-  const concern = concernOf(fault.event, around0.checks);
+  const concern = around0.concernFor(fault.event);
   const outcome = outcomeOf(t, fault.event, expectedEndM, concern);
   // (words only: "no clear fault" is no answer where the grade of the same trace names a fault or a doubt)
   if (says) {
@@ -749,7 +758,7 @@ export async function describeEvent(ctx: ServiceCtx, a: { traceId: string; event
   const point = pointOf(stored, event, expectedEndM);
   const around0 = await around(stored, expectedLengthM, expectedEndM);
   const quality = around0.quality;
-  const concern = concernOf(event, around0.checks);
+  const concern = around0.concernFor(event);
   const outcome = outcomeOf(t, event, expectedEndM, concern);
   const grade = noPassWithoutReaching(t, expectedEndM, outcome, continuityGrade(t, event, expectedEndM, around0.grade, point));
   const lw = launchWarning(stored);

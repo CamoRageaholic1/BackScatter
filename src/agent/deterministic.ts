@@ -38,7 +38,7 @@ export function outcomeFrom(d: Record<string, unknown>): FindingOutcome | null {
 function concernFrom(d: Record<string, unknown>): AskFinding['concern'] {
   const c = d.concern as Record<string, unknown> | undefined;
   if (!c || (c.check !== 'event loss' && c.check !== 'reflectance') || typeof c.value !== 'number' || typeof c.limit !== 'number') return null;
-  return { check: c.check, value: c.value, limit: c.limit, over: c.over === true, marginal: c.marginal === true };
+  return { check: c.check, value: c.value, limit: c.limit, over: c.over === true, marginal: c.marginal === true, ...(typeof c.not_held === 'string' ? { not_held: c.not_held } : {}) };
 }
 
 /**
@@ -187,8 +187,10 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
       const fixed = (x: unknown, dp: number) => (typeof x === 'number' && Number.isFinite(x) ? x.toFixed(dp) : '?');
       const v = `${fixed(c.value, check === 'reflectance' ? 1 : 2)} dB`;
       const lim = `${fixed(c.limit, check === 'reflectance' ? 1 : 2)} dB`;
-      const rel = c.over === true ? (c.marginal === true ? `just over the ${lim} limit (marginal)` : `over the ${lim} limit`) : `close to the ${lim} limit (marginal)`;
-      return `${reached}${reached && byReflection ? byReflection.trim() + ' ' : ''}${notConfirmed}${c.marginal === true ? 'Marginal event' : 'Event of concern'}, not a break: ${what}, event ${id}, at ${at}. Its ${check} reads ${v}, ${rel}.`;
+      // (a reading the grade excused or did not check is never said to be over the limit)
+      const held = typeof c.not_held === 'string' ? c.not_held : null;
+      const rel = held ?? (c.over === true ? (c.marginal === true ? `just over the ${lim} limit (marginal)` : `over the ${lim} limit`) : `close to the ${lim} limit (marginal)`);
+      return `${reached}${reached && byReflection ? byReflection.trim() + ' ' : ''}${notConfirmed}${c.marginal === true && !held ? 'Marginal event' : 'Event of concern'}${held && !reached && /open end of the fiber|stretch ends at/.test(held) ? '' : ', not a break'}: ${what}, event ${id}, at ${at}. Its ${check} reads ${v}, ${rel}.`;
     }
     case 'marked_fault':
       return `Marked by hand as the fault: ${what}, event ${id}, at ${at}.`;

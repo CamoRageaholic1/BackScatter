@@ -153,7 +153,7 @@ export function compactFinding(f: FaultFinding): { summary: string; data: Record
     worst_quality_finding: f.quality,
     next_steps: f.nextSteps,
   };
-  if (f.concern) data.concern = { check: f.concern.check, value: round(f.concern.value, 2), limit: round(f.concern.limit, 2), over: f.concern.over, marginal: f.concern.marginal };
+  if (f.concern) data.concern = { check: f.concern.check, value: round(f.concern.value, 2), limit: round(f.concern.limit, 2), over: f.concern.over, marginal: f.concern.marginal, ...(f.concern.notHeld ? { not_held: f.concern.notHeld } : {}) };
   if (f.fiberEndPastLaunchM !== null) data.fiber_end_past_launch_m = round(f.fiberEndPastLaunchM, 1);
   if (f.expectedLengthM !== null) data.expected_length_m = round(f.expectedLengthM, 1);
   if (f.reachesExpected !== null) data.reaches_expected_length = f.reachesExpected;
