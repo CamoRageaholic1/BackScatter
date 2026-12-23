@@ -6,13 +6,29 @@ Entries are written by hand: nothing generates them from `git log` or the tag me
 
 ## [Unreleased]
 
+## [2.4.2] - 2026-12-23
+
+**Four errors that public sample files showed, all of them in 2.4.0 and 2.4.1 too. Grade such files again: an answer can change from PASS to FAIL, and distances can change.**
+
+**Upgrade note:** a stored trace is read again after a restart, so its answer can change for these files.
+
 ### Fixed
 
-- **Files of the Noyes OFL250 were read ten times too short.** The sample spacing in them was divided by ten for every file. Now it is divided only when the range in the file shows that it must be. When the range fits neither, the file is kept with a warning, and it is NOT GRADED: no event, break or end is placed on it, because every distance could be ten times off.
-- **The trace of some OTDRs stood about 10 m too far out** against the events in the same file (seen on a Noyes OFL250 and an Anritsu MT9085). These files give a front panel offset and no acquisition offset. It is used now when the reflections on the trace show that it counts, and a warning says so when they cannot show it.
-- **A signal above 0 dB was read as a hole near -65 dB** at the start of a trace. The file format cannot hold such a level, and the OTDR stores it a full turn lower. Those samples are read as above 0 dB now, with a warning. It hid bad splices on two long public traces. A true noise floor near -65 dB stays as it is.
+- **A splice is held to the splice limit, also when the OTDR writes a reflectance value for it.** Some OTDRs write such a value on events that they mark as not reflecting. The splice was then graded as a connector, with 0.75 dB in place of 0.30 dB, and a loss between the two could PASS. On 136 public sample files, 5 go from PASS to FAIL and 2 from NOT GRADED to FAIL when no length is entered; none becomes PASS. The same rule now holds in the grade, the answer, the cable list, the two-way average and the comparison with an older shot.
+  - A value of -60 dB or lower counts as no reflection. Above that, the trace itself decides. When it does not show which one it is, a loss over 0.30 and up to 0.75 dB is NOT GRADED, with the reason.
+  - A clear reflection that is cut off at the top of the scale is NOT GRADED, not failed as a splice.
+  - **The price: a good connector without a reflection, as an angled one (APC) often is, can FAIL now** when it loses more than 0.30 dB, because it looks the same as a splice. The reason says what to do: "If this is a connector (an angled one can show no reflection), label it Connector / patch: then up to 0.75 dB is allowed." Do not label a splice so: a bad one would pass.
+- **Files of the Noyes OFL250 are no longer read ten times too short.** The reader divided the distances of every such file by ten. Now it does so only when the range in the file shows that it must; when the range fits neither, the file is kept with a warning and is NOT GRADED: no event, break or end is placed on it, because every distance could be ten times off. In 3 of 5 public sample files that were read too short, NOT GRADED is now PASS. Each of these PASSes rests on the total loss only. **If you looked for damage at a distance from such a file, check the place again.**
+- **The trace of some files stood about 10 m too far out against the events in the same file** (seen on public sample files of two OTDR models). It is put right when the reflections on the trace show that it must be; when they cannot show it, a warning says so.
+- **A signal a little above 0 dB is no longer read as a hole near -65 dB.** The file format cannot hold such a level, and the OTDR stores it a full turn lower. Those samples are read as above 0 dB now, with a warning. The hole hid bad splices on two long public traces; we saw no wrong PASS from it. A true noise floor near -65 dB stays as it is.
+- **The cable list no longer cuts a reason in the middle, in the CSV and the PDF.** The CSV cut each reason at 200 characters and a fiber's reasons at 500 together, so what to do about a fault could be missing. The list names the first five failing places of a fiber; with more, it ends with "and N more: open this fiber". In the PDF, reasons that find no room are left out whole and counted the same way. The MCP tool `grade_trace` no longer cuts reasons and failed checks in the middle either.
+- **Grading a trace with very many events is fast again.** A trace with 1,000 events took about 40 ms to grade in 2.4.1, against 15 ms in 2.4.0; now it takes 17 ms (Node 22, one machine). The results are the same.
 
-**Upgrade note:** a stored trace is read again after a restart, so its answer can change for these files. Fibers graded before from such a file should be graded again.
+### Added
+
+- **API: `scaleUnknown: true` on the trace of a file whose scale is not known.** Adding an event by hand to it, or comparing it with another trace, is refused with `422 scale_unknown`.
+
+**Still open, to be fixed in 2.5.0** ([Known limits](docs/pass-fail.md#known-limits)): a `.sor` file exported from BackScatteR can grade differently from the original, so always grade the original; and on a file whose scale is not known, the cursors and the shot quality do not say so. The cases in which a bad fiber can still read PASS are open too.
 
 ## [2.4.1] - 2026-12-23
 
@@ -83,7 +99,7 @@ NOT GRADED is not a pass, and it is not a sign of a bad fiber. A break against t
 
 ### Known limits
 
-- **Two errors found on public sample files after the release, both also in 2.4.0, to be fixed in 2.4.2** ([docs/pass-fail.md](docs/pass-fail.md#known-limits)).
+- **Two errors found on public sample files after the release, both also in 2.4.0, fixed in 2.4.2** (above).
   - Some OTDRs write a reflectance value on splices that do not reflect. Then the splice is held to the connector limit, 0.75 dB in place of 0.30 dB, and can read PASS. Compare the splice losses with the limit yourself, and label such an event as `splice`: it is then held to the splice limit.
   - Files of the Noyes OFL250: the trace is read ten times too short, and a whole fiber can read as a break at about a tenth of the way. Do not use the distances of the trace for these files.
 - **A bad fiber can still read PASS in the cases below** ([docs/pass-fail.md](docs/pass-fail.md#known-limits) has them in full, with the counts).
