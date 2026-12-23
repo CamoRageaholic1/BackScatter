@@ -22,7 +22,7 @@ import { grade, MARKED_END_NOTE, type GradeOptions, type GradeResult } from '../
 import { DEFAULT_PROFILE_ID, listProfiles, ProfileError, resolveProfile, type ConnectorKind, modeForWavelength } from '../span/profiles.js';
 import { defineSpan, NoSpanError, SpanError, type Span } from '../span/span.js';
 import type { ManualEventRecord, StoredTrace } from '../store.js';
-import { continuityAt, endRange, farRangeWords, findFault, noEndSentence, pointRange } from './finding.js';
+import { continuityAt, endRange, farRangeWords, findFault, noEndSentence, noEventText, pointRange } from './finding.js';
 import { lightEndOf, recordEndsLit, seenToM, shortWithinRecords } from '../trace/continuity.js';
 import { cleanList, cleanText } from './sanitize.js';
 import { checkTraceId, getStored, launchOf, ServiceError, traceNotFound, viewOf } from './service.js';
@@ -614,7 +614,8 @@ export async function fiberFile(ctx: ServiceCtx, traceId: string, format: FiberF
       if (!(e instanceof ServiceError) || e.code !== 'no_fault') throw e;
       noFaultNote = 'No end of the light was found, so the expected length could not be checked.';
     }
-    const stretch = f && f.continuity === 'cannot_tell' ? pointRange(f.point) : null;
+    if (f?.outcome === 'no_event') noFaultNote = noEventText(t, f.continuity === 'reaches' ? f.expectedLengthM : null);
+    const stretch = f && f.outcome !== 'no_event' && f.continuity === 'cannot_tell' ? pointRange(f.point) : null;
     if (f && stretch) unsure = { eventId: f.fault.event.id, range: stretch, words: farRangeWords(f.point) };
     if (f && f.outcome === 'break' && f.grade && !f.grade.pass) brk = { eventId: f.fault.event.id, xM: f.fault.event.xM, summary: f.grade.summary, pastLaunchM: f.point.pastLaunchM, range: pointRange(f.point) };
   }

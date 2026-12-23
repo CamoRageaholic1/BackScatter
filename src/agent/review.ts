@@ -347,7 +347,7 @@ async function reviewIn(ctx: ServiceCtx, input: ReviewInput, opts: ReviewOptions
   } else {
     try {
       const f = await findFault(ctx, { traceId: stored.id, expectedLengthM: input.expectedLengthM, stored });
-      faultId = f.fault.event.id;
+      faultId = f.outcome === 'no_event' ? null : f.fault.event.id;
       verdict = f.grade ? (f.grade.pass ? 'pass' : 'fail') : null;
     } catch (err) {
       if (err instanceof ServiceError && err.status === 400) throw err;

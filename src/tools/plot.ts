@@ -31,7 +31,8 @@ export function plotInputOf(s: StoredTrace, faultId: string | null): PlotInput {
 /** The deterministic fault event id (find_fault, at the expected length when given), or null when there is none. */
 export async function deterministicFaultId(ctx: ServiceCtx, traceId: string, expectedLengthM?: number, stored?: StoredTrace): Promise<string | null> {
   try {
-    return (await findFault(ctx, { traceId, expectedLengthM, ...(stored ? { stored } : {}) })).fault.event.id;
+    const f = await findFault(ctx, { traceId, expectedLengthM, ...(stored ? { stored } : {}) });
+    return f.outcome === 'no_event' ? null : f.fault.event.id;
   } catch (e) {
     // a refusal to come back later (busy, rate limited) fails the picture: drawn without its fault line it would mislead
     if (e instanceof ServiceError && (e.status === 429 || e.status === 503)) throw e;

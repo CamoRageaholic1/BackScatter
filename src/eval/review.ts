@@ -355,7 +355,7 @@ async function liveEval(o: ReviewEvalOptions): Promise<ReviewEvalReport> {
         let verdict: 'pass' | 'fail' | null = null;
         try {
           const f = await findFault(ctx, { traceId: stored.id, expectedLengthM });
-          faultId = hidden.includes(f.fault.event.id) ? null : f.fault.event.id;
+          faultId = f.outcome === 'no_event' || hidden.includes(f.fault.event.id) ? null : f.fault.event.id;
           verdict = f.grade ? (f.grade.pass ? 'pass' : 'fail') : null;
         } catch {
           /* no context */

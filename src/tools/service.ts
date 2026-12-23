@@ -304,7 +304,9 @@ export async function getRaw(ctx: ServiceCtx, id: string): Promise<StoredTrace> 
 
 export function safePick(deps: Pick<Deps, 'pickFaultEvent'>, trace: AnalyzedTrace, prefer?: 'auto' | 'end' | 'largest-loss' | number): FaultPick | null {
   try {
-    return deps.pickFaultEvent(trace, { prefer: prefer ?? 'auto' });
+    const pick = deps.pickFaultEvent(trace, { prefer: prefer ?? 'auto' });
+    // (the port is where the shot starts, never a fault: with no event past it there is no pick)
+    return pick.event.type === 'front' ? null : pick;
   } catch {
     return null;
   }

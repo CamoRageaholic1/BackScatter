@@ -1528,7 +1528,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
         source: 'deterministic',
         deterministic_only: true,
       });
-      noteUsage(req, { ...traceDims(pinned), outcome: result.finding?.continuity ?? null });
+      noteUsage(req, { ...traceDims(pinned), outcome: result.finding?.continuity ?? result.continuity ?? null });
       const changed = changedWhileAnswering(pinned, now);
       return { ...result, ...(changed ? { warnings: [...result.warnings, changed] } : {}), expected_length_m: used ?? null };
     }
@@ -1618,7 +1618,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
         fallback: result.fallback,
       });
       // The model's name only when the provider was called: the configured name (never anything the model wrote).
-      noteUsage(req, { ...traceDims(pinned), outcome: result.finding?.continuity ?? null, aiModel: called ? config.ai.model : null });
+      noteUsage(req, { ...traceDims(pinned), outcome: result.finding?.continuity ?? result.continuity ?? null, aiModel: called ? config.ai.model : null });
       const changed = changedWhileAnswering(pinned, now);
       return { ...result, ...(changed ? { warnings: [...result.warnings, changed] } : {}), expected_length_m: expectedLengthM ?? null };
     });

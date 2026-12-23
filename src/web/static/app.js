@@ -1788,7 +1788,7 @@
     applyTrace(r);
     measCache = {};
     if (state.cur.a !== null) scheduleMeasure(0);
-    if (state.finding) autoFind(true);
+    if (state.finding || noEventAsk()) autoFind(true);
     if (gradeNow()) runGrade();
     loadQuality();
     renderResult();
@@ -1804,7 +1804,7 @@
   // With the AI off the answer is deterministic and quick: find it on load (and again after a label change).
   function autoFind(again) {
     if (!state.traceId || aiOn() || !canAsk()) return Promise.resolve();
-    if (again && !state.finding) return Promise.resolve();
+    if (again && !state.finding && !noEventAsk()) return Promise.resolve();
     // always deterministic: a find nobody pressed never reaches a model, even when the server turned the AI on since
     // this tab read its status (the Privacy text: data goes to the AI service only when you click Find the fault)
     return runAsk(true, true);
@@ -1872,6 +1872,8 @@
     if (!f || !state.trace || f.trace_id !== state.traceId) return null;
     return (state.trace.events || []).filter(function (e) { return e.id === f.event_id; })[0] || null;
   }
+  // An answer with nothing to point at: the trace holds no event past the OTDR port.
+  function noEventAsk() { var a = state.ask; return a && a.outcome === 'no_event' && a.traceId === state.traceId ? a : null; }
   // What was found, in plain words, for the top of the page. One idea: where it is, how sure, and the readings sit under it.
   function outcomeLine(f, calm) {
     if (f.outcome === 'break') return 'Break: the light ends short of the expected length';
@@ -2129,7 +2131,7 @@
     } else if (r.modelNote) {
       out.appendChild(h('details', null, h('summary', { text: "AI's own note (not checked)" }), h('p', { class: 'muted', text: idText(cv(r.modelNote)) })));
     }
-    var meta = r.deterministic ? 'Found by the trace analysis. The AI is off on this server.' :
+    var meta = r.deterministic ? 'Found by the trace analysis. ' + (aiOn() ? 'The AI was not asked.' : 'The AI is off on this server.') :
       'Model ' + r.model + ' via ' + r.api + ', ' + r.steps + ' step' + (r.steps === 1 ? '' : 's') + (r.usage ? ', ' + fmt(r.usage.total_tokens) + ' tokens' : '') + ', ' + fmt(r.latencyMs / 1000, 1) + ' s.';
     out.appendChild(h('div', { class: 'ai-line', text: meta }));
     if (r.toolTrace && r.toolTrace.length) {
@@ -2296,7 +2298,7 @@
       // A grade on screen made at the old length is made again (unless this reply is that grade); an answer made at the old
       // length is found again when that is quick and free (AI off), and is marked out of date otherwise.
       if (rerun && gradeNow()) { state.grade = null; runGrade(); }
-      if (state.finding) { if (!aiOn() && canAsk()) autoFind(true); else markFindingStale(); }
+      if (state.finding || noEventAsk()) { if (!aiOn() && canAsk()) autoFind(true); else markFindingStale(); }
       renderResult();
     }
     return changed;
@@ -2441,12 +2443,15 @@
       word.textContent = 'Not graded';
       word.className = 'verdict-word v-none';
     }
+    // (nothing found on the trace: cannot tell, unless a check on it fails)
+    if (t && noEventAsk() && noEventAsk().continuity === 'cannot_tell' && v.pass !== false) { word.textContent = 'Cannot tell'; word.className = 'verdict-word ' + VERDICT_CLASS.caution; }
     // The answer.
     renderAnswer(f, ask);
     if (!t) h2.textContent = 'No trace loaded';
     else if (f && isCannotTell(f) && !state.findingStale && ask && ask.headline) h2.textContent = idText(askText(ask.headline));
     else if (f) h2.textContent = outcomeLine(f, isCalm(f, ask));
     else if (state.busy) h2.textContent = 'Finding the fault';
+    else if (noEventAsk()) h2.textContent = idText(askText(noEventAsk().headline));
     else if (g && v.cannotTell && v.pass !== false) h2.textContent = 'Cannot tell whether the fiber reaches its far end';
     else if (g && v.notGraded) h2.textContent = 'Not graded: no graded check applies';
     else if (g) h2.textContent = gr.pass ? 'All ' + graded.length + ' graded checks pass' : failed.length ? failSentence(failed[0]) : 'The trace fails';
@@ -2454,6 +2459,7 @@
     // Why the verdict is what it is.
     if (!t) why.textContent = 'Add a .sor file and the fault position, the verdict and what to do next appear here.';
     else if (state.gradeErr) why.textContent = state.gradeErr;
+    else if (noEventAsk() && v.pass !== false) why.textContent = 'First: ' + idText(askText((noEventAsk().nextSteps || [])[0] || ''));
     else if (v.cannotTell && v.pass === false && gr) why.textContent = 'Fail: ' + failed.length + ' of ' + graded.length + ' graded checks fail against ' + gr.profile.name + '.' + (failed.length ? ' ' + failSentence(failed[0]) : '') + ' ' + FAR_END_WHY;
     else if (v.cannotTell) why.textContent = CANNOT_TELL_WHY;
     else if (broke) why.textContent = 'Fail: no continuity, the fiber ends before its expected length. ' + (!g ? 'Grade it for the event checks too.' : failed.length ? failed.length + ' of ' + graded.length + ' graded checks fail too.' : 'The graded checks pass up to where the light ends.');
@@ -2471,7 +2477,7 @@
     $('res-stale').hidden = !stale;
     if (stale) bar.classList.add('is-stale');
     // What to do from here, in the order a tech would: find, give the length, grade.
-    var showFind = !!t && canAsk() && !state.busy && (!f || state.findingStale);
+    var showFind = !!t && canAsk() && !state.busy && !noEventAsk() && (!f || state.findingStale);
     var showExp = !!f && !state.findingStale && !v.lenChecked && !v.cannotTell && f.outcome !== 'break' && (f.reaches_expected === null || f.reaches_expected === undefined);
     var showGrade = !!t && (!g || state.gradeStale);
     $('res-find').hidden = !showFind;
