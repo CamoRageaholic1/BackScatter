@@ -6,6 +6,26 @@ Entries are written by hand: nothing generates them from `git log` or the tag me
 
 ## [Unreleased]
 
+## [2.4.1] - DATE TO BE SET BY THE LEAD
+
+### Changed
+
+- The default models on the Anthropic API are now Claude Sonnet 5.6 (`claude-sonnet-5-6`, `ANTHROPIC_MODEL`, fault finding) and Claude Opus 5.6 (`claude-opus-5-6`, `ANTHROPIC_REVIEW_MODEL`, the AI second opinion), instead of the 5.5 models. The second opinion's published numbers (0.27 false alarms per clean trace for Opus, 0.39 for Sonnet) were measured on the 5.5 models; the 5.6 models have not been through that evaluation yet ([docs/models.md](docs/models.md#ai-second-opinion)). **Upgrade note:** a deployment that does not set these two settings moves to the new models. To stay on the old ones, set `ANTHROPIC_MODEL=claude-sonnet-5-5` and `ANTHROPIC_REVIEW_MODEL=claude-opus-5-5`.
+
+### Fixed
+
+- A record that ends while the fiber is still lit (the OTDR's range set shorter than the fiber) now answers cannot tell. In 2.4.0 it could read reaches and PASS, or a break near the end of the record. The light is seen to the end of the record and no further, so the answer is `continuity: cannot_tell` at low confidence and `NOT GRADED` (or FAIL, when another check fails), with or without an expected length; it names where the record ends and says to shoot again with a longer range (1.5 to 2 times the fiber length). The analysis reads this on the samples, and a reflection, a gainer, or a loss of 3 dB or more near the end of the record with light going on past it is not taken for the end of the light. A small drop into a real noise floor near the end of the record is still the end of the fiber. **[PLACEHOLDER 2.4.1, splitters: say how far splitters near the end of the record are covered, after the fix.]** `test/record-ends-lit.test.ts`, `test/record-ends-lit-review.test.ts`, `test/record-ends-lit-final.test.ts`, `test/record-ends-lit-tail.test.ts`; the rule is in [docs/api.md](docs/api.md).
+- What a client sees on such a record: the trace's `endM` is `null`; an event of type `end` flagged `end-of-record` and `end-unconfirmed` says where the light is last seen; the tool output carries `end_of_record: true`; a cable row is `unknown` with `far-end-not-confirmed`, and the fiber no longer sets the batch's length; comparisons do not take it for a shorter fiber; shot quality reports `end-not-found`; the `.sor` export leaves out the end-of-record event the analysis added.
+- A trace with no end found that falls 3 dB or more and stays down close to the end of its record gets an end at the fall (`end-near-record-end`), so it no longer reads as reaching past it. When too little of the record is left to confirm the fall, the end is unconfirmed and a warning says so.
+- `stop_reason: schema_enforcement_failed` from the Anthropic API (Claude Sonnet 5.6 and Opus 5.6: the output never matched its schema) is handled. In `/v1/ask` it ends the model's run, the cut-off tool call never runs, and the answer is the deterministic one with the reason. In the AI second opinion the answer is discarded and asked for once more; a second failure is `invalid_output`.
+- **[PLACEHOLDER 2.4.1, ci fix 1: text from the ci seat.]**
+- **[PLACEHOLDER 2.4.1, ci fix 2: text from the ci seat.]**
+
+### Known limits
+
+- A long pulse whose trace has already faded into noise by the end of its record can still read as a break, though the fiber goes on: seen on simulated 10 us shots, at low confidence. Set the range to 1.5 to 2 times the fiber length ([docs/pass-fail.md](docs/pass-fail.md#known-limits)).
+- **[PLACEHOLDER 2.4.1, splitters: the final numbers from the lead.]**
+
 ## [2.4.0] - 2026-12-15
 
 The terms of use move to version 2026-12-15 (the text changed in this release: see Added and Changed), so every browser is asked to agree again.
