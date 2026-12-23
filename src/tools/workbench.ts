@@ -22,7 +22,7 @@ import { grade, type GradeOptions, type GradeResult } from '../span/grade.js';
 import { DEFAULT_PROFILE_ID, listProfiles, ProfileError, resolveProfile, type ConnectorKind } from '../span/profiles.js';
 import { defineSpan, SpanError, type Span } from '../span/span.js';
 import type { ManualEventRecord, StoredTrace } from '../store.js';
-import { continuityAt, endRange, farRangeWords, findFault, pointRange } from './finding.js';
+import { continuityAt, endRange, farRangeWords, findFault, noEndSentence, pointRange } from './finding.js';
 import { lightEndOf, recordEndsLit, seenToM } from '../trace/continuity.js';
 import { cleanList, cleanText } from './sanitize.js';
 import { checkTraceId, getStored, launchOf, ServiceError, traceNotFound, viewOf } from './service.js';
@@ -276,18 +276,19 @@ export async function gradeStored(s: StoredTrace, a: GradeArgs = {}): Promise<Gr
     const launchM = launchOf(t);
     const c = continuityAt(t, launchM + expectedM);
     if (c) g = { ...g, continuity: c };
+    const noEnd = noEndSentence(t, launchM + expectedM);
     if (c === 'cannot_tell' && !g.pass && !g.notGraded) {
       const end = lightEndOf(t);
       const seen = end ? fmtDist(seenToM(t, end) - launchM) : null;
       const basis = launchM > 0 ? ' past the end of the launch cable' : '';
-      g = { ...g, reasons: [...g.reasons, farEndSentence(expectedM, seen, basis)].slice(0, 8) };
+      g = { ...g, reasons: [...g.reasons, noEnd ?? farEndSentence(expectedM, seen, basis)].slice(0, 8) };
     }
     if (c !== 'reaches' && g.pass) {
       const end = lightEndOf(t);
       const seen = end ? fmtDist(seenToM(t, end) - launchM) : null;
       const basis = launchM > 0 ? ' past the end of the launch cable' : '';
       const why = c === 'cannot_tell'
-        ? `The trace does not show the fiber reaching its expected length (${fmtDist(expectedM)}${basis}): no light is seen past ${seen}${basis}, and that is not proof of a break either. The far end is not confirmed, so the fiber is not graded.`
+        ? noEnd ?? `The trace does not show the fiber reaching its expected length (${fmtDist(expectedM)}${basis}): no light is seen past ${seen}${basis}, and that is not proof of a break either. The far end is not confirmed, so the fiber is not graded.`
         : `The fiber ends at ${seen}${basis}, short of its expected length (${fmtDist(expectedM)}${basis}): no continuity (break).`;
       g = c === 'cannot_tell'
         ? { ...g, pass: false, notGraded: true, summary: 'NOT GRADED: the far end is not confirmed on this trace.', reasons: [why] }
@@ -509,7 +510,7 @@ export async function cableWork(stored: readonly CableEntry[], a: CableWorkArgs)
     const range = s && r.expectedEndM !== undefined ? endRange(s as StoredTrace, r.expectedEndM, true) : null;
     if (range) { r.rangeFromM = range.fromM; r.rangeToM = range.toM; if (range.words) rangeWords[r.traceId] = range.words; }
     const far = range?.words ? [range.words] : [];
-    const why = 'The trace does not show this fiber reaching the far end of the cable, and it is not a break either (the light fades into the noise, or the OTDR\'s end is not seen on the trace): the far end is not confirmed. Shoot it from the far end or with a wider pulse.';
+    const why = (s && r.expectedEndM !== undefined ? noEndSentence(s.trace, r.expectedEndM) : null) ?? 'The trace does not show this fiber reaching the far end of the cable, and it is not a break either (the light fades into the noise, or the OTDR\'s end is not seen on the trace): the far end is not confirmed. Shoot it from the far end or with a wider pulse.';
     // A fiber whose checks fail stays a FAIL (never hidden as not graded), with the far end said beside it; one with
     // nothing failing is not graded ("all checks pass" does not stand, since the far end is not confirmed).
     if (g && 'pass' in g && !g.pass && !g.notGraded) grades[r.traceId] = { ...g, continuity: 'cannot_tell', reasons: (g.reasons.some((x) => /^The far end is not confirmed/.test(x)) ? [...g.reasons, ...far] : [...g.reasons, why, ...far]).slice(0, 6) };
