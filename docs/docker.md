@@ -7,12 +7,13 @@ filesystem. Compose adds no capabilities and publishes the port on 127.0.0.1 onl
 ## First run
 
 ```sh
-cd backscatter-api
+cd backscatter                  # the folder git clone made
 cp .env.example .env            # optional settings (units, limits, AI); nothing is required to start
 mkdir -p secrets                # key files (gitignored), mounted read-only at /run/secrets
-docker compose up -d --build
-open http://127.0.0.1:8080      # no key: Compose runs AUTH_MODE=local, which answers this computer only
+docker compose up -d --build --wait
 ```
+
+Then open <http://127.0.0.1:8080> in a browser. It asks for no key: Compose runs `AUTH_MODE=local`, which answers this computer only.
 
 `AUTH_MODE=local` needs no key because it only serves this computer: the page must be opened as
 `127.0.0.1` or `localhost`, the connection must come from this machine (the port is published on
@@ -25,6 +26,28 @@ open http://127.0.0.1:8080      # no key: Compose runs AUTH_MODE=local, which an
 `docker compose ps` should show the service healthy. Logs: `docker compose logs -f`. Stop: `docker compose down`.
 
 **Stopping.** On `SIGTERM` the service stops taking requests, lets running ones finish and ends what is left at `SHUTDOWN_DEADLINE_MS` (200 s by default, [operations.md](operations.md#stopping)). `docker stop` waits only 10 s before it kills the container, which would cut a running ask with no answer and no audit record. The Compose file sets `stop_grace_period: 240s` (the deadline plus 40 s). With plain Docker use `docker stop -t 240 <container>` (or `docker run --stop-timeout 240`). If you raise `AGENT_DEADLINE_MS`, `REVIEW_DEADLINE_MS` or `ANALYZE_*`, use the new deadline plus 40 s in both. With nothing running, it stops in well under a second.
+
+## Keep traces on disk
+
+Traces are held in memory and are gone after a restart. To keep them over restarts and upgrades (each one still goes when `TRACE_TTL_MIN` is up), give the service a volume. Put it in a file of your own, `docker-compose.override.yml`, which Compose reads by itself. Do not change `docker-compose.yml`: git would then refuse the next version.
+
+```sh
+cat > docker-compose.override.yml <<'END'
+services:
+  backscatter-api:
+    volumes: ["traces:/data/traces"]
+volumes:
+  traces: {}
+END
+echo 'PERSIST_DIR=/data/traces' >> .env
+docker compose build
+docker compose run --rm --no-deps --user 0 --cap-add CHOWN --cap-add DAC_OVERRIDE --entrypoint chown backscatter-api -R 10001:10001 /data/traces
+docker compose up -d --wait
+```
+
+If you already have a `docker-compose.override.yml`, add these lines to it by hand: the first command replaces the file.
+
+The `chown` line is needed once: a new volume belongs to root, and the service runs as user 10001. Without it the service does not start and says who must own the folder. The same line repairs a volume that an image before 2.3.1 wrote.
 
 ## The CLI in the container
 
@@ -57,7 +80,7 @@ docker build --secret id=build_ca,src=/path/to/corp-ca.pem -t backscatter-api:lo
 - The container runs with `ENVIRONMENT=production`: API keys are required in `apikey` mode (`local` and `lan` take none; `proxy` takes them optionally) and test-only settings are refused. The AI client reaches only `api.anthropic.com` or Bedrock Mantle, or a host you name in `AI_ALLOWED_HOSTS`.
 - `secrets/` and `.env` stay on your machine; `.dockerignore` keeps them out of the image and `.gitignore` keeps
   them out of git.
-- The image carries no customer data. Traces live in memory and are dropped after `TRACE_TTL_MIN` unless you set `PERSIST_DIR` to a volume.
+- The image carries no customer data. Traces live in memory and are dropped after `TRACE_TTL_MIN` unless you set `PERSIST_DIR` to a volume ([above](#keep-traces-on-disk)).
 - The image carries `/app/LICENSE` and `/app/THIRD-PARTY-NOTICES.txt`, written during the build from the packages it ships.
 - The image carries `/app/sbom.cdx.json`, a CycloneDX software bill of materials of the npm packages it ships (the runtime packages only, listed from the pruned `node_modules`). Read it with `docker run --rm --entrypoint cat backscatter-api /app/sbom.cdx.json`. `npm run sbom` makes the same list from the lockfile without a Docker build, and `node scripts/check-sbom.mjs sbom.cdx.json node_modules` checks an SBOM against an installed `node_modules` (every package present, nothing extra). It does not list the Alpine and Node layers, the vendored engine or the fonts. Those come from the base image, which the Dockerfile pins by digest (`node:26-alpine@sha256:...`), except for three busybox packages that float (see [The base image and its licenses](#the-base-image-and-its-licenses)). To move the pin, look the tag up again and change both `FROM` lines (the Dockerfile header has the command). What the OS layer really carries is read from the built image: `docker run --rm --entrypoint apk backscatter-api info -v`.
 
