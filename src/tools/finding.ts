@@ -268,7 +268,7 @@ export function continuityAt(t: AnalyzedTrace, expectedEndM: number | null): Con
  * Stored in meters at upload and written in the reader's unit here.
  */
 // (and the end of the light at the end of the record, or at a fall too close to it to confirm: src/trace/analyze.ts)
-const END_WARNING = /^The OTDR marked the end at |^The OTDR's end-of-fiber marker at |^No light is seen past |^The record ends before the trace reaches the noise floor|^The trace falls at /;
+const END_WARNING = /^The OTDR marked the end at |^The OTDR's end-of-fiber marker at |^No light is seen past |^The record ends before the trace reaches the noise floor|^The trace falls at |^The trace drops at /;
 /** What to do when no end was found and the light is not shown as far as the expected end (noEndShortfall). */
 const NO_END_STEP = 'This trace shows no end of the light: shoot again with a longer range (1.5 to 2 times the fiber length) before calling it a break or calling the fiber good.';
 
@@ -557,6 +557,9 @@ export function nextStepsFor(f: Pick<FaultFinding, 'point' | 'fault' | 'quality'
     // (the record ends before the trace reaches the noise floor: the range was set too short, src/trace/analyze.ts; with or
     // without an expected length, the end of the fiber is not seen)
     if (atEndOfRecord(e)) steps.push('The record ends before the trace reaches the noise floor: shoot again with a longer range (1.5 to 2 times the fiber length) before calling it a break or calling the fiber good.');
+    // (the trace drops here and no floor is seen after it, src/trace/analyze.ts: the drop is the place to look, a longer range shows
+    // whether light goes on past it)
+    else if (e.flags.includes('quiet-after-drop') || (e.flags.includes('end-near-record-end') && e.flags.includes('end-unconfirmed'))) steps.push(`The trace drops at ${past}${from}${reads}, and the record ends before it shows the noise floor. Shoot again with a longer range (1.5 to 2 times the fiber length): if no light shows past the drop, look for the break there.`);
     else if (f.expectedLengthM === null) steps.push(`Enter the expected fiber length from the records: if the light should go further than ${past}${from}, that is a break; if not, the loss events are checked instead.`);
     else if (unresolved) steps.push('Shoot again with a shorter pulse (or from the far end): this pulse cannot tell an end this close to the expected length from the far end itself.');
     else if (notSeen(e)) steps.push('This trace does not show the far end: shoot from the far end, or with a wider pulse, before calling it a break or calling the fiber good.');
