@@ -63,6 +63,8 @@ export interface GradeOptions {
   /** span ORL measured on the trace (SorFile.eventSummary.orlDb), dB */
   orlDb?: number | null;
   /** counts for the budget from the as-built; default: counted from the events the span grades */
+  /** the trace does not show where the fiber ends (cannot tell): the event at the OTDR's end marker is not graded, nor a span loss over it */
+  endUnconfirmed?: boolean;
   budgetCounts?: { connectors?: number; splices?: number; splitters?: number };
   /** shortest section whose attenuation is graded, display m (default max(500 m, 20 pulse widths): shorter slopes are too noisy) */
   minSectionM?: number;
@@ -96,7 +98,13 @@ const f2 = (v: number) => v.toFixed(2);
 
 const KIND_WORD: Record<ConnectorKind, string> = { upc: 'UPC', apc: 'APC', multimode: 'multimode' };
 
-function gradedAsOf(e: TraceEvent, position: EventGrade['position'], refCords: boolean): GradedAs {
+/**
+ * The event at the OTDR's end marker on a trace that does not confirm the end (GradeOptions.endUnconfirmed): very likely the
+ * far end itself, whose open reflection is no connector's. An event there with a loss of its own, or a label, is graded.
+ */
+const unconfirmedEndAt = (e: TraceEvent, endUnconfirmed: boolean): boolean => endUnconfirmed && !e.role && e.flags.includes('otdr-end-marker') && !e.lossDb;
+
+function gradedAsOf(e: TraceEvent, position: EventGrade['position'], refCords: boolean, endUnconfirmed: boolean): GradedAs {
   const boundary = position !== 'inside';
   const conn: GradedAs = boundary && refCords ? 'reference-connector' : 'connector';
   if (e.role === 'ghost' || e.flags.includes('possible-ghost') || e.flags.includes('ignored')) return 'not-graded';
@@ -111,7 +119,7 @@ function gradedAsOf(e: TraceEvent, position: EventGrade['position'], refCords: b
     default: break;
   }
   if (boundary) return conn;
-  if (e.type === 'end') return 'not-graded';
+  if (e.type === 'end' || unconfirmedEndAt(e, endUnconfirmed)) return 'not-graded';
   if (e.type === 'splitter') return 'splitter';
   if (e.type === 'launch' || isReflective(e)) return 'connector';
   return 'splice';
@@ -143,7 +151,7 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
 
   const eventGrades: EventGrade[] = [];
   const gradeEvent = (e: TraceEvent, position: EventGrade['position']) => {
-    const gAs = gradedAsOf(e, position, refCords);
+    const gAs = gradedAsOf(e, position, refCords, opts.endUnconfirmed === true);
     const checks: Check[] = [];
     const where = `${e.id} at ${fm(e.xM)}`;
     const by = e.role ? ` (labeled ${e.role})` : position === 'launch-end' ? ' (launch cable end)' : position === 'receive-start' ? ' (receive cable start)' : '';
@@ -152,7 +160,7 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
 
     // loss
     if (gAs === 'not-graded') {
-      checks.push({ ...base, name: 'event loss', value: e.lossDb, limit: null, unit: 'dB', pass: null, why: `${where}${by} is not graded: ${e.role === 'ghost' || e.flags.includes('possible-ghost') ? 'a ghost, not a real event' : e.type === 'end' || e.role === 'end' ? 'the far end of the fiber' : 'the front panel'}.` });
+      checks.push({ ...base, name: 'event loss', value: e.lossDb, limit: null, unit: 'dB', pass: null, why: `${where}${by} is not graded: ${e.role === 'ghost' || e.flags.includes('possible-ghost') ? 'a ghost, not a real event' : e.type === 'end' || e.role === 'end' ? 'the far end of the fiber' : unconfirmedEndAt(e, opts.endUnconfirmed === true) ? 'the OTDR marks the end of the fiber here, and this trace does not confirm it' : 'the front panel'}.` });
     } else if (gAs === 'fault') {
       const kind: GradedAs = isReflective(e) ? 'connector' : 'splice';
       const lim = lossLimitOf(kind)!;
@@ -281,6 +289,9 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
     const ends = `${span.loss.includesLaunchConnector ? 'with' : 'without'} the launch-end connector, ${span.loss.includesReceiveConnector ? 'with' : 'without'} the receive-start connector`;
     if (lossDb === null) {
       checks.push({ name: 'span loss vs budget', value: null, limit: limitDb, unit: 'dB', pass: null, source: src(b.connectorDb), why: `The span loss could not be measured (see the span warnings), so the ${f2(limitDb)} dB budget is not graded.` });
+    } else if (span.events.some((e) => unconfirmedEndAt(e, opts.endUnconfirmed === true))) {
+      // (the span runs on past the marked end: its loss would count the fall at the end of the fiber as loss on it)
+      checks.push({ name: 'span loss vs budget', value: lossDb, limit: limitDb, unit: 'dB', pass: null, source: src(b.connectorDb), why: `The span runs past the OTDR's end marker, which this trace does not confirm as the end of the fiber, so its ${f2(lossDb)} dB is not graded against the ${f2(limitDb)} dB budget.` });
     } else {
       const pass = lossDb <= limitDb + 1e-9;
       checks.push({ name: 'span loss vs budget', value: lossDb, limit: limitDb, unit: 'dB', pass, source: src(b.connectorDb),
