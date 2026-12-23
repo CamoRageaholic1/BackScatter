@@ -110,21 +110,49 @@ function fiberIn(s: FallSamples, fromM: number, toM: number): boolean {
 /** The least stretch (pulse widths) past a reflection that can show a tail: nearer, every receiver is still recovering, on a fiber that goes on too. */
 const TAIL_SHOWN_W = 16;
 
-/** How far (pulse widths) before an event's position its reflection is looked for. */
-const RISE_BACK_W = 12;
+/**
+ * Whether a reflection as strong as the one at xM (within 3 dB at the top) stands further on: light reaches it, so the fiber
+ * does not end at xM. (An echo has come back over both ends and is far weaker.)
+ */
+export function strongReflectionAfter(s: FallSamples, xM: number): boolean {
+  const W = pulseSamples(s), a = Math.max(0, indexOf(s, xM)), split = a + 4 * W;
+  // (three samples in a row, so that one crest of the noise is no reflection)
+  const top = (from: number, to: number) => { let v = -Infinity; for (let i = from; i + 2 < Math.min(s.n, to); i++) v = Math.max(v, Math.min(s.trace[i], s.trace[i + 1], s.trace[i + 2])); return v; };
+  return top(split, s.n) >= top(a, split) - 3;
+}
 
 /**
- * Where the fiber before the event at xM (display m) stops being readable: xM, or half a pulse width before the first sample
- * that stands over the fiber there, when the event is placed inside its own reflection. A line fitted over that rise reads a
- * fiber better than it is.
+ * The middle one of the slopes of the stretch's four quarters, dB per km; null on too few samples. Fiber falls evenly: a slope
+ * that one part of the stretch makes alone is light folded back from past the range, or a tail, and not the fiber.
  */
-export function clearOfRiseM(s: { y: ArrayLike<number>; dx: number; x0: number }, xM: number, pulseWidthM: number): number {
-  const W = Math.max(4, Math.round(pulseWidthM / s.dx)), b = Math.min(s.y.length, Math.round((xM - s.x0) / s.dx)), a = b - RISE_BACK_W * W, from = a - Math.max(32, RISE_BACK_W * W);
-  if (from < 0) return xM;
-  const med = medianOf(s.y, from, a), off = Float64Array.from({ length: a - from }, (_, i) => Math.abs(s.y[from + i] - med)).sort()[(a - from) >> 1];
-  const over = med + Math.max(0.3, 6 * 1.4826 * off);
-  for (let i = a; i < b; i++) if (s.y[i] > over && s.y[i + 1] > over) return s.x0 + i * s.dx - pulseWidthM / 2;
-  return xM;
+export function middleSlope(s: FallSamples, fromM: number, toM: number): number | null {
+  const q = (toM - fromM) / 4, v = [0, 1, 2, 3].map((i) => slopeWithin(s, fromM + i * q, fromM + (i + 1) * q)?.dbKm);
+  if (v.some((x) => x === undefined)) return null;
+  const [, b, c] = (v as number[]).sort((x, y) => x - y);
+  return (b + c) / 2;
+}
+
+/** How far (pulse widths) before an event's position its reflection is looked for. */
+const RISE_BACK_W = 8;
+
+/**
+ * Where the fiber before the event at xM (display m) stops being readable: xM, or half a pulse width before its own reflection
+ * starts to rise, when the event is placed inside it. A line fitted over that rise reads a fiber better than it is. Only the
+ * rise nearest to the event, and never one at or before afterM (the event before it): a loss there belongs to the span.
+ */
+export function clearOfRiseM(s: { y: ArrayLike<number>; dx: number; x0: number }, xM: number, pulseWidthM: number, afterM: number): number {
+  const at = (m: number) => Math.round((m - s.x0) / s.dx), W = Math.max(1, Math.round(pulseWidthM / s.dx)), w = Math.max(12, 2 * W);
+  const b = Math.min(s.y.length - 1, at(xM)), a = Math.max(b - Math.max(8, RISE_BACK_W * W), at(afterM) + 2 * W), from = a - w - 32;
+  if (from < 0 || a >= b) return xM;
+  // (the scatter from sample to sample, so that a slope or a step does not count as noise)
+  const steps = Float64Array.from({ length: a - from }, (_, i) => Math.abs(s.y[from + i + 1] - s.y[from + i])).sort(), over = Math.max(0.3, (6 * 1.4826 * steps[steps.length >> 1]) / Math.SQRT2);
+  const up = (i: number) => { const ref = medianOf(s.y, i - w, i) + over; return s.y[i] > ref && s.y[i + 1] > ref; };
+  // (from half a pulse width past the event: placed at the foot of its own rise, that rise is the nearest)
+  let i = Math.min(b + (W >> 1) + 1, s.y.length - 2);
+  while (i >= a && !up(i)) i--;
+  if (i < a) return xM;
+  while (i > a && up(i - 1)) i--;
+  return Math.min(xM, s.x0 + i * s.dx - pulseWidthM / 2);
 }
 
 /** The slope from fromM to toM (display m), dB per km, and how far off it can be (two standard errors); null on too few samples. */

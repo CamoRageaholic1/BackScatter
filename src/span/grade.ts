@@ -243,10 +243,13 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
   const lightEnd = span.events.find((e) => e.type === 'end' && e.xM < span.end.xM - 2 * W);
   const tail: AnalyzedTrace['maybeTail'] = t.maybeTail ?? (lightEnd && { fromM: lightEnd.xM }), overTail = (toM: number): boolean => tail !== undefined && toM > tail.fromM + 2 * W;
   const tailWhy = tail ? `The trace past ${fm(tail.fromM)} can be the instrument recovering from the reflection there and not fiber, so this is not graded: shoot again with a longer range (1.5 to 2 times the fiber length).` : '';
+  // (on a record that ends lit: a slope that only part of the section makes, by folded light or a tail, fails nothing)
+  const uneven = (s: Span['sections'][number]): boolean => attL !== null && (t.events.find((e) => Math.abs(e.xM - s.toM) < 1)?.attMiddleDbPerKm ?? Infinity) <= attL.value;
+  const unevenWhy = 'most of that stretch falls less than the limit, and only a part of it makes the slope (light from past the range, or the instrument recovering from a reflection), so this is not graded: shoot again with a longer range (1.5 to 2 times the fiber length).';
   // (one standard error of a section's attenuation, from the event that ends it)
   const attSe = (s: Span['sections'][number]): number | null => t.events.find((e) => Math.abs(e.xM - s.toM) < 1)?.attSeDbPerKm ?? null;
   // (the fiber before that reflection is graded on its own slope where that is clearly over the limit)
-  const own = tail?.before, ownOver = attL && own && tail.fromM - own.fromM >= minSec && own.dbKm - own.offDbKm > attL.value ? own : null;
+  const own = tail?.before, ownOver = attL && own && tail.fromM - own.fromM >= minSec && own.dbKm - own.offDbKm > attL.value && (own.middleDbKm ?? Infinity) > attL.value ? own : null;
   if (!attL) {
     note(`${profile.name} has no attenuation limit at ${lam} nm (${mode}): attenuation and the loss budget are not graded.`);
   } else {
@@ -261,6 +264,7 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
         continue;
       }
       if (s.attDbPerKm > attL.value && overTail(s.toM)) { checks.push({ ...base, value: s.attDbPerKm, pass: null, onTail: true, why: `${where}: ${f2(s.attDbPerKm)} dB/km. ${tailWhy}` }); continue; }
+      if (s.attDbPerKm > attL.value && uneven(s)) { checks.push({ ...base, value: s.attDbPerKm, pass: null, onTail: true, why: `${where}: ${f2(s.attDbPerKm)} dB/km, but ${unevenWhy}` }); continue; }
       const se = attSe(s);
       if (tooNoisy(s.attDbPerKm, attL.value, se)) {
         note(`Attenuation from ${where} not graded: ${TOO_NOISY}.`);
@@ -275,9 +279,9 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
     if (len >= minSec) {
       const avg = (withAtt.reduce((a, s) => a + (s.lossDb as number), 0) / len) * 1000;
       const seAvg = withAtt.reduce((a, s) => Math.hypot(a, (attSe(s) ?? 0) * s.lengthM), 0) / len;
-      const onTail = avg > attL.value && withAtt.some((s) => overTail(s.toM)), noisy = !onTail && tooNoisy(avg, attL.value, seAvg), pass = onTail || noisy ? null : avg <= attL.value + 1e-9;
+      const onTail = avg > attL.value && withAtt.some((s) => overTail(s.toM) || uneven(s)), noisy = !onTail && tooNoisy(avg, attL.value, seAvg), pass = onTail || noisy ? null : avg <= attL.value + 1e-9;
       checks.push({ name: 'span attenuation', value: avg, limit: attL.value, unit: 'dB/km', pass, ...(onTail ? { onTail: true as const } : noisy ? { tooNoisy: true as const } : {}), source: src(attL),
-        why: onTail ? `Average over the span ${f2(avg)} dB/km. ${tailWhy}` : noisy ? `Average over the span ${f2(avg)} dB/km reads over the ${f2(attL.value)} dB/km limit by less than the noise of the reading (+/- ${f2(2 * seAvg)} dB/km): ${TOO_NOISY}.` : `Average fiber attenuation over the span (section losses / ${f2(len / 1000)} km): ${f2(avg)} dB/km ${pass ? 'is within' : 'is over'} the ${f2(attL.value)} dB/km limit at ${attL.nm} nm.` });
+        why: onTail ? `Average over the span ${f2(avg)} dB/km. ${tailWhy || `On ${withAtt.filter(uneven).length} of its sections ${unevenWhy}`}` : noisy ? `Average over the span ${f2(avg)} dB/km reads over the ${f2(attL.value)} dB/km limit by less than the noise of the reading (+/- ${f2(2 * seAvg)} dB/km): ${TOO_NOISY}.` : `Average fiber attenuation over the span (section losses / ${f2(len / 1000)} km): ${f2(avg)} dB/km ${pass ? 'is within' : 'is over'} the ${f2(attL.value)} dB/km limit at ${attL.nm} nm.` });
     }
   }
 

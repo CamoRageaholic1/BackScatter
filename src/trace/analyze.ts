@@ -9,7 +9,7 @@
  * engine sample 0, so display = engine x + result.x0M.
  */
 import { beforeFlatM, lastLightM } from './last-fall.js';
-import { beforeTailM, endDoubtAt, fallReads, loneSpikePast, pastReflection, risesBefore, slopeWithin, clearOfRiseM } from './end-doubt.js';
+import { beforeTailM, endDoubtAt, fallReads, loneSpikePast, pastReflection, risesBefore, slopeWithin, clearOfRiseM, middleSlope, strongReflectionAfter } from './end-doubt.js';
 import { lossNoiseDb } from './loss-noise.js';
 import type { AnalyzedTrace, FaultPick, SorFile, SorKeyEvent, SorWriteInput, TraceEvent, TraceEventType } from '../contract.js';
 import { BSEngine } from '../engine.js';
@@ -2077,7 +2077,7 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
       } else if (le.xM >= lastSampleM - tolSame) {
         for (const e of inRecord) if (e.xM >= lastSampleM - tolSame) { addFlag(e, 'end-of-record'); addFlag(e, 'end-unconfirmed'); }
         recordEndM = lastSampleM;
-      } else if ((le.reflDb !== null || le.saturated) && pastReflection(fallSamples, le.xM, lastSampleM) === 'tail') {
+      } else if ((le.reflDb !== null || le.saturated) && pastReflection(fallSamples, le.xM, lastSampleM) === 'tail' && !strongReflectionAfter(fallSamples, le.xM)) {
         // (what goes on past the end's reflection falls faster than any fiber: the receiver recovering on a short record, no
         // light. The end stays where it is.)
         addFlag(le, 'tail-to-record-end');
@@ -2117,8 +2117,8 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
     if (x !== null && pastReflection(fallSamples, x, seenToEnd) !== 'fiber') {
       // (a bump on the tail does not start it: back to the first reflection the whole stretch is a tail from)
       for (const up of tops) if (pastReflection(fallSamples, up, seenToEnd) === 'tail') x = up;
-      const fromM = Math.max(0, ...merged0.filter((e) => e.xM < x - 2 * W).map((e) => e.xM)), before = slopeWithin(fallSamples, fromM + 4 * W, clearOfRiseM({ y: fallSamples.trace, dx: fallSamples.dx, x0: fallSamples.x0M }, x, W) - 2 * W);
-      maybeTail = { fromM: x, ...(before ? { before: { fromM, ...before } } : {}) };
+      const fromM = Math.max(0, ...merged0.filter((e) => e.xM < x - 2 * W).map((e) => e.xM)), to = clearOfRiseM({ y: fallSamples.trace, dx: fallSamples.dx, x0: fallSamples.x0M }, x, W, fromM) - 2 * W, before = slopeWithin(fallSamples, fromM + 4 * W, to), middle = recordEndM !== null ? middleSlope(fallSamples, fromM + 4 * W, to) : null;
+      maybeTail = { fromM: x, ...(before ? { before: { fromM, ...before, ...(middle !== null ? { middleDbKm: middle } : {}) } } : {}) };
     }
   }
   // ── An end the record stays quiet after, to its last sample: kept where it is, but never a proof of a break
@@ -2262,20 +2262,19 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
   if (!outOfWork) {
     const s = { trace: res.trace, n: res.n - res.levels.padSamples, dx: res.dx, x0M: res.x0M, pulseWidthM: res.pulseWidthM, maxDbKm: fiberSlope.maxDbKm, nominalDbKm: fiberSlope.nominalDbKm };
     out.events.forEach((e, i) => {
-      const slope = i ? slopeWithin(s, out.events[i - 1].xM + 4 * res.pulseWidthM, clearOfRiseM({ y: s.trace, dx: s.dx, x0: s.x0M }, e.xM, res.pulseWidthM) - 2 * res.pulseWidthM) : null;
-      if (slope) e.attSeDbPerKm = slope.offDbKm / 2;
+      if (i) {
+        const from = out.events[i - 1].xM + 4 * res.pulseWidthM, to = clearOfRiseM({ y: s.trace, dx: s.dx, x0: s.x0M }, e.xM, res.pulseWidthM, out.events[i - 1].xM) - 2 * res.pulseWidthM;
+        const slope = slopeWithin(s, from, to), middle = recordEndM !== null ? middleSlope(s, from, to) : null;
+        if (slope) e.attSeDbPerKm = slope.offDbKm / 2;
+        if (middle !== null) e.attMiddleDbPerKm = middle;
+      }
       if (e.lossDb === null || e.type === 'end' || e.type === 'front') return;
       const se = lossNoiseDb(s, e.xM, out.events[i - 1]?.xM ?? res.x0M, out.events[i + 1]?.xM ?? Infinity);
       if (se !== null) e.lossSeDb = se;
     });
   }
-  // (a receiver still recovering from the end's reflection holds the trace over the floor: that is no light. Shown steeper than
-  // fiber, from the reflection or from its tail's end on; where that is unclear the fiber may run on, and no break is shown)
-  if (out.endTail && out.endFloor && !outOfWork) {
-    const fall = { trace: res.trace, n: res.n - res.levels.padSamples, dx: res.dx, x0M: res.x0M, pulseWidthM: res.pulseWidthM, maxDbKm: fiberSlope.maxDbKm, nominalDbKm: fiberSlope.nominalDbKm };
-    const floorM = out.endFloor.floorM, after = fallReads(fall, out.endTail.tailEndM, floorM);
-    if (after === 'steeper' || (after === 'unclear' && fallReads(fall, out.endTail.reflectionM + 2 * res.pulseWidthM, floorM) === 'steeper')) out.endFloor.recovering = true;
-  }
+  // (a receiver still recovering from the end's reflection holds the trace over the floor: that is no light)
+  if (out.endTail && out.endFloor && !outOfWork && fallReads({ trace: res.trace, n: res.n - res.levels.padSamples, dx: res.dx, x0M: res.x0M, pulseWidthM: res.pulseWidthM, maxDbKm: fiberSlope.maxDbKm, nominalDbKm: fiberSlope.nominalDbKm }, out.endTail.tailEndM, out.endFloor.floorM) !== 'fiber') out.endFloor.recovering = true;
   // What the samples say against the end as a break (end-doubt.ts); continuity.ts reads both. Adds no event and moves none.
   const doubted = lightEndOf(out);
   if (doubted && !outOfWork) {

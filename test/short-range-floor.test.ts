@@ -9,7 +9,7 @@ import { analyzeTrace } from '../src/trace/analyze.js';
 import { continuityOf, darkBreak, lightEndOf, unclearBreak } from '../src/trace/continuity.js';
 import { applyLabels } from '../src/trace/labels.js';
 import { DARK_BREAK_WARNING } from '../src/tools/finding.js';
-import { beforeTailM, endDoubtAt, fallReads, loneSpikePast } from '../src/trace/end-doubt.js';
+import { beforeTailM, endDoubtAt, fallReads, loneSpikePast, strongReflectionAfter } from '../src/trace/end-doubt.js';
 import { lastRunFloor, shownFlat } from '../src/trace/last-run-floor.js';
 import { grade } from '../src/span/grade.js';
 import { DEFAULT_PROFILE_ID, resolveProfile } from '../src/span/profiles.js';
@@ -290,7 +290,35 @@ describe('an end placed inside its own reflection does not flatter the fiber bef
     const c = (await graded(att)).checks.filter((k) => /attenuation/.test(k.name));
     assert.ok(c.some((k) => k.pass === false && Math.abs(k.value! - att) < 0.05), JSON.stringify(c.map((k) => [k.name, k.value, k.pass])));
   });
-  it('0.2 dB per km passes', async () => { const g = await graded(0.2); assert.ok(g.pass, g.summary); });
+  it('0.2 dB per km does not fail', async () => { const g = await graded(0.2); assert.ok(g.pass || g.notGraded, g.summary); });
+});
+
+describe('what the fit before the end leaves out never passes a fiber (FL4 in the 2.4.1 review)', () => {
+  // (30 ns, 1,500 m; a 4 dB connector n pulse widths before the open end, not in the OTDR's table)
+  const shot = (o: { n: number; loss: number; endRefl: boolean }) => {
+    const g = gauss(31), dx = 0.5, W = 3.06, c = 1500 - o.n * W, top = (x: number, at: number, h: number) => (x < at || x > at + 12 ? -Infinity : h - 4 * Math.max(0, x - at - W));
+    const y = Array.from({ length: 6600 }, (_, i) => { const x = i * dx, f = -20 - 0.0002 * x - (x > c ? o.loss : 0); return (x < 3 ? -6 : Math.max(x < 1500 ? f : -52, o.loss ? top(x, c, -6) : -Infinity, o.endRefl ? top(x, 1500, -7) : -Infinity)) + 0.02 * g(); });
+    return writeSor({ wavelengthNm: 1550, pulseNs: 30, groupIndex: 1.4682, backscatterCoefDb: -81.9, spacingM: dx, samplesDb: y, averagingTimeS: 30,
+      events: [{ distanceM: 1500, spliceLossDb: 0, reflectanceDb: o.endRefl ? -30 : null, slopeDbPerKm: 0.2, isEnd: true, kind: o.endRefl ? 'reflective' : 'nonreflective' }] });
+  };
+  const g = async (o: Parameters<typeof shot>[0]) => { const { stored } = await analyzeBytes(ctx, shot(o), 'near.sor'); return (await gradeStored(stored, { expected_length_m: 1500 })).grade; };
+  for (const endRefl of [true, false]) for (const n of [5, 8, 11]) it(`a 4 dB connector ${n} pulse widths before the end${endRefl ? '' : ', no reflection at the end'}: no PASS`, async () => {
+    const r = await g({ n, loss: 4, endRefl }); assert.equal(r.pass, false, r.summary);
+  });
+  it('the same fiber without it passes', async () => { const r = await g({ n: 5, loss: 0, endRefl: true }); assert.ok(r.pass, r.summary); });
+});
+
+describe('a slope that only a part of a cut-short record makes fails no fiber (FL7 in the 2.4.1 review)', () => {
+  // (light from past the range folds back as a lump on the second quarter; the fiber itself falls 0.21 dB per km, or 0.6)
+  const lit = async (att: number, lump: number) => {
+    const g = gauss(37), y = Array.from({ length: 3000 }, (_, x) => (x < 5 ? -6 : 10 * Math.log10(10 ** ((-20 - (att * x) / 1000) / 10) + (lump && x > 300 && x < 330 ? 10 ** ((-20 + lump) / 10) : 0))) + 0.02 * g());
+    const { stored } = await analyzeBytes(ctx, writeSor({ wavelengthNm: 1550, pulseNs: 100, groupIndex: 1.4682, backscatterCoefDb: -81.9, spacingM: 1, samplesDb: y, averagingTimeS: 30, events: [] }), 'fold.sor');
+    return (await gradeStored(stored, {})).grade.checks.filter((c) => /attenuation/.test(c.name));
+  };
+  it('a lump on good fiber: not a fail; an even 0.6 dB per km: still a fail', async () => {
+    const good = await lit(0.21, 14); assert.ok(good.every((c) => c.pass !== false), JSON.stringify(good));
+    assert.ok((await lit(0.6, 0)).some((c) => c.pass === false));
+  });
 });
 
 describe('an attenuation over the limit by less than the noise of the reading is not graded', () => {
@@ -324,6 +352,17 @@ describe('a receiver tail that fills a short record is no fiber, and fails none'
     const { stored, g } = await graded(short({ att: 0.2, past }));
     assert.ok(Math.abs(lightEndOf(stored.trace)!.xM - 4000) < 15, `end at ${lightEndOf(stored.trace)!.xM}`);
     assert.ok(g.pass || g.notGraded, g.summary);
+  });
+  it('a second reflection as strong as the first, further on in the tail: the fiber does not end at the first', async () => {
+    const g = gauss(41), y = Array.from({ length: 4600 }, (_, x) => { const d = x - 4012; return (x < 3 ? -6 : x < 4000 ? -20 - 0.0002 * x : d < 0 ? -6.8 : x >= 4090 && x < 4102 ? -6.9 : -22.3 - 3 * (1 - Math.exp(-d / 50)) - 0.009 * d) + 0.03 * g(); });
+    const { stored } = await analyzeBytes(ctx, writeSor({ wavelengthNm: 1550, pulseNs: 100, groupIndex: 1.4682, backscatterCoefDb: -81.9, spacingM: 1, samplesDb: y, averagingTimeS: 30, events: [] }), 'two.sor');
+    assert.ok(lightEndOf(stored.trace)!.xM > 4080, `end at ${lightEndOf(stored.trace)!.xM}`); assert.equal((await gradeStored(stored, {})).grade.pass, false);
+  });
+  it('only a reflection as strong as the first counts, never an echo or one crest of the noise', () => {
+    const at = (h: number, len: number) => ({ trace: Float32Array.from({ length: 400 }, (_, i) => (i >= 100 && i < 112 ? -7 : i >= 200 && i < 200 + len ? h : -25)), n: 400, dx: 1, x0M: 0, pulseWidthM: 10, maxDbKm: 1.5, nominalDbKm: 0.22 });
+    assert.equal(strongReflectionAfter(at(-7.5, 12), 100), true);
+    assert.equal(strongReflectionAfter(at(-14, 12), 100), false);
+    assert.equal(strongReflectionAfter(at(-7, 1), 100), false);
   });
   it('light past the marker is still light: the end is the end of the record', async () => {
     const { stored } = await graded(short({ att: 0.2, past: 'fiber' }));
