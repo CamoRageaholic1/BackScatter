@@ -139,6 +139,19 @@ const UNREAD_LOSS = 'The loss of the connector at ';
 const MARKED_LOSS = 'The loss at the OTDR\'s end marker, ';
 
 /**
+ * What the grade says was never read, for the words of an answer (src/tools/finding.ts), from its own reasons and notes: the
+ * loss at the OTDR's end marker, or a loss or reflection over its limit that no event in the list stands for. Null: nothing.
+ */
+export function unreadIn(g: { reasons: string[]; notes: string[] }): { what: string; step: string } | null {
+  for (const r of [...g.reasons, ...g.notes]) {
+    if (r.startsWith(MARKED_LOSS)) return { what: `the loss at ${r.slice(MARKED_LOSS.length).split(' (')[0]} was not read`, step: 'Shoot from the other end, or, well before the end of the fiber, put a cursor there on the plot and add the event by hand ("Add event at A").' };
+    const m = new RegExp(`^(?:On the trace, a|A) ((loss|reflection) of .* ${NOT_LISTED}), and it is over`).exec(r);
+    if (m) return { what: `a ${m[1]}`, step: m[2] === 'loss' ? 'Look at the trace there and add the event by hand.' : 'Inspect and clean the connector there, or add the event by hand.' };
+  }
+  return null;
+}
+
+/**
  * The event at the OTDR's end marker on a trace that does not confirm the end (GradeOptions.endUnconfirmed): very likely the
  * far end itself, whose open reflection is no connector's. An event there with a loss of its own, a label, or light seen
  * past it (LIGHT_PAST) is graded.

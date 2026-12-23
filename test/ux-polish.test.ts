@@ -289,6 +289,7 @@ describe('page: the healthy fiber reads calmly', () => {
       'No launch cable was detected. If the reflective event at 1,640 ft is the end of a launch cable, load the trace again with launch_m 500 so distances are measured past it; if there was no launch cable, ignore this.',
       'The 1.20 dB step at 13,000 ft past the end of the launch cable is at the expected far end (about 13,123 ft): taken as the far-end equipment (splitter or panel), not the fault.',
       'The fiber reaches the far end and no event in the fiber reaches 0.5 dB; the launch-end connector (the FDP port) reads 0.80 dB: clean and scope the FDP port and jumper first.',
+      'The fiber reaches the far end and no event in the list reaches 0.15 dB, but the loss at 49,213 ft was not read, so this trace cannot say there is no fault.',
       'The trace fades into the noise at 12,000 ft, short of the expected far end (about 13,123 ft): that is the end of the dynamic range, not necessarily a break.',
     ];
     for (const w of cautions) {
