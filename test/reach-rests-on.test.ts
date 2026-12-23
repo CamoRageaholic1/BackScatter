@@ -55,7 +55,7 @@ describe('the reflection a reaching is said to rest on', () => {
       assert.equal(f.continuity, 'reaches');
       assert.equal(f.confidence, 'low');
       assert.doesNotMatch(text, /shows the light reaching the far end/, text);
-      assert.match(text, /the last light the trace shows is at/, text);
+      assert.match(text, /[Ww]hat looks like the last light is at [\d.,]+ (m|km)[^.]*?, close to the noise: confirm it from the far end before you rely on it\./, text);
     }
     assert.ok(met > 0, 'the shape is met');
   });
