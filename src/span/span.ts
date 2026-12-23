@@ -71,6 +71,12 @@ export interface SpanSection {
   attSource: 'otdr' | 'fit' | 'median' | 'none';
   /** one standard error of attDbPerKm, when it is this code's own fit (attSource 'fit') */
   attSeDbPerKm?: number;
+  /**
+   * The slope read again from past the long dead zone, `skipM` into the section, when the section starts at the port or at a
+   * reflection and this code fitted it: the trace can still be falling from the reflection where the first line starts. Given
+   * only when it reads less than attDbPerKm, or cannot be read (null: too little fiber past it).
+   */
+  late?: { skipM: number; attDbPerKm: number | null };
   lossDb: number | null;
   /** event at the end of the section (whose "attenuation before" it is), when there is one */
   endEventId: string | null;
@@ -119,6 +125,8 @@ export interface Span {
   sections: SpanSection[];
   fits: SpanLevelFit[];
   steps: SpanStep[];
+  /** without a launch cable: how far past the port the trace can still be falling from it (a loss there can go unseen) */
+  portDeadM?: number;
   warnings: string[];
 }
 
@@ -399,6 +407,7 @@ export function defineSpan(t: AnalyzedTrace, opts: SpanOptions = {}): Span {
     if (isReflective(e) || e.type === 'launch') return dz.adz + 2 * dx;
     return dz.edz + W + 2 * dx;
   };
+  const longDeadM = dz.adzSat + 2 * dx;
   const cap = Math.max(100, 30 * W);
   const fits: SpanLevelFit[] = [];
   const doFit = (name: string, a: number, b: number, atX: number, what: string): Fit | null => {
@@ -480,17 +489,23 @@ export function defineSpan(t: AnalyzedTrace, opts: SpanOptions = {}): Span {
     const len = b.x - a.x;
     let att: number | null = b.e?.attBeforeDbPerKm ?? null;
     let src: SpanSection['attSource'] = att !== null && att > 0 ? 'otdr' : 'none', attSe: number | null = null;
+    let late: SpanSection['late'];
     if (src === 'none') {
       att = null;
       if (S) {
         const from = a.x + afterM(a.e), toEnd = i === edges.length - 1 ? stopAt((x) => fitLine(S, from, x - beforeM), (g) => -g.slopePerM).toM : b.x;
         const f = fitLine(S, from, toEnd - beforeM);
+        // (the trace can still be falling from the port or from the reflection there: the slope past the long dead zone is the second reading)
+        if (f && a.x + longDeadM > from && ((i === 1 && !start.cable) || (a.e && (isReflective(a.e) || a.e.type === 'launch')))) {
+          const g = fitLine(S, a.x + longDeadM, toEnd - beforeM);
+          late = { skipM: longDeadM, attDbPerKm: g && g.b - g.a >= Math.max(10 * W, 100) ? -g.slopePerM * 1000 : null };
+        }
         if (f && f.b - f.a >= Math.max(10 * W, 100)) { att = -f.slopePerM * 1000; attSe = f.slopeSe * 1000; src = 'fit'; }
       }
       if (att === null && medianAtt !== null) { att = medianAtt; src = 'median'; }
     }
     const loss = att !== null ? (att * len) / 1000 : null;
-    sections.push({ fromM: a.x, toM: b.x, lengthM: len, attDbPerKm: att, attSource: src, ...(attSe !== null ? { attSeDbPerKm: attSe } : {}), lossDb: loss, endEventId: b.e?.id ?? null });
+    sections.push({ fromM: a.x, toM: b.x, lengthM: len, attDbPerKm: att, attSource: src, ...(attSe !== null ? { attSeDbPerKm: attSe } : {}), ...(src === 'fit' && late && (late.attDbPerKm === null || late.attDbPerKm < att!) ? { late } : {}), lossDb: loss, endEventId: b.e?.id ?? null });
     if (loss !== null) step(`Section ${fm(a.x)} to ${fm(b.x)}`, loss, 'dB', `${f3(len / 1000)} km x ${f3(att!)} dB/km (${src === 'otdr' ? 'the OTDR\'s section attenuation' : src === 'fit' ? 'least-squares slope of the trace' : 'median of the other sections'})`);
   }
   const noAtt = sections.filter((s) => s.lossDb === null);
@@ -531,6 +546,6 @@ export function defineSpan(t: AnalyzedTrace, opts: SpanOptions = {}): Span {
     continuity: brokenAtM === null
       ? { ok: true, brokenAtM: null, note: end.cable ? `The trace reaches the receive cable at ${fm(end.xM)}: the fiber is continuous through the span.` : 'No receive cable: continuity to the far connector is not proven by this trace.' }
       : { ok: false, brokenAtM, note: `The trace ends at ${fm(brokenAtM)}, ${fm(end.xM - brokenAtM)} before the receive cable start at ${fm(end.xM)}: the fiber is broken there.` },
-    excluded, sections, fits, steps, warnings,
+    excluded, sections, ...(start.cable ? {} : { portDeadM: longDeadM }), fits, steps, warnings,
   };
 }
