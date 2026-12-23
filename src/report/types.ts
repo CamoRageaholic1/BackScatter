@@ -105,8 +105,8 @@ export interface CableFiberRow {
   lengthM?: number | null;
   /** The zero point set on the OTDR for this fiber's shot, m past its port (the file's user offset; absent: none): faultM and worst.xM count from there. */
   zeroPointM?: number;
-  /** lengthM counts from that zero point too: no launch cable beyond it is known (entered, labeled or detected). */
-  lengthFromZeroPoint?: boolean;
+  /** lengthM counts from where the OTDR's readings do (its port, or that zero point), not from the start of the fiber: no launch cable is known there (entered, labeled or detected). */
+  lengthFromOtdrZero?: boolean;
   lossDb?: number | null;
   dbPerKm?: number | null;
   events?: number | null;

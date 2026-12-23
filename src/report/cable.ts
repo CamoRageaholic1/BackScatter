@@ -201,9 +201,14 @@ export function cableReportPdf(input: CableReportInput): Uint8Array {
     const from = !set.length ? `from the OTDR port ${shown}, launch cable included`
       : all && groups.length === 1 ? `${POINT}, ${groups[0][0]} past its port ${shown}: ${ZERO_POINT}`
         : `${all ? `${POINT} ${shown}:` : `from the OTDR port ${shown}, launch cable included, but ${POINT} on`} ${each}: ${ZERO_POINT}`;
-    // (no launch cable known beyond the zero point: the length starts there, and holds any launch cable that follows)
-    const own = fibers.filter((f) => f.lengthFromZeroPoint), START = 'from the start of the fiber, launch cable not included', none = '(no launch cable beyond it is entered, labeled or detected)';
-    const count = !own.length ? START : own.length === fibers.length ? `from that zero point too ${none}` : `${START}, but on ${onFibers(own)} from that zero point ${none}`;
+    // (no launch cable known on a fiber: its length starts where the OTDR's readings do, and holds any launch cable that follows)
+    const own = fibers.filter((f) => f.lengthFromOtdrZero), START = 'from the start of the fiber, launch cable not included';
+    const places = [
+      { l: own.filter((f) => !num(f.zeroPointM)), at: 'from the OTDR port', none: '(no launch cable is entered, labeled or detected; one that is there is included)' },
+      { l: own.filter((f) => num(f.zeroPointM)), at: 'from that zero point', none: '(no launch cable beyond it is entered, labeled or detected)' },
+    ].filter((p) => p.l.length);
+    const count = !own.length ? START : places[0].l.length === fibers.length ? `${places[0].at} too ${places[0].none}`
+      : `${own.length < fibers.length ? `${START}, but ` : ''}${places.map((p) => `on ${onFibers(p.l)} ${p.at} ${p.none}`).join(' and ')}`;
     const where = `'Fault at' and 'Worst event' are OTDR readings ${from}. 'Length' and the distance under 'Likely cable damage' count ${count}. Locate them on the as-built before digging.`;
     const whereLines = pdf.wrap(where, CONTENT_W, { size: 6.5 });
     pdf.ensure(whereLines.length * 8);
