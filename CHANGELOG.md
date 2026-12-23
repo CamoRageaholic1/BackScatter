@@ -65,7 +65,7 @@ NOT GRADED is not a pass, and it is not a sign of a bad fiber. A break against t
   - A bad connector 1 to 4 pulse widths after a listed splice. Use a shorter pulse, and look at the plot there.
   - Without an expected length, a bad connector taken for the end of the fiber. Always enter the expected length.
 - A long pulse whose trace has already faded into noise by the end of its record can still read as a break, though the fiber goes on: seen on simulated 10 us shots, at low confidence. Set the range to 1.5 to 2 times the fiber length ([docs/pass-fail.md](docs/pass-fail.md#known-limits)).
-- **[PLACEHOLDER 2.4.1, splitters: the final numbers from the lead.]**
+- BackScatteR is not meant for grading shots through a splitter. What it says past one is not proven, a PASS there included. Test each leg on its own.
 
 ## [2.4.0] - 2026-12-15
 
