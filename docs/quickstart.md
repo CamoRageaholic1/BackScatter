@@ -13,7 +13,7 @@ From a copy of this repository:
 ```sh
 cp .env.example .env
 mkdir -p secrets
-docker compose up -d --build
+docker compose up -d --build --wait
 ```
 
 The first build downloads the Node base image and the npm packages, so it needs internet and is the slow step. Later starts take seconds.
@@ -32,7 +32,7 @@ You should see:
 {"ok":true}
 ```
 
-`docker compose ps` lists the service as healthy once the first health check (every 30 seconds) has passed.
+`--wait` returns when the first health check has passed, which can take about 30 seconds after the build. If it ends with an error, `docker compose logs` says why.
 
 ## 2. Upload a trace
 
