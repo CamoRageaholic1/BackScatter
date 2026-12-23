@@ -181,7 +181,7 @@ const gradeTool: ToolDef = {
     }),
   async handler(args, ctx) {
     const g = await gradeTrace(ctx, args.trace_id as string, { profile: args.profile as string | undefined, launch_end: args.launch_end as string | number | undefined, receive_start: args.receive_start as string | number | undefined, connector_kind: args.connector_kind as 'upc' | 'apc' | 'multimode' | undefined });
-    const failed = g.grade.checks.filter((c) => c.pass === false).slice(0, 12).map((c) => ({ name: c.name, event_id: c.eventId, value: c.value, limit: c.limit, unit: c.unit, why: cleanText(c.why, 200) }));
+    const failed = g.grade.checks.filter((c) => c.pass === false).slice(0, 12).map((c) => ({ name: c.name, event_id: c.eventId, value: c.value, limit: c.limit, unit: c.unit, why: cleanText(c.why, 800) }));
     return {
       summary: cleanText(g.grade.summary, 300),
       data: {
@@ -190,7 +190,7 @@ const gradeTool: ToolDef = {
         profile: g.grade.profile,
         span: g.span && { start_m: round(g.span.start.xM, 1), end_m: round(g.span.end.xM, 1), length_m: round(g.span.lengthM, 1), loss_db: round(g.span.loss.levelDb ?? g.span.loss.sumDb, 2) },
         failed_checks: failed,
-        reasons: cleanList(g.grade.reasons, 8, 240),
+        reasons: cleanList(g.grade.reasons, 8, 800),
         budget: g.grade.budget ? { limit_db: round(g.grade.budget.limitDb, 2), loss_db: round(g.grade.budget.lossDb, 2) } : null,
         quality: { worst: g.quality.worst, findings: g.quality.findings.slice(0, 8).map((f) => ({ code: f.code, severity: f.severity, message: cleanText(f.message, 240) })) },
       },

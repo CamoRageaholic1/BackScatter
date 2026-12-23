@@ -8,6 +8,7 @@ import { writeSor } from '../src/sor/write.js';
 import { defaultDeps } from '../src/tools/deps.js';
 import { analyzeBytes, setEventLabel } from '../src/tools/service.js';
 import { cable, compareTraces, gradeTrace } from '../src/tools/workbench.js';
+import { callTool } from '../src/tools/defs.js';
 import { findFault } from '../src/tools/finding.js';
 import { withUnits } from '../src/units.js';
 import { testConfig, testCtx } from './service-doubles.js';
@@ -124,4 +125,14 @@ it('an event coded reflective stays a connector, whatever its number', async () 
     const f = await open({ loss: 0.5, refl, code: 'reflective', peak: -45 }), g = await f.grade(LEN);
     assert.equal(word(g), 'PASS', g.summary);
   }
+});
+
+it('the MCP grade_trace tool gives the reasons whole: an unclear event, and a splice over its limit, each with what to do about it', async () => {
+  const mcp = async (f: Awaited<ReturnType<typeof open>>) => { const r = await callTool('grade_trace', { trace_id: f.id, units: 'm' }, f.ctx, 'mcp'); assert.ok(r.ok, JSON.stringify(r)); return r.output.data as any; };
+  const unclear = await open({ loss: 0.5, refl: -58, peak: -58, pulseNs: 1000, seed: 1 }), long = (await withUnits('m', () => unclear.grade())).reasons.find((r) => /does not say which it is/.test(r))!;
+  assert.ok(long.length > 240 && long.endsWith('Label it as a splice or as a connector; the fiber is not graded without it.'), long);
+  assert.ok((await mcp(unclear)).reasons.includes(long));
+  const splice = await mcp(await open({ loss: 0.46, refl: -81 }));
+  assert.match(splice.reasons.join(' '), WAY_OUT);
+  assert.match(splice.failed_checks.map((c: any) => c.why).join(' '), WAY_OUT);
 });
