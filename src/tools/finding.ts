@@ -28,7 +28,7 @@ import { cleanList, cleanText, round } from './sanitize.js';
 import { allEvents, findEvent, getStored, launchOf, refinePick, resolutionM, ServiceError, undetectedLaunchCandidate } from './service.js';
 import type { ServiceCtx } from './types.js';
 import { currentUnits, fmtDist, reunitText } from '../units.js';
-import { darkBreak, unclearBreak, endDoubtOf, lastSampleOf, noEndShortfall, analysisStopped, atEndOfRecord, recordEndsLit, continuityOf, continuityOfEnd, endAllowance, endInterval, latestEndM, reachesByReflectionAlone, splitterBeforeEnd, endUnconfirmed, hiddenShortfall, proofShortfall, lightEndOf, notSeenOnTrace, seenToM, traceEndOf, unresolvedShortfall, type Continuity } from '../trace/continuity.js';
+import { markedPastLightM, darkBreak, unclearBreak, endDoubtOf, lastSampleOf, noEndShortfall, analysisStopped, atEndOfRecord, recordEndsLit, continuityOf, continuityOfEnd, endAllowance, endInterval, latestEndM, reachesByReflectionAlone, splitterBeforeEnd, endUnconfirmed, hiddenShortfall, proofShortfall, lightEndOf, notSeenOnTrace, seenToM, traceEndOf, unresolvedShortfall, type Continuity } from '../trace/continuity.js';
 import { gradeStored, qualityOf } from './workbench.js';
 import { DIG_SAFE_LINE } from '../report/text.js';
 import { runSampleJob, type GainerReading, type GainersJob } from './measure-job.js';
@@ -629,6 +629,7 @@ export function nextStepsFor(f: Pick<FaultFinding, 'stored' | 'point' | 'fault' 
     // (the trace drops here and no floor is seen after it, src/trace/analyze.ts: the drop is the place to look, a longer range shows
     // whether light goes on past it)
     else if (e.flags.includes('quiet-after-drop') || (e.flags.includes('end-near-record-end') && e.flags.includes('end-unconfirmed'))) steps.push(`The trace drops at ${past}${from}${reads}, and the record ends before it shows the noise floor. Shoot again with a longer range (1.5 to 2 times the fiber length): if no light shows past the drop, look for the break there.`);
+    else if (f.expectedLengthM === null && markedPastLightM(f.stored.trace, e) !== null) steps.push(`Enter the expected fiber length from the records: the OTDR marks the end at ${past}${from}, and this trace shows light only to ${fmtDist(markedPastLightM(f.stored.trace, e)! - f.point.launchM, true)}${from}.`);
     else if (f.expectedLengthM === null) steps.push(`Enter the expected fiber length from the records: if the light should go further than ${past}${from}, that is a break; if not, the loss events are checked instead.`);
     else if (unresolved) steps.push('Shoot again with a shorter pulse (or from the far end): this pulse cannot tell an end this close to the expected length from the far end itself.');
     else if (doubted) steps.push('This trace does not prove a break: shoot again with a longer range (1.5 to 2 times the fiber length) and more averaging before anyone digs.');

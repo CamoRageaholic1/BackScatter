@@ -7,7 +7,7 @@ import type { StoredTrace } from '../store.js';
 import { farRangeWords, noEventText, pointRange, recordShortOf, type FaultFinding } from './finding.js';
 import { fmtDist, reunitText } from '../units.js';
 import { cleanList, cleanText, round, untrustedBlock } from './sanitize.js';
-import { endDoubtOf, lastSampleOf, noEndShortfall, hiddenShortfall, lightEndOf, notSeenOnTrace, proofShortfall, recordEndOf, recordEndsLit, seenToM, shortWithinRecords, unresolvedShortfall, reachesByReflectionAlone } from '../trace/continuity.js';
+import { endDoubtOf, lastSampleOf, noEndShortfall, hiddenShortfall, lightEndOf, markedPastLightM, notSeenOnTrace, proofShortfall, recordEndOf, recordEndsLit, seenToM, shortWithinRecords, unresolvedShortfall, reachesByReflectionAlone } from '../trace/continuity.js';
 
 export const MAX_EVENTS = 24;
 
@@ -66,9 +66,11 @@ export function compactTrace(s: StoredTrace, fault: FaultPick | null): { summary
   }
   const warnings = cleanList((t.warnings ?? []).map(reunitText), 6, 160);
   if (warnings.length) data.warnings = warnings;
+  const le = lightEndOf(t), markedTo = le ? markedPastLightM(t, le) : null;
   const parts = [
     `Trace ${t.id}: ${m.wavelengthNm} nm, ${m.pulseNs} ns pulse, IOR ${round(m.ior, 4)} set on the unit, ${events.length} events.`,
-    t.endM !== null ? `Fiber end or break at ${fmtDist(t.endM, true)} display distance.`
+    markedTo !== null ? `The OTDR marks the end at ${fmtDist(le!.xM, true)} display distance, but this trace shows light only to ${fmtDist(markedTo, true)}.`
+      : t.endM !== null ? `Fiber end or break at ${fmtDist(t.endM, true)} display distance.`
       : recordEndOf(t) ? `No fiber end found: the record ends at ${fmtDist(recordEndOf(t)!.xM, true)} display distance before the trace reaches the noise floor.` : 'No fiber end found.',
     t.launch?.detected && t.launch.xM !== null ? `Launch cable detected, ends at ${fmtDist(t.launch.xM, true)}.` : 'No launch cable detected.',
     fault ? `Preliminary fault pick (trace only): ${fault.event.type} event ${fault.event.id} at ${fmtDist(fault.event.xM, true)} on the OTDR.` : 'No fault event suggested.',
@@ -84,7 +86,7 @@ export function reportFindingArgs(f: FaultFinding): { trace_id: string; event_id
 
 /** The finding as numbers, for the tool result and the /v1/ask `fault` field. */
 export function findingNumbers(f: FaultFinding): Record<string, unknown> {
-  const e = f.point.event;
+  const e = f.point.event, litTo = markedPastLightM(f.stored.trace, e);
   const o: Record<string, unknown> = {
     event_id: e.id,
     type: e.type,
@@ -101,6 +103,8 @@ export function findingNumbers(f: FaultFinding): Record<string, unknown> {
       // (when the far side is where the samples first stand at the noise floor, less the +/-: that place)
       ...(f.point.rangeFloorM !== undefined ? { range_floor_past_launch_m: round(f.point.rangeFloorM - f.point.launchM, 1) } : {}),
     } : {}),
+    // (the OTDR marked the end here and the trace does not show it: how far it does show light, and the words say both)
+    ...(litTo !== null ? { light_seen_to_past_launch_m: round(litTo - f.point.launchM, 3) } : {}),
     loss_db: round(e.lossDb, 2),
     refl_db: round(e.reflDb, 1),
   };
@@ -219,8 +223,9 @@ export function compactFinding(f: FaultFinding): { summary: string; data: Record
   const warnings = cleanList(f.warnings, 8, 600);
   if (warnings.length) data.warnings = warnings;
   data.report_finding_args = reportFindingArgs(f);
+  const lit = markedPastLightM(t, e);
   const summary = [
-    `${f.how === 'find_fault' ? `Outcome ${f.outcome}` : `Event (outcome ${f.outcome})`}: ${e.type} event ${e.id} at ${f.point.launchM > 0 ? `${fmtDist(f.point.displayM, true)} on the OTDR, ${fmtDist(f.point.pastLaunchM, true)} past the launch cable` : fmtDist(f.point.displayM, true)} (+/- ${fmtDist(f.point.plusMinusM)}).`,
+    `${f.how === 'find_fault' ? `Outcome ${f.outcome}` : `Event (outcome ${f.outcome})`}: ${e.type} event ${e.id} at ${f.point.launchM > 0 ? `${fmtDist(f.point.displayM, true)} on the OTDR, ${fmtDist(f.point.pastLaunchM, true)} past the launch cable` : fmtDist(f.point.displayM, true)} (${lit !== null ? `only marked by the OTDR: the trace shows light to ${fmtDist(lit - f.point.launchM, true)}` : `+/- ${fmtDist(f.point.plusMinusM)}`}).`,
     `${t.meta.wavelengthNm} nm, IOR ${round(t.meta.ior, 4)} set on the unit.`,
     f.grade ? `Verdict: ${f.grade.pass ? 'PASS' : 'FAIL'}.` : '',
     warnings.length ? `${warnings.length} warning(s).` : '',

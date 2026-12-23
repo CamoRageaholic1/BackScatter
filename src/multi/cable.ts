@@ -45,6 +45,8 @@ export interface CableRow {
   eventCount: number;
   status: 'reaches-end' | 'short' | 'long' | 'no-end' | 'unknown';
   /** a short fiber's break the trace cannot place closer than a stretch: display m, the shot's +/- at each side (set by src/tools/workbench.ts cable) */
+  /** the OTDR marked the end (endM, lengthM) and the trace does not show it: how far it shows light, past the start of the fiber */
+  lightToM?: number;
   rangeFromM?: number;
   rangeToM?: number;
   /** where the expected length ends on this trace's own scale (display m: its launch cable end plus the length, converted to this trace's IOR); the one end the status and the range are both judged at */

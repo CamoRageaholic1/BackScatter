@@ -2359,6 +2359,8 @@ function endWhy(e: TraceEvent): string {
     : e.saturated || (r !== null && r > -25) ? 'a strong reflection there is a clean, square break, an open connector or a reflective demarcation'
     : r !== null && r > -45 ? 'a moderate reflection there is a break with a partly square face, or a connector left open or dirty'
     : 'a weak reflection there is a mostly shattered break, or a well-terminated (APC) connector';
+  // (the OTDR's mark, where this trace shows no light: nothing is known about how the fiber ends)
+  if (e.source === 'sor' && e.flags.includes('end-not-seen-on-trace')) return `The OTDR marks the end of the fiber at ${describe(e)}; this trace does not show light reaching it.`;
   return `The fiber ends at ${describe(e)}: ${kind}.`;
 }
 /**
@@ -2453,12 +2455,14 @@ export function pickFaultEvent(t: AnalyzedTrace, opts: PickOptions = {}): FaultP
     const e = lossy[0] ?? small[0];
     return pick(e, `Largest loss on the fiber: ${LW(e)}`, lossy.concat(small, endEv ? [endEv] : []));
   }
+  // (an end the OTDR marked where this trace shows no light is not where the light stops)
+  const unseen = endEv?.source === 'sor' && endEv.flags.includes('end-not-seen-on-trace');
   if (prefer === 'end' && endEv) return pick(endEv, endWhy(endEv) + ' ' + trust(endEv), lossy);
 
   // auto
   if (exp !== null) {
     if (endEv && endEv.xM < exp - tolEnd) {
-      return pick(endEv, `${endWhy(endEv)} That is ${fm(exp - endEv.xM)} short of where this fiber should end (${fm(exp)}), so the light stops early: the most likely break. ${trust(endEv)}`, lossy.concat(small));
+      return pick(endEv, `${endWhy(endEv)}${unseen ? '' : ` That is ${fm(exp - endEv.xM)} short of where this fiber should end (${fm(exp)}), so the light stops early: the most likely break.`} ${trust(endEv)}`, lossy.concat(small));
     }
     const note = endEv ? (endEv.xM > exp + tolEnd ? `The trace runs ${fm(endEv.xM - exp)} past the expected end (${fm(endEv.xM)} vs ${fm(exp)}): check the fiber and route. ` : `The fiber reaches its expected end (${fm(endEv.xM)} vs ${fm(exp)} expected), so the fault is a loss, not a break. `) : '';
     if (lossy.length) return pick(lossy[0], `${note}Largest loss: ${LW(lossy[0])}`, lossy.concat(small, farEnd, endEv ? [endEv] : []));
@@ -2466,7 +2470,7 @@ export function pickFaultEvent(t: AnalyzedTrace, opts: PickOptions = {}): FaultP
     if (endEv) return pick(endEv, `${note}No event before the far end comes near the connector / splice limits. No clear fault on this trace: check the far-end connection, the other wavelength, and the connectors at both ends.${longer}`, farEnd);
   }
   if (endEv) {
-    return pick(endEv, `${endWhy(endEv)} On an outage call that is where the light stops, the most likely break. ${trust(endEv)} If ${fm(endEv.xM)} is the known length of this fiber, look at the loss events instead.`, lossy.concat(small));
+    return pick(endEv, `${endWhy(endEv)}${unseen ? '' : ' On an outage call that is where the light stops, the most likely break.'} ${trust(endEv)} If ${fm(endEv.xM)} is the known length of this fiber, look at the loss events instead.`, lossy.concat(small));
   }
   if (lossy.length) return pick(lossy[0], `No end of fiber on this trace (it runs past the range). Largest loss: ${LW(lossy[0])}`, lossy.concat(small));
   if (small.length) return pick(small[0], `No end of fiber and nothing over the connector / splice limits. Largest event: ${LW(small[0])}${longer}`, small);

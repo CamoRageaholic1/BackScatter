@@ -54,9 +54,12 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
   const id = cleanText(f.event_id, 20);
   const launch = typeof f.launch_m === 'number' && f.launch_m > 0;
   // With a launch cable: the distance past it, then the OTDR's own reading. Without one: a single plain number.
+  // (the OTDR marked the end and the trace does not show it: the +/- of a reading says nothing about a place nobody read)
+  const litToM = typeof f.light_seen_to_past_launch_m === 'number' ? f.light_seen_to_past_launch_m : null;
   const at = launch
-    ? `${dist(f.past_launch_m, true)} past the end of the launch cable (the OTDR reads ${dist(f.display_m, true)}, +/- ${dist(f.plus_minus_m)})`
-    : `${dist(f.display_m, true)} (+/- ${dist(f.plus_minus_m)})`;
+    ? `${dist(f.past_launch_m, true)} past the end of the launch cable (the OTDR reads ${dist(f.display_m, true)}${litToM === null ? `, +/- ${dist(f.plus_minus_m)}` : ''})`
+    : `${dist(f.display_m, true)}${litToM === null ? ` (+/- ${dist(f.plus_minus_m)})` : ''}`;
+  const marked = litToM === null ? null : `The OTDR marks the end at ${at}, event ${id}, but this trace shows light only to ${dist(litToM, true)}${launch ? ' past the end of the launch cable' : ''}.`;
   const exp = typeof d.expected_length_m === 'number' ? d.expected_length_m : null;
   const reached0 = exp !== null && d.reaches_expected_length === true ? `No break found: the fiber reaches its expected length (${dist(exp, true)}). ` : '';
   // cannot tell (src/trace/continuity.ts): the end of the light was found, the far end is not confirmed
@@ -148,6 +151,7 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
         // `at` is written with fmtDist, so it follows the unit)
         ? d.end_of_record === true
           ? `The end of the fiber is not seen: the record ends at ${at}, event ${id}, before the trace reaches the noise floor. This is not proof of a break. Shoot again with a longer range (1.5 to 2 times the fiber length).`
+          : marked ? `${marked} This is not proof of a break; enter the expected length to check for one.`
           : `Far end of the light at ${at}, event ${id}. This is not proof of a break; enter the expected length to check for one.`
         : noEndText
           ? noEndText.trim()
@@ -161,6 +165,8 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
           ? `The light ends at ${seenAt}, event ${id}${named}, ${unresolved}`
         : endOfRecord
           ? recordText(`${seenAt}${named}, event ${id}`)
+        : d.far_end_not_confirmed === true && marked
+          ? `The far end is not confirmed. ${marked} The expected length is ${dist(exp, true)}. This is not proof of a break.${rangeText}`
         : d.far_end_not_confirmed === true
           ? `The far end is not confirmed: this trace shows no light past ${at}, event ${id}, short of the expected length (${dist(exp, true)}). This is not proof of a break.${rangeText}`
           : `The light fades into the noise at ${at}, event ${id}, short of the expected length (${dist(exp, true)}). This is not proof of a break: the shot may not reach that far.${farText}`;
@@ -228,6 +234,7 @@ export function askFindingOf(d: Record<string, unknown>, source: AskFinding['sou
     launch_m: num(f.launch_m),
     plus_minus_m: num(f.plus_minus_m),
     ...(typeof f.range_from_m === 'number' && typeof f.range_to_m === 'number' ? { range_from_m: f.range_from_m, range_to_m: f.range_to_m } : {}),
+    ...(typeof f.light_seen_to_past_launch_m === 'number' ? { light_seen_to_past_launch_m: f.light_seen_to_past_launch_m } : {}),
     loss_db: num(f.loss_db),
     refl_db: num(f.refl_db),
     confidence,

@@ -184,7 +184,7 @@ async function askCommand(a: Args, ctx: ServiceCtx, config: Config) {
   out(r.answer);
   out('');
   const f = r.finding;
-  if (f) out(`  finding   ${f.type} event ${f.event_id} at ${fmtDist(f.display_m, true)} on the OTDR, ${fmtDist(f.past_launch_m, true)} past the launch (+/- ${fmtDist(f.plus_minus_m)})${typeof f.range_from_m === 'number' && typeof f.range_to_m === 'number' ? `, may be anywhere from ${fmtDist(f.range_from_m, true)} to ${fmtDist(f.range_to_m, true)} on the OTDR` : ''} (${f.confidence}, ${f.source})`);
+  if (f) out(`  finding   ${f.type} event ${f.event_id} at ${fmtDist(f.display_m, true)} on the OTDR, ${fmtDist(f.past_launch_m, true)} past the launch (${typeof f.light_seen_to_past_launch_m === 'number' ? `marked by the OTDR; the trace shows light only to ${fmtDist(f.light_seen_to_past_launch_m, true)}` : `+/- ${fmtDist(f.plus_minus_m)}`})${typeof f.range_from_m === 'number' && typeof f.range_to_m === 'number' ? `, may be anywhere from ${fmtDist(f.range_from_m, true)} to ${fmtDist(f.range_to_m, true)} on the OTDR` : ''} (${f.confidence}, ${f.source})`);
   if (r.grade) out(`  verdict   ${r.grade.pass ? 'PASS' : 'FAIL'} (${cleanText(r.grade.profile, 80)})`);
   for (const s of r.nextSteps) out('  next      ' + s);
   out(r.deterministic ? `  mode      deterministic (${config.ai.provider === 'off' ? 'AI_PROVIDER=off' : 'the AI was not asked'})` : `  mode      ${r.model} via ${r.api}, ${r.steps} steps, ${r.usage?.total_tokens ?? 0} tokens, ${round(r.latencyMs / 1000, 1)} s${r.fallback ? ', FALLBACK: ' + r.fallbackReason : ''}`);
