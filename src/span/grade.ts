@@ -106,6 +106,21 @@ const f2 = (v: number) => v.toFixed(2);
 const tooNoisy = (value: number, limit: number, se: number | null | undefined): boolean => value > limit && typeof se === 'number' && value - limit < 2 * se;
 const TOO_NOISY = 'too noisy to grade; use more averaging or a longer pulse';
 
+/** Below zero by more than its noise: no fiber without an amplifier has a loss like that, so the reading is no measurement. */
+const negative = (value: number, se: number): boolean => value < 0 && -value > 2 * se;
+/**
+ * The most a single-mode fiber can read as a gain without a listed gainer, dB: half the largest backscatter difference between
+ * the single-mode types this repository simulates (vendor/engine.cjs FIBER_TYPES, legacy fiber to G.655: 1.2 to 1.3 dB at 1310,
+ * 1550, 1625 and 1650 nm). It is one figure for the whole fiber: the steps at the joints add up to the step from the first fiber
+ * to the last. Multimode has no such figure (the table holds one value for every core size, and a joint from 62.5 to 50 um can
+ * show more), so a negative reading is graded there as any other (docs/limits.md).
+ */
+const FIBER_STEP_DB = 0.65;
+/** What such a step does to the fitted slope of a stretch it lies in the middle of, dB/km. */
+const stepSlope = (lengthM: number): number => (1.5 * FIBER_STEP_DB * 1000) / lengthM;
+const NEGATIVE = 'reads negative, which a fiber cannot have';
+const NEGATIVE_NEXT = 'Probably a strong reflection covers the end of the fiber; a joint to other fiber that scatters more light can also read as a gain. The fiber is not graded. Shoot again with a shorter pulse or from the other end.';
+
 const KIND_WORD: Record<ConnectorKind, string> = { upc: 'UPC', apc: 'APC', multimode: 'multimode' };
 
 /** How the note on an ungraded event at the OTDR's end marker starts (gradeStored puts it in the reasons). */
@@ -151,7 +166,7 @@ function gradedAsOf(e: TraceEvent, position: EventGrade['position'], refCords: b
 
 export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelengthNm: number, opts: GradeOptions = {}): GradeResult {
   const lam = wavelengthNm > 0 ? wavelengthNm : t.meta.wavelengthNm;
-  const mode: FiberMode = opts.fiberMode ?? modeForWavelength(lam);
+  const mode: FiberMode = opts.fiberMode ?? modeForWavelength(lam), oneMode = mode === 'singlemode';
   const kindDefault: ConnectorKind = opts.connectorKind ?? (mode === 'multimode' ? 'multimode' : 'upc');
   const refCords = !!opts.referenceGradeCords;
   const notes: string[] = [];
@@ -312,6 +327,11 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
       if (s.attDbPerKm === null) { checks.push({ ...base, value: null, pass: null, why: `${where}: no attenuation measured, not graded.` }); continue; }
       if (s.lengthM < minSec) { checks.push({ ...base, value: s.attDbPerKm, pass: null, why: `${where}: shorter than ${fm(minSec)}, too short to measure attenuation reliably; not graded (it still counts in the span average and the budget).` }); continue; }
       if (s.attSource === 'median') { checks.push({ ...base, value: s.attDbPerKm, pass: null, why: `${where}: no attenuation of its own (the median of the other sections was used for the sum); not graded.` }); continue; }
+      if (oneMode && negative(s.attDbPerKm + stepSlope(s.lengthM), s.attSeDbPerKm ?? 0)) {
+        checks.push({ ...base, value: s.attDbPerKm, pass: null, why: `${where}: ${f2(s.attDbPerKm)} dB/km, no measurement of the fiber: not graded.` });
+        doubt ??= `The loss of the fiber from ${fm(s.fromM)} to ${fm(s.toM)} ${NEGATIVE} (${f2(s.attDbPerKm)} dB/km). ${NEGATIVE_NEXT}`;
+        continue;
+      }
       const pass = s.attDbPerKm <= attL.value + 1e-9;
       checks.push({ ...base, value: s.attDbPerKm, pass, why: `${where}: ${f2(s.attDbPerKm)} dB/km ${pass ? 'is within' : 'is over'} the ${f2(attL.value)} dB/km limit at ${attL.nm} nm${pass ? '' : ': a macrobend, stress along the cable, or the wrong fiber type; compare with the other wavelength'}.` });
     }
@@ -319,9 +339,11 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
     const len = withAtt.reduce((a, s) => a + s.lengthM, 0);
     if (len >= minSec) {
       const avg = (withAtt.reduce((a, s) => a + (s.lossDb as number), 0) / len) * 1000;
-      const pass = avg <= attL.value + 1e-9;
+      const avgSe = (Math.sqrt(withAtt.reduce((a, s) => a + ((s.attSeDbPerKm ?? 0) * s.lengthM) ** 2, 0)) / len), below = oneMode && negative(avg + stepSlope(len), avgSe);
+      if (below) doubt ??= `The loss of the fiber ${NEGATIVE} (${f2(avg)} dB/km over the span). ${NEGATIVE_NEXT}`;
+      const pass = below ? null : avg <= attL.value + 1e-9;
       checks.push({ name: 'span attenuation', value: avg, limit: attL.value, unit: 'dB/km', pass, source: src(attL),
-        why: `Average fiber attenuation over the span (section losses / ${f2(len / 1000)} km): ${f2(avg)} dB/km ${pass ? 'is within' : 'is over'} the ${f2(attL.value)} dB/km limit at ${attL.nm} nm.` });
+        why: `Average fiber attenuation over the span (section losses / ${f2(len / 1000)} km): ${f2(avg)} dB/km ${below ? 'is no measurement of the fiber: not graded' : `${pass ? 'is within' : 'is over'} the ${f2(attL.value)} dB/km limit at ${attL.nm} nm`}.` });
     }
   }
 
@@ -359,6 +381,11 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
     steps.push({ step: 'Loss budget', value: limitDb, unit: 'dB', note: `${f2(fiberDb)} + ${f2(connDb)} + ${f2(splDb)}${splitDb ? ` + ${f2(splitDb)}` : ''}${margin ? ` + ${f2(margin)}` : ''}` });
     const lossDb = span.loss.levelDb ?? span.loss.sumDb;
     const method = span.loss.levelDb !== null ? 'level method' : 'sum method';
+    // (a gainer in the list is a real step up on a one-way trace: what it explains is no fault of the reading)
+    // (the joint to the launch cable sits at the start of the span, and the loss counts it when it says "with the launch-end connector")
+    const lc = span.loss.includesLaunchConnector ? span.loss.launchConnector : null, joint = lc ? lc.eventDb ?? lc.levelDb ?? 0 : 0;
+    const listedGainDb = span.events.reduce((a, e) => a + (e.lossDb !== null && e.lossDb < 0 && e.role !== 'ghost' ? -e.lossDb : 0), Math.max(0, -joint));
+    const spanSe = span.loss.levelDb !== null ? span.loss.levelUncertaintyDb ?? 0 : Math.sqrt(span.sections.reduce((a, s) => a + (((s.attSeDbPerKm ?? 0) * s.lengthM) / 1000) ** 2, 0));
     const counts = opts.budgetCounts ? 'counts from the job' : 'counts from the events on the trace';
     const ends = `${span.loss.includesLaunchConnector ? 'with' : 'without'} the launch-end connector, ${span.loss.includesReceiveConnector ? 'with' : 'without'} the receive-start connector`;
     if (lossDb === null) {
@@ -366,6 +393,9 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
     } else if (opts.endUnconfirmed === true && span.events.some((e) => markedEnd(e))) {
       // (the span runs on past the marked end: its loss would count the fall at the end of the fiber as loss on it)
       checks.push({ name: 'span loss vs budget', value: lossDb, limit: limitDb, unit: 'dB', pass: null, source: src(b.connectorDb), why: `The span runs past the OTDR's end marker, which this trace does not confirm as the end of the fiber, so its ${f2(lossDb)} dB is not graded against the ${f2(limitDb)} dB budget.` });
+    } else if (oneMode && negative(lossDb + Math.max(listedGainDb, FIBER_STEP_DB), spanSe)) {
+      checks.push({ name: 'span loss vs budget', value: lossDb, limit: limitDb, unit: 'dB', pass: null, source: src(b.connectorDb), why: `Span loss ${f2(lossDb)} dB (${method}, ${ends}) is no measurement of the fiber: not graded.` });
+      doubt ??= `The loss of the fiber ${NEGATIVE} (${f2(lossDb)} dB over the span${listedGainDb > 0 ? `, ${f2(listedGainDb)} dB of it from gainers in the list` : ''}). ${NEGATIVE_NEXT}`;
     } else {
       const se = span.loss.levelDb !== null ? span.loss.levelUncertaintyDb : null, noisy = tooNoisy(lossDb, limitDb, se);
       if (noisy) note(`Span loss not graded: ${TOO_NOISY}.`);
@@ -423,7 +453,8 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
   // (a drop the samples show and no event explains: nothing graded it, so no PASS)
   const u = t.unlistedLoss, inSpan = !!u && u.xM > span.start.xM && u.xM < span.end.xM && u.lossDb - pv.splice.value > 2 * u.seDb;
   if (inSpan && doubt === null) doubt = `A loss of about ${f1(u!.lossDb)} dB at ${fm(u!.xM)} ${NOT_LISTED}, and it is over the ${f2(pv.splice.value)} dB splice limit (${src(pv.splice)}). Look at the trace there and add the event by hand; the fiber is not graded without it.`;
-  const undecided = pass && doubt !== null;
+  // (a negative reading can be the only check there was: the reason is still the reading, and a break still fails the fiber)
+  const undecided = doubt !== null && (pass || (notGraded && doubt.includes(NEGATIVE)));
   if (doubt !== null && !undecided) note(doubt);
   const reasons = open.length ? open.map((c) => c.why) : notGraded
     ? [`No check could be graded against ${profile.name} at ${lam} nm (${checks.length ? 'every check lacked a value or a limit' : 'no limits at this wavelength and no events in the span'}${notes.length ? `; ${notes.length} note(s)` : ''}): the fiber is not graded.`]
@@ -438,7 +469,7 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
   return {
     profile: { id: profile.id, name: profile.name }, wavelengthNm: lam, fiberMode: mode, connectorKind: kindDefault,
     pass: pass && !undecided, ...(notGraded || undecided ? { notGraded: true as const } : {}), ...(undecided ? { endUnclear: true as const } : {}),
-    summary: undecided ? (doubt!.includes(NOT_LISTED) ? `NOT GRADED: a loss of about ${f1(u!.lossDb)} dB at ${fm(u!.xM)} ${NOT_LISTED}.` : doubt!.startsWith(UNREAD_LOSS) ? `NOT GRADED: ${doubt!.split(': ')[0].replace(UNREAD_LOSS, 'the loss of the connector at ')}.` : doubt!.includes(NO_LOSS) ? `NOT GRADED: ${NO_LOSS}.` : 'NOT GRADED: the trace does not show whether the last event is the end of the fiber or a connector on it.') : summary,
+    summary: undecided ? (doubt!.includes(NOT_LISTED) ? `NOT GRADED: a loss of about ${f1(u!.lossDb)} dB at ${fm(u!.xM)} ${NOT_LISTED}.` : doubt!.includes(NEGATIVE) ? `NOT GRADED: the loss of the fiber ${NEGATIVE}.` : doubt!.startsWith(UNREAD_LOSS) ? `NOT GRADED: ${doubt!.split(': ')[0].replace(UNREAD_LOSS, 'the loss of the connector at ')}.` : doubt!.includes(NO_LOSS) ? `NOT GRADED: ${NO_LOSS}.` : 'NOT GRADED: the trace does not show whether the last event is the end of the fiber or a connector on it.') : summary,
     reasons: undecided ? [doubt!] : reasons, notes, checks, events: eventGrades, budget,
   };
 }
