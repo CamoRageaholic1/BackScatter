@@ -23,7 +23,7 @@ import { DEFAULT_PROFILE_ID, listProfiles, ProfileError, resolveProfile, type Co
 import { defineSpan, NoSpanError, SpanError, type Span } from '../span/span.js';
 import type { ManualEventRecord, StoredTrace } from '../store.js';
 import { continuityAt, endRange, farRangeWords, findFault, noEndSentence, noEventText, pointRange } from './finding.js';
-import { lightEndOf, recordEndsLit, seenToM, shortWithinRecords } from '../trace/continuity.js';
+import { endNotShown, lightEndOf, recordEndsLit, seenToM, shortWithinRecords } from '../trace/continuity.js';
 import { cleanList, cleanText } from './sanitize.js';
 import { checkTraceId, getStored, launchOf, ServiceError, traceNotFound, viewOf } from './service.js';
 import type { ServiceCtx } from './types.js';
@@ -318,6 +318,11 @@ export async function gradeStored(s: StoredTrace, a: GradeArgs = {}): Promise<Gr
     g = g.pass
       ? { ...g, continuity: 'cannot_tell', pass: false, notGraded: true, summary: 'NOT GRADED: the end of the fiber is not seen on this trace.', reasons: [why, ...g.notes.filter((x) => x.startsWith(MARKED_END_NOTE))].slice(0, 8) }
       : { ...g, continuity: 'cannot_tell', reasons: [...g.reasons, why].slice(0, 8) };
+  } else if (g.pass && span?.end.source === 'far-end' && endNotShown(t)) {
+    // With no expected length nothing says where the fiber should end, so the trace has to: an end that the rules for an
+    // expected length would not accept (none found, doubted by the samples, or past the proof of light) carries no PASS. A fiber with a splitter is left as it is.
+    const why = 'The trace does not show where the fiber ends, so what is graded may not be the whole fiber: it is not graded. Enter the expected length, and shoot again with a longer range or more averaging if the end is still not shown.';
+    g = { ...g, continuity: 'cannot_tell', pass: false, notGraded: true, summary: 'NOT GRADED: the trace does not show where the fiber ends.', reasons: [why] };
   }
   const findings = shotQuality(t, s.sor, { ...(span ? { span } : {}), ...(a.group_index !== undefined ? { cableGroupIndex: a.group_index } : {}) });
   return { stored: s, span, grade: g, quality: { worst: worstSeverity(findings), findings } };
