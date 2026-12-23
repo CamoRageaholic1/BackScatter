@@ -8,7 +8,7 @@
  * from the front panel on (engine x = 0 at the front panel); result.x0M is the display distance of
  * engine sample 0, so display = engine x + result.x0M.
  */
-import { beforeFlatM, lastLightM } from './last-fall.js';
+import { beforeFlatM, lastLightM, PULSE_MARGIN } from './last-fall.js';
 import { beforeTailM, endDoubtAt, fallReads, loneSpikePast, pastReflection, risesBefore, slopeWithin, clearOfRiseM, middleSlope, strongReflectionAfter } from './end-doubt.js';
 import { lossNoiseDb } from './loss-noise.js';
 import type { AnalyzedTrace, FaultPick, SorFile, SorKeyEvent, SorWriteInput, TraceEvent, TraceEventType } from '../contract.js';
@@ -884,8 +884,9 @@ function reflectionProof(res: SorEngineResult, xs: number[], noiseFromM: number,
       while (j > id2 && res.trace[j - 1] >= half2) j--;
       edge2 = res.x0M + j * dx;
     }
-    // (the half-height point lags where the light arrives by half the pulse and by part of the receiver's rise)
-    const lag = 0.5 * W + RISE_LAG_TAU * res.rx.tauRecM;
+    // (the half-height point lags where the light arrives by half the pulse, which can be longer than declared, and by
+    // part of the receiver's rise)
+    const lag = PULSE_MARGIN * (0.5 * W + RISE_LAG_TAU * res.rx.tauRecM);
     // (a reflection can rise out of the falling side of a reflection before it: then its dip is where the two pulses
     // cross, not where its light arrives, and its edge read from there is late. The dip is on a fall when the level a
     // pulse width before it stands over the level at it by more than three of their standard errors (levelAndError, so
@@ -2011,10 +2012,16 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
   // (and over every reflection the samples show, not only the strong ones: a double bounce scales with the weak
   // reflection times the strong one twice, so a -50 dB connector's echo of a -14.7 dB break stands well over the
   // floor; and over every top a tail reading reached, counted as strong ones)
-  const topEvents: TraceEvent[] = [...new Set(tailTops.map((x) => Math.round(x * 10) / 10))].map((x, i) => ({ id: `top-${i}`, source: 'engine', index: -1, xM: x, type: 'reflective', lossDb: null, reflDb: null, saturated: true, attBeforeDbPerKm: null, flags: [] }));
+  const topEvent = (xM: number, id: string): TraceEvent => ({ id, source: 'engine', index: -1, xM, type: 'reflective', lossDb: null, reflDb: null, saturated: true, attBeforeDbPerKm: null, flags: [] });
+  const topEvents: TraceEvent[] = [...new Set(tailTops.map((x) => Math.round(x * 10) / 10))].map((x, i) => topEvent(x, `top-${i}`));
   const echoesFinal = echoTable([...new Set([...merged0, ...eEv])].map((e) => (atTop(e) ? { ...e, saturated: true } : e)).concat(topEvents), eEv.length ? eEv[0].xM : res.x0M, tol);
+  // (and with every reflection at its rise in the samples, those just past a listed one with it: a break's own can be in no
+  // list, or listed late, when the OTDR's end sits past it, and its echo of the connector before it is then taken for the
+  // end. A table of its own, so that it only adds echoes)
+  const risen: TraceEvent[] = [...new Set(proofAt.flatMap((x) => reflectionTops(res, x)).map(edgeOf))].map((x, i) => topEvent(x, `risen-${i}`));
+  const echoesRisen = echoTable([...merged0, ...eEv].filter((e) => !risen.some((r) => Math.abs(r.xM - e.xM) <= W)).concat(risen), eEv.length ? eEv[0].xM : res.x0M, tol);
   const rises = reflectionProof(res, proofAt, Math.max(provenTo ?? res.x0M, engEnd0X ?? res.x0M) + 2 * W,
-    (x) => echoes.all(x) !== null || echoesFinal.all(x) !== null || loneAfterStrongEnd(engEnd, x));
+    (x) => echoes.all(x) !== null || echoesFinal.all(x) !== null || echoesRisen.all(x) !== null || loneAfterStrongEnd(engEnd, x));
   // An end after a stretch where a reflection stands over the last proven fiber and nothing after it is proven: the
   // reflections' tails hide the fiber there, and the break can be anywhere from the last proof on (endFrom, read by
   // earliestEndM in src/trace/continuity.ts). A fiber fading under the gate before a plain end has no such stretch.
@@ -2249,8 +2256,14 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
   // and moves none; continuity.ts proofOfLightM reads it.
   if (recordEndM === null && !outOfWork) {
     const s = { trace: res.trace, n: res.n - res.levels.padSamples, dx: res.dx, x0M: res.x0M, pulseWidthM: res.pulseWidthM, maxDbKm: fiberSlope.maxDbKm, nominalDbKm: fiberSlope.nominalDbKm };
-    const x = lastLightM(s, res.n);
-    if (x !== null) out.lastLightM = beforeTailM(s, x, reflectionsM);
+    const late = { byM: 0 }, x = lastLightM(s, res.n, late);
+    if (x !== null) {
+      const to = beforeTailM(s, x, reflectionsM);
+      out.lastLightM = to - (to < x ? 0 : late.byM);
+      // (a last fall within two pulse widths past the rise of a reflection is that reflection's own: light to its rise)
+      const own = rises.filter((r) => r <= to && to - r < 2 * PULSE_MARGIN * W).pop();
+      if (own !== undefined) out.lastLightM = Math.min(out.lastLightM, own);
+    }
     // (and none by the backscatter from where the trace is shown to be flat: a floor over a lower floor)
     if (out.lightProvenToM !== undefined) {
       const to = beforeFlatM(s, out.lightProvenToM);

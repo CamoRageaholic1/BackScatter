@@ -58,7 +58,7 @@ function stats(y: ArrayLike<number>, a: number, b: number): { med: number; se: n
  * reading, so each place is also tried with the readings further apart. asProof false: the fall alone, whatever comes before
  * it. That proves no light, but it is reason enough to doubt an earlier end (end-doubt.ts).
  */
-export function lastFallM(s: FallSamples, asProof = true): number | null {
+export function lastFallM(s: FallSamples, asProof = true, late?: { byM: number }): number | null {
   const { trace: y, n, dx, x0M } = s, W = Math.max(1, Math.round(s.pulseWidthM / dx));
   const w = Math.max(64, 4 * W), first = 5 + 2 * W, h = Math.max(4, W >> 2);
   // from the end of the record back: the first place the trace before stands over everything after it
@@ -91,9 +91,12 @@ export function lastFallM(s: FallSamples, asProof = true): number | null {
       if (y[r] >= over) { while (r > from + h && at(r) >= over) r--; k = r; }
       if (!asProof) return x0M + (k - W) * dx;
       const seen = leavesLine(s, first, Math.min(k, to + W), k);
-      if (fallsAsFiber(s, first, k - W)) return x0M + Math.min(seen, k - W) * dx;
+      // (how much later than the light this can be on a pulse longer than declared: that share of the pulse widths from the
+      // half way point back to the answer, up to those a reflection holds the trace up)
+      const placed = (i: number) => { if (late) late.byM = (PULSE_MARGIN - 1) * Math.min(HELD_UP_W * W, Math.max(0, k - i)) * dx; return x0M + i * dx; };
+      if (fallsAsFiber(s, first, k - W)) return placed(Math.min(seen, k - W));
       // (a reflection at the end can fill the stretch right before the fall: judged before it, and light only up to there)
-      if (to < k - W && fallsAsFiber(s, first, to)) return x0M + Math.min(seen, to) * dx;
+      if (to < k - W && fallsAsFiber(s, first, to)) return placed(Math.min(seen, to));
       if (++judged >= FALLS_JUDGED) return null;
     }
   }
@@ -118,6 +121,13 @@ export function slopeOf(s: FallSamples, a: number, b: number, least = 32): { dbK
   return { dbKm: (-k * 1000) / s.dx, se: (sd / Math.sqrt(sxx) * 1000) / s.dx, sd };
 }
 
+/**
+ * How much longer than the file declares the real pulse can be. Real reflections in the example files last 1.08 to 1.16 of
+ * the declared pulse, so where a proof of light steps back by pulse widths, it steps back by this many times as much, on
+ * every trace: a longer pulse cannot be told from the samples. The margin moves an answer back at the very end, never the
+ * place a rule tests.
+ */
+export const PULSE_MARGIN = 1.25;
 /** The most (pulse widths) a weak reflection at a break holds the trace up before it is half way down. */
 const HELD_UP_W = 2.7;
 
@@ -282,10 +292,11 @@ export function smoothing(s: FallSamples, a: number, b: number, dbKm: number): n
  * How far the samples show light: the last fall; or, with none, the last real sample when the samples after it are one
  * constant level 3 dB or more under it (a unit that writes its noise floor as one number) and what comes before is light: it
  * is quiet, and it falls as fiber does over the last half of the record and over the last eighth. A smooth noise floor is
- * quiet too, but flat, and padding after it is no proof of light.
+ * quiet too, but flat, and padding after it is no proof of light. late.byM: how much later than the light the answer can be,
+ * on a pulse longer than declared.
  */
-export function lastLightM(s: FallSamples, total: number): number | null {
-  const fall = lastFallM(s);
+export function lastLightM(s: FallSamples, total: number, late?: { byM: number }): number | null {
+  const fall = lastFallM(s, true, late);
   if (fall !== null || total - s.n < FALL_MIN_SAMPLES) return fall;
   const W = Math.max(1, Math.round(s.pulseWidthM / s.dx)), a = Math.max(0, s.n - Math.max(FALL_MIN_SAMPLES, 4 * W));
   const r = stats(s.trace, a, s.n), sd = (r.se / 1.2533) * Math.sqrt(s.n - a);
