@@ -42,6 +42,8 @@ export interface Check {
   source?: string;
   /** over the limit by less than the noise of the reading: not graded, and the fiber is no PASS */
   tooNoisy?: true;
+  /** reads over its limit, but on a stretch that can be the receiver recovering from a reflection: not a fail, and no pass */
+  onTail?: true;
 }
 
 export type GradedAs = 'connector' | 'reference-connector' | 'splice' | 'mechanical-splice' | 'bend' | 'splitter' | 'fault' | 'not-graded';
@@ -320,6 +322,18 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
   const attL = attenuationLimit(profile, lam, mode);
   const W = BSEngine.pulseWidthM(t.meta.pulseNs, t.meta.ior || 1.4682);
   const minSec = opts.minSectionM ?? Math.max(500, 20 * W);
+  // (the end of the record is no end of the fiber: what the trace shows past the last reflection can be the receiver)
+  // (a span that runs on past the end of the light, to a second end marker, counts the fall there as loss)
+  const lightEnd = span.events.find((e) => e.type === 'end' && e.xM < span.end.xM - 2 * W);
+  const tail: AnalyzedTrace['maybeTail'] = t.maybeTail ?? (lightEnd && { fromM: lightEnd.xM }), overTail = (toM: number): boolean => tail !== undefined && toM > tail.fromM + 2 * W;
+  const tailWhy = tail ? `The trace past ${fm(tail.fromM)} can be the instrument recovering from the reflection there and not fiber, so this is not graded: shoot again with a longer range (1.5 to 2 times the fiber length).` : '';
+  // (on a record that ends lit: a slope that only part of the section makes, by folded light or a tail, fails nothing)
+  const uneven = (s: Span['sections'][number]): boolean => attL !== null && (t.events.find((e) => Math.abs(e.xM - s.toM) < 1)?.attMiddleDbPerKm ?? Infinity) <= attL.value;
+  const unevenWhy = 'most of that stretch falls less than the limit, and only a part of it makes the slope (light from past the range, or the instrument recovering from a reflection), so this is not graded: shoot again with a longer range (1.5 to 2 times the fiber length).';
+  // (one standard error of a section's attenuation, from the event that ends it)
+  const attSe = (s: Span['sections'][number]): number | null => t.events.find((e) => Math.abs(e.xM - s.toM) < 1)?.attSeDbPerKm ?? null;
+  // (the fiber before that reflection is graded on its own slope where that is clearly over the limit)
+  const own = tail?.before, ownOver = attL && own && tail.fromM - own.fromM >= minSec && own.dbKm - own.offDbKm > attL.value && (own.middleDbKm ?? Infinity) > attL.value ? own : null;
   if (!attL) {
     note(`${profile.name} has no attenuation limit at ${lam} nm (${mode}): attenuation and the loss budget are not graded.`);
   } else {
@@ -334,6 +348,18 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
         doubt ??= `The loss of the fiber from ${fm(s.fromM)} to ${fm(s.toM)} ${NEGATIVE} (${f2(s.attDbPerKm)} dB/km). ${NEGATIVE_NEXT}`;
         continue;
       }
+      if (s.attDbPerKm > attL.value && overTail(s.toM) && ownOver && ownOver.fromM < s.toM && tail!.fromM > s.fromM + minSec) {
+        checks.push({ ...base, value: ownOver.dbKm, pass: false, why: `${fm(ownOver.fromM)} to ${fm(tail!.fromM)}, the fiber before the last reflection: ${f2(ownOver.dbKm)} dB/km is over the ${f2(attL.value)} dB/km limit at ${attL.nm} nm: a macrobend, stress along the cable, or the wrong fiber type; compare with the other wavelength.` });
+        continue;
+      }
+      if (s.attDbPerKm > attL.value && overTail(s.toM)) { checks.push({ ...base, value: s.attDbPerKm, pass: null, onTail: true, why: `${where}: ${f2(s.attDbPerKm)} dB/km. ${tailWhy}` }); continue; }
+      if (s.attDbPerKm > attL.value && uneven(s)) { checks.push({ ...base, value: s.attDbPerKm, pass: null, onTail: true, why: `${where}: ${f2(s.attDbPerKm)} dB/km, but ${unevenWhy}` }); continue; }
+      const se = attSe(s);
+      if (tooNoisy(s.attDbPerKm, attL.value, se)) {
+        note(`Attenuation from ${where} not graded: ${TOO_NOISY}.`);
+        checks.push({ ...base, value: s.attDbPerKm, pass: null, tooNoisy: true, why: `${where}: ${f2(s.attDbPerKm)} dB/km reads over the ${f2(attL.value)} dB/km limit by less than the noise of the reading (+/- ${f2(2 * se!)} dB/km): ${TOO_NOISY}.` });
+        continue;
+      }
       const pass = s.attDbPerKm <= attL.value + 1e-9;
       checks.push({ ...base, value: s.attDbPerKm, pass, why: `${where}: ${f2(s.attDbPerKm)} dB/km ${pass ? 'is within' : 'is over'} the ${f2(attL.value)} dB/km limit at ${attL.nm} nm${pass ? '' : ': a macrobend, stress along the cable, or the wrong fiber type; compare with the other wavelength'}.` });
     }
@@ -343,9 +369,10 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
       const avg = (withAtt.reduce((a, s) => a + (s.lossDb as number), 0) / len) * 1000;
       const avgSe = (Math.sqrt(withAtt.reduce((a, s) => a + ((s.attSeDbPerKm ?? 0) * s.lengthM) ** 2, 0)) / len), below = oneMode && negative(avg + stepSlope(len), avgSe);
       if (below) doubt ??= `The loss of the fiber ${NEGATIVE} (${f2(avg)} dB/km over the span). ${NEGATIVE_NEXT}`;
-      const pass = below ? null : avg <= attL.value + 1e-9;
-      checks.push({ name: 'span attenuation', value: avg, limit: attL.value, unit: 'dB/km', pass, source: src(attL),
-        why: `Average fiber attenuation over the span (section losses / ${f2(len / 1000)} km): ${f2(avg)} dB/km ${below ? 'is no measurement of the fiber: not graded' : `${pass ? 'is within' : 'is over'} the ${f2(attL.value)} dB/km limit at ${attL.nm} nm`}.` });
+      const seAvg = withAtt.reduce((a, s) => Math.hypot(a, (attSe(s) ?? 0) * s.lengthM), 0) / len;
+      const onTail = avg > attL.value && withAtt.some((s) => overTail(s.toM) || uneven(s)), noisy = !onTail && tooNoisy(avg, attL.value, seAvg), pass = below || onTail || noisy ? null : avg <= attL.value + 1e-9;
+      checks.push({ name: 'span attenuation', value: avg, limit: attL.value, unit: 'dB/km', pass, ...(onTail ? { onTail: true as const } : noisy ? { tooNoisy: true as const } : {}), source: src(attL),
+        why: below ? `Average fiber attenuation over the span (section losses / ${f2(len / 1000)} km): ${f2(avg)} dB/km is no measurement of the fiber: not graded.` : onTail ? `Average over the span ${f2(avg)} dB/km. ${tailWhy || `On ${withAtt.filter(uneven).length} of its sections ${unevenWhy}`}` : noisy ? `Average over the span ${f2(avg)} dB/km reads over the ${f2(attL.value)} dB/km limit by less than the noise of the reading (+/- ${f2(2 * seAvg)} dB/km): ${TOO_NOISY}.` : `Average fiber attenuation over the span (section losses / ${f2(len / 1000)} km): ${f2(avg)} dB/km ${pass ? 'is within' : 'is over'} the ${f2(attL.value)} dB/km limit at ${attL.nm} nm.` });
     }
   }
 
@@ -398,6 +425,13 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
     } else if (oneMode && negative(lossDb + Math.max(listedGainDb, FIBER_STEP_DB), spanSe)) {
       checks.push({ name: 'span loss vs budget', value: lossDb, limit: limitDb, unit: 'dB', pass: null, source: src(b.connectorDb), why: `Span loss ${f2(lossDb)} dB (${method}, ${ends}) is no measurement of the fiber: not graded.` });
       doubt ??= `The loss of the fiber ${NEGATIVE} (${f2(lossDb)} dB over the span${listedGainDb > 0 ? `, ${f2(listedGainDb)} dB of it from gainers in the list` : ''}). ${NEGATIVE_NEXT}`;
+    } else if (lossDb > limitDb && overTail(span.end.xM)) {
+      checks.push({ name: 'span loss vs budget', value: lossDb, limit: limitDb, unit: 'dB', pass: null, onTail: true, source: src(b.connectorDb), why: `Span loss ${f2(lossDb)} dB against a ${f2(limitDb)} dB budget. ${tailWhy}` });
+    } else if (lossDb > limitDb && span.sections.some((s) => s.attDbPerKm !== null && s.attDbPerKm > attL.value && uneven(s))) {
+      // (the span loss is read off the same line as that section's slope)
+      checks.push({ name: 'span loss vs budget', value: lossDb, limit: limitDb, unit: 'dB', pass: null, onTail: true, source: src(b.connectorDb), why: `Span loss ${f2(lossDb)} dB against a ${f2(limitDb)} dB budget, but on one of its sections ${unevenWhy}` });
+    } else if (lossDb > limitDb && lossDb - (span.loss.oneLineDb ?? 0) <= limitDb) {
+      checks.push({ name: 'span loss vs budget', value: lossDb, limit: limitDb, unit: 'dB', pass: null, onTail: true, source: src(b.connectorDb), why: `Span loss ${f2(lossDb)} dB is over the ${f2(limitDb)} dB budget only when the stretch right before the end is read one of two ways (the reflection at the end can bend it), so this is not graded: shoot again with a shorter pulse, or from the other end.` });
     } else {
       const se = span.loss.levelDb !== null ? span.loss.levelUncertaintyDb : null, noisy = tooNoisy(lossDb, limitDb, se);
       if (noisy) note(`Span loss not graded: ${TOO_NOISY}.`);
@@ -448,7 +482,7 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
   const failed = graded.filter((c) => c.pass === false);
   // Nothing graded is not a pass: "PASS: 0 checks" would tell a tech a fiber is good on no evidence.
   // A loss that reads over its limit, but too noisy to fail on, is no pass either.
-  const open = failed.length === 0 ? checks.filter((c) => c.tooNoisy) : [];
+  const open = failed.length === 0 ? checks.filter((c) => c.tooNoisy || c.onTail) : [];
   const notGraded = graded.length === 0 || open.length > 0;
   const pass = !notGraded && failed.length === 0;
   // (every graded check passes, and the event taken as the end may be a bad connector: neither a PASS nor a FAIL)
@@ -456,14 +490,14 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
   const u = t.unlistedLoss, inSpan = !!u && u.xM > span.start.xM && u.xM < span.end.xM && u.lossDb - pv.splice.value > 2 * u.seDb;
   if (inSpan && doubt === null) doubt = `A loss of about ${f1(u!.lossDb)} dB at ${fm(u!.xM)} ${NOT_LISTED}, and it is over the ${f2(pv.splice.value)} dB splice limit (${src(pv.splice)}). Look at the trace there and add the event by hand; the fiber is not graded without it.`;
   // (a negative reading can be the only check there was: the reason is still the reading, and a break still fails the fiber)
-  const undecided = doubt !== null && (pass || (notGraded && doubt.includes(NEGATIVE)));
+  const undecided = doubt !== null && (pass || (graded.length === 0 && open.length === 0 && doubt.includes(NEGATIVE)));
   if (doubt !== null && !undecided) note(doubt);
   const reasons = open.length ? open.map((c) => c.why) : notGraded
     ? [`No check could be graded against ${profile.name} at ${lam} nm (${checks.length ? 'every check lacked a value or a limit' : 'no limits at this wavelength and no events in the span'}${notes.length ? `; ${notes.length} note(s)` : ''}): the fiber is not graded.`]
     : pass
     ? [`All ${graded.length} graded checks pass against ${profile.name} at ${lam} nm${notes.length ? ` (${notes.length} note(s): some items were not graded)` : ''}.`]
     : failed.map((c) => c.why);
-  const summary = open.length ? `NOT GRADED (${profile.name}): ${open.length} loss reading${open.length > 1 ? 's' : ''} over the limit, but ${TOO_NOISY}.` : notGraded
+  const summary = open.length ? `NOT GRADED (${profile.name}): ${open.length} loss reading${open.length > 1 ? 's' : ''} over the limit, but ${open.every((c) => c.onTail) ? 'on a stretch that can be the instrument recovering from a reflection' : TOO_NOISY}.` : notGraded
     ? `NOT GRADED: no check could be graded against ${profile.name} at ${lam} nm.`
     : pass
     ? `PASS: ${graded.length} checks against ${profile.name} at ${lam} nm.`

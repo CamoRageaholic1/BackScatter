@@ -36,9 +36,7 @@ async function shot(t: Tail): Promise<string> {
 describe('a healthy fiber never fails on its open end, however slowly the receiver recovers', () => {
   for (const [nm, pulseNs, dx, len, rec] of [[1550, 30, 0.5, 1500, 3300], [1550, 100, 0.5, 4000, 8800], [1310, 10, 0.25, 600, 1300], [850, 50, 0.5, 950, 2500]] as const) {
     for (const dbKm of nm < 1000 ? [6, 7.5, 20] : [3, 8, 20, 60]) {
-      // (known open, the same before this rule: the end is placed inside the recovery, and its slope fails the span attenuation)
-      const todo = nm === 850 && dbKm === 6 ? 'the end is placed in the receiver recovery (FL2 in the 2.4.1 review)' : false;
-      it(`${nm} nm, ${pulseNs} ns, a recovery of ${dbKm} dB/km`, { todo }, async () => {
+      it(`${nm} nm, ${pulseNs} ns, a recovery of ${dbKm} dB/km`, async () => {
         for (const refl of [-14.7, -30]) for (const sn of [6, 10, 14]) for (const clip of [false, true]) for (const seed of [1, 2, 3]) {
           const id = await shot({ nm, pulseNs, dx, len, rec, refl, sn, drop: 2, dbKm, clip, seed });
           for (const a of [{}, { expected_length_m: len }]) {

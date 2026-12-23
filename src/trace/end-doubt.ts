@@ -6,7 +6,7 @@
 import { lastFallM, slopeOf, smoothing, type FallSamples } from './last-fall.js';
 import { shownFlat } from './last-run-floor.js';
 
-export type EndDoubt = 'record-stops-at-end' | 'no-fall-at-end' | 'falls-again-past-end' | 'fiber-goes-on-past-end';
+export type EndDoubt = 'record-stops-at-end' | 'no-fall-at-end' | 'falls-again-past-end' | 'fiber-goes-on-past-end' | 'record-ends-in-tail';
 
 /** The least fall (dB) that shows light ending at an end with no reflection. */
 const FALL_SHOWN_DB = 1;
@@ -72,14 +72,17 @@ const steepestFiberDbKm = (s: FallSamples): number => Math.min(s.maxDbKm, 1.5 * 
  */
 export function fallReads(s: FallSamples, fromM: number, toM: number): 'fiber' | 'steeper' | 'unclear' {
   const a = Math.max(0, indexOf(s, fromM)), b = Math.min(s.n, indexOf(s, toM)), mid = (a + b) >> 1, whole = slopeReads(s, a, b);
+  if (whole === 'flat') return 'unclear';
   // (a tail and the floor after it fall as fiber does on average: neither half may be a tail)
   return whole === 'fiber' && (slopeReads(s, a, mid) === 'steeper' || slopeReads(s, mid, b) === 'steeper') ? 'unclear' : whole;
 }
 
-function slopeReads(s: FallSamples, a: number, b: number): 'fiber' | 'steeper' | 'unclear' {
+function slopeReads(s: FallSamples, a: number, b: number): 'fiber' | 'steeper' | 'flat' | 'unclear' {
   const v = b > a ? slopeOf(s, a, b, 8) : null;
   if (!v) return 'unclear';
   const off = 2 * v.se * smoothing(s, a, b, v.dbKm), most = steepestFiberDbKm(s);
+  // (shown flat: a noise floor, or a tail that has run out on it. Fiber falls)
+  if (v.dbKm + 1.5 * off < s.nominalDbKm / 2) return 'flat';
   // (a tail falls all along; a loss on the way is one step, and says nothing about the fiber on either side)
   if (v.dbKm - off > most) return fallsAllAlong(s, a, b) ? 'steeper' : 'unclear';
   // (a slope read no better than the most fiber falls says nothing)
@@ -104,11 +107,100 @@ function fiberIn(s: FallSamples, fromM: number, toM: number): boolean {
   return false;
 }
 
+/** The least stretch (pulse widths) past a reflection that can show a tail: nearer, every receiver is still recovering, on a fiber that goes on too. */
+const TAIL_SHOWN_W = 16;
+
+/** Keeps the reflections (display m) that are not the echo of another, at twice its distance: an echo starts no receiver tail. */
+export const notAnEcho = (pulseWidthM: number) => (x: number, _: number, all: number[]): boolean => !all.some((y) => Math.abs(2 * y - x) < 4 * pulseWidthM);
+
+/**
+ * Whether a reflection as strong as the one at xM (within 3 dB at the top) stands further on: light reaches it, so the fiber
+ * does not end at xM. (An echo has come back over both ends and is far weaker.)
+ */
+export function strongReflectionAfter(s: FallSamples, xM: number): boolean {
+  const W = pulseSamples(s), a = Math.max(0, indexOf(s, xM)), split = a + 4 * W;
+  // (three samples in a row, so that one crest of the noise is no reflection)
+  const top = (from: number, to: number) => { let v = -Infinity; for (let i = from; i + 2 < Math.min(s.n, to); i++) v = Math.max(v, Math.min(s.trace[i], s.trace[i + 1], s.trace[i + 2])); return v; };
+  return top(split, s.n) >= top(a, split) - 3;
+}
+
+/**
+ * The middle one of the slopes of the stretch's four quarters, dB per km; null on too few samples. Fiber falls evenly: a slope
+ * that one part of the stretch makes alone is light folded back from past the range, or a tail, and not the fiber.
+ */
+export function middleSlope(s: FallSamples, fromM: number, toM: number): number | null {
+  const q = (toM - fromM) / 4, v = [0, 1, 2, 3].map((i) => slopeWithin(s, fromM + i * q, fromM + (i + 1) * q)?.dbKm);
+  if (v.some((x) => x === undefined)) return null;
+  const [, b, c] = (v as number[]).sort((x, y) => x - y);
+  return (b + c) / 2;
+}
+
+/** How far (pulse widths) before an event's position its reflection is looked for. */
+const RISE_BACK_W = 8;
+
+/**
+ * Where the fiber before the event at xM (display m) stops being readable: xM, or half a pulse width before its own reflection
+ * starts to rise, when the event is placed inside it. A line fitted over that rise reads a fiber better than it is. Only the
+ * rise nearest to the event, and never one at or before afterM (the event before it): a loss there belongs to the span.
+ */
+export function clearOfRiseM(s: { y: ArrayLike<number>; dx: number; x0: number }, xM: number, pulseWidthM: number, afterM: number): number {
+  const at = (m: number) => Math.round((m - s.x0) / s.dx), W = Math.max(1, Math.round(pulseWidthM / s.dx)), w = Math.max(12, 2 * W);
+  const b = Math.min(s.y.length - 1, at(xM)), a = Math.max(b - Math.max(8, RISE_BACK_W * W), at(afterM) + 2 * W), from = a - w - 32;
+  if (from < 0 || a >= b) return xM;
+  // (the scatter from sample to sample, so that a slope or a step does not count as noise)
+  const steps = Float64Array.from({ length: a - from }, (_, i) => Math.abs(s.y[from + i + 1] - s.y[from + i])).sort(), over = Math.max(0.3, (6 * 1.4826 * steps[steps.length >> 1]) / Math.SQRT2);
+  const up = (i: number) => { const ref = medianOf(s.y, i - w, i) + over; return s.y[i] > ref && s.y[i + 1] > ref; };
+  // (from half a pulse width past the event: placed at the foot of its own rise, that rise is the nearest)
+  let i = Math.min(b + (W >> 1) + 1, s.y.length - 2);
+  while (i >= a && !up(i)) i--;
+  if (i < a) return xM;
+  while (i > a && up(i - 1)) i--;
+  return Math.min(xM, s.x0 + i * s.dx - pulseWidthM / 2);
+}
+
+/** The slope from fromM to toM (display m), dB per km, and how far off it can be (two standard errors); null on too few samples. */
+export function slopeWithin(s: FallSamples, fromM: number, toM: number): { dbKm: number; offDbKm: number } | null {
+  const a = Math.max(0, indexOf(s, fromM)), b = Math.min(s.n, indexOf(s, toM)), v = b > a ? slopeOf(s, a, b) : null;
+  return v && { dbKm: v.dbKm, offDbKm: 2 * v.se * smoothing(s, a, b, v.dbKm) };
+}
+
+/**
+ * What the trace shows from a reflection at xM to the end of a record at toM (display m): 'fiber' when the later half falls as
+ * fiber does; 'tail' when it is the receiver recovering, steeper than fiber to the end or run out on a flat floor; else 'unclear'.
+ */
+export function pastReflection(s: FallSamples, xM: number, toM: number): 'fiber' | 'tail' | 'unclear' {
+  const from = xM + 2 * s.pulseWidthM, a = Math.max(0, indexOf(s, from)), b = Math.min(s.n, indexOf(s, toM)), later = slopeReads(s, (a + b) >> 1, b);
+  if (fallReads(s, (from + toM) / 2, toM) === 'fiber') return 'fiber';
+  if (toM - xM < TAIL_SHOWN_W * s.pulseWidthM) return 'unclear';
+  if (later === 'steeper') return 'tail';
+  // (a tail that starts far steeper than it goes on is read over its first part)
+  if (later === 'flat' && [2, 4, 8, 16].some((p) => slopeReads(s, a, a + Math.floor((b - a) / p)) === 'steeper')) return 'tail';
+  return !fiberIn(s, from, toM) && fallReads(s, from, toM) === 'steeper' ? 'tail' : 'unclear';
+}
+
+/**
+ * A stretch too short or too noisy to read its slope, that has settled and then falls sharply where the proof ends: a
+ * recovering receiver only gets flatter, so what falls away again was light. Not for a stretch whose later part is shown
+ * steeper than fiber: that is a tail, wherever it stops.
+ */
+function settledThenFalls(s: FallSamples, fromM: number, toM: number): boolean {
+  const W = pulseSamples(s), a = indexOf(s, fromM), b = indexOf(s, toM) - W, later = b - ((b - a) >> 2);
+  if (b - a < 4 * W || later + 8 > b || b + 5 * W > s.n) return false;
+  if (slopeReads(s, (a + b) >> 1, b) === 'steeper' || slopeReads(s, later, b) === 'steeper') return false;
+  const level = (i: number) => {
+    const med = medianOf(s.trace, i, i + 2 * W), off = Float64Array.from({ length: 2 * W }, (_, j) => Math.abs(s.trace[i + j] - med)).sort()[W];
+    return { med, se: (1.2533 * 1.4826 * off) / Math.sqrt(2 * W) };
+  };
+  const end = level(b - 2 * W), past = level(b + 3 * W), before = level(b - 4 * W);
+  const fall = end.med - past.med, se = Math.hypot(end.se, past.se);
+  return fall > Math.max(3, 5 * se) && fall > 4 * Math.max(0, before.med - end.med);
+}
+
 /** The least rise (dB) read as a reflection in the samples. */
 const RISE_DB = 3;
 
 /** Where the samples before toM (display m) rise as a reflection does, listed as an event or not: a break's own can be in no list. */
-function risesBefore(s: FallSamples, toM: number): number[] {
+export function risesBefore(s: FallSamples, toM: number): number[] {
   const y = s.trace, W = pulseSamples(s), h = Math.max(4, 2 * W), end = Math.min(s.n, indexOf(s, toM)), out: number[] = [];
   for (let a = 2 * W + 5; a + 2 * h <= end; a += h) {
     const level = Float64Array.from({ length: h }, (_, i) => y[a + i]).sort()[h >> 1] + RISE_DB;
@@ -130,7 +222,7 @@ export function beforeTailM(s: FallSamples, toM: number, reflectionsM: number[])
     const from = x + 2 * s.pulseWidthM;
     // (the same reflection's rise, just before its top: the proof ends at the rise)
     if (from >= to) { if (to < toM) to = Math.min(to, x); continue; }
-    if (fiberIn(s, from, to)) return to;
+    if (fiberIn(s, from, to) || settledThenFalls(s, from, to)) return to;
     to = x;
   }
   return to;

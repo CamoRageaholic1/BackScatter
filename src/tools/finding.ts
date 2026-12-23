@@ -318,6 +318,7 @@ const DOUBT_WORDS: Record<NonNullable<ReturnType<typeof endDoubtOf>>, string> = 
   'no-fall-at-end': 'the trace does not fall there',
   'falls-again-past-end': 'the trace falls again further on, so light goes on past it',
   'fiber-goes-on-past-end': 'the trace past it still falls as fiber does',
+  'record-ends-in-tail': 'the instrument is still recovering from the reflection there when the record ends, so fiber past it would not show',
   'otdr-end-at-expected-end': 'the OTDR marks the end of the fiber at the expected length',
   'reflection-at-expected-end': 'there is a reflection at the expected length, past it',
 };
