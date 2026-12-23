@@ -8,7 +8,7 @@ name: CI
 # leave it unset.
 #
 # The end-of-fiber grid with every family cell (`npm run test:end-full`) is not here: it runs in end-grid-full.yml,
-# weekly and on demand, because one family is red by the owner's decision while its rows are open (test/end-families.ts, FULL_RUN_ONLY).
+# weekly and on demand, because it is too long for every change. `npm run test:main` runs a sample of every family.
 
 on:
   push:
