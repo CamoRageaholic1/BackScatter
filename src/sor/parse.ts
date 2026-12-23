@@ -17,6 +17,7 @@
 import type { SorBlockInfo, SorEventKind, SorEventOrigin, SorFile, SorKeyEvent } from '../contract.js';
 import { crc16CcittFalse, crc16Xmodem } from './crc.js';
 import { chooseTraceOffset } from './frame.js';
+import { undoTurnover } from './turnover.js';
 
 export class SorParseError extends Error {
   readonly offset: number | null;
@@ -476,16 +477,29 @@ export function parseSor(input: Uint8Array): SorFile {
   // ───────── spacing, frame
   let spacingM = spacingToM(dataSpacing[0], ior);
   if (clean(supplier.mainframeId) === 'OFL250') {
-    spacingM *= 0.1; // old Noyes/AFL OFL250 firmware writes the spacing 10x too large (pyotdr does the same)
-    warn('Noyes OFL250 data spacing corrected by 1/10 (known firmware quirk)');
+    // pyotdr takes a tenth of the spacing for every OFL250 ("off by factor of 10"), without a file or a reason. Files of firmware v1.2.0
+    // are right as they are. The range the file gives decides, and with no answer from it no distance can be trusted.
+    const fits = (dx: number) => Math.abs((samplesDb.length * dx) / timeToM(arRaw, ior) - 1) <= 0.05;
+    if (!fits(spacingM)) {
+      if (!fits(spacingM / 10)) throw new SorParseError('this Noyes OFL250 file does not show its scale: distances could be ten times too long, because neither the sample spacing in it nor a tenth of it fits the range it gives. Export the trace again from the OTDR');
+      spacingM /= 10;
+      warn('Noyes OFL250 data spacing corrected by 1/10 (only then does the record fit the range in the file)');
+    }
   }
   if (!(spacingM > 0) || !Number.isFinite(spacingM)) throw new SorParseError(`data spacing ${dataSpacing[0]} gives no usable sample spacing`);
   if (spacingM > 1000) warn(`sample spacing of ${spacingM.toFixed(1)} m is not plausible`);
 
+  const pulseWidthM = (C_M_PER_US * 1e-3 * (pulseWidthsNs[0] || 0)) / (2 * ior);
+  // (a trace in segments has a scale for each, and none of those files is known to turn over)
+  const apart = Math.max(16, Math.ceil((8 * pulseWidthM) / spacingM));
+  if (traces.length === 1 && undoTurnover(samplesDb, (65536 * (traces[0].scale || 1000)) / 1e6, apart)) {
+    warn('The signal goes above 0 dB, which this file format cannot hold: there the OTDR stored it a full turn lower. Those samples were read as above 0 dB.');
+  }
+
   const userOffsetM = timeToM(general.userOffset, ior);
   const aoM = timeToM(acquisitionOffset, ior);
   const frame = chooseTraceOffset({
-    samplesDb, spacingM, events, pulseWidthM: (C_M_PER_US * 1e-3 * (pulseWidthsNs[0] || 0)) / (2 * ior), acquisitionOffsetM: aoM, userOffsetM,
+    samplesDb, spacingM, events, pulseWidthM, acquisitionOffsetM: aoM, userOffsetM, frontPanelOffsetM: timeToM(frontPanelOffset, ior),
   });
   for (const w of frame.warnings) warn(w);
 
