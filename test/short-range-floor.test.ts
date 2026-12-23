@@ -253,6 +253,9 @@ describe('the receiver recovering from an open end is no light past it (real ins
     assert.equal(fallReads(step, 500, 1500), 'unclear');
     const both = { ...s, trace: Float32Array.from(y, (_, i) => (i < 400 ? -20 - i * 0.0025 : -21) + 0.02 * g()) };
     assert.equal(fallReads(both, 0, 1200) === 'fiber' && fallReads(both, 0, 400) === 'fiber', false);
+    // (a flat floor falls no faster than fiber, and is none)
+    const flat = { ...s, trace: Float32Array.from(y, () => -30 + 0.02 * g()) };
+    assert.equal(fallReads(flat, 200, 2500), 'unclear');
     // (a connector on a fiber: the same reflection, and fiber after it)
     const on = { ...s, trace: Float32Array.from(y, (v, i) => (i * 0.5 >= 2010 ? -20.5 - i * 0.5 * 0.00035 + 0.02 * g() : v)) };
     assert.equal(beforeTailM(on, 2400, [2000]), 2400);
@@ -269,5 +272,73 @@ describe('the receiver recovering from an open end is no light past it (real ins
     assert.equal(endDoubtAt(s, 20000, false, false, 20000, 20000, 38000), 'fiber-goes-on-past-end');
     const tail = { ...s, trace: Float32Array.from(y, (v, i) => (i > 2000 ? v - (i - 2000) * 0.1 : v)) };
     assert.equal(fallReads(tail, 20200, 21000), 'steeper');
+  });
+});
+
+describe('an end placed inside its own reflection does not flatter the fiber before it', () => {
+  // (10 ns, no event table: the reflection climbs over 3 m; the end is put 4 m past its start, as the engine does on real shapes)
+  const shot = (att: number) => {
+    const g = gauss(29), dx = 0.25, y = Array.from({ length: 5200 }, (_, i) => { const x = i * dx, end = -20 - (att * 600) / 1000; return (x < 2 ? -6 : x < 600 ? -20 - (att * x) / 1000 : x < 603 ? end + 5 * (x - 600) + 3 : x < 604 ? end + 18 : -50) + 0.02 * g(); });
+    return writeSor({ wavelengthNm: 1550, pulseNs: 10, groupIndex: 1.4682, backscatterCoefDb: -81.9, spacingM: dx, samplesDb: y, averagingTimeS: 30, events: [] });
+  };
+  const graded = async (att: number) => {
+    const { stored } = await analyzeBytes(ctx, shot(att), 'rise.sor'), t = stored.trace, end = lightEndOf(t)!.xM;
+    const trace = { ...t, endM: 604, events: t.events.map((e) => (Math.abs(e.xM - end) < 0.01 ? { ...e, xM: 604 } : e)) };
+    return (await gradeStored({ ...stored, trace }, {})).grade;
+  };
+  for (const att of [0.5, 0.8, 1]) it(`${att} dB per km fails, at its own value`, async () => {
+    const c = (await graded(att)).checks.filter((k) => /attenuation/.test(k.name));
+    assert.ok(c.some((k) => k.pass === false && Math.abs(k.value! - att) < 0.05), JSON.stringify(c.map((k) => [k.name, k.value, k.pass])));
+  });
+  it('0.2 dB per km passes', async () => { const g = await graded(0.2); assert.ok(g.pass, g.summary); });
+});
+
+describe('an attenuation over the limit by less than the noise of the reading is not graded', () => {
+  const noisy = async (att: number, sd: number) => {
+    const g = gauss(23), y = Array.from({ length: 2000 }, (_, x) => (x < 3 ? -6 : x < 600 ? -20 - (att * x) / 1000 : x < 612 ? -8 : -60) + sd * g());
+    const { stored } = await analyzeBytes(ctx, writeSor({ wavelengthNm: 1550, pulseNs: 100, groupIndex: 1.4682, backscatterCoefDb: -81.9, spacingM: 1, samplesDb: y, averagingTimeS: 30,
+      events: [{ distanceM: 600, spliceLossDb: 0, reflectanceDb: -14.7, slopeDbPerKm: att, isEnd: true, kind: 'reflective' }] }), 'att.sor');
+    return (await gradeStored(stored, {})).grade.checks.filter((c) => /attenuation/.test(c.name));
+  };
+  it('0.43 dB per km on 600 m of noisy trace: no fail; 1 dB per km there, or 0.43 on a quiet trace: fails', async () => {
+    const near = await noisy(0.43, 0.4); assert.ok(near.length && near.every((c) => c.pass !== false), JSON.stringify(near));
+    assert.ok((await noisy(1, 0.4)).some((c) => c.pass === false));
+    assert.ok((await noisy(0.43, 0.01)).some((c) => c.pass === false));
+  });
+});
+
+describe('a receiver tail that fills a short record is no fiber, and fails none', () => {
+  // (100 ns, a marked open end at 4,000 m and a record 15 % longer; past the end the trace falls 60, then 9 dB per km)
+  const short = (o: { att: number; past: 'tail' | 'fiber' | 'tail, then a flat floor'; noTable?: boolean }) => {
+    const g = gauss(17), dx = 1, y: number[] = [], L = 4000, end = -20 - (o.att * L) / 1000;
+    for (let x = 0; x < 4600; x += dx) {
+      const d = x - L - 12, tail = end - 1.5 - 3 * (1 - Math.exp(-Math.max(0, d) / 50)) - 0.009 * d;
+      const v = x < L ? -20 - (o.att * x) / 1000 : d < 0 ? end + 14 : o.past === 'fiber' ? end - 0.3 - (o.att * d) / 1000 : o.past === 'tail' ? tail : Math.max(tail, end - 6);
+      y.push(x < 3 ? -6 : v + 0.03 * g());
+    }
+    return writeSor({ wavelengthNm: 1550, pulseNs: 100, groupIndex: 1.4682, backscatterCoefDb: -81.9, spacingM: dx, samplesDb: y, averagingTimeS: 30,
+      events: o.noTable ? [] : [{ distanceM: 2000, spliceLossDb: 0.05, reflectanceDb: null, slopeDbPerKm: o.att, isEnd: false, kind: 'nonreflective' }, { distanceM: L, spliceLossDb: 0, reflectanceDb: -20, slopeDbPerKm: o.att, isEnd: true, kind: 'reflective' }] });
+  };
+  const graded = async (b: Uint8Array) => { const { stored } = await analyzeBytes(ctx, b, 'tail.sor'); return { stored, g: (await gradeStored(stored, {})).grade }; };
+  for (const past of ['tail', 'tail, then a flat floor'] as const) it(`${past}: the end stays at the reflection, and the fiber does not fail`, async () => {
+    const { stored, g } = await graded(short({ att: 0.2, past }));
+    assert.ok(Math.abs(lightEndOf(stored.trace)!.xM - 4000) < 15, `end at ${lightEndOf(stored.trace)!.xM}`);
+    assert.ok(g.pass || g.notGraded, g.summary);
+  });
+  it('light past the marker is still light: the end is the end of the record', async () => {
+    const { stored } = await graded(short({ att: 0.2, past: 'fiber' }));
+    assert.ok(lightEndOf(stored.trace)!.xM > 4500);
+  });
+  it('no event table: the fiber before the reflection is graded on its own slope, never on the tail', async () => {
+    const good = (await graded(short({ att: 0.2, past: 'tail', noTable: true }))).g;
+    assert.ok(good.checks.every((c) => !/attenuation|budget/.test(c.name) || c.pass !== false), good.summary);
+    const bad = (await graded(short({ att: 0.6, past: 'tail', noTable: true }))).g;
+    assert.ok(bad.checks.some((c) => /attenuation/.test(c.name) && c.pass === false && Math.abs(c.value! - 0.6) < 0.05), JSON.stringify(bad.checks.map((c) => [c.name, c.value, c.pass])));
+  });
+  it('an attenuation clearly over the limit still fails, with a tail or with fiber past the marker, and one under it does not', async () => {
+    for (const past of ['tail', 'fiber'] as const) {
+      for (const att of [0.6, 1]) assert.equal(((g) => g.pass || g.notGraded === true)((await graded(short({ att, past }))).g), false, `${att} dB per km, ${past}`);
+      const ok = (await graded(short({ att: 0.3, past }))).g; assert.ok(ok.pass || ok.notGraded, ok.summary);
+    }
   });
 });

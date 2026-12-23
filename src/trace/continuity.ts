@@ -360,9 +360,8 @@ function continuityOfEnd0(t: AnalyzedTrace, end: TraceEvent | null, expectedEndM
   const hidden = hiddenAfter(t, end);
   if (hidden) {
     if (expectedEndM - hidden.fromM <= Math.max(a.recordsM, a.plusMinusM)) return 'reaches';
-    // (and at the floor from there: a trace that comes down only further on is still lit past the tail, latestEndM; not where
-    // the stretch is not shown to be fiber: a receiver still recovering looks so)
-    if (expectedEndM > (t.endFloor?.recovering ? hidden.toM : Math.max(hidden.toM, latestEndM(t, end))) + a.toleranceM) return breakNotProven(t, end, expectedEndM) ? 'cannot_tell' : 'break';
+    // (and at the floor from there: a trace that comes down only further on is still lit past the tail, latestEndM)
+    if (expectedEndM > Math.max(hidden.toM, latestEndM(t, end)) + a.toleranceM) return breakNotProven(t, end, expectedEndM) ? 'cannot_tell' : 'break';
     return 'cannot_tell';
   }
   // (an end the trace cannot place closer than back to a reflection's rise reaches only from that rise)
@@ -381,7 +380,8 @@ function continuityOfEnd0(t: AnalyzedTrace, end: TraceEvent | null, expectedEndM
  */
 export function latestEndM(t: AnalyzedTrace, end: TraceEvent): number {
   const seen = seenToM(t, end), f = t.endFloor;
-  if (!f || Math.abs(f.endM - seen) >= 1) return seen;
+  // (held over the floor by the receiver and not by light: no later than it is seen)
+  if (!f || f.recovering || Math.abs(f.endM - seen) >= 1) return seen;
   return Math.max(seen, f.floorM - Math.max(pulseWidthOf(t), t.meta.spacingM || 0, 1));
 }
 
