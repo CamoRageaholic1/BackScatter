@@ -235,7 +235,7 @@ Run these in order from a clean checkout on Node 26 (the version the image ships
 4. `npm audit --omit=dev --audit-level=high`.
 5. `docker build -t backscatter-api:<version> .`, then record what it carries and keep the three files with the release:
    - `docker run --rm --entrypoint cat backscatter-api:<version> /app/sbom.cdx.json > sbom.cdx.json` (the npm packages);
-   - `docker run --rm --entrypoint apk backscatter-api:<version> info -v | sort > os-packages.txt` (the OS packages, all from the pinned base);
+   - `docker run --rm --entrypoint apk backscatter-api:<version> info -v | sort > os-packages.txt` (the OS packages; the three busybox ones float to the newest on Alpine 3.25 at build time, so this is where a release says which ones it shipped);
    - `docker run --rm --entrypoint node backscatter-api:<version> -p "process.versions.node + ' openssl ' + process.versions.openssl + ' zlib ' + process.versions.zlib" > node-bundled.txt` (the OpenSSL and zlib inside Node, which Trivy does not assess).
 6. `npm run scan -- --release backscatter-api:<version>`. It fails when Trivy is not installed and downloads its vulnerability database on first use. What it gates:
    - the repository: HIGH and CRITICAL vulnerabilities in the lockfile's packages, and any secret or misconfiguration at any severity;
