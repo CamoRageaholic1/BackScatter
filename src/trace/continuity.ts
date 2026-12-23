@@ -113,6 +113,13 @@ export function seenToM(t: AnalyzedTrace, e: TraceEvent): number {
   return e.xM;
 }
 
+/** For an end the OTDR marked and this trace does not show (display m): how far it shows light instead; null for any other event. */
+export function markedPastLightM(t: AnalyzedTrace, e: TraceEvent): number | null {
+  if (e.type !== 'end' || e.source !== 'sor' || !notSeenOnTrace(e)) return null;
+  const seen = seenToM(t, e);
+  return e.xM - seen > 1 ? seen : null;
+}
+
 /**
  * The records allowance: records a little off, RECORDS_FRACTION of the expected distance and at least
  * RECORDS_FLOOR_M. An owner's decision (review 8 item 4a: the table of broken and healthy cells under 50 m,

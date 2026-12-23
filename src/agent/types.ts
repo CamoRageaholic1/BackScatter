@@ -32,6 +32,8 @@ export interface AskFinding {
   /** a one-sided stretch the break can be in, display m, with the +/- at each side (absent when it is the plain +/-) */
   range_from_m?: number;
   range_to_m?: number;
+  /** the OTDR marked the end here and the trace does not show it: how far the trace shows light, past the launch cable, m (absent for an end the trace shows) */
+  light_seen_to_past_launch_m?: number;
   loss_db: number | null;
   refl_db: number | null;
   confidence: 'high' | 'medium' | 'low';

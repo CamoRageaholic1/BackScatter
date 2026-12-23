@@ -23,7 +23,7 @@ import { DEFAULT_PROFILE_ID, listProfiles, ProfileError, resolveProfile, type Co
 import { defineSpan, NoSpanError, SpanError, type Span } from '../span/span.js';
 import type { ManualEventRecord, StoredTrace } from '../store.js';
 import { continuityAt, endRange, farRangeWords, findFault, noEndSentence, noEventText, pointRange } from './finding.js';
-import { endNotShown, lightEndOf, recordEndsLit, seenToM, shortWithinRecords } from '../trace/continuity.js';
+import { endNotShown, lightEndOf, markedPastLightM, recordEndsLit, seenToM, shortWithinRecords } from '../trace/continuity.js';
 import { cleanList, cleanText } from './sanitize.js';
 import { checkTraceId, getStored, launchOf, ServiceError, traceNotFound, viewOf } from './service.js';
 import type { ServiceCtx } from './types.js';
@@ -530,7 +530,11 @@ export async function cableWork(stored: readonly CableEntry[], a: CableWorkArgs)
     const range = s && r.expectedEndM !== undefined ? endRange(s as StoredTrace, r.expectedEndM, true) : null;
     if (range) { r.rangeFromM = range.fromM; r.rangeToM = range.toM; if (range.words) rangeWords[r.traceId] = range.words; }
     const far = range?.words ? [range.words] : [];
-    const why = (s && r.expectedEndM !== undefined ? noEndSentence(s.trace, r.expectedEndM) : null) ?? 'The trace does not show this fiber reaching the far end of the cable, and it is not a break either (the light fades into the noise, or the OTDR\'s end is not seen on the trace): the far end is not confirmed. Shoot it from the far end or with a wider pulse.';
+    // (the row's length is the OTDR's own mark there: said as one, with how far the trace shows light)
+    const le = s ? lightEndOf(s.trace) : null, lit = s && le ? markedPastLightM(s.trace, le) : null;
+    if (lit !== null) r.lightToM = lit - r.startM;
+    const markedWhy = lit === null || r.lengthM === null ? null : `The OTDR marks the end at ${fmtDist(r.lengthM, true)}, but this trace shows light only to ${fmtDist(lit - r.startM, true)}${r.startM > 0.5 ? ' (both past the end of the launch cable)' : ''}: the far end is not confirmed, and it is not a break either. Shoot it from the far end or with a wider pulse.`;
+    const why = (s && r.expectedEndM !== undefined ? noEndSentence(s.trace, r.expectedEndM) : null) ?? markedWhy ?? 'The trace does not show this fiber reaching the far end of the cable, and it is not a break either (the light fades into the noise, or the OTDR\'s end is not seen on the trace): the far end is not confirmed. Shoot it from the far end or with a wider pulse.';
     // A fiber whose checks fail stays a FAIL (never hidden as not graded), with the far end said beside it; one with
     // nothing failing is not graded ("all checks pass" does not stand, since the far end is not confirmed).
     if (g && 'pass' in g && !g.pass && !g.notGraded) grades[r.traceId] = { ...g, continuity: 'cannot_tell', reasons: (g.reasons.some((x) => /^The far end is not confirmed/.test(x)) ? [...g.reasons, ...far] : [...g.reasons, why, ...far]).slice(0, 6) };

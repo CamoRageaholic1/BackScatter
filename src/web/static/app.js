@@ -1861,8 +1861,10 @@
   var OUTCOME_TITLE = { 'break': 'Break', end_of_fiber: 'End of the light', reaches_expected: 'No break found', event_of_concern: 'Event of concern', marked_fault: 'Marked fault', no_clear_fault: 'No clear fault' };
   var OUTCOME_SHORT = { 'break': 'Break', end_of_fiber: 'Light ends', reaches_expected: 'No break', event_of_concern: 'Concern', marked_fault: 'Fault', no_clear_fault: 'Largest event' };
   function isMarginal(f) { return !!(f && f.outcome === 'event_of_concern' && f.concern && f.concern.marginal); }
-  function outcomeTitle(f) { return !f ? '' : isMarginal(f) ? 'Marginal event' : OUTCOME_TITLE[f.outcome] || 'The pick'; }
-  function outcomeShort(f) { return !f ? '' : isMarginal(f) ? 'Marginal' : f.outcome === 'reaches_expected' && f.type !== 'end' ? 'Largest event' : f.outcome === 'reaches_expected' ? 'Far end' : OUTCOME_SHORT[f.outcome] || 'Pick'; }
+  // The OTDR marked the end and the trace does not show it: never said as an end that was seen, and its +/- means nothing.
+  function markedOnly(f) { return !!f && typeof f.light_seen_to_past_launch_m === 'number'; }
+  function outcomeTitle(f) { return !f ? '' : f.outcome === 'end_of_fiber' && markedOnly(f) ? 'End marked by the OTDR' : isMarginal(f) ? 'Marginal event' : OUTCOME_TITLE[f.outcome] || 'The pick'; }
+  function outcomeShort(f) { return !f ? '' : f.outcome === 'end_of_fiber' && markedOnly(f) ? 'Marked end' : isMarginal(f) ? 'Marginal' : f.outcome === 'reaches_expected' && f.type !== 'end' ? 'Largest event' : f.outcome === 'reaches_expected' ? 'Far end' : OUTCOME_SHORT[f.outcome] || 'Pick'; }
   // A finding that sends someone to look at something (a break, a hand-marked fault, an event over or near a limit).
   function isProblem(f) { return !!f && (f.outcome === 'break' || f.outcome === 'marked_fault' || f.outcome === 'event_of_concern'); }
   // Distances of the finding are past the launch cable everywhere; the OTDR's own reading is shown beside it in the card.
@@ -1877,6 +1879,7 @@
   // What was found, in plain words, for the top of the page. One idea: where it is, how sure, and the readings sit under it.
   function outcomeLine(f, calm) {
     if (f.outcome === 'break') return 'Break: the light ends short of the expected length';
+    if (f.outcome === 'end_of_fiber' && markedOnly(f)) return 'The OTDR marks the end here, but this trace shows light only to ' + D(f.light_seen_to_past_launch_m) + '. Without the expected length, that is not proof of a break';
     if (f.outcome === 'end_of_fiber') return 'The light ends here. Without the expected length, that is not proof of a break';
     if (f.outcome === 'reaches_expected') return calm ? 'No fault found on this trace' : f.type === 'end' ? 'No break: the fiber reaches its expected length' : 'No break: the fiber reaches its expected length. This is its largest event';
     if (f.outcome === 'event_of_concern') {
@@ -2511,7 +2514,7 @@
     $('res-frame').textContent = basisWord(f);
     var calm = isCalm(f, ask);
     var what = calm ? (f.type === 'end' ? 'The light reaches the far end here. ' : 'The largest event on the trace, not a fault. ') : '';
-    $('res-sub').textContent = what + 'Plus or minus ' + D(f.plus_minus_m) + '. ' + (f.launch_m > 0 ? 'The OTDR reads ' + DM(f.display_m) + ' at event ' + dispId(f.event_id) + '.' : 'Event ' + dispId(f.event_id) + '. No launch cable was found, so this is also what the OTDR reads.');
+    $('res-sub').textContent = what + (markedOnly(f) ? 'Where the OTDR put its end marker, not where this trace shows the light ending. ' : 'Plus or minus ' + D(f.plus_minus_m) + '. ') + (f.launch_m > 0 ? 'The OTDR reads ' + DM(f.display_m) + ' at event ' + dispId(f.event_id) + '.' : 'Event ' + dispId(f.event_id) + '. No launch cable was found, so this is also what the OTDR reads.');
     function fact(k, val) { facts.appendChild(h('div', null, h('dt', { text: k }), h('dd', null, val))); }
     // How sure the pick is means nothing when there is no fault to pick: on a calm answer the facts say what is true instead.
     if (calm) fact('Fault', 'none found on this trace');
@@ -3164,7 +3167,7 @@
       var tr = h('tr', { tabindex: '0', class: [k ? 'in-cluster' : '', cur ? 'is-sel' : ''].join(' ').trim() || null, 'aria-label': said, 'aria-current': cur ? 'true' : null },
         h('td', { class: 'k-f' }, row.fiberId, cur ? h('span', { class: 'tag open', text: 'open' }) : null),
         h('td', { class: 'num k-nm', 'data-label': 'nm ', text: String(row.wavelengthNm) }),
-        h('td', { class: 'num k-len' + (row.lengthM === null ? ' nil' : ''), 'data-label': 'length ', text: row.lengthM === null ? '-' : D(row.lengthM) }),
+        h('td', { class: 'num k-len' + (row.lengthM === null ? ' nil' : ''), 'data-label': 'length ', text: row.lengthM === null ? '-' : typeof row.lightToM === 'number' ? D(row.lengthM) + ' marked, light to ' + D(row.lightToM) : D(row.lengthM) }),
         h('td', { class: 'num k-loss' + (row.totalLossDb === null ? ' nil' : ''), 'data-label': 'loss ', text: fmt(row.totalLossDb, 2) }),
         h('td', { class: 'k-worst', 'data-label': 'worst ', text: row.worstEvent ? fmt(row.worstEvent.lossDb, 2) + ' dB at ' + D(row.worstEvent.xM) : '-' }),
         h('td', { class: 'k-end' }, rct ? 'far end not confirmed' : STATUS_WORD[row.status] || row.status, k ? h('span', { class: 'tag cut', text: (k.kind === 'cut' ? 'cut' : 'damage') + ' ~' + D(k.fiberM) }) : null),
