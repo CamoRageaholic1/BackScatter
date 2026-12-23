@@ -116,7 +116,9 @@ export interface AnalyzedTrace {
    * How far the samples show light by their last fall (display m, src/trace/last-fall.ts): the last place after which the
    * trace stays down, or the last real sample over a constant floor. Proof of light up to there and of nothing past it.
    */
-  darkFromPort?: true;              // (optional) no event past the OTDR port, and the trace is a flat noise floor from there on (src/trace/dark-port.ts)
+  darkFromPort?: true;
+  /** the largest drop in the samples between two events that no event explains (src/trace/unlisted-loss.ts), display m */
+  unlistedLoss?: { xM: number; lossDb: number; seDb: number };              // (optional) no event past the OTDR port, and the trace is a flat noise floor from there on (src/trace/dark-port.ts)
   lastLightM?: number;
   /** Why the end of the light at endM (display m) is no proof of a break (src/trace/end-doubt.ts); left out when nothing speaks against it. */
   endDoubt?: { endM: number; why: 'record-stops-at-end' | 'no-fall-at-end' | 'falls-again-past-end' | 'fiber-goes-on-past-end' };

@@ -14,6 +14,7 @@ import { darkFromPort } from './dark-port.js';
 import { lossAcross } from './connector-loss.js';
 import { lossNoiseDb } from './loss-noise.js';
 import { pastEvent } from './on-fiber.js';
+import { unlistedLoss } from './unlisted-loss.js';
 import type { AnalyzedTrace, FaultPick, SorFile, SorKeyEvent, SorWriteInput, TraceEvent, TraceEventType } from '../contract.js';
 import { BSEngine } from '../engine.js';
 import { atLambdaInClass, BSC_PLAUSIBLE_DB, MM_CABLED_MAX_ATT_DBKM, MM_OTDR_BSC_DB, MULTIMODE_FIBER, wavelengthClass } from './fiber.js';
@@ -2255,6 +2256,12 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
       const l = lossAcross(s, e.xM, Math.max(s.x0M, ...others.filter((x) => x < e.xM)), Math.min(last > e.xM ? last : Infinity, s.x0M + (s.n - 1) * s.dx, ...others.filter((x) => x > e.xM)));
       if (l) e.lossAcross = l;
     }
+  }
+  // A drop no event explains, up to where the light is read to end (a ghost explains none of its own place).
+  if (!outOfWork) {
+    const end = lightEndOf(out), toM = end ? Math.min(end.xM, seenToM(out, end)) : null;
+    const u = toM === null ? null : unlistedLoss(fallSamples, out.events.map((e) => ({ xM: e.xM, reflective: e.reflDb !== null || !!e.saturated || !(e.type === 'nonreflective' || e.type === 'splitter') })), (out.events[0]?.xM ?? 0) + Math.max(8 * res.pulseWidthM, 50), toM);
+    if (u) out.unlistedLoss = u;
   }
   if (!outOfWork && out.events.every((e) => e.type === 'front') && darkFromPort(fallSamples, out.events[0]?.xM ?? 0)) out.darkFromPort = true;
   if (res.levels.floorFromLastRun) out.floorFromLastRun = true;
