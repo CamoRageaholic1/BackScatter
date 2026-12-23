@@ -27,7 +27,8 @@ const { trace: whole, sor } = await stored();
 // (light is proven up to the reflection a tail starts from and not past it)
 const base: AnalyzedTrace = { ...whole, lightProvenToM: 4700 };
 const event = (xM: number, lossDb: number | null, more: Partial<TraceEvent> = {}): TraceEvent => ({ ...base.events[base.events.length - 1], id: 'sor-9', source: 'sor', xM, type: 'nonreflective', lossDb, lossSeDb: undefined, reflDb: null, saturated: false, flags: [], ...more } as TraceEvent);
-const graded = (t: AnalyzedTrace) => grade(t, defineSpan(t, { sor }), resolveProfile(DEFAULT_PROFILE_ID), 1550, {});
+// (the events are put into a real trace by hand: its own end's reflection, proven at 4,997 m, would show light past them)
+const graded = (t: AnalyzedTrace) => grade({ ...t, lightReflectedAtM: undefined }, defineSpan(t, { sor }), resolveProfile(DEFAULT_PROFILE_ID), 1550, {});
 
 describe('a reflection the receiver may be recovering from', () => {
   const at = (e: TraceEvent, tail: AnalyzedTrace['maybeTail']) => graded({ ...base, events: [...base.events, e].sort((a, b) => a.xM - b.xM), maybeTail: tail });
@@ -38,6 +39,11 @@ describe('a reflection the receiver may be recovering from', () => {
     assert.match(g.reasons.join(' '), /very likely the open end of the fiber and not a connector.*longer range|very likely the open end of the fiber and not a connector.*label it as the end/s);
   });
   it('an event further on in the recovery is not failed either', () => assert.equal(at(bad(), { fromM: 4700 }).notGraded, true));
+  it('a reflection proven past it is light that got past it: not the open end, and it stays a FAIL', () => {
+    const t: AnalyzedTrace = { ...base, events: [...base.events, bad()].sort((a, b) => a.xM - b.xM), maybeTail: { fromM: 4800 } };
+    assert.ok((t.lightReflectedAtM ?? 0) > 4900, 'the real end of the trace, proven by its reflection');
+    assert.match(grade(t, defineSpan(t, { sor }), resolveProfile(DEFAULT_PROFILE_ID), 1550, {}).summary, /^FAIL.*reflectance at 4,800/);
+  });
   it('stays a FAIL: a second strong reflection further on, light seen past it, a label, an event before the tail, no tail', () => {
     for (const [e, tail] of [[bad(), { fromM: 4800, litPast: true }], [bad({ flags: ['light-seen-past'] }), { fromM: 4800 }], [bad({ role: 'splice' }), { fromM: 4800 }], [bad({ xM: 4500 }), { fromM: 4800 }], [bad(), undefined]] as const)
       assert.match(at(e, tail).summary, /^FAIL/, JSON.stringify([e.flags, e.role, e.xM, tail]));
