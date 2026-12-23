@@ -558,7 +558,8 @@ dialog.legal::backdrop { background: rgba(10, 16, 24, .55); }
   .ev-table td.c-x { grid-column: 1; grid-row: 3; }
   .ev-table td.c-loss { grid-column: 2; grid-row: 3; }
   .ev-table td.c-refl { grid-column: 3; grid-row: 3; }
-  .ev-table td.c-flags { grid-column: 1 / span 2; grid-row: 4; }
+  /* (width 0 with min-width 100%: a long flag text wraps in its two columns and never widens them, which pushed the reflectance off the row) */
+  .ev-table td.c-flags { grid-column: 1 / span 2; grid-row: 4; width: 0; min-width: 100%; }
   .ev-table td.c-act { grid-column: 3; grid-row: 4; justify-self: end; }
   .ev-table td.c-act:empty { display: none; }
 }
