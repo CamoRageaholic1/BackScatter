@@ -49,7 +49,7 @@ export interface AskFinding {
    * not a break either; no PASS is given). The one decision every verdict surface reads (src/trace/continuity.ts).
    */
   continuity?: 'reaches' | 'break' | 'cannot_tell';
-  concern: { check: 'event loss' | 'reflectance'; value: number; limit: number; over: boolean; marginal: boolean } | null;
+  concern: { check: 'event loss' | 'reflectance'; value: number; limit: number; over: boolean; marginal: boolean; not_held?: string } | null;
   /** built from tool output; the model's words are in modelNote */
   explanation: string;
   source: 'model' | 'deterministic';

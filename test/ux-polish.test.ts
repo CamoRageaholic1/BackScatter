@@ -268,7 +268,7 @@ describe('page: the answer comes first', () => {
 // the fiber. Real cautions on a healthy-looking trace keep their caution style.
 describe('page: the healthy fiber reads calmly', () => {
   type F = { outcome: string; concern: unknown; confidence?: string };
-  type Ask = { warnings: string[]; disagreement?: boolean; fault?: { worst_quality_finding: { severity: string } | null } };
+  type Ask = { warnings: string[]; disagreement?: boolean; grade?: { pass: boolean } | null; fault?: { worst_quality_finding: { severity: string } | null } };
   const m = /\/\/ <calm>([\s\S]*?)\/\/ <\/calm>/.exec(pageJs);
   const C = new Function(`${m?.[1] ?? ''}\nreturn { isCalm, isNoFaultNote, calmSteps };`)() as { isCalm: (f: F, a: Ask) => boolean; isNoFaultNote: (w: string) => boolean; calmSteps: (s: string[]) => string[] };
   const noFault = 'The fiber reaches the far end and no event reaches 0.15 dB: no clear fault on this trace. Check the far-end equipment, the other wavelength, and the connectors at both ends.';
@@ -289,6 +289,8 @@ describe('page: the healthy fiber reads calmly', () => {
       'No launch cable was detected. If the reflective event at 1,640 ft is the end of a launch cable, load the trace again with launch_m 500 so distances are measured past it; if there was no launch cable, ignore this.',
       'The 1.20 dB step at 13,000 ft past the end of the launch cable is at the expected far end (about 13,123 ft): taken as the far-end equipment (splitter or panel), not the fault.',
       'The fiber reaches the far end and no event in the fiber reaches 0.5 dB; the launch-end connector (the FDP port) reads 0.80 dB: clean and scope the FDP port and jumper first.',
+      'The fiber reaches the far end and no event in the list reaches 0.15 dB, but the loss at 49,213 ft was not read, so this trace cannot say there is no fault.',
+      'The fiber reaches the far end. The grade of this trace is FAIL: sor-2 at 5,027 ft, graded as a splice: 3.36 dB is over the 0.30 dB splice limit.',
       'The trace fades into the noise at 12,000 ft, short of the expected far end (about 13,123 ft): that is the end of the dynamic range, not necessarily a break.',
     ];
     for (const w of cautions) {
@@ -302,6 +304,9 @@ describe('page: the healthy fiber reads calmly', () => {
     assert.equal(C.isCalm(healthy, { warnings: [], fault: { worst_quality_finding: { severity: 'fail' } } }), false);
     assert.equal(C.isCalm(healthy, { warnings: [], fault: { worst_quality_finding: { severity: 'warn' } } }), true);
     assert.equal(C.isCalm(healthy, { warnings: [], disagreement: true }), false);
+    assert.equal(C.isCalm(healthy, { warnings: [], grade: { pass: false } }), false, 'the grade fails, with no warning');
+    assert.equal(C.isCalm(healthy, { warnings: [], grade: { pass: true } }), true);
+    assert.equal(C.isCalm(healthy, { warnings: [], grade: null }), true);
     assert.equal(C.isCalm({ ...healthy, confidence: 'low' }, { warnings: [noFault] }), true, 'a healthy fiber at low confidence is calm');
   });
 

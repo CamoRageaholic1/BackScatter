@@ -319,11 +319,23 @@ export function proofOfLightM(t: AnalyzedTrace): number {
   return Math.max(t.lightProvenToM !== undefined ? backscatterProofAtM(t) : -Infinity, t.lightReflectedAtM ?? -Infinity, t.lastLightM ?? -Infinity);
 }
 
-/** Reaching rests on a reflection alone: the backscatter proof (where it shows light) stops more than the allowance short of the expected end. */
-export function reachesByReflectionAlone(t: AnalyzedTrace, expectedEndM: number | null): boolean {
+/** Reaching without the backscatter proof, which (where it shows light) stops more than the allowance short of the expected end, on a trace with a reflection that proves light. */
+export function reachesPastBackscatter(t: AnalyzedTrace, expectedEndM: number | null): boolean {
   if (expectedEndM === null || t.lightReflectedAtM === undefined) return false;
   const a = endAllowance(t, expectedEndM);
   return expectedEndM - (t.lightProvenToM !== undefined ? backscatterProofAtM(t) : -Infinity) > Math.max(a.recordsM, a.plusMinusM) && continuityOf(t, expectedEndM) === 'reaches';
+}
+
+/**
+ * What reaching past the backscatter proof rests on, for the words (display m): the reflection only when it is the proof itself, inside the
+ * allowance and more than the shot's +/- past the launch end; else the last light the trace shows (lastLightM), and the reflection is
+ * a connector on the way. Null when the backscatter proves it, or nothing reaches.
+ */
+export function reachRestsOn(t: AnalyzedTrace, expectedEndM: number | null, launchM: number): { by: 'reflection' | 'last-light'; atM: number } | null {
+  if (expectedEndM === null || !reachesPastBackscatter(t, expectedEndM)) return null;
+  const a = endAllowance(t, expectedEndM), r = t.lightReflectedAtM!;
+  if (expectedEndM - r <= Math.max(a.recordsM, a.plusMinusM) && r > launchM + a.plusMinusM) return { by: 'reflection', atM: r };
+  return t.lastLightM !== undefined ? { by: 'last-light', atM: t.lastLightM } : null;
 }
 
 /** The last real sample of the trace (display m): constant samples at the end of the file are padding, not light. */
@@ -410,15 +422,30 @@ export function continuityOf(t: AnalyzedTrace, expectedEndM: number | null): Con
 }
 
 /**
+ * The shortfall and the allowance as data: given wherever the end shown (or a reflection past the backscatter) lies more than the shot's +/- short of the
+ * expected end. Measured from the last light where reaching rests on that; null where it could only be measured from a reflection that is
+ * not the end.
+ */
+export function shortfallData(t: AnalyzedTrace, expectedEndM: number, launchM: number): { shortM: number; allowedM: number } | null {
+  const end = lightEndOf(t);
+  if (!end) return null;
+  const past = reachesPastBackscatter(t, expectedEndM), a = endAllowance(t, expectedEndM), shown = past ? t.lightReflectedAtM! : seenToM(t, end);
+  if (expectedEndM - shown <= a.plusMinusM) return null;
+  const from = past ? reachRestsOn(t, expectedEndM, launchM)?.atM ?? null : shown, shortM = from === null ? null : expectedEndM - from;
+  return shortM !== null && shortM > a.plusMinusM ? { shortM, allowedM: a.recordsM } : null;
+}
+
+/**
  * How far short of the expected end a fiber that reaches it is seen to end, when that is more than the shot's +/-: it reaches
  * by the allowance for records that are a little off, and every surface that says so gives the number. Null otherwise.
  */
-export function shortWithinRecords(t: AnalyzedTrace, expectedEndM: number): { shortM: number; endM: number; allowedM: number } | null {
+export function shortWithinRecords(t: AnalyzedTrace, expectedEndM: number, launchM: number): { shortM: number; endM: number; allowedM: number } | null {
   const end = lightEndOf(t);
   if (!end) return null;
-  const endM = reachesByReflectionAlone(t, expectedEndM) && t.lightReflectedAtM !== undefined ? t.lightReflectedAtM : seenToM(t, end);
+  const endM = reachRestsOn(t, expectedEndM, launchM)?.atM ?? seenToM(t, end);
   const a = endAllowance(t, expectedEndM), shortM = expectedEndM - endM;
-  return shortM > a.plusMinusM ? { shortM, endM, allowedM: a.recordsM } : null;
+  // (never "inside the allowance" for a shortfall that is larger than it)
+  return shortM > a.plusMinusM && shortM <= a.recordsM ? { shortM, endM, allowedM: a.recordsM } : null;
 }
 
 /**

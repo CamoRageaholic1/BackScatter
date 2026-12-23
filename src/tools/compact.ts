@@ -7,7 +7,7 @@ import type { StoredTrace } from '../store.js';
 import { farRangeWords, noEventText, pointRange, recordShortOf, type FaultFinding } from './finding.js';
 import { fmtDist, reunitText } from '../units.js';
 import { cleanList, cleanText, round, untrustedBlock } from './sanitize.js';
-import { endDoubtOf, lastSampleOf, noEndShortfall, hiddenShortfall, lightEndOf, markedPastLightM, notSeenOnTrace, proofShortfall, recordEndOf, recordEndsLit, seenToM, shortWithinRecords, unresolvedShortfall, reachesByReflectionAlone } from '../trace/continuity.js';
+import { endDoubtOf, lastSampleOf, noEndShortfall, hiddenShortfall, lightEndOf, markedPastLightM, notSeenOnTrace, proofShortfall, recordEndOf, recordEndsLit, seenToM, shortfallData, unresolvedShortfall, reachesPastBackscatter, reachRestsOn } from '../trace/continuity.js';
 
 export const MAX_EVENTS = 24;
 
@@ -153,7 +153,7 @@ export function compactFinding(f: FaultFinding): { summary: string; data: Record
     worst_quality_finding: f.quality,
     next_steps: f.nextSteps,
   };
-  if (f.concern) data.concern = { check: f.concern.check, value: round(f.concern.value, 2), limit: round(f.concern.limit, 2), over: f.concern.over, marginal: f.concern.marginal };
+  if (f.concern) data.concern = { check: f.concern.check, value: round(f.concern.value, 2), limit: round(f.concern.limit, 2), over: f.concern.over, marginal: f.concern.marginal, ...(f.concern.notHeld ? { not_held: f.concern.notHeld } : {}) };
   if (f.fiberEndPastLaunchM !== null) data.fiber_end_past_launch_m = round(f.fiberEndPastLaunchM, 1);
   if (f.expectedLengthM !== null) data.expected_length_m = round(f.expectedLengthM, 1);
   if (f.reachesExpected !== null) data.reaches_expected_length = f.reachesExpected;
@@ -188,14 +188,12 @@ export function compactFinding(f: FaultFinding): { summary: string; data: Record
     // the named event is not always the table's end)
     const tableEnd = t.events.find((e) => e.source === 'sor' && (e.type === 'end' || e.flags.includes('otdr-end-marker')));
     if (tableEnd) data.table_end_past_launch_m = round(tableEnd.xM - f.point.launchM, 1);
-    // reaching shown by a reflection alone, past where the backscatter is lost
+    // reaching shown past where the backscatter is lost: by a reflection at the far end, or by the last light the trace shows
     // (and the allowance is measured from the reflection, not from where the trace's end is placed)
-    const byRefl = reachesByReflectionAlone(t, expEnd) && t.lightReflectedAtM !== undefined;
-    if (byRefl) {
-      data.reached_by_reflection_past_launch_m = round(t.lightReflectedAtM! - f.point.launchM, 1);
-      if (t.lightProvenToM !== undefined) data.backscatter_seen_to_past_launch_m = round(t.lightProvenToM - f.point.launchM, 1);
-    }
-    const short = f.continuity === 'reaches' ? shortWithinRecords(t, expEnd) : null;
+    const rests = reachRestsOn(t, expEnd, f.point.launchM);
+    if (rests) data[rests.by === 'reflection' ? 'reached_by_reflection_past_launch_m' : 'light_shown_to_past_launch_m'] = round(rests.atM - f.point.launchM, 1);
+    if (reachesPastBackscatter(t, expEnd) && t.lightProvenToM !== undefined) data.backscatter_seen_to_past_launch_m = round(t.lightProvenToM - f.point.launchM, 1);
+    const short = f.continuity === 'reaches' ? shortfallData(t, expEnd, f.point.launchM) : null;
     if (short) {
       data.short_of_expected_m = round(short.shortM, 1);
       data.records_allowance_m = round(short.allowedM, 1);
