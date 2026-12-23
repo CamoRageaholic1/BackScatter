@@ -19,6 +19,8 @@ import { crc16CcittFalse, crc16Xmodem } from './crc.js';
 import { chooseTraceOffset } from './frame.js';
 import { undoTurnover } from './turnover.js';
 
+/** The same in the cable list, which other people read without the trace beside it. */
+export const SCALE_UNKNOWN_ROW = 'The distances of this file cannot be trusted: they can be ten times off, so no place is given for this fiber and it is not graded. Save the trace again from the OTDR, or shoot again with another OTDR.';
 /** The warning on a file whose sample spacing can be ten times off (SorFile.data.scaleUnknown), and the reason it is not graded. */
 export const SCALE_UNKNOWN = 'The scale of this trace is not known: its distances can be ten times off, because neither the sample spacing in this Noyes OFL250 file nor a tenth of it fits the range the file gives. So no event, no break and no end of the fiber is placed on it, and it is not graded. Do not use the distances on the plot. Save the trace again from the OTDR, or shoot again with another OTDR.';
 

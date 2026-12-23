@@ -7,14 +7,17 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import { inflateSync } from 'node:zlib';
 import type { SorFile, SorWriteInput } from '../src/contract.js';
-import { parseSor, SCALE_UNKNOWN } from '../src/sor/parse.js';
+import { parseSor, SCALE_UNKNOWN, SCALE_UNKNOWN_ROW } from '../src/sor/parse.js';
 import { writeSor } from '../src/sor/write.js';
 import { defaultDeps } from '../src/tools/deps.js';
 import { findFault, noEventText } from '../src/tools/finding.js';
 import { analyzeBytes, ServiceError } from '../src/tools/service.js';
 import { addManualEvent, cable, compareTraces, gradeStored } from '../src/tools/workbench.js';
 import { buildApp } from '../src/http/app.js';
+import { sorWithEvents } from '../src/report/index.js';
+import { analyzeTrace } from '../src/trace/analyze.js';
 import { KEY, testConfig, testCtx } from './service-doubles.js';
 
 const DX = 0.5, FPO_UNITS = 400, IOR = 1.4682;
@@ -51,6 +54,15 @@ function patched(b: Uint8Array, f: { spacing?: number; range?: number; ao?: numb
   return out;
 }
 const offset = (s: SorFile) => (s.data as SorFile['data'] & { offsetM: number }).offsetM;
+/** The text of a PDF: every Flate stream inflated, every hex string decoded. */
+function pdfText(b: Uint8Array): string {
+  const s = Buffer.from(b).toString('latin1'), out: string[] = [];
+  for (const m of s.matchAll(/\/Length (\d+)\s*\/Filter \/FlateDecode\s*>>\s*stream\n/g)) {
+    const at = m.index + m[0].length, raw = inflateSync(Buffer.from(b.subarray(at, at + Number(m[1])))).toString('latin1');
+    for (const t of raw.matchAll(/<([0-9a-fA-F]*)>/g)) out.push(Buffer.from(t[1]!, 'hex').toString('latin1'));
+  }
+  return out.join('');
+}
 const near = (a: number, b: number, tol: number, what = '') => assert.ok(Math.abs(a - b) <= tol, `${what} ${a} vs ${b}`);
 
 describe('Noyes OFL250: the spacing', () => {
@@ -172,6 +184,22 @@ describe('a file whose scale is not known', () => {
     assert.deepEqual([row.lengthM, g.pass, g.notGraded], [null, false, true]);
     assert.notEqual(row.status, 'short');
   });
+  it('says in the cable list, its CSV and its PDF that its distances cannot be trusted, and gives no advice from the trace', async () => {
+    const app = await buildApp({ config, deps: defaultDeps(config), logger: false, auditStream: { write: () => undefined } });
+    try {
+      const headers = { authorization: `Bearer ${KEY}` }, ids: string[] = [];
+      for (const b of [file, writeSor(input())]) ids.push((await app.inject({ method: 'POST', url: '/v1/traces', headers: { ...headers, 'content-type': 'application/octet-stream' }, payload: Buffer.from(b) })).json().id);
+      for (const len of [{}, { expected_length_m: 1000 }]) {
+        const send = async (url: string) => app.inject({ method: 'POST', url, headers, payload: { trace_ids: ids, ...len } });
+        const g = (await send('/v1/cable')).json().grades[ids[0]!];
+        assert.deepEqual([g.pass, g.notGraded, g.summary, g.reasons], [false, true, 'NOT GRADED: the scale of this trace is not known.', [SCALE_UNKNOWN_ROW]]);
+        const csv = (await send('/v1/cable/report.csv')).body, line = csv.split('\n').find((l) => l.includes('cannot be trusted'));
+        assert.ok(line, csv);
+        assert.doesNotMatch(line, /longer range/);
+        assert.match(pdfText((await send('/v1/cable/report.pdf')).rawPayload), /distances of this file cannot/);
+      }
+    } finally { await app.close(); }
+  });
   it('is still there after a restart', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'bsx-scale-'));
     try {
@@ -192,5 +220,22 @@ describe('a file whose scale is not known', () => {
       for (const f of ['report.pdf', 'events.csv', 'plot.png']) assert.equal((await app.inject({ method: 'GET', url: `/v1/traces/${id}/${f}`, headers })).statusCode, 200, f);
       await app.close();
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('a trace written back to a file reads the same', () => {
+  const again = (b: Uint8Array) => { const a = parseSor(b), t = analyzeTrace(a); return [a, parseSor(sorWithEvents(a, t.events.filter((e) => e.type !== 'front')))] as const; };
+  it('its samples, also those above 0 dB, its place and its spacing', () => {
+    for (const b of [writeSor(input()), patched(writeSor(input()), { raw: (i, v) => (i < 3 ? 8_000 : v - 14_600) }), patched(writeSor(input(FPO)), { fpo: FPO_UNITS }),
+      patched(writeSor(input(0, { supplier: { mainframeId: 'OFL250' } })), { spacing: 10 })]) {
+      const [a, c] = again(b);
+      assert.deepEqual(c.data.samplesDb, a.data.samplesDb);
+      near(c.data.spacingM, a.data.spacingM, 1e-6);
+      near(offset(c), offset(a), 0.01);
+    }
+  });
+  it('and a scale that is not known stays not known', () => {
+    const [a, c] = again(patched(writeSor(input(0, { supplier: { mainframeId: 'OFL250' } })), { range: 3 }));
+    assert.deepEqual([a.data.scaleUnknown, c.data.scaleUnknown, analyzeTrace(c).endM], [true, true, null]);
   });
 });

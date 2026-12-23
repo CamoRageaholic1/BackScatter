@@ -179,7 +179,10 @@ export function sorWithEvents(sor: SorFile, events: readonly SorExportEvent[], o
   const src = sor.data.samplesDb;
   const tr = Array.isArray(sor.data.traces) ? sor.data.traces : [];
   const sc = tr.length && tr[0].scale > 0 && (tr.length === 1 || tr[0].points === src.length || tr.every((x) => x.scale === tr[0].scale)) ? tr[0].scale : null;
-  const samples = sc ? Float64Array.from(src, (v) => (-Math.round((-v * 1e6) / sc) * sc) / 1e6) : src;
+  // (a level above 0 dB does not fit the format: written a full turn lower, as the OTDR stored it, src/sor/turnover.ts. Else writeSor
+  // would move the whole trace down)
+  const raw = (v: number, scale: number) => { const r = Math.round((-v * 1e6) / scale); return r < 0 ? r + 65536 : r; };
+  const samples = sc ? Float64Array.from(src, (v) => (-raw(v, sc) * sc) / 1e6) : src;
 
   const g = sor.general;
   const bytes = writeSor({
