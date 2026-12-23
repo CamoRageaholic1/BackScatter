@@ -130,10 +130,10 @@ export function slopeOf(s: FallSamples, a: number, b: number, least = 32): { dbK
   const n = b - a;
   if (n < least) return null;
   let sy = 0, sxy = 0, syy = 0;
-  const mx = (n - 1) / 2, sxx = (n * (n * n - 1)) / 12;
-  for (let i = 0; i < n; i++) { const y = s.trace[a + i]; sy += y; sxy += (i - mx) * y; }
+  const t = s.trace, mx = (n - 1) / 2, sxx = (n * (n * n - 1)) / 12;
+  for (let i = 0; i < n; i++) { const y = t[a + i]; sy += y; sxy += (i - mx) * y; }
   const k = sxy / sxx, m = sy / n;
-  for (let i = 0; i < n; i++) syy += (s.trace[a + i] - m - k * (i - mx)) ** 2;
+  for (let i = 0; i < n; i++) syy += (t[a + i] - m - k * (i - mx)) ** 2;
   const sd = Math.sqrt(syy / (n - 2));
   return { dbKm: (-k * 1000) / s.dx, se: (sd / Math.sqrt(sxx) * 1000) / s.dx, sd };
 }
@@ -311,8 +311,13 @@ function stepAt(s: FallSamples, a: number, b: number, dbKm: number): number | nu
   return null;
 }
 
-/** How much larger than for independent samples the error of a slope over a to b is: from the residuals' correlation. */
-export function smoothing(s: FallSamples, a: number, b: number, dbKm: number): number {
+/** The most neighbours whose correlation is read, and with it the most smoothing() can be: no correlation is over 1 (and a little for rounding). */
+const SMOOTHING_LAGS = 64;
+export const SMOOTHING_MOST = Math.sqrt(1 + 2 * SMOOTHING_LAGS) * 1.01;
+
+/** How much larger than for independent samples the error of a slope over a to b is, 1 to SMOOTHING_MOST: from the residuals' correlation.
+ * settled: told, after each neighbour, the least and the most the answer can still be; once it says that is enough, the least is returned. */
+export function smoothing(s: FallSamples, a: number, b: number, dbKm: number, settled?: (least: number, most: number) => boolean): number {
   const n = b - a, k = (-dbKm * s.dx) / 1000;
   let m = 0;
   for (let i = 0; i < n; i++) m += s.trace[a + i] - k * i;
@@ -320,7 +325,9 @@ export function smoothing(s: FallSamples, a: number, b: number, dbKm: number): n
   const e = Float64Array.from({ length: n }, (_, i) => s.trace[a + i] - k * i - m);
   let c0 = 0, corr = 1;
   for (const v of e) c0 += v * v;
-  for (let lag = 1; c0 > 0 && lag <= Math.min(64, n >> 2); lag++) {
+  const lags = Math.min(SMOOTHING_LAGS, n >> 2);
+  for (let lag = 1; c0 > 0 && lag <= lags; lag++) {
+    if (settled?.(Math.sqrt(corr), Math.sqrt(corr + 2 * (lags - lag + 1)) * 1.01)) break;
     let c = 0;
     for (let i = 0; i + lag < n; i++) c += e[i] * e[i + lag];
     if (c <= 0) break;
