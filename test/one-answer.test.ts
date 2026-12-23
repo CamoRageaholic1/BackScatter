@@ -40,6 +40,7 @@ describe('an unconfirmed OTDR end marker is not graded as a connector', () => {
       assert.equal(grade.continuity, 'cannot_tell');
       assert.equal(grade.pass, false);
       assert.equal(grade.notGraded, true, grade.summary);
+      assert.match(grade.reasons.join(' '), /The event at the OTDR's end marker, 3,000\.0 m \(sor-\d\), -14\.7 dB of reflectance, over the -35\.0 dB connector limit, is not graded/);
     });
     it(`${how}: a bad connector before the end still fails`, async () => {
       const id = await lit([{ distanceM: 1500, spliceLossDb: 1, reflectanceDb: -20, slopeDbPerKm: 0.2, isEnd: false, kind: 'reflective' }], 1500);

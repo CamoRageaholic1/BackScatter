@@ -7,7 +7,7 @@ import type { StoredTrace } from '../store.js';
 import { farRangeWords, pointRange, recordShortOf, type FaultFinding } from './finding.js';
 import { fmtDist, reunitText } from '../units.js';
 import { cleanList, cleanText, round, untrustedBlock } from './sanitize.js';
-import { endDoubtOf, lastSampleOf, noEndShortfall, endAllowance, hiddenShortfall, lightEndOf, notSeenOnTrace, proofShortfall, recordEndOf, recordEndsLit, seenToM, unresolvedShortfall, reachesByReflectionAlone } from '../trace/continuity.js';
+import { endDoubtOf, lastSampleOf, noEndShortfall, endAllowance, hiddenShortfall, lightEndOf, notSeenOnTrace, proofShortfall, recordEndOf, recordEndsLit, seenToM, shortWithinRecords, unresolvedShortfall, reachesByReflectionAlone } from '../trace/continuity.js';
 
 export const MAX_EVENTS = 24;
 
@@ -175,10 +175,10 @@ export function compactFinding(f: FaultFinding): { summary: string; data: Record
       data.reached_by_reflection_past_launch_m = round(t.lightReflectedAtM! - f.point.launchM, 1);
       if (t.lightProvenToM !== undefined) data.backscatter_seen_to_past_launch_m = round(t.lightProvenToM - f.point.launchM, 1);
     }
-    const a = endAllowance(t, expEnd), from = byRefl ? t.lightReflectedAtM! : seen;
-    if (f.continuity === 'reaches' && expEnd - from > a.plusMinusM) {
-      data.short_of_expected_m = round(expEnd - from, 1);
-      data.records_allowance_m = round(a.recordsM, 1);
+    const short = f.continuity === 'reaches' ? shortWithinRecords(t, expEnd) : null;
+    if (short) {
+      data.short_of_expected_m = round(short.shortM, 1);
+      data.records_allowance_m = round(short.allowedM, 1);
     }
   }
   if (f.continuity === 'cannot_tell' && le && (notSeenOnTrace(le) || le.flags.includes('end-unconfirmed') || endDoubtOf(t, le, f.expectedLengthM !== null ? f.point.launchM + f.expectedLengthM : null) !== null)) data.far_end_not_confirmed = true;
