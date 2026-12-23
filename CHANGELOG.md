@@ -67,7 +67,7 @@ NOT GRADED is not a pass, and it is not a sign of a bad fiber. A break against t
   - A bad connector 1 to 4 pulse widths after a listed splice. Use a shorter pulse, and look at the plot there.
   - Without an expected length, a bad connector taken for the end of the fiber. Always enter the expected length.
   - On a long fiber (seen at 30 and 40 km), a loss of 5 dB or more with no reflection that the OTDR did not list, also with the expected length: it is taken for a splitter and not graded. If there is no splitter there, label the event as a splice.
-  - A loss of 5 dB or more as the last event the OTDR listed, with no end of the fiber found, mostly without an expected length: it is taken for a splitter. Enter the expected length. One simulated shot passed with it too, so if there is no splitter there, label the event as a splice.
+  - A loss of 5 dB or more as the last event the OTDR listed, with no end of the fiber found and no expected length given: it is taken for a splitter. Enter the expected length: with it, none was found in 191 simulated shots, but the rule does not rule it out. When you know that the fiber goes on past that event and there is no splitter, label it as a splice.
 - A long pulse whose trace has already faded into noise by the end of its record can still read as a break, though the fiber goes on: seen on simulated 10 us shots, at low confidence. Set the range to 1.5 to 2 times the fiber length ([docs/pass-fail.md](docs/pass-fail.md#known-limits)).
 - BackScatteR is not meant for grading shots through a splitter. What it says past one is not proven, a PASS there included. Test each leg on its own.
 
