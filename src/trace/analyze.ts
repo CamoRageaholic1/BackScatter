@@ -977,6 +977,51 @@ function endStepLeft(res: SorEngineResult, fiber: FiberSlope, x: number): number
   return null;
 }
 
+/** How much the sample noise must grow across a drop, past what the drop itself explains, for the stretch after it to be a floor. */
+const FLOOR_NOISE_JUMP = 3;
+/** The least noise (dB) a floor shows, however smooth: less is light, or what a reflection's tail leaves in the reading. */
+const FLOOR_NOISE_MIN_DB = 0.03;
+
+/** The sample noise (dB) from sample i0 to i1, from second differences, so neither a slope nor a reflection's smooth rise and tail count. */
+function sampleNoise(res: SorEngineResult, i0: number, i1: number): number | null {
+  const m = i1 - i0 - 2;
+  if (m < 8) return null;
+  const d = new Float32Array(m);
+  for (let i = 0; i < m; i++) d[i] = Math.abs(res.trace[i0 + i + 2] - 2 * res.trace[i0 + i + 1] + res.trace[i0 + i]);
+  // (not under the format's own 0.001 dB steps)
+  return Math.max(0.003, kthSmallest(d, Math.floor(m / 2)) / (0.6745 * Math.sqrt(6)));
+}
+
+/**
+ * The noise after a drop of stepDb is more than the drop explains: light that lost s dB (one way) has 10^(s/5) times the
+ * noise, counted up to 3 times (2.4 dB), since past that a floor and faint light both read noisy. A floor's noise is.
+ */
+const noiseJumps = (before: number, after: number, stepDb: number): boolean =>
+  after > FLOOR_NOISE_MIN_DB && after > FLOOR_NOISE_JUMP * Math.min(3, 10 ** (Math.max(0, stepDb) / 5)) * before;
+
+/**
+ * What the samples after display x show, to sample n (the end of the record):
+ * - floor: the noise jumps past x, or the trace is flat (it falls less than half the nominal slope, by three times its error);
+ * - lit: neither, and the trace falls no faster than fiber can, so a splitter or a loss with light going on past it;
+ * - unknown: too few samples, or a fall faster than fiber's (a reflection's recovery tail).
+ */
+function afterDrop(res: SorEngineResult, fiber: FiberSlope, x: number, n: number): 'floor' | 'lit' | 'unknown' {
+  const W = res.pulseWidthM, dx = res.dx, L = Math.max(16 * dx, 4 * W), at = (m: number) => Math.round((m - res.x0M) / dx);
+  const b0 = Math.max(0, at(x - W - L)), b1 = at(x - W);
+  for (const a of [x + 3 * W + 4 * dx, x + W + 2 * dx]) {
+    const i0 = at(a), m = n - i0;
+    if (m < 24 || b1 - b0 < 10) continue;
+    const before = sampleNoise(res, b0, b1), after = sampleNoise(res, i0, n);
+    if (before === null || after === null) return 'unknown';
+    const q = Math.floor(m / 3), v1 = median(res.trace, i0, i0 + q), v2 = median(res.trace, n - q, n);
+    if (noiseJumps(before, after, median(res.trace, b0, b1) - median(res.trace, i0, n))) return 'floor';
+    const dist = (m - q) * dx, fall = v1 - v2, err = 3 * Math.SQRT2 * 1.2533 * after / Math.sqrt(q);
+    if (fall + err < (fiber.nominalDbKm / 2000) * dist) return 'floor';
+    return fall - err <= (fiber.maxDbKm / 1000) * dist ? 'lit' : 'unknown';
+  }
+  return 'unknown';
+}
+
 /** How the end of the record reads: lit (the trace still on fiber there), or a fall before it with the trace staying down. */
 interface RecordEndRead {
   lit: boolean;
@@ -1012,12 +1057,13 @@ interface RecordEndRead {
  * samples.
  */
 function readRecordEnd(res: SorEngineResult, fiber: FiberSlope, ends: number[]): RecordEndRead {
-  const W = res.pulseWidthM, dx = res.dx, pad = res.levels.padSamples, n = res.n - pad;
+  const W = res.pulseWidthM, dx = res.dx, pad = res.levels.padSamples;
+  let n = res.n - pad;
   // (the last stretch for the fall rule: 1 km, at least 10 pulse widths; the fiber's slope is read over at least 250 m)
   const lastStretchM = Math.max(10 * W, 1000, 32 * dx), minLs = Math.max(10 * W, 250, 32 * dx);
   const no: RecordEndRead = { lit: false, fallM: null, lastStretchM };
   if (n < 32) return no;
-  const lastM = res.x0M + (n - 1) * dx, start = res.x0M + Math.max(4 * W, 16 * dx);
+  const start = res.x0M + Math.max(4 * W, 16 * dx);
   // the last stretch is not noise and not at the display floor. The display floor is the clip level (levels.ts floorClip)
   // unless every sample at it is among the last few: on fiber sampled finely the record's last samples are its lowest,
   // many of them inside the clip band, and that is light falling to the end of the record, not a clipped zero (a floor
@@ -1030,20 +1076,54 @@ function readRecordEnd(res: SorEngineResult, fiber: FiberSlope, ends: number[]):
   let tailClip = clip;
   if (clip !== null) {
     const run = Math.max(kL, Math.ceil(0.005 / ((fiber.nominalDbKm / 2000) * dx)));
-    let only = true;
-    for (let i = Math.max(0, Math.ceil((start - res.x0M) / dx)); i < n - run && only; i++) if (res.trace[i] <= clip + 0.0015) only = false;
+    let only = true, lastAt = n - 1;
+    // (counted back from the last sample at that level: a reflection at the end of the record stands over it)
+    while (lastAt > 0 && res.trace[lastAt] > clip + 0.0015) lastAt--;
+    for (let i = Math.max(0, Math.ceil((start - res.x0M) / dx)); i <= lastAt - run && only; i++) if (res.trace[i] <= clip + 0.0015) only = false;
     if (only) tailClip = null;
   }
-  let sy = 0, syy = 0;
-  for (let i = n - kL; i < n; i++) {
-    const v = res.trace[i];
-    if (!Number.isFinite(v) || (tailClip !== null && v <= tailClip + 0.0015)) return no;
-    sy += v; syy += v * v;
+  /** the spread of the kL samples before sample `to`: all of it, and without what only raises samples (a reflection); null when
+   *  one is not finite or at the display floor */
+  const spreadBefore = (to: number): { all: number; sd: number } | null => {
+    let sy = 0, syy = 0;
+    for (let i = to - kL; i < to; i++) {
+      const v = res.trace[i];
+      if (!Number.isFinite(v) || (tailClip !== null && v <= tailClip + 0.0015)) return null;
+      sy += v; syy += v * v;
+    }
+    const w = Float32Array.from(res.trace.subarray(to - kL, to));
+    const lowHalf = (kthSmallest(w, Math.floor(kL / 2)) - kthSmallest(w, Math.floor(kL / 4))) / 0.6745;
+    const all = Math.sqrt(Math.max(0, syy / kL - (sy / kL) ** 2));
+    return { all, sd: Math.min(all, lowHalf) };
+  };
+  const tail = spreadBefore(n);
+  if (tail === null) return no;
+  let sd = tail.sd;
+  // A reflection and its recovery tail, or a splitter's drop, in the last stretch is not noise: the record is then read up
+  // to it. Quiet is a spread no more than the trace's own noise and slope give; the last stretch is not, and the trace
+  // before it is. And the last samples are no floor: their noise does not jump.
+  const slopeSd = (1.5 * (fiber.nominalDbKm / 1000) * kL * dx) / Math.sqrt(12);
+  const isQuiet = (all: number, noise: number) => all <= Math.min(0.5, 0.05 + slopeSd + 2 * noise);
+  const endNoise = Math.min(sampleNoise(res, n - kL, n) ?? Infinity, (n >= 2 * kL ? sampleNoise(res, n - 2 * kL, n - kL) : null) ?? Infinity);
+  let readUpTo: number | null = null;
+  if (!isQuiet(tail.all, endNoise)) {
+    const most = Math.max(2 * kL, n - Math.ceil((3 * W + 20 * res.rx.tauRecM) / dx) - kL), by = Math.max(1, Math.floor(kL / 8));
+    for (let to = n - by; to >= most; to -= by) {
+      const v = spreadBefore(to), e = sampleNoise(res, Math.max(0, to - 4 * kL), to - kL);
+      if (v === null || e === null || !isQuiet(v.all, e)) continue;
+      const m = Math.max(12, Math.ceil(W / (2 * dx))), level = median(res.trace, to - Math.min(kL, m), to), last = median(res.trace, n - m, n);
+      // (the noise over the samples at that last level, up to 32 of them: a few alone would read it too low now and then)
+      let from = n - m;
+      while (from > Math.max(to, n - 32) && Math.abs(res.trace[from - 1] - last) <= 1) from--;
+      const lastNoise = sampleNoise(res, from, n);
+      // (last samples that never came down under the trace before the reflection are still on it, and on no floor)
+      if (last >= level - 0.5 || (lastNoise !== null && !noiseJumps(e, lastNoise, level - last))) { readUpTo = to; sd = v.sd; }
+      break;
+    }
   }
-  const lastK = Float32Array.from(res.trace.subarray(n - kL, n));
-  const lowHalf = (kthSmallest(lastK, Math.floor(kL / 2)) - kthSmallest(lastK, Math.floor(kL / 4))) / 0.6745;
-  const sd = Math.min(Math.sqrt(Math.max(0, syy / kL - (sy / kL) ** 2)), lowHalf);
-  if (sd > 0.5) return no;
+  if (readUpTo !== null) n = readUpTo;
+  else if (sd > 0.5) return no;
+  const lastM = res.x0M + (n - 1) * dx;
   const kT = Math.min(kL, Math.max(8, Math.ceil(W / (2 * dx))));
   const T = median(res.trace, n - kT, n);
   if (pad > 0) {
@@ -1051,7 +1131,9 @@ function readRecordEnd(res: SorEngineResult, fiber: FiberSlope, ends: number[]):
     if ((clip !== null && p <= clip + 0.0015) || p <= T - CLEAN_STEP_DB) return no;
   }
   // no end with a step after it, on the record that is left
-  if (ends.some((x) => (endStepLeft(res, fiber, x) ?? -Infinity) >= CLEAN_STEP_DB)) return no;
+  // (a drop with light going on past it, a splitter or a loss, is not the end of the light, nor is an end at the reflection
+  // or drop the record is read up to)
+  if (ends.some((x) => (readUpTo === null || x < lastM - 4 * W) && (endStepLeft(res, fiber, x) ?? -Infinity) >= CLEAN_STEP_DB && afterDrop(res, fiber, x, n) !== 'lit')) return no;
   // the last fall: walking back from the end of the record, the last window after which the trace stays down. Its level
   // is the lowest of it and the windows over a whole reflection before it (the dead zone and 20 recovery time constants:
   // a window standing over the ones before it is a reflection or its recovery tail, not light ending), and that level
@@ -1081,11 +1163,29 @@ function readRecordEnd(res: SorEngineResult, fiber: FiberSlope, ends: number[]):
     while (xs[q[h]] < xs[k] - refl) h++;
     lows[k] = vs[q[h]];
   }
-  let hiV = T, hiX = lastM - (kT * dx) / 2, j = vs.length - 1, fallFrom: number | null = null, fallLevel = 0;
+  let hiV = T, hiX = lastM - (kT * dx) / 2, j = vs.length - 1, fallFrom: number | null = null, fallLevel = 0, litDropM = Infinity;
   for (let k = vs.length - 1; k >= 0 && xs[k] - refl >= start; k--) {
     const c = xs[k] + Lw / 2, level = lows[k];
     for (; j > k && xs[j] >= xs[k] + Lw + dead; j--) if (vs[j] > hiV) { hiV = vs[j]; hiX = xs[j] + Lw / 2; }
-    if (level - T >= CLEAN_STEP_DB && level - hiV >= CLEAN_STEP_DB + 1.5 * slopeAt(k) * Math.min(Math.max(0, hiX - c), Lw + dead)) { fallFrom = c; fallLevel = level; break; }
+    if (level - T >= CLEAN_STEP_DB && level - hiV >= CLEAN_STEP_DB + 1.5 * slopeAt(k) * Math.min(Math.max(0, hiX - c), Lw + dead)) {
+      // (light going on past the drop: a splitter or a loss. The windows up to a dead zone before it see the same drop)
+      if (litDropM < Infinity && c > litDropM - Lw - dead - 2 * step) continue;
+      if (afterDrop(res, fiber, c + Lw / 2, n) === 'lit') { litDropM = c; continue; }
+      fallFrom = c; fallLevel = level; break;
+    }
+  }
+  // no floor the drops above are too small for, or that the trace fades into: nowhere does the noise jump and stay up to
+  // the end of the record
+  if (fallFrom === null) {
+    // (tails of growing length, each a tenth longer: the noise over the first and the last third of the tail, at most 1,024
+    // samples each, against the noise just before it. Short windows would read a floor's noise too low now and then)
+    const w = Math.max(32, Math.min(256, Math.ceil((2 * W) / dx))), gap = Math.max(1, Math.ceil(W / dx)), from = Math.ceil((start - res.x0M) / dx);
+    for (let m = 24; n - m - gap - w >= from; m = Math.ceil(m * 1.1)) {
+      const i = n - m, k = Math.min(1024, Math.max(16, Math.ceil(m / 3)));
+      const before = sampleNoise(res, i - gap - w, i - gap), first = sampleNoise(res, i, i + k), last = sampleNoise(res, n - k, n);
+      if (before === null || first === null || last === null) break;
+      if (noiseJumps(before, Math.min(first, last), median(res.trace, i - gap - w, i - gap) - median(res.trace, i, i + k))) return no;
+    }
   }
   if (fallFrom === null) {
     // (fiber to the end: medians a quarter of the last stretch long, the first quarter against the last and the third
