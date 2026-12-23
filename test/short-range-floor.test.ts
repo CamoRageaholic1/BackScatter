@@ -11,6 +11,7 @@ import { applyLabels } from '../src/trace/labels.js';
 import { DARK_BREAK_WARNING } from '../src/tools/finding.js';
 import { beforeTailM, endDoubtAt, fallReads, loneSpikePast, strongReflectionAfter, notAnEcho } from '../src/trace/end-doubt.js';
 import { lastRunFloor, shownFlat } from '../src/trace/last-run-floor.js';
+import { estimateFloor } from '../src/trace/levels.js';
 import { grade } from '../src/span/grade.js';
 import { DEFAULT_PROFILE_ID, resolveProfile } from '../src/span/profiles.js';
 import { defineSpan } from '../src/span/span.js';
@@ -403,5 +404,38 @@ describe('a receiver tail that fills a short record is no fiber, and fails none'
       for (const att of [0.6, 1]) { const f = await failed(att, past); assert.ok(f.length > 0 && Math.abs(f[0] - att) < 0.1 * att, `${att} dB per km, ${past}: ${f}`); }
       assert.deepEqual(await failed(0.3, past), [], past);
     }
+  });
+});
+
+describe('noise after the table\'s end marker', () => {
+  // 20 us at 80 m samples: a window of the floor estimate is 103 samples, and the table's marker leaves fewer than that
+  const dx = 80, W = 2042, breakM = 60000, markerM = 110000, recordM = 121000;
+  const noisy = (seed: number, refl: number) => {
+    const g = gauss(seed), y: number[] = [];
+    for (let i = 0; i < Math.round(recordM / dx); i++) {
+      const x = i * dx, end = refl ? markerM : breakM, light = x < end ? 10 ** ((-32 - (refl ? 0.0001 : 0.0002) * x) / 5) : 0;
+      const top = refl && x >= markerM && x < markerM + W ? 10 ** (refl / 5) : 0, v = light + top + 10 ** (-53 / 5) * g();
+      y.push(i < 3 ? -15 : Math.max(-60, v > 0 ? 5 * Math.log10(v) : -60));
+    }
+    return writeSor({ wavelengthNm: 1550, pulseNs: 20000, groupIndex: 1.4682, backscatterCoefDb: -81.9, spacingM: dx, samplesDb: y, averagingTimeS: 3,
+      events: [{ distanceM: markerM, spliceLossDb: 0, reflectanceDb: -40, slopeDbPerKm: 0, isEnd: true, kind: 'reflective' }] });
+  };
+  it('the floor is measured in what is left, not taken as the clip level', () => {
+    const g = gauss(3), y = Float32Array.from({ length: 1000 }, () => { const v = 10 ** (-53 / 5) * g(); return Math.max(-60, v > 0 ? 5 * Math.log10(v) : -60); });
+    const f = estimateFloor(y, 900, 25.5, 0, dx);
+    assert.ok(Math.abs(f.floorDb + 53.7) < 1.5, JSON.stringify(f));
+  });
+  it('an end reflection in what is left does not raise the floor, and the floor is never under the clip level', () => {
+    const g = gauss(4), noise = (clip: number) => { const v = 10 ** (-53 / 5) * g(); return Math.max(clip, v > 0 ? 5 * Math.log10(v) : clip); };
+    const lit = Float32Array.from({ length: 1000 }, (_, i) => (i >= 936 && i < 955 ? -35 : noise(-60)));
+    assert.ok(estimateFloor(lit, 970, 25.5, 0, dx).floorDb < -51, 'the reflection is left out');
+    const cut = Float32Array.from({ length: 1000 }, () => noise(-51));
+    assert.ok(estimateFloor(cut, 900, 25.5, 0, dx).floorDb >= -51, 'not under the clip level');
+  });
+  it('a fiber broken 50 km short of the marker never reaches it on noise', () => {
+    for (let seed = 1; seed <= 40; seed++) assert.notEqual(continuityOf(read(noisy(seed, 0)), markerM), 'reaches', `seed ${seed}`);
+  });
+  it('a fiber whose far end is seen there still reaches', () => {
+    for (let seed = 1; seed <= 10; seed++) assert.equal(continuityOf(read(noisy(seed, -30)), markerM), 'reaches', `seed ${seed}`);
   });
 });

@@ -97,7 +97,11 @@ function floorByPercentile(y: Float32Array, from: number, wS: number, pad: numbe
   const n = y.length - pad;
   let a = Math.max(0, Math.min(from, n - 64));
   if (n - a < 64) a = Math.max(0, n - 64);
-  const L = Math.max(32, Math.min(256, Math.ceil(4 * wS)));
+  const full = Math.max(32, Math.min(256, Math.ceil(4 * wS)));
+  // (less left after the fiber than one window, some of it at the unit's clip level: measured in the shortest windows, so
+  // the low quantile still skips an end reflection in the first of them. The clip level itself is no floor while the noise
+  // stands over it: 7 dB too low, and noise reads as light. Nor is this floor under it: the trace never shows less)
+  const short = n - a < full && clipDb !== null, L = short ? 32 : full;
   const rms: number[] = [];
   const sds: number[] = [];
   for (let s = a; s + L <= n; s += L) {
@@ -116,7 +120,7 @@ function floorByPercentile(y: Float32Array, from: number, wS: number, pad: numbe
     const v = clipDb ?? median(y, a, n);
     return { floorDb: v, tailIsNoise: false, from: a, to: n, note: 'no usable noise region after the fiber' };
   }
-  const floorDb = quantile(rms, 0.25);
+  const floorDb = short ? Math.max(quantile(rms, 0.25), clipDb!) : quantile(rms, 0.25);
   // noise looks like noise: a wide dB spread (a smooth line is still backscatter)
   const tailIsNoise = quantile(sds, 0.5) > 0.5 || clipDb !== null;
   return { floorDb, tailIsNoise, from: a, to: n, note: tailIsNoise ? null : 'the trace does not reach the noise floor before the end of the record' };
