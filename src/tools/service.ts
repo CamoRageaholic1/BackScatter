@@ -11,7 +11,7 @@ import { cleanFileName, cleanList, cleanText } from './sanitize.js';
 import type { AuditEvent, Deps, ServiceCtx } from './types.js';
 import { fmtDist, reunitText, withUnits } from '../units.js';
 import { applyLabels, EVENT_ID_RE, EVENT_ROLES, isRole, ROLE_LABEL, validateLabels, type Labels } from '../trace/labels.js';
-import { atEndOfRecord, hiddenShortfall, lightEndOf, proofShortfall, seenToM, unresolvedShortfall } from '../trace/continuity.js';
+import { atEndOfRecord, hiddenShortfall, lightEndOf, noEndShortfall, proofShortfall, seenToM, unresolvedShortfall } from '../trace/continuity.js';
 
 export class ServiceError extends Error {
   readonly status: number;
@@ -461,6 +461,14 @@ export function refinePick(deps: Pick<Deps, 'pickFaultEvent'>, t: AnalyzedTrace,
   // The light ends short of the expected far end by more than the records allowance and the shot's +/-,
   // but inside what the pulse cannot resolve (src/trace/continuity.ts): cannot tell. The note says so in
   // numbers; an end pick becomes that end, and a loss pick keeps its loss but not a "reaches" claim.
+  // The expected end past the last real sample with no end seen before it (none, or only the OTDR's marker out there):
+  // cannot tell, and no word of the answer says the fiber reaches.
+  const noEnd = noEndShortfall(t, expectedEndM);
+  if (noEnd) {
+    const why = fault.why.replace(/^The fiber reaches its expected end \([^)]*\), so the fault is a loss, not a break\. /, '');
+    if (fault.event.type !== 'end') return { fault: { ...fault, why }, notes, lowSignal: false };
+    return { fault: { ...fault, why: `The OTDR's end marker is at ${pastLaunchText(t, fault.event.xM)}, past the last sample of the trace (${pastLaunchText(t, noEnd.lastM)}): no light is shown there, so the far end is not confirmed.` }, notes, lowSignal: false };
+  }
   const band = unresolvedShortfall(t, expectedEndM);
   const hidden = hiddenShortfall(t, expectedEndM);
   // (or the samples prove light only short of an end that is itself at the expected length)

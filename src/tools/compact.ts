@@ -7,7 +7,7 @@ import type { StoredTrace } from '../store.js';
 import { farRangeWords, pointRange, type FaultFinding } from './finding.js';
 import { fmtDist, reunitText } from '../units.js';
 import { cleanList, cleanText, round, untrustedBlock } from './sanitize.js';
-import { endAllowance, hiddenShortfall, lightEndOf, notSeenOnTrace, proofShortfall, recordEndOf, recordEndsLit, seenToM, unresolvedShortfall, reachesByReflectionAlone } from '../trace/continuity.js';
+import { noEndShortfall, endAllowance, hiddenShortfall, lightEndOf, notSeenOnTrace, proofShortfall, recordEndOf, recordEndsLit, seenToM, unresolvedShortfall, reachesByReflectionAlone } from '../trace/continuity.js';
 
 export const MAX_EVENTS = 24;
 
@@ -185,6 +185,14 @@ export function compactFinding(f: FaultFinding): { summary: string; data: Record
   // (the light is seen to the end of the record, which ends before the trace reaches the noise floor, so the end of the
   // fiber is not seen, with or without an expected length: the words say so)
   if (recordEndsLit(t)) data.end_of_record = true;
+  // cannot tell because no end is seen inside the record and the light is not shown as far as the expected end: where the
+  // record ends, and the OTDR's marker when it sits past that
+  const noEnd = f.expectedLengthM !== null ? noEndShortfall(t, f.point.launchM + f.expectedLengthM) : null;
+  if (noEnd) {
+    if (noEnd.markerM === null) data.no_end_found = true;
+    else data.end_marker_past_record_m = round(noEnd.markerM - f.point.launchM, 1);
+    data.record_end_past_launch_m = round(noEnd.lastM - f.point.launchM, 1);
+  }
   if (f.alternatives.length) {
     data.alternatives = f.alternatives.map((a) => ({ event_id: a.event.id, type: a.event.type, display_m: round(a.event.xM, 1), past_launch_m: round(a.pastLaunchM, 1), why: cleanText(a.why, 160) }));
   }

@@ -122,7 +122,14 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
     ? `The far end is not confirmed: the record ends at ${where}, past the expected length (${dist(exp, true)}), before the trace reaches the noise floor, so this trace cannot prove the light against the floor or show where the fiber ends. Shoot again with a longer range.`
     : `The far end is not confirmed: the record ends at ${where}, before the trace reaches the noise floor, so this trace cannot show whether the fiber goes on to its expected length (${dist(exp, true)}) or breaks before it. This is not proof of a break. Shoot again with a longer range.`;
   const reached = reached0 && byRecords && seenM !== null && !byReflection ? `No break found: the fiber reaches its expected length (${dist(exp, true)}); the light ends at ${seenAt}${named}${byRecords}. ` : reached0;
-  const notConfirmed = hiddenText ? `The far end is not confirmed: ${hiddenText} `
+  // cannot tell because no end is seen inside the record and the light is not shown to the expected end (noEndShortfall)
+  const recM = cannot && typeof d.record_end_past_launch_m === 'number' ? d.record_end_past_launch_m : null;
+  const markM = typeof d.end_marker_past_record_m === 'number' ? d.end_marker_past_record_m : null;
+  const noEndText = recM === null || exp === null ? null
+    : `The far end is not confirmed: ${markM === null ? 'no end of the light was found' : `the OTDR's end marker (${dist(markM, true)}${lc}) is past the last sample, and a marker is not light`}, and ${recM < exp
+      ? `the record ends at ${dist(recM, true)}${lc}, before the expected length (${dist(exp, true)}), so this trace cannot show whether the fiber goes on or breaks past there`
+      : `the trace does not prove light as far as the expected length (${dist(exp, true)})`}. This is not proof of a break. Shoot again with a longer range. `;
+  const notConfirmed = noEndText ? noEndText : hiddenText ? `The far end is not confirmed: ${hiddenText} `
     : provenTo !== null ? `The far end is not confirmed: ${proofText(seenM !== null ? 'at ' + dist(seenM, true) + lc : 'where the light ends')}${farOnlyText} Shoot a shorter pulse or from the far end. `
     : unresolved && fe ? `The light ends at ${seenAt}${named}, ${unresolved} `
     : endOfRecord && fe ? `${recordText(fe)} `
@@ -139,6 +146,8 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
         ? d.end_of_record === true
           ? `The end of the fiber is not seen: the record ends at ${at}, event ${id}, before the trace reaches the noise floor. This is not proof of a break. Shoot again with a longer range (1.5 to 2 times the fiber length).`
           : `Far end of the light at ${at}, event ${id}. This is not proof of a break; enter the expected length to check for one.`
+        : noEndText
+          ? noEndText.trim()
         : hiddenText
           // (where the event named is the table's end and the trace shows the light ending elsewhere, the light's
           // end and the table's are both given: the marker is no proof of light, review 10)

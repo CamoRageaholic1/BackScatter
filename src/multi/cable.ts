@@ -15,7 +15,7 @@ import type { AnalyzedTrace, TraceEvent } from '../contract.js';
 import { cleanText } from '../tools/sanitize.js';
 import { addStep, EPS, f1, f2, fm, isReflective, mad, median, shotInfo, traceRef, usableEvents, type ShotInfo, type Step } from './common.js';
 import { DEFAULTS } from './sources.js';
-import { continuityOf, recordEndsLit } from '../trace/continuity.js';
+import { continuityOf, noEndShortfall, recordEndsLit } from '../trace/continuity.js';
 
 export interface CableOptions {
   /** expected fiber length from the fiber start (display metres), e.g. from the as-built */
@@ -171,6 +171,17 @@ export function cableSummary(traces: AnalyzedTrace[], opts: CableOptions = {}): 
       if (!r.flags.includes('far-end-not-confirmed')) r.flags.push('far-end-not-confirmed');
       return;
     }
+    // (no end found and the light not shown as far as the batch's length: the same cannot tell, on this trace's own scale)
+    if (r.lengthM === null && exp !== null) {
+      const l = traces[i].launch, from = l?.detected && Number.isFinite(l.xM) && (l.xM as number) > 0 ? (l.xM as number) : 0;
+      const expectedEndM = from + exp / scaleOf(infos[i]);
+      if (noEndShortfall(traces[i], expectedEndM)) {
+        r.expectedEndM = expectedEndM;
+        r.status = 'unknown';
+        if (!r.flags.includes('far-end-not-confirmed')) r.flags.push('far-end-not-confirmed');
+        return;
+      }
+    }
     if (r.lengthM === null || exp === null || tolEnd === null) return;
     r.status = r.lengthM < exp - tolEnd ? 'short' : r.lengthM > exp + tolEnd ? 'long' : 'reaches-end';
     // Cannot tell (src/trace/continuity.ts, the decision /v1/ask makes at the same expected end): the trace does not
@@ -181,7 +192,7 @@ export function cableSummary(traces: AnalyzedTrace[], opts: CableOptions = {}): 
     const launchM = t.launch?.detected && Number.isFinite(t.launch.xM) && (t.launch.xM as number) > 0 ? (t.launch.xM as number) : 0;
     r.expectedEndM = launchM + exp / scaleOf(infos[i]);
     const c = continuityOf(t, r.expectedEndM);
-    if (r.status !== 'long' && c === 'cannot_tell') {
+    if (c === 'cannot_tell' && (r.status !== 'long' || noEndShortfall(t, r.expectedEndM))) {
       r.status = 'unknown';
       if (!r.flags.includes('far-end-not-confirmed')) r.flags.push('far-end-not-confirmed');
     } else if (c === 'break') {
