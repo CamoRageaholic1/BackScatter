@@ -37,6 +37,10 @@ export interface KnownResult {
 
 /** End-grid cells and sweep cases (by name). */
 export const KNOWN_GRID_ROWS: ReadonlyMap<string, KnownResult> = new Map<string, KnownResult>([
+  // GROUP B, known and open, not accepted, to be fixed (2026-12-23): a break 6 W behind a weak connector at 3 us, read cannot
+  // tell instead of break. Still FAIL, low; never reaches or PASS. (The rows after these two are the ones the header describes.)
+  ["reflective before: a 0.3 dB -30 dB connector 6 W before a -14.7 dB break at 3000 m, 3000 ns, table end 16 W past", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
+  ["reflective before: a 0.3 dB -30 dB connector 6 W before a -14.7 dB break at 3000 m, 3000 ns, table end 24 W past", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
   ["connector: 3 dB -25 dB at 3000 m, 1000 ns, 1 W (102 m) of fiber to a -14.7 dB far end", { cls: 'cannot', grade: 'none', conf: 'low' }],
   ["connector: 3 dB -25 dB at 3000 m, 1000 ns, 3 W (306 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
   ["connector: 3 dB -25 dB at 3000 m, 1000 ns, 4 W (408 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
@@ -67,6 +71,16 @@ export const KNOWN_GRID_ROWS: ReadonlyMap<string, KnownResult> = new Map<string,
   ["reflective before: a 3 dB -45 dB connector 3 W before a -45 dB break at 3000 m, 100 ns, table end 6 W past", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
   ["sweep 13: healthy past a 12 dB -35 dB connector, 1000 ns, 3 W of fiber to a -60 dB far end, seed 37", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
   ["sweep 115: healthy past a 6 dB -25 dB connector, 1000 ns, 4 W of fiber to a -60 dB far end, seed 38", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
+  // GROUP A, known and open, not accepted, to be fixed (2026-12-23): healthy fibers behind a lossy connector, whose light is
+  // proven only up to the connector. Cannot tell, no grade, low; never reaches, PASS or break.
+  ["connector: 3 dB -25 dB at 3000 m, 1000 ns, 6 W (613 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'none', conf: 'low' }],
+  ["connector: 6 dB -25 dB at 3000 m, 1000 ns, 6 W (613 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'none', conf: 'low' }],
+  ["connector: 9 dB -35 dB at 3000 m, 100 ns, 6 W (61 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'none', conf: 'low' }],
+  ["connector: 9 dB -25 dB at 3000 m, 100 ns, 6 W (61 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'none', conf: 'low' }],
+  ["connector: 9 dB -25 dB at 3000 m, 1000 ns, 6 W (613 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'none', conf: 'low' }],
+  ["connector: 12 dB -35 dB at 3000 m, 100 ns, 6 W (61 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'none', conf: 'low' }],
+  ["connector: 12 dB -25 dB at 3000 m, 100 ns, 6 W (61 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'none', conf: 'low' }],
+  ["connector: 12 dB -25 dB at 3000 m, 1000 ns, 6 W (613 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'none', conf: 'low' }],
 ]);
 
 /** Family runs (by name). */

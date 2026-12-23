@@ -6,7 +6,7 @@ Entries are written by hand: nothing generates them from `git log` or the tag me
 
 ## [Unreleased]
 
-## [2.4.1] - DATE TO BE SET BY THE LEAD
+## [2.4.1] - 2026-12-23
 
 **What you will notice first: some fibers that said PASS or FAIL in 2.4.0 now say NOT GRADED or cannot tell.** The fiber has not changed. 2.4.0 gave a verdict on some shots that do not show enough for one: the end of the fiber was not on the trace, a strong reflection covered the last stretch, or a loss could not be read out of the noise. A bad fiber could pass that way, and a good one could fail. The answer now gives the reason and the place, and what to do about it:
 
