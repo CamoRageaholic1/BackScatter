@@ -49,7 +49,7 @@ describe('reaching by the last light only', () => {
     const page = loadPage(app, KEY), text = (x: string) => page.byId(x).textContent;
     await page.settle();
     if (!page.byId('res-find').hidden) { page.byId('res-find').click(); await page.settle(); }
-    return { head: text('result-h'), facts: text('res-facts'), all: ['result-h', 'res-sub', 'res-facts', 'res-warn', 'res-step', 'ai-out'].map(text).join('\n') };
+    return { panel: text('ai-out'), head: text('result-h'), facts: text('res-facts'), all: ['result-h', 'res-sub', 'res-facts', 'res-warn', 'res-step', 'ai-out'].map(text).join('\n') };
   };
 
   it('/v1/ask says so in the headline and in every warning, in both units; the values stay', async () => {
@@ -67,6 +67,26 @@ describe('reaching by the last light only', () => {
       assert.match(j.warnings.join('\n'), /The fiber seems to reach the far end \(confirm it from there\) and no event/);
     }
   });
+  it('MCP: outcome_means says so too, and only there', async () => {
+    const means = async (id: string, len: number) => {
+      const r = await app.inject({ method: 'POST', url: '/mcp', headers: { ...auth, accept: 'application/json, text/event-stream' }, payload: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'find_fault', arguments: { trace_id: id, expected_length_m: len } } } });
+      assert.equal(r.statusCode, 200, r.body);
+      const d = r.json().result.structuredContent;
+      assert.equal(d.outcome, 'reaches_expected');
+      return { rests: 'light_shown_to_past_launch_m' in d, says: d.outcome_means };
+    };
+    assert.deepEqual(await means((await answer(last(1), L - CONNECTOR)).id, L - CONNECTOR), { rests: true, says: 'The fiber seems to reach its expected length: confirm it from the far end. No break found.' });
+    assert.deepEqual(await means((await answer(whole(), 5000)).id, 5000), { rests: false, says: 'The fiber reaches its expected length. No break found; the event is under its limits.' });
+  });
+  it('MCP: the reason for a real loss does not say flatly that the fiber reaches its end', async () => {
+    const { id } = await answer(shot({ nm: 1300, pulseNs: 100, refl: -50, tailDbKm: 3, tailM: 400, connector: -30, seed: 2, step: 1.2 }, L), L - CONNECTOR);
+    const r = await app.inject({ method: 'POST', url: '/mcp', headers: { ...auth, accept: 'application/json, text/event-stream' }, payload: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'find_fault', arguments: { trace_id: id, expected_length_m: L - CONNECTOR } } } });
+    const d = r.json().result.structuredContent;
+    assert.equal(d.outcome, 'event_of_concern');
+    assert.ok('light_shown_to_past_launch_m' in d);
+    assert.match(d.why_this_event, /^The fiber seems to reach its expected end \([^)]*\): confirm it from the far end\. Largest loss: 1\.20 dB/);
+    assert.doesNotMatch(JSON.stringify(d), /[Tt]he fiber reaches its expected/);
+  });
   it('the PDF note says it whole, in feet too', async () => {
     const { id } = await answer(last(1), L - CONNECTOR);
     for (const u of ['m', 'ft']) {
@@ -82,6 +102,7 @@ describe('reaching by the last light only', () => {
     assert.equal(c.head, `${SEEMS}. This is its largest event`);
     assert.match(c.facts, /seems to reach the expected length, to be confirmed from the far end/);
     assert.doesNotMatch(c.all, FLAT);
+    assert.match(c.panel, /^Seems to reach the expected length, largest event: 0\.0 m past the launch cable/);
   });
   it('a fiber shown reaching keeps its words everywhere', async () => {
     const { a } = await answer(whole(), 5000), c = await card();
@@ -90,6 +111,7 @@ describe('reaching by the last light only', () => {
     assert.match(a.warnings.join(' '), /^The fiber reaches the far end and no event reaches 0\.15 dB: no clear fault/);
     assert.equal(c.head, 'No fault found on this trace');
     assert.match(c.facts, /reaches the expected length/);
-    assert.doesNotMatch(c.all, /seems to/);
+    assert.doesNotMatch(c.all, /seems to/i);
+    assert.match(c.panel, /^No break found: 5,000\.0 m past the launch cable/);
   });
 });

@@ -113,6 +113,8 @@ export function findingNumbers(f: FaultFinding): Record<string, unknown> {
 }
 
 /** One line per outcome for the model: what the outcome says and what it does not. */
+/** reaches_expected where reaching rests on the last light only (light_shown_to_past_launch_m) */
+const SEEMS_TO_REACH_MEANS = 'The fiber seems to reach its expected length: confirm it from the far end. No break found.';
 export const OUTCOME_MEANS: Record<FaultFinding['outcome'], string> = {
   break: 'The light ends short of the expected length: a break.',
   end_of_fiber: 'Where the light ends. Not proof of a break: no expected length was given, or the trace fades into the noise.',
@@ -191,6 +193,10 @@ export function compactFinding(f: FaultFinding): { summary: string; data: Record
     // reaching shown past where the backscatter is lost: by a reflection at the far end, or by the last light the trace shows
     // (and the allowance is measured from the reflection, not from where the trace's end is placed)
     const rests = reachRestsOn(t, expEnd, f.point.launchM);
+    if (rests?.by === 'last-light') {
+      if (f.outcome === 'reaches_expected') data.outcome_means = SEEMS_TO_REACH_MEANS;
+      data.why_this_event = String(data.why_this_event).replace(/^The fiber reaches its expected end (\([^)]*\)), so the fault is a loss, not a break\. /, 'The fiber seems to reach its expected end $1: confirm it from the far end. ');
+    }
     if (rests) data[rests.by === 'reflection' ? 'reached_by_reflection_past_launch_m' : 'light_shown_to_past_launch_m'] = round(rests.atM - f.point.launchM, 1);
     if (reachesPastBackscatter(t, expEnd) && t.lightProvenToM !== undefined) data.backscatter_seen_to_past_launch_m = round(t.lightProvenToM - f.point.launchM, 1);
     const short = f.continuity === 'reaches' ? shortfallData(t, expEnd, f.point.launchM) : null;
