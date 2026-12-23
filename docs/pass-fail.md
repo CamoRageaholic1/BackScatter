@@ -196,7 +196,7 @@ Dead zones come from the Backscatter engine's receiver model for the pulse and w
 | `launch-too-short` | warn / fail | launch cable shorter than max(VIAVI size for the pulse, front attenuation dead zone + 2 pulse widths); fail when it is inside the dead zone itself | VIAVI launch cable sizes: 10 to 20 m at 3 to 30 ns, 100 to 200 m at 100 to 300 ns, 1 to 2 km at 3 us and up (the low end is used; between 300 ns and 3 us, 100 m and the dead-zone term); AFL: 150 m up to 2 km, 1 km up to 50 km |
 | `no-launch-cable` | info | no launch cable found | Fluke (first connector) |
 | `receive-too-short` | warn / fail | the same rule for the receive cable, when the span has one | VIAVI |
-| `end-not-found` | fail | no end of fiber in the record | |
+| `end-not-found` | fail | no end of fiber in the record, or the record ends before the trace comes down to the noise floor (the end of the light is the end of the record, `end-of-record`) | |
 | `end-in-noise` | fail | backscatter just before the end under 2 dB above the RMS noise floor, or under 5 dB when the end is short of `expectedLengthM` (the signal ran out, not a break) | 2 dB: default; 5 dB: EXFO AN142 (dynamic range 5 to 8 dB over the loss) |
 | `low-snr-at-end` | warn | 2 to 5 dB above the noise at the end | EXFO AN142 |
 | `short-averaging` | warn / info | under 10 s up to 2 km, 20 s up to 20 km, 30 s beyond (info when the end is still 5 dB clear of the noise) | Huawei: 20 or 30 s recommended; the tiers are a default. Each doubling of the time lowers the noise about 0.75 dB (display dB, noise falls as the square root of the averages) |
