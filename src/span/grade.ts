@@ -25,6 +25,7 @@ import { BSEngine } from '../engine.js';
 import { backscatterProofAtM, isSplitter, pulseWidthOf, unnamedDrop } from '../trace/continuity.js';
 import { attenuationLimit, modeForWavelength, sourceText, type ConnectorKind, type FiberMode, type Limit, type Profile } from './profiles.js';
 import { listedPastEnd, pastEndDoubt } from './past-end.js';
+import { reflectionOf } from '../trace/reflection.js';
 import { isReflective, type Span, type SpanStep } from './span.js';
 import { fmtDist as fm } from '../units.js';
 
@@ -168,7 +169,7 @@ export function gradeSays(g: Pick<GradeResult, 'pass' | 'notGraded' | 'summary' 
     return { says: why, step: `No break found. ${why} If service is still down, check the far-end equipment and connection, the other wavelength, and the connectors at both ends.` };
   }
   const short = /^NOT GRADED: (.*)\.$/.exec(g.summary)?.[1] ?? firstOf(r);
-  const todo = r.split(/\.\s+(?=[A-Z])/).find((x) => /^(Shoot|Enter|Look|Inspect|Measure)\b/.test(x)) ?? /\b(shoot again .*)$/.exec(r)?.[1];
+  const todo = r.split(/\.\s+(?=[A-Z])/).find((x) => /^(Shoot|Enter|Look|Inspect|Measure|Label)\b/.test(x)) ?? /\b(shoot again .*)$/.exec(r)?.[1];
   return { says: `The fiber is not graded: ${short}.`, step: `No break found, but the fiber is not graded: ${short}.${todo ? ` ${capital(todo.replace(/\.$/, ''))}.` : ''}` };
 }
 
@@ -180,6 +181,10 @@ export function gradeSays(g: Pick<GradeResult, 'pass' | 'notGraded' | 'summary' 
 const markedEnd = (e: TraceEvent): boolean => !e.role && e.flags.includes('otdr-end-marker') && !e.lossDb;
 const unconfirmedEndAt = (e: TraceEvent, endUnconfirmed: boolean): boolean => endUnconfirmed && markedEnd(e) && !e.flags.includes(LIGHT_PAST);
 
+/** Why an event's kind is not known (reflection.ts), and the way out of a FAIL that is really a connector's. */
+export const CODE_AGAINST_NUMBER = 'the OTDR calls it non-reflective but gives a reflectance, and the trace does not show clearly whether it reflects';
+const MAY_BE_ANGLED = 'If this is a connector (an angled one can show no reflection), label it Connector / patch: then up to';
+
 /** The words by which the answer tells the open end apart from the other excused readings (notHeldAgainst). */
 const OPEN_END = 'very likely the open end of the fiber';
 
@@ -190,7 +195,7 @@ function gradedAsOf(e: TraceEvent, position: EventGrade['position'], refCords: b
   if (e.type === 'front') return 'not-graded';
   switch (e.role) {
     case 'patch': case 'launch': return conn;
-    case 'splice': return e.reflDb !== null || e.saturated ? 'mechanical-splice' : 'splice';
+    case 'splice': return isReflective(e) ? 'mechanical-splice' : 'splice';
     case 'bend': return 'bend';
     case 'splitter': return 'splitter';
     case 'fault': return 'fault';
@@ -286,9 +291,13 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
         if (noisy) note(`Loss at ${fm(e.xM)} (${e.id}) not graded: ${TOO_NOISY}.`);
         // (a drop of a splitter's size that nobody named: say what it can be, not what to do to a splice)
         const unnamed = unnamedDrop(e) && pass === false;
+        // (an angled connector can show no reflection: then the splice limit fails a good one, and only a person knows)
+        const mayBeAngled = pass === false && gAs === 'splice' && !e.role && e.lossDb <= pv.connector.value + 1e-9;
         const what = noisy ? `${f2(e.lossDb)} dB reads over the ${f2(lim.limit.value)} dB ${lim.word} limit by less than the noise of the reading (+/- ${f2(2 * e.lossSeDb!)} dB): ${TOO_NOISY}` : gAs === 'bend' ? `marked by hand as a bend: ${f2(e.lossDb)} dB is ${pass ? 'under' : 'over'} the ${f2(lim.limit.value)} dB splice limit${pass ? ', so it passes, but a bend is not planned plant: find it before it gets worse' : ', so the fiber fails as a bend (look for a tight radius, a crush or ice at that spot)'}`
           : `${f2(e.lossDb)} dB ${pass ? 'is within' : 'is over'} the ${f2(lim.limit.value)} dB ${lim.word} limit${pass ? '' : gAs === 'connector' || gAs === 'reference-connector' ? ': inspect and clean both ends, then re-test' : unnamed ? ': it can be a break or another bad place, a splice or a connector; check it there' : ': re-splice it'}`;
-        checks.push({ ...base, name: gAs === 'bend' ? 'bend loss' : `${lim.word.split(' (')[0]} loss`, value: e.lossDb, limit: lim.limit.value, unit: 'dB', pass, ...(noisy ? { tooNoisy: true as const } : {}), source: src(lim.limit), why: `${where}${by}${unnamed ? '' : `, graded as a ${gAs.replace('-', ' ')}`}: ${what}.${unnamed ? ' If this is a splitter, label it as one.' : ''}${engineOnly}` });
+        checks.push({ ...base, name: gAs === 'bend' ? 'bend loss' : `${lim.word.split(' (')[0]} loss`, value: e.lossDb, limit: lim.limit.value, unit: 'dB', pass, ...(noisy ? { tooNoisy: true as const } : {}), source: src(lim.limit), why: `${where}${by}${unnamed ? '' : `, graded as a ${gAs.replace('-', ' ')}`}: ${what}.${unnamed ? ' If this is a splitter, label it as one.' : ''}${mayBeAngled ? ` ${MAY_BE_ANGLED} ${f2(pv.connector.value)} dB is allowed.` : ''}${engineOnly}` });
+        // (the code says splice, the number says reflection, and the samples do not tell: between the two limits nobody knows)
+        if (reflectionOf(e) === 'unclear' && gAs === 'connector' && !e.role && position === 'inside' && pass && e.lossDb > pv.splice.value + 1e-9 && doubt === null) doubt = `${f2(e.lossDb)} dB at ${fm(e.xM)} (${e.id}) is over the ${f2(pv.splice.value)} dB splice limit and within the ${f2(pv.connector.value)} dB connector limit, and this file does not say which it is: ${CODE_AGAINST_NUMBER}. Label it as a splice or as a connector; the fiber is not graded without it.`;
       }
     }
 
@@ -507,6 +516,10 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
       checks.push({ name: 'span loss vs budget', value: lossDb, limit: limitDb, unit: 'dB', pass, ...(noisy ? { tooNoisy: true as const } : {}), source: src(b.connectorDb),
         why: noisy ? `Span loss ${f2(lossDb)} dB reads over the ${f2(limitDb)} dB budget by less than the noise of the reading (+/- ${f2(2 * se!)} dB): ${TOO_NOISY}.` : `Span loss ${f2(lossDb)} dB (${method}, ${ends}) ${pass ? 'is within' : 'is over'} the ${f2(limitDb)} dB budget (${km.toFixed(3)} km x ${f2(attL.value)} dB/km + ${nConn} connector(s) + ${nSpl} splice(s)${nSplit ? ` + ${nSplit} splitter(s)` : ''}; ${counts})${pass ? '' : ': find the events over their limits first; if none are, the fiber itself is lossy (bends, stress) or the as-built counts are wrong'}.` });
     }
+    // (an event nobody knows for a splice or a connector was allowed a connector's loss: a total that holds only with that is no PASS)
+    const open = opts.budgetCounts?.connectors === undefined ? counted.filter((g) => { const e = g.gradedAs === 'connector' && g.position === 'inside' && !g.role ? span.events.find((x) => x.id === g.eventId) : undefined; return !!e && reflectionOf(e) === 'unclear'; }) : [];
+    const strictDb = limitDb - open.length * (b.connectorDb.value - b.spliceDb.value);
+    if (open.length && doubt === null && lossDb !== null && lossDb <= limitDb + 1e-9 && lossDb > strictDb + 1e-9) doubt = `Span loss ${f2(lossDb)} dB is within the ${f2(limitDb)} dB budget only if ${open.map((g) => g.eventId).slice(0, 4).join(', ')} counts as a connector; as a splice the budget is ${f2(strictDb)} dB. This file does not say which it is: ${CODE_AGAINST_NUMBER}. Label it as a splice or as a connector; the fiber is not graded without it.`;
     budget = { limitDb, lossDb, connectors: nConn, splices: nSpl, splitters: nSplit, steps };
   } else if (!b) {
     note(`${profile.name} has no loss budget rule: span loss is not graded against a budget.`);
@@ -582,7 +595,7 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
   return {
     profile: { id: profile.id, name: profile.name }, wavelengthNm: lam, fiberMode: mode, connectorKind: kindDefault,
     pass: pass && !undecided, ...(notGraded || undecided ? { notGraded: true as const } : {}), ...(undecided ? { endUnclear: true as const } : {}),
-    summary: undecided ? (reflUnlisted && doubt!.includes(reflUnlisted) ? `NOT GRADED: ${reflUnlisted}.` : doubt!.includes(NOT_LISTED) ? `NOT GRADED: a loss of about ${f1(u!.lossDb)} dB at ${fm(u!.xM)} ${NOT_LISTED}.` : doubt!.includes(NEGATIVE) ? `NOT GRADED: the loss of the fiber ${NEGATIVE}.` : doubt!.startsWith(UNREAD_LOSS) ? `NOT GRADED: ${doubt!.split(': ')[0].replace(UNREAD_LOSS, 'the loss of the connector at ')}.` : doubt!.startsWith(MARKED_LOSS) ? `NOT GRADED: ${doubt!.split(': ')[0].replace(MARKED_LOSS, 'the loss at the OTDR\'s end marker, ')}.` : doubt!.includes(NO_LOSS) ? `NOT GRADED: ${NO_LOSS}.` : 'NOT GRADED: the trace does not show whether the last event is the end of the fiber or a connector on it.') : summary,
+    summary: undecided ? (reflUnlisted && doubt!.includes(reflUnlisted) ? `NOT GRADED: ${reflUnlisted}.` : doubt!.includes(NOT_LISTED) ? `NOT GRADED: a loss of about ${f1(u!.lossDb)} dB at ${fm(u!.xM)} ${NOT_LISTED}.` : doubt!.includes(NEGATIVE) ? `NOT GRADED: the loss of the fiber ${NEGATIVE}.` : doubt!.startsWith(UNREAD_LOSS) ? `NOT GRADED: ${doubt!.split(': ')[0].replace(UNREAD_LOSS, 'the loss of the connector at ')}.` : doubt!.startsWith(MARKED_LOSS) ? `NOT GRADED: ${doubt!.split(': ')[0].replace(MARKED_LOSS, 'the loss at the OTDR\'s end marker, ')}.` : doubt!.includes(CODE_AGAINST_NUMBER) ? `NOT GRADED: ${doubt!.startsWith('Span loss') ? 'the loss of the fiber is within its limit only if a splice is a connector' : `${doubt!.split(' is over')[0]} can be a bad splice or a good connector`}.` : doubt!.includes(NO_LOSS) ? `NOT GRADED: ${NO_LOSS}.` : 'NOT GRADED: the trace does not show whether the last event is the end of the fiber or a connector on it.') : summary,
     reasons: undecided ? [doubt!] : reasons, notes, checks, events: eventGrades, budget,
   };
 }

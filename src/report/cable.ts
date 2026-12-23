@@ -5,7 +5,7 @@
  */
 import { CONTENT_W, INK, PAGE, Pdf } from './pdf.js';
 import { bullets, cleanJob } from './fiber.js';
-import { DIG_SAFE_LINE, ZERO_POINT, fmt, fmtDist, fmtNm, fmtU, num, pdfText, reportDate, unitSym } from './text.js';
+import { DIG_SAFE_LINE, ZERO_POINT, fmt, fmtDist, fmtNm, fmtU, moreReasons, num, pdfText, reportDate, unitSym } from './text.js';
 import type { CableFiberRow, CableReportInput } from './types.js';
 
 export const MAX_CABLE_FIBERS = 1728;
@@ -37,6 +37,23 @@ function worstText(w: CableFiberRow['worst']): string {
   const at = [pdfText(w.id, 16), 'at ' + fmtDist(w.xM)].filter(Boolean).join(' ');
   const parts = [at, num(w.lossDb) !== null ? fmt(w.lossDb, 2) + ' dB' : '', num(w.reflDb) !== null ? 'refl ' + fmt(w.reflDb, 1) + ' dB' : '', pdfText(w.what, 30)];
   return parts.filter(Boolean).join(', ');
+}
+
+/** The lines a fiber's reasons may take under its row, when it does not pass. */
+const REASON_LINES = 8;
+
+/**
+ * The reasons as lines: each whole or not at all, never cut in the middle (it says what to do), and what is left out is counted. The first
+ * one stands there however long it is. One that is a full sentence is followed by a space, the others by "; ".
+ */
+function wholeReasons(reasons: readonly string[], wrap: (s: string) => string[], max: number): string[] {
+  const more = /^and (\d+) more: open this fiber$/.exec(reasons[reasons.length - 1] ?? ''), list = more ? reasons.slice(0, -1) : reasons, before = more ? Number(more[1]) : 0;
+  const join = (rs: readonly string[]) => rs.reduce((acc, r) => (acc ? acc + (/[.!?]$/.test(acc) ? ' ' : '; ') + r : r), '');
+  for (let k = list.length; k > 0; k--) {
+    const left = before + list.length - k, lines = wrap(join([...list.slice(0, k), ...(left && max > 1 ? [moreReasons(left)] : [])]));
+    if (lines.length <= max || k === 1) return lines;
+  }
+  return [];
 }
 
 /** The cable summary as PDF bytes. */
@@ -122,14 +139,13 @@ export function cableReportPdf(input: CableReportInput): Uint8Array {
   } else head();
   for (const f of fibers) {
     // The range words are among the reasons (the CSV has them there); the PDF sets them on a line of their own, under the reason
-    // line, so the 200-character cut and the width clip of a long "Ends at ..." reason cannot drop them.
+    // line, so that a long "Ends at ..." reason cannot push them out.
     const words = pdfText(f.rangeWords, 300);
-    const reasons = (Array.isArray(f.reasons) ? f.reasons : []).map((r) => pdfText(r, 200)).filter((r) => r && !(words && pdfText(r, 300) === words));
-    // (a reason that is a full sentence is followed by a space, the others by "; ")
-    const reason = reasons.slice(0, 3).reduce((acc, r) => (acc ? acc + (/[.!?]$/.test(acc) ? ' ' : '; ') + r : r), '');
+    const reasons = (Array.isArray(f.reasons) ? f.reasons : []).map((r) => pdfText(r, 600)).filter((r) => r && !(words && pdfText(r, 600) === words));
     const textW = CONTENT_W - COLS[0].w - COLS[COLS.length - 1].w - 6;
     const wordLines = words ? pdf.wrap(words, textW, { size: 6.8, italic: true }, 2) : [];
-    const h = (reason ? 20 : 11.5) + 8 * wordLines.length;
+    const reasonLines = wholeReasons(reasons, (s) => pdf.wrap(s, textW, { size: 6.8, italic: true }), f.pass === true ? 1 : REASON_LINES);
+    const h = 11.5 + (reasonLines.length ? 0.5 : 0) + 8 * (reasonLines.length + wordLines.length);
     if (pdf.ensure(h)) {
       pdf.text('Fibers (continued)', PAGE.left, pdf.y, { size: 8, bold: true, color: INK.muted });
       pdf.y += 12;
@@ -148,8 +164,7 @@ export function cableReportPdf(input: CableReportInput): Uint8Array {
       x += c.w;
     });
     pdf.result(f.pass, x + 3, y, 7.5);
-    if (reason) pdf.text(reason, PAGE.left + COLS[0].w + 3, y + 9, { size: 6.8, italic: true, color: INK.muted }, textW);
-    wordLines.forEach((l, k) => pdf.text(l, PAGE.left + COLS[0].w + 3, y + (reason ? 17 : 9) + 8 * k, { size: 6.8, italic: true, color: INK.muted }, textW));
+    [...reasonLines, ...wordLines].forEach((l, k) => pdf.text(l, PAGE.left + COLS[0].w + 3, y + 9 + 8 * k, { size: 6.8, italic: true, color: INK.muted }, textW));
     pdf.rule(y + h - 1.5, PAGE.left, PAGE.right, INK.grid, 0.3);
     pdf.y += h;
   }

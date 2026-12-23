@@ -16,6 +16,7 @@ import { lossNoiseDb } from './loss-noise.js';
 import { pastEvent } from './on-fiber.js';
 import { unlistedLoss } from './unlisted-loss.js';
 import { unlistedReflection } from './unlisted-reflection.js';
+import { countsAsConnector, heightOfReflection, isReflective, NO_REFLECTION, peakInSamples, PLACEHOLDER_DB, REFLECTION_UNCLEAR, reflectionOf } from './reflection.js';
 import type { AnalyzedTrace, FaultPick, SorFile, SorKeyEvent, SorWriteInput, TraceEvent, TraceEventType } from '../contract.js';
 import { BSEngine } from '../engine.js';
 import { atLambdaInClass, BSC_PLAUSIBLE_DB, MM_CABLED_MAX_ATT_DBKM, MM_OTDR_BSC_DB, MULTIMODE_FIBER, wavelengthClass } from './fiber.js';
@@ -252,6 +253,7 @@ function sorEvents(sor: SorFile, uoM: number, W: number, dx: number, bscShiftDb:
     let reflDb = e.reflectanceDb;
     if (reflDb !== null && bscShiftDb !== 0) { reflDb += bscShiftDb; flags.push('reflectance-corrected-for-bc'); }
     if (reflDb !== null && reflDb > -8) { flags.push('reflectance-not-physical'); reflDb = null; }
+    if (reflDb !== null && e.kind === 'nonreflective' && type !== 'end' && type !== 'front' && type !== 'launch') flags.push(Math.min(reflDb, e.reflectanceDb!) <= PLACEHOLDER_DB ? NO_REFLECTION : REFLECTION_UNCLEAR);
     return {
       id: `sor-${j + 1}`,
       source: 'sor' as const,
@@ -1529,6 +1531,11 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
   // (and no further than a reflection the receiver is still recovering from: end-doubt.ts beforeTailM)
   const heldAt = proof0 && beforeTailM(fallSamples, proof0.toM, reflectionsM);
   const proof = proof0 && heldAt! < proof0.toM ? { toM: heldAt!, atM: Math.min(proof0.atM, heldAt!) } : proof0, provenTo = proof?.toM ?? null;
+  // (an event coded non-reflective whose number is no placeholder: what the samples show there, reflection.ts)
+  for (const e of sEv) if (e.flags.includes(REFLECTION_UNCLEAR)) {
+    const peak = peakInSamples(fallSamples, e.xM, heightOfReflection(e.reflDb!, res.settings.bsc, res.settings.pulseNs / (res.rx?.peakFactor || 1)), e.lossDb ?? 0, [...sEv, ...eEv].filter((o) => o !== e && reflectionOf(o) === 'yes').map((o) => o.xM));
+    if (peak !== null) e.flags = [...e.flags.filter((f) => f !== REFLECTION_UNCLEAR), ...(peak ? [] : [NO_REFLECTION])];
+  }
   let endTail: AnalyzedTrace['endTail'];
   // (echo positions: x_a + x_b - x_c over the front and the reflections 45 dB or stronger, as flagGhosts)
   // (the engine's events too: a marker can sit off the reflection it marks)
@@ -2389,7 +2396,7 @@ function limitFor(e: TraceEvent, thr?: number): number {
   // A person's label decides the limit: an APC connector reads non-reflective but is still a connector.
   if (e.role === 'patch' || e.role === 'launch') return CONNECTOR_MAX_DB;
   if (e.role === 'splice' || e.role === 'bend') return SPLICE_MAX_DB;
-  return e.type === 'launch' || e.type === 'reflective' || e.reflDb !== null ? CONNECTOR_MAX_DB : SPLICE_MAX_DB;
+  return countsAsConnector(e) ? CONNECTOR_MAX_DB : SPLICE_MAX_DB;
 }
 function lossWhy(e: TraceEvent, thr?: number): string {
   const what = e.role === 'patch' ? 'connector / patch loss (marked by hand; inspect and clean both ends)'
@@ -2398,7 +2405,7 @@ function lossWhy(e: TraceEvent, thr?: number): string {
     : e.type === 'launch' ? 'loss at the first connector (the end of the launch cable, usually the FDP / patch panel: inspect and clean it)'
     : unnamedDrop(e) ? 'drop, too large for a good splice or connector (a break or another bad place, a splice or a connector: check it there; if it is a splitter, label it as one),'
     : e.flags.includes('light-continues') ? 'drop where the OTDR stopped its event table (light continues past it)'
-    : e.reflDb !== null ? 'reflective loss (connector or mechanical splice)' : 'non-reflective loss (splice, bend or crush)';
+    : isReflective(e) ? 'reflective loss (connector or mechanical splice)' : 'non-reflective loss (splice, bend or crush)';
   const lim = limitFor(e, thr);
   const kind = thr !== undefined ? 'the fault threshold' : lim === CONNECTOR_MAX_DB ? 'the 0.75 dB connector limit' : 'the 0.3 dB splice limit';
   const vs = e.lossDb !== null ? (e.lossDb > lim ? ` Over ${kind}.` : ` Under ${kind}, but the largest on the fiber.`) : '';
