@@ -294,7 +294,8 @@ export async function gradeStored(s: StoredTrace, a: GradeArgs = {}): Promise<Gr
       const basis = launchM > 0 ? ' past the end of the launch cable' : '';
       g = { ...g, reasons: [...g.reasons, noEnd ?? farEndSentence(expectedM, seen, basis)].slice(0, 8) };
     }
-    if (c !== 'reaches' && (g.pass || (!span && c === 'break'))) {
+    // (a break fails the fiber however noisy its losses read, and with no stretch found to grade)
+    if ((c !== 'reaches' && g.pass) || (c === 'break' && (!span || (g.notGraded && g.checks.some((k) => k.tooNoisy))))) {
       const end = lightEndOf(t);
       const seen = end ? fmtDist(seenToM(t, end) - launchM) : null;
       const basis = launchM > 0 ? ' past the end of the launch cable' : '';
