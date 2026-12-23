@@ -1,6 +1,6 @@
 /** PERSIST_DIR is tried at the start: a folder the service cannot write stops it there, with who must own it, not at the first upload. */
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -19,6 +19,17 @@ const inTemp = (f: (dir: string) => void) => () => {
     for (const d of readdirSync(dir, { withFileTypes: true })) if (d.isDirectory()) chmodSync(join(dir, d.name), 0o700);
     rmSync(dir, { recursive: true, force: true });
   }
+};
+const warningsOf = (f: () => void): string[] => {
+  const said: string[] = [];
+  const warn = console.warn;
+  console.warn = (m: string) => void said.push(m);
+  try {
+    f();
+  } finally {
+    console.warn = warn;
+  }
+  return said;
 };
 const root = process.getuid?.() === 0; // root may write anywhere
 
@@ -39,10 +50,40 @@ describe('PERSIST_DIR at the start', () => {
       return true;
     });
   }));
-  it('refuses when the folder of a person who has traces belongs to another user', { skip: root }, inTemp((dir) => {
-    mkdirSync(join(dir, 'alice'));
+  it('refuses when a folder the server made belongs to another user', { skip: root }, inTemp((dir) => {
+    for (const [name, mode] of [['anon', 0o000], ['k0123456789', 0o500], ['u0123456789abcde', 0o000]] as const) {
+      mkdirSync(join(dir, name));
+      chmodSync(join(dir, name), mode);
+      assert.throws(() => start(dir), (e: Error) => e.message.includes(`cannot read and write ${join(dir, name)} (EACCES)`) && e.message.includes('must belong to user'));
+      chmodSync(join(dir, name), 0o700);
+    }
+    assert.deepEqual(warningsOf(() => start(dir)), []);
+  }));
+  it('refuses a folder of any name that is seen to hold traces', { skip: root }, inTemp((dir) => {
+    start(dir).put('alice', fakeSor({}), 'a.sor');
     chmodSync(join(dir, 'alice'), 0o500);
     assert.throws(() => start(dir), /cannot read and write .*alice \(EACCES\)/);
+  }));
+  it("ignores files and links, also dead ones and ones with a name of ours", inTemp((dir) => {
+    writeFileSync(join(dir, 'notes'), 'x', { mode: 0o644 });
+    writeFileSync(join(dir, 'anon'), 'x', { mode: 0o000 });
+    symlinkSync(join(dir, 'nowhere'), join(dir, 'old'));
+    symlinkSync(join(dir, 'nowhere'), join(dir, 'k0123456789'));
+    assert.deepEqual(warningsOf(() => start(dir)), []);
+  }));
+  it("starts beside somebody else's folder, with a warning that names it", { skip: root }, inTemp((dir) => {
+    mkdirSync(join(dir, 'backup'));
+    writeFileSync(join(dir, 'backup', 'photo.jpg'), 'x');
+    for (const mode of [0o000, 0o500]) {
+      chmodSync(join(dir, 'backup'), mode);
+      let s: TraceStore | undefined;
+      const said = warningsOf(() => (s = start(dir)));
+      assert.equal(said.length, 1);
+      assert.ok(said[0]!.includes(`${join(dir, 'backup')} (EACCES)`), said[0]);
+      s!.put('anon', fakeSor({}), 'a.sor');
+    }
+    chmodSync(join(dir, 'backup'), 0o700);
+    assert.deepEqual(warningsOf(() => start(dir)), []);
   }));
   it('says so when the path is a file', inTemp((dir) => {
     writeFileSync(join(dir, 'x'), '');
