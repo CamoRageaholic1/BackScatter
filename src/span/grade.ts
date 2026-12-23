@@ -112,6 +112,7 @@ export const MARKED_END_NOTE = "The event at the OTDR's end marker,";
 const LIGHT_PAST = 'light-seen-past';
 /** The stretch past the event can be fiber, or the receiver's slow recovery after an open end: not decided, so no PASS and no FAIL rests on it. */
 const MAYBE_PAST = 'light-maybe-past';
+const NOT_LISTED = 'is not in the event list';
 const NO_LOSS = 'loss at this connector not measured';
 
 /**
@@ -387,6 +388,9 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
   const notGraded = graded.length === 0 || open.length > 0;
   const pass = !notGraded && failed.length === 0;
   // (every graded check passes, and the event taken as the end may be a bad connector: neither a PASS nor a FAIL)
+  // (a drop the samples show and no event explains: nothing graded it, so no PASS)
+  const u = t.unlistedLoss, inSpan = !!u && u.xM > span.start.xM && u.xM < span.end.xM && u.lossDb - pv.splice.value > 2 * u.seDb;
+  if (inSpan && doubt === null) doubt = `A loss of about ${f1(u!.lossDb)} dB at ${fm(u!.xM)} ${NOT_LISTED}, and it is over the ${f2(pv.splice.value)} dB splice limit (${src(pv.splice)}). Look at the trace there and add the event by hand; the fiber is not graded without it.`;
   const undecided = pass && doubt !== null;
   if (doubt !== null && !undecided) note(doubt);
   const reasons = open.length ? open.map((c) => c.why) : notGraded
@@ -402,7 +406,7 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
   return {
     profile: { id: profile.id, name: profile.name }, wavelengthNm: lam, fiberMode: mode, connectorKind: kindDefault,
     pass: pass && !undecided, ...(notGraded || undecided ? { notGraded: true as const } : {}), ...(undecided ? { endUnclear: true as const } : {}),
-    summary: undecided ? (doubt!.includes(NO_LOSS) ? `NOT GRADED: ${NO_LOSS}.` : 'NOT GRADED: the trace does not show whether the last event is the end of the fiber or a connector on it.') : summary,
+    summary: undecided ? (doubt!.includes(NOT_LISTED) ? `NOT GRADED: a loss of about ${f1(u!.lossDb)} dB at ${fm(u!.xM)} ${NOT_LISTED}.` : doubt!.includes(NO_LOSS) ? `NOT GRADED: ${NO_LOSS}.` : 'NOT GRADED: the trace does not show whether the last event is the end of the fiber or a connector on it.') : summary,
     reasons: undecided ? [doubt!] : reasons, notes, checks, events: eventGrades, budget,
   };
 }
