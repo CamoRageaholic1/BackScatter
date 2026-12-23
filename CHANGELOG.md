@@ -10,7 +10,11 @@ Entries are written by hand: nothing generates them from `git log` or the tag me
 
 ### Changed
 
-- The default models on the Anthropic API are now Claude Sonnet 5.6 (`claude-sonnet-5-6`, `ANTHROPIC_MODEL`, fault finding) and Claude Opus 5.6 (`claude-opus-5-6`, `ANTHROPIC_REVIEW_MODEL`, the AI second opinion), instead of the 5.5 models. The second opinion's published numbers (0.27 false alarms per clean trace for Opus, 0.39 for Sonnet) were measured on the 5.5 models; the 5.6 models have not been through that evaluation yet ([docs/models.md](docs/models.md#ai-second-opinion)). **Upgrade note:** a deployment that does not set these two settings moves to the new models. To stay on the old ones, set `ANTHROPIC_MODEL=claude-sonnet-5-5` and `ANTHROPIC_REVIEW_MODEL=claude-opus-5-5`.
+- The default models on the Anthropic API are now Claude Sonnet 5.6 (`claude-sonnet-5-6`, `ANTHROPIC_MODEL`, fault finding) and Claude Opus 5.6 (`claude-opus-5-6`, `ANTHROPIC_REVIEW_MODEL`, the AI second opinion), instead of the 5.5 models. In the second opinion's evaluation Opus 5.6 passes every bar: 0.20 false alarms per clean trace (bar 0.3; Opus 5.5 had 0.27), 100% of the hidden events of 0.5 dB or more, 90.3% of all seeded cases, no invalid output, p95 latency 8.7 s. Sonnet 5.6 has not been through it (Sonnet 5.5 had 0.39 false alarms per clean trace) ([docs/models.md](docs/models.md#ai-second-opinion)). **Upgrade note:** a deployment that does not set these two settings moves to the new models. To stay on the old ones, set `ANTHROPIC_MODEL=claude-sonnet-5-5` and `ANTHROPIC_REVIEW_MODEL=claude-opus-5-5`.
+
+### Security
+
+- The image build upgrades `busybox`, `busybox-binsh` and `ssl_client`, which the pinned base image ships at 1.38.0-r9 with CVE-2026-124747 (high: `wget`'s FTP resume, which the service does not use). They are not pinned: a build takes the newest on Alpine 3.25 (1.38.0-r13 on 2026-12-22).
 
 ### Fixed
 
@@ -18,8 +22,7 @@ Entries are written by hand: nothing generates them from `git log` or the tag me
 - What a client sees on such a record: the trace's `endM` is `null`; an event of type `end` flagged `end-of-record` and `end-unconfirmed` says where the light is last seen; the tool output carries `end_of_record: true`; a cable row is `unknown` with `far-end-not-confirmed`, and the fiber no longer sets the batch's length; comparisons do not take it for a shorter fiber; shot quality reports `end-not-found`; the `.sor` export leaves out the end-of-record event the analysis added.
 - A trace with no end found that falls 3 dB or more and stays down close to the end of its record gets an end at the fall (`end-near-record-end`), so it no longer reads as reaching past it. When too little of the record is left to confirm the fall, the end is unconfirmed and a warning says so.
 - `stop_reason: schema_enforcement_failed` from the Anthropic API (Claude Sonnet 5.6 and Opus 5.6: the output never matched its schema) is handled. In `/v1/ask` it ends the model's run, the cut-off tool call never runs, and the answer is the deterministic one with the reason. In the AI second opinion the answer is discarded and asked for once more; a second failure is `invalid_output`.
-- **[PLACEHOLDER 2.4.1, ci fix 1: text from the ci seat.]**
-- **[PLACEHOLDER 2.4.1, ci fix 2: text from the ci seat.]**
+- Tests only: the database tests could run a statement in another test's schema, which failed CI at random with `503 store_unavailable`.
 
 ### Known limits
 
