@@ -281,7 +281,8 @@ export function noEndSentence(t: AnalyzedTrace, expectedEndM: number | null): st
   if (!n || expectedEndM === null) return null;
   const launchM = launchOf(t), basis = launchM > 0 ? ' past the end of the launch cable' : '';
   const length = `its expected length (${fmtDist(expectedEndM - launchM)}${basis})`;
-  const what = n.markerM === null ? 'no end of the light was found' : `the OTDR's end marker (${fmtDist(n.markerM - launchM)}${basis}) is past the last sample, and a marker is not light`;
+  const what = n.edgeM !== null ? `the record stops where the light ends (${fmtDist(n.edgeM - launchM)}${basis}), with no fall to the noise floor after it`
+    : n.markerM === null ? 'no end of the light was found' : `the OTDR's end marker (${fmtDist(n.markerM - launchM)}${basis}) is past the last sample, and a marker is not light`;
   const why = n.past
     ? `the record ends at ${fmtDist(n.lastM - launchM)}${basis}, before ${length}, so this trace cannot show whether the fiber goes on or breaks past there`
     : `the trace does not prove light as far as ${length}, and that is not proof of a break either`;

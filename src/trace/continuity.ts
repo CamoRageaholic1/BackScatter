@@ -5,9 +5,10 @@
  *
  *   reaches      the light is seen to the expected far end, within the allowance for records that are a
  *                little off (2 % of the expected distance, at least 50 m) or within the shot's own +/- (one
- *                pulse width, or the sample spacing); or no end was found and the expected end is inside the
- *                record. Never when the expected end is past the last real sample, unless the light is seen to
- *                end inside the record within that allowance (pastRecord)
+ *                pulse width, or the sample spacing), and the samples prove light that far (proofOfLightM), with
+ *                or without an end found: the OTDR's marker is not light. Never when the expected end is past the
+ *                last real sample by more than the shot's +/-, unless the light is seen to end inside the record,
+ *                with a fall to the floor after it, within that allowance (pastRecord)
  *   break        the light ends short of it by more than the end tolerance, cleanly: no continuity (FAIL)
  *   cannot_tell  not a break and not reaching, never a PASS: the light is seen short of the far end at an
  *                end that is not proof of a break (a fade, an OTDR end not seen on the trace, an end the
@@ -16,8 +17,8 @@
  *                trace comes down to the noise floor (the range set shorter than the fiber): the light is seen
  *                to the end of the record (an end flagged end-of-record), which proves no break, and with no
  *                floor on the record nothing proves the light reaching either, wherever the record ends; or the
- *                expected end is past the last real sample and no end is seen before it (none was found, or the
- *                OTDR's marker sits out there: a marker is not light)
+ *                expected end is past the last real sample and no fall is seen before it (no end was found, the
+ *                OTDR's marker sits out there, or the record stops where the light does)
  *
  * The end tolerance is the same number the fault pick has always used: max(2 % of the expected distance,
  * 50 m, 4 pulse widths, 2 sample spacings). The analysis (src/trace/analyze.ts) sets the flags read here;
@@ -246,10 +247,9 @@ export function continuityOfEnd(t: AnalyzedTrace, end: TraceEvent | null, expect
   if (c === 'reaches' && pastRecord(t, end, expectedEndM)) return 'cannot_tell';
   // "Reaches" is a positive proof: fiber-like backscatter seen without a gap to within the allowance of the
   // expected end (AnalyzedTrace.lightProvenToM). Without it the answer is never reaches, only cannot tell.
-  // (a real analysis leaves lightProvenToM out when it found no proof; a record that ends before the trace reaches the
-  // noise floor has no floor to prove it against, so there the absence counts as no proof whatever the field says.
-  // Elsewhere the field's absence is still read as "not checked", which the hand-built traces in the tests rely on.)
-  if (c === 'reaches' && (t.lightProvenToM !== undefined || recordEndsLit(t))) {
+  // (a real analysis leaves lightProvenToM out when it found no proof, and always gives lastSampleM: with it, the absence
+  // counts as no proof. Without either the trace is hand-built, as in the tests, and was not checked.)
+  if (c === 'reaches' && (t.lightProvenToM !== undefined || t.lastSampleM !== undefined || recordEndsLit(t))) {
     const a = endAllowance(t, expectedEndM);
     if (expectedEndM - proofOfLightM(t) > Math.max(a.recordsM, a.plusMinusM)) return 'cannot_tell';
   }
@@ -260,7 +260,7 @@ export function continuityOfEnd(t: AnalyzedTrace, end: TraceEvent | null, expect
 export function proofOfLightM(t: AnalyzedTrace): number {
   // (the backscatter proof shows light at its last window's start, as lastProofAtOrBefore reads it: reaching is judged
   // at the earliest the end can be, review 12)
-  return Math.max(t.lightProvenToM !== undefined ? backscatterProofAtM(t) : -Infinity, t.lightReflectedAtM ?? -Infinity);
+  return Math.max(t.lightProvenToM !== undefined ? backscatterProofAtM(t) : -Infinity, t.lightReflectedAtM ?? -Infinity, t.lastLightM ?? -Infinity);
 }
 
 /** Reaching rests on a reflection alone: the backscatter proof (where it shows light) stops more than the allowance short of the expected end. */
@@ -276,32 +276,35 @@ export function lastSampleOf(t: AnalyzedTrace): number {
 }
 
 /**
- * The expected end is past the last real sample and no end of the light is seen inside the record: none was found, or the
- * end is an OTDR marker past the last sample. The record shows nothing out there, so a fiber that goes on and one broken
- * just past the record give the same trace: never reaches, and the allowance for records a little off does not apply. It
- * does when the light is seen to end inside the record: that end is measured, and only the expected length is off.
+ * The expected end is past the last real sample (by more than the shot's +/-) and the record does not show the light ending
+ * before it: no end was found, the end is an OTDR marker past the last sample, or it sits where the record stops, with no
+ * fall to the floor after it. A fiber that goes on and one broken just past the record give the same trace: never reaches,
+ * and the allowance for records a little off does not apply. It does when the fall is on the record: that end is measured,
+ * and only the expected length is off.
  */
 export function pastRecord(t: AnalyzedTrace, end: TraceEvent | null, expectedEndM: number): boolean {
-  const last = lastSampleOf(t);
-  return expectedEndM > last && (!end || end.xM > last + (t.meta.spacingM || 0));
+  const last = lastSampleOf(t), dx = t.meta.spacingM || 0, tol = Math.max(pulseWidthOf(t), dx, 1);
+  if (expectedEndM <= last + tol) return false;
+  return !end || end.xM > last + tol || !t.endFloor || t.endFloor.floorM >= last - 2 * dx;
 }
 
 /**
- * With an expected far end: why a fiber with no end seen inside its record is not shown reaching it (cannot tell), or null
- * (an end is seen, or the light is shown that far). lastM is the last real sample, past whether the expected end is beyond
- * it, markerM the OTDR's end marker out there (null: no end was found at all).
+ * With an expected far end: why a fiber whose record shows no end of the light is not shown reaching it (cannot tell), or
+ * null (the end is seen, or the light is shown that far). lastM is the last real sample, past whether the expected end is
+ * beyond it, markerM the OTDR's end marker beyond the last sample, edgeM an end where the record stops with no fall after
+ * it (both null: no end was found at all).
  */
-export function noEndShortfall(t: AnalyzedTrace, expectedEndM: number | null): { lastM: number; past: boolean; markerM: number | null } | null {
+export function noEndShortfall(t: AnalyzedTrace, expectedEndM: number | null): { lastM: number; past: boolean; markerM: number | null; edgeM: number | null } | null {
   // (a record still lit at its end says so in its own words: the end-of-record event, recordEndsLit)
   if (expectedEndM === null || recordEndsLit(t)) return null;
-  const end = lightEndOf(t), past = pastRecord(t, end, expectedEndM);
+  const end = lightEndOf(t), past = pastRecord(t, end, expectedEndM), last = lastSampleOf(t);
   if ((end && !past) || continuityOfEnd(t, end, expectedEndM) !== 'cannot_tell') return null;
-  return { lastM: lastSampleOf(t), past, markerM: end ? end.xM : null };
+  const out = end !== null && end.xM > last + Math.max(pulseWidthOf(t), t.meta.spacingM || 0, 1);
+  return { lastM: last, past, markerM: end && out ? end.xM : null, edgeM: end && !out ? end.xM : null };
 }
 
 function continuityOfEnd0(t: AnalyzedTrace, end: TraceEvent | null, expectedEndM: number): Continuity {
-  // (no end found and the expected end inside the record; continuityOfEnd asks for the proof of light when the analysis
-  // has one, and never lets an expected end past the record reach)
+  // (no end found: continuityOfEnd asks for the proof of light, and never lets an expected end past the record reach)
   if (!end) return 'reaches';
   const a = endAllowance(t, expectedEndM);
   // The end is a strong reflection whose tail hides the fiber after it: reaching needs the expected end at

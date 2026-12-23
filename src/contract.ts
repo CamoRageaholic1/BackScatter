@@ -110,6 +110,11 @@ export type EventRole = 'launch' | 'patch' | 'splice' | 'splitter' | 'bend' | 'f
 export interface AnalyzedTrace {
   /** the last real sample of the trace (display m), the file's padding left out */
   lastSampleM?: number;
+  /**
+   * How far the samples show light by their last fall (display m, src/trace/last-fall.ts): the last place after which the
+   * trace stays down, or the last real sample over a constant floor. Proof of light up to there and of nothing past it.
+   */
+  lastLightM?: number;
   id: string;                       // assigned by the store (sha256 prefix of the file)
   fileName: string;
   sha256: string;

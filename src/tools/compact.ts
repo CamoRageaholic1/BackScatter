@@ -189,7 +189,8 @@ export function compactFinding(f: FaultFinding): { summary: string; data: Record
   // record ends, and the OTDR's marker when it sits past that
   const noEnd = f.expectedLengthM !== null ? noEndShortfall(t, f.point.launchM + f.expectedLengthM) : null;
   if (noEnd) {
-    if (noEnd.markerM === null) data.no_end_found = true;
+    if (noEnd.edgeM !== null) data.end_at_record_end = true;
+    else if (noEnd.markerM === null) data.no_end_found = true;
     else data.end_marker_past_record_m = round(noEnd.markerM - f.point.launchM, 1);
     data.record_end_past_launch_m = round(noEnd.lastM - f.point.launchM, 1);
   }
