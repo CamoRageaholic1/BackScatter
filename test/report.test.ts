@@ -339,7 +339,12 @@ function sameTrace(a: SorFile, b: SorFile, what: string) {
   assert.equal(b.checksum.ok, true, what + ': checksum');
 }
 
-test('sorWithEvents: simulated trace, labeled and hand-added events round-trip; samples and settings unchanged', (t) => {
+/** pyotdr, an independent reader of .sor files, is not on every machine: the tests that need it show as skipped, with this reason. */
+function noPyotdr(): string | false {
+  try { execFileSync('python3', ['-c', 'import pyotdr'], { stdio: 'ignore', timeout: 20000 }); return false; } catch { return 'python3 with pyotdr not available'; }
+}
+
+test('sorWithEvents: simulated trace, labeled and hand-added events round-trip; samples and settings unchanged', async (t) => {
   const { res } = simulated();
   const gen = { cableId: 'NL-F12 Montr\u00e9al', fiberId: '7', locationA: 'Belfast hut', locationB: 'Searsmont cabinet', operator: 'J. Tester', comment: 'simulated' };
   const sor = parseSor(traceToSor(res, undefined, gen));
@@ -378,15 +383,13 @@ test('sorWithEvents: simulated trace, labeled and hand-added events round-trip; 
   const marked = t2.sorEvents.filter((e) => e.flags.includes('user-marked')).map((e) => Math.round(e.xM));
   assert.deepEqual(marked.sort((a, b) => a - b), [splice.xM, fault.xM, 7777.7].map(Math.round).sort((a, b) => a - b));
   assert.ok(near(t2.endM!, t0.endM!, 0.05));
-  // pyOTDR reads it: checksum matches and the added event is "manual"
-  let py = false;
-  try { execFileSync('python3', ['-c', 'import pyotdr'], { stdio: 'ignore', timeout: 20000 }); py = true; } catch { /* skip */ }
-  if (!py) { t.diagnostic('python3 with pyotdr not available: skipping the pyotdr read'); return; }
-  const p = tmpFile('sim.sor', out);
-  const js = execFileSync('python3', ['-c', 'import logging,sys,json\nlogging.disable(logging.CRITICAL)\nfrom pyotdr import sorparse\nst,r,td=sorparse(sys.argv[1])\nke=r["KeyEvents"]\nprint(json.dumps([st,r["Cksum"]["match"],ke["num events"],[ke["event %d"%(i+1)]["type"] for i in range(ke["num events"])]]))', p], { encoding: 'utf8', timeout: 60000 });
-  const [st, match, count, types] = JSON.parse(js);
-  assert.deepEqual([st, match, count], ['ok', true, want.length]);
-  assert.equal(types.filter((x: string) => x.includes('{manual}')).length, 1, 'pyOTDR shows the added event as manual');
+  await t.test('pyotdr reads it: the checksum matches and the added event is manual', { skip: noPyotdr() }, () => {
+    const p = tmpFile('sim.sor', out);
+    const js = execFileSync('python3', ['-c', 'import logging,sys,json\nlogging.disable(logging.CRITICAL)\nfrom pyotdr import sorparse\nst,r,td=sorparse(sys.argv[1])\nke=r["KeyEvents"]\nprint(json.dumps([st,r["Cksum"]["match"],ke["num events"],[ke["event %d"%(i+1)]["type"] for i in range(ke["num events"])]]))', p], { encoding: 'utf8', timeout: 60000 });
+    const [st, match, count, types] = JSON.parse(js);
+    assert.deepEqual([st, match, count], ['ok', true, want.length]);
+    assert.equal(types.filter((x: string) => x.includes('{manual}')).length, 1, 'pyOTDR shows the added event as manual');
+  });
 });
 
 test('sorWithEvents: every public fixture round-trips (frame, samples, settings, text, events)', () => {

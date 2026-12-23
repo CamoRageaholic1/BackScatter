@@ -263,7 +263,12 @@ test('traceToSor: Backscatter scenario sweep (pick with the expected fiber end)'
   console.log('\n' + rows.join('\n') + '\n(glaze 1310: the bend does not show at 1310 by design; gainer needs a bidirectional average)\n');
 });
 
-test('traceToSor with explicit events and general info; pyotdr reads it', () => {
+/** pyotdr, an independent reader of .sor files, is not on every machine: the tests that need it show as skipped, with this reason. */
+function noPyotdr(): string | false {
+  try { execFileSync('python3', ['-c', 'import pyotdr'], { stdio: 'ignore', timeout: 20000 }); return false; } catch { return 'python3 with pyotdr not available'; }
+}
+
+test('traceToSor with explicit events and general info', async (t) => {
   const link = { elements: [{ t: 'fiber', len: 3000 }, { t: 'splice', loss: 0.25 }, { t: 'fiber', len: 2000 }, { t: 'end', refl: null }] };
   const res = BSEngine.simulate(link, { lambda: 1310, pulseNs: 100, rangeM: 10000, avgSec: 30, seed: 5 });
   res.timestamp = 1700000000;
@@ -279,13 +284,12 @@ test('traceToSor with explicit events and general info; pyotdr reads it', () => 
   assert.ok(Math.abs(sor.events[1].distanceM - 3000) < 0.05 && Math.abs(sor.events[1].spliceLossDb! - 0.25) < 0.001);
   assert.ok(sor.events[2].isEnd);
   for (let i = 0; i < res.n; i += 97) assert.ok(Math.abs(sor.data.samplesDb[i] - res.trace[i]) < 0.0011, 'sample ' + i);
-  let py = false;
-  try { execFileSync('python3', ['-c', 'import pyotdr'], { stdio: 'ignore', timeout: 20000 }); py = true; } catch { /* skip */ }
-  if (!py) { console.log('python3 with pyotdr not available: skipping the pyotdr read'); return; }
-  const dir = mkdtempSync(join(tmpdir(), 'tts-'));
-  writeFileSync(join(dir, 'sim.sor'), bytes);
-  const out = execFileSync('python3', ['-c', 'import logging,sys,json\nlogging.disable(logging.CRITICAL)\nfrom pyotdr import sorparse\nst,r,td=sorparse(sys.argv[1])\nprint(json.dumps([st,r["Cksum"]["match"],r["KeyEvents"]["num events"],r["SupParams"]["supplier"]]))', join(dir, 'sim.sor')], { encoding: 'utf8', timeout: 60000 });
-  assert.deepEqual(JSON.parse(out), ['ok', true, 3, 'Backscatter']);
+  await t.test('pyotdr reads it', { skip: noPyotdr() }, () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tts-'));
+    writeFileSync(join(dir, 'sim.sor'), bytes);
+    const out = execFileSync('python3', ['-c', 'import logging,sys,json\nlogging.disable(logging.CRITICAL)\nfrom pyotdr import sorparse\nst,r,td=sorparse(sys.argv[1])\nprint(json.dumps([st,r["Cksum"]["match"],r["KeyEvents"]["num events"],r["SupParams"]["supplier"]]))', join(dir, 'sim.sor')], { encoding: 'utf8', timeout: 60000 });
+    assert.deepEqual(JSON.parse(out), ['ok', true, 3, 'Backscatter']);
+  });
 });
 
 test('analyzeTrace never throws on anything parseSor accepts (fuzzed real files)', () => {
