@@ -16,7 +16,7 @@ import type { AnalyzedTrace, SorFile, TraceEvent } from '../contract.js';
 import type { ManualEvent } from '../measure/measure.js';
 import { bendCheck, bidirectional, cableSummary, compareBaseline } from '../multi/index.js';
 import { shotQuality, worstSeverity, type Finding } from '../quality/quality.js';
-import { SCALE_UNKNOWN, timeToM } from '../sor/parse.js';
+import { SCALE_UNKNOWN, SCALE_UNKNOWN_ROW, timeToM } from '../sor/parse.js';
 import { cableCsv, cableReportPdf, CONTENT_TYPES, eventsCsv, fiberInputFromTrace, fiberReportPdf, safeDownloadName, sorWithEvents } from '../report/index.js';
 import type { CableReportInput, FiberReportInput, ReportEvent, ReportJob } from '../report/index.js';
 import { grade, MARKED_END_NOTE, type GradeOptions, type GradeResult } from '../span/grade.js';
@@ -545,6 +545,12 @@ export async function cableWork(stored: readonly CableEntry[], a: CableWorkArgs)
     // nothing failing is not graded ("all checks pass" does not stand, since the far end is not confirmed).
     if (g && 'pass' in g && !g.pass && !g.notGraded) grades[r.traceId] = { ...g, continuity: 'cannot_tell', reasons: (g.reasons.some((x) => /^The far end is not confirmed/.test(x)) ? [...g.reasons, ...far] : [...g.reasons, why, ...far]).slice(0, 6) };
     else grades[r.traceId] = { pass: false, notGraded: true, continuity: 'cannot_tell', summary: 'NOT GRADED: the far end is not confirmed on this trace.', reasons: [why, ...far], ...(g && 'pass' in g ? { expected_length_m: g.expected_length_m } : {}) };
+  }
+  // (nothing said about such a fiber rests on its trace: not "shoot with a longer range" either)
+  for (const s of stored) if (s.trace.scaleUnknown) {
+    const g = grades[s.id];
+    grades[s.id] = { pass: false, notGraded: true, continuity: 'cannot_tell', summary: 'NOT GRADED: the scale of this trace is not known.', reasons: [SCALE_UNKNOWN_ROW], ...(g && 'pass' in g ? { expected_length_m: g.expected_length_m } : {}) };
+    delete rangeWords[s.id];
   }
   return { summary, grades, rangeWords };
 }
