@@ -3,7 +3,7 @@
  * after which nothing follows; each check below is one way the samples say otherwise. They matter only where the answer would
  * be a break (continuity.ts): a doubted end is then cannot tell. They never make a fiber reach.
  */
-import { fallsAsFiber, lastFallM, reading, slopeOf, smoothing, STEP_SIDE_SAMPLES, type FallSamples } from './last-fall.js';
+import { fallsAsFiber, lastFallM, reading, slopeOf, smoothing, SMOOTHING_MOST, STEP_SIDE_SAMPLES, type FallSamples } from './last-fall.js';
 import { shownFlat } from './last-run-floor.js';
 import { slidingWindow } from './sliding-window.js';
 
@@ -71,23 +71,33 @@ const steepestFiberDbKm = (s: FallSamples): number => Math.min(s.maxDbKm, 1.5 * 
  * receiver recovers over hundreds of meters, from 40 dB per km and more down to 5 to 10: 'steeper', or 'unclear' where the
  * noise hides the slope. Past a reflection only 'fiber' is light.
  */
-export function fallReads(s: FallSamples, fromM: number, toM: number): 'fiber' | 'steeper' | 'unclear' {
+export function fallReads(s: FallSamples, fromM: number, toM: number, slopeReads = slopeReadsOf): 'fiber' | 'steeper' | 'unclear' {
   const a = Math.max(0, indexOf(s, fromM)), b = Math.min(s.n, indexOf(s, toM)), mid = (a + b) >> 1, whole = slopeReads(s, a, b);
   if (whole === 'flat') return 'unclear';
   // (a tail and the floor after it fall as fiber does on average: neither half may be a tail)
   return whole === 'fiber' && (slopeReads(s, a, mid) === 'steeper' || slopeReads(s, mid, b) === 'steeper') ? 'unclear' : whole;
 }
 
-function slopeReads(s: FallSamples, a: number, b: number): 'fiber' | 'steeper' | 'flat' | 'unclear' {
+type SlopeReads = (s: FallSamples, a: number, b: number) => 'fiber' | 'steeper' | 'flat' | 'unclear';
+/** slopeReadsOf that reads no stretch twice, for the readings of one trace. */
+function slopeReadsOnce(): SlopeReads {
+  const read = new Map<string, ReturnType<SlopeReads>>();
+  return (s, a, b) => { const k = `${a} ${b}`; let v = read.get(k); if (v === undefined) read.set(k, (v = slopeReadsOf(s, a, b))); return v; };
+}
+
+function slopeReadsOf(s: FallSamples, a: number, b: number): ReturnType<SlopeReads> {
   const v = b > a ? slopeOf(s, a, b, 8) : null;
   if (!v) return 'unclear';
-  const off = 2 * v.se * smoothing(s, a, b, v.dbKm), most = steepestFiberDbKm(s);
-  // (shown flat: a noise floor, or a tail that has run out on it. Fiber falls)
-  if (v.dbKm + 1.5 * off < s.nominalDbKm / 2) return 'flat';
+  const most = steepestFiberDbKm(s);
+  // (flat, shown: a noise floor, or a tail that has run out on it. Fiber falls. A slope read no better than the most fiber
+  // falls says nothing)
+  const read = (off: number) => (v.dbKm + 1.5 * off < s.nominalDbKm / 2 ? 'flat' : v.dbKm - off > most ? 'steeper' : off <= most && v.dbKm + off <= most ? 'fiber' : 'unclear');
+  // (the noise's correlation takes long to read, and a wider error only ever moves a reading on towards 'unclear': where the
+  // least and the most it can still be read the same, so does it)
+  const settled = (least: number, most: number) => read(2 * v.se * least) === read(2 * v.se * most);
+  const is = read(2 * v.se * (settled(1, SMOOTHING_MOST) ? 1 : smoothing(s, a, b, v.dbKm, settled)));
   // (a tail falls all along; a loss on the way is one step, and says nothing about the fiber on either side)
-  if (v.dbKm - off > most) return fallsAllAlong(s, a, b) ? 'steeper' : 'unclear';
-  // (a slope read no better than the most fiber falls says nothing)
-  return off <= most && v.dbKm + off <= most ? 'fiber' : 'unclear';
+  return is === 'steeper' && !fallsAllAlong(s, a, b) ? 'unclear' : is;
 }
 
 /** Every quarter of samples a to b lies lower than the one before by a fair part of the whole fall. */
@@ -172,13 +182,14 @@ export function slopeWithin(s: FallSamples, fromM: number, toM: number): { dbKm:
  * fiber does; 'tail' when it is the receiver recovering, steeper than fiber to the end or run out on a flat floor; else 'unclear'.
  */
 export function pastReflection(s: FallSamples, xM: number, toM: number): 'fiber' | 'tail' | 'unclear' {
-  const from = xM + 2 * s.pulseWidthM, a = Math.max(0, indexOf(s, from)), b = Math.min(s.n, indexOf(s, toM)), later = slopeReads(s, (a + b) >> 1, b);
-  if (fallReads(s, (from + toM) / 2, toM) === 'fiber') return 'fiber';
+  const slopeReads = slopeReadsOnce(), from = xM + 2 * s.pulseWidthM, a = Math.max(0, indexOf(s, from)), b = Math.min(s.n, indexOf(s, toM)), later = slopeReads(s, (a + b) >> 1, b);
+  if (fallReads(s, (from + toM) / 2, toM, slopeReads) === 'fiber') return 'fiber';
   if (toM - xM < TAIL_SHOWN_W * s.pulseWidthM) return 'unclear';
   if (later === 'steeper') return 'tail';
   // (a tail that starts far steeper than it goes on is read over its first part)
   if (later === 'flat' && [2, 4, 8, 16].some((p) => slopeReads(s, a, a + Math.floor((b - a) / p)) === 'steeper')) return 'tail';
-  return !fiberIn(s, from, toM) && fallReads(s, from, toM) === 'steeper' ? 'tail' : 'unclear';
+  // (the one reading of the whole before the many of its parts)
+  return fallReads(s, from, toM, slopeReads) === 'steeper' && !fiberIn(s, from, toM) ? 'tail' : 'unclear';
 }
 
 /**
@@ -189,7 +200,7 @@ export function pastReflection(s: FallSamples, xM: number, toM: number): 'fiber'
 function settledThenFalls(s: FallSamples, fromM: number, toM: number): boolean {
   const W = pulseSamples(s), a = indexOf(s, fromM), b = indexOf(s, toM) - W, later = b - ((b - a) >> 2);
   if (b - a < 4 * W || later + 8 > b || b + 5 * W > s.n) return false;
-  if (slopeReads(s, (a + b) >> 1, b) === 'steeper' || slopeReads(s, later, b) === 'steeper') return false;
+  if (slopeReadsOf(s, (a + b) >> 1, b) === 'steeper' || slopeReadsOf(s, later, b) === 'steeper') return false;
   const level = (i: number) => {
     const med = medianOf(s.trace, i, i + 2 * W), off = Float64Array.from({ length: 2 * W }, (_, j) => Math.abs(s.trace[i + j] - med)).sort()[W];
     return { med, se: (1.2533 * 1.4826 * off) / Math.sqrt(2 * W) };

@@ -2130,7 +2130,7 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
     let x = tops[0] ?? null;
     if (x !== null && pastReflection(fallSamples, x, seenToEnd) !== 'fiber') {
       // (a bump on the tail does not start it: back to the first reflection the whole stretch is a tail from)
-      for (const up of tops) if (pastReflection(fallSamples, up, seenToEnd) === 'tail') x = up;
+      for (let i = tops.length - 1; i >= 0; i--) if (pastReflection(fallSamples, tops[i], seenToEnd) === 'tail') { x = tops[i]; break; }
       const fromM = Math.max(0, ...merged0.filter((e) => e.xM < x - 2 * W).map((e) => e.xM)), to = clearOfRiseM({ y: fallSamples.trace, dx: fallSamples.dx, x0: fallSamples.x0M }, x, W, fromM) - 2 * W, before = slopeWithin(fallSamples, fromM + 4 * W, to), middle = recordEndM !== null ? middleSlope(fallSamples, fromM + 4 * W, to) : null;
       maybeTail = { fromM: x, ...(before ? { before: { fromM, ...before, ...(middle !== null ? { middleDbKm: middle } : {}) } } : {}) };
     }
