@@ -981,6 +981,15 @@ function endStepLeft(res: SorEngineResult, fiber: FiberSlope, x: number): number
 const FLOOR_NOISE_JUMP = 3;
 /** The least noise (dB) a floor shows, however smooth: less is light, or what a reflection's tail leaves in the reading. */
 const FLOOR_NOISE_MIN_DB = 0.03;
+/**
+ * A spread (dB) over this is noise, not light. A real floor is noise in linear power, rectified by the unit, and spreads
+ * 1 dB and more on the display whatever its level; light that quiet is over the floor.
+ */
+const NOISE_SPREAD_DB = 0.5;
+/** How many times less noise than a drop explains light past it may read (the noise before it is one short reading). */
+const FITS_LIGHT = 30;
+/** The least sample noise read (dB): the format's own 0.001 dB steps. */
+const SAMPLE_NOISE_MIN_DB = 0.003;
 
 /** The sample noise (dB) from sample i0 to i1, from second differences, so neither a slope nor a reflection's smooth rise and tail count. */
 function sampleNoise(res: SorEngineResult, i0: number, i1: number): number | null {
@@ -989,7 +998,7 @@ function sampleNoise(res: SorEngineResult, i0: number, i1: number): number | nul
   const d = new Float32Array(m);
   for (let i = 0; i < m; i++) d[i] = Math.abs(res.trace[i0 + i + 2] - 2 * res.trace[i0 + i + 1] + res.trace[i0 + i]);
   // (not under the format's own 0.001 dB steps)
-  return Math.max(0.003, kthSmallest(d, Math.floor(m / 2)) / (0.6745 * Math.sqrt(6)));
+  return Math.max(SAMPLE_NOISE_MIN_DB, kthSmallest(d, Math.floor(m / 2)) / (0.6745 * Math.sqrt(6)));
 }
 
 /**
@@ -998,6 +1007,29 @@ function sampleNoise(res: SorEngineResult, i0: number, i1: number): number | nul
  */
 const noiseJumps = (before: number, after: number, stepDb: number): boolean =>
   after > FLOOR_NOISE_MIN_DB && after > FLOOR_NOISE_JUMP * Math.min(3, 10 ** (Math.max(0, stepDb) / 5)) * before;
+
+/**
+ * Samples i0 to i1 are noise and not light: they spread more than NOISE_SPREAD_DB (read without what only raises
+ * samples, a reflection, and on at most the last 256 of them, so the fiber's own slope is not spread).
+ */
+function noisy(res: SorEngineResult, i0: number, i1: number): boolean {
+  const from = Math.max(i0, i1 - 256), m = i1 - from;
+  if (m < 8) return false;
+  const w = Float32Array.from(res.trace.subarray(from, i1));
+  return (kthSmallest(w, Math.floor(m / 2)) - kthSmallest(w, Math.floor(m / 4))) / 0.6745 > NOISE_SPREAD_DB;
+}
+
+/**
+ * Samples i0 to i1 are a clipped floor: a quarter of them or more sit at the clip level. A clipped floor is constant
+ * there, so neither its spread nor its noise need show; light does not sit at the trace's lowest level.
+ */
+function clipped(res: SorEngineResult, i0: number, i1: number): boolean {
+  const clip = res.levels.floorClipDb;
+  if (clip === null || i1 <= i0) return false;
+  let at = 0;
+  for (let i = i0; i < i1; i++) if (res.trace[i] <= clip + 0.0015) at++;
+  return 4 * at >= i1 - i0;
+}
 
 /**
  * What the samples after display x show, to sample n (the end of the record):
@@ -1014,12 +1046,37 @@ function afterDrop(res: SorEngineResult, fiber: FiberSlope, x: number, n: number
     const before = sampleNoise(res, b0, b1), after = sampleNoise(res, i0, n);
     if (before === null || after === null) return 'unknown';
     const q = Math.floor(m / 3), v1 = median(res.trace, i0, i0 + q), v2 = median(res.trace, n - q, n);
-    if (noiseJumps(before, after, median(res.trace, b0, b1) - median(res.trace, i0, n))) return 'floor';
+    const step = median(res.trace, b0, b1) - median(res.trace, i0, n);
+    if (noiseJumps(before, after, step)) return 'floor';
     const dist = (m - q) * dx, fall = v1 - v2, err = 3 * Math.SQRT2 * 1.2533 * after / Math.sqrt(q);
     if (fall + err < (fiber.nominalDbKm / 2000) * dist) return 'floor';
-    return fall - err <= (fiber.maxDbKm / 1000) * dist ? 'lit' : 'unknown';
+    return fall - err > 0 && fall - err <= (fiber.maxDbKm / 1000) * dist ? 'lit' : 'unknown';
   }
   return 'unknown';
+}
+
+/**
+ * The samples after an end at display x never come down to a floor before the record ends: a drop of END_STEP_DB or more
+ * to samples that are quiet to the last one (not noisy, not at the clip level), with noise that fits light that lost that
+ * much (10^(s/5) times the noise before the drop, within FLOOR_NOISE_JUMP above it and FITS_LIGHT below it, the lower
+ * bound only where the noise before is over the format's own steps), and neither falling faster than fiber can (a
+ * reflection's tail) nor shown flat. That is what faint light past a splitter looks like. No fall to the floor is on the
+ * trace, so the end is no proof of a break.
+ */
+function quietPast(res: SorEngineResult, fiber: FiberSlope, x: number): boolean {
+  const W = res.pulseWidthM, dx = res.dx, at = (m: number) => Math.round((m - res.x0M) / dx), n = res.n - res.levels.padSamples;
+  const b0 = Math.max(0, at(x - W - Math.max(16 * dx, 4 * W))), b1 = at(x - W);
+  if (b1 - b0 < 10) return false;
+  const i0 = [x + 3 * W + 4 * dx, x + 2 * W + 2 * dx, x + W + 2 * dx].map(at).find((i) => n - i >= 24);
+  if (i0 === undefined) return false;
+  const m = n - i0, before = sampleNoise(res, b0, b1), after = sampleNoise(res, i0, n);
+  if (before === null || after === null) return false;
+  const step = median(res.trace, b0, b1) - median(res.trace, i0, n), grown = 10 ** (step / 5) * before;
+  if (step < END_STEP_DB || after > NOISE_SPREAD_DB || noisy(res, i0, n) || clipped(res, i0, n)) return false;
+  if (after > FLOOR_NOISE_JUMP * grown || (before > 2 * SAMPLE_NOISE_MIN_DB && after < grown / FITS_LIGHT)) return false;
+  const q = Math.floor(m / 3), fall = median(res.trace, i0, i0 + q) - median(res.trace, n - q, n), dist = (m - q) * dx;
+  const err = 3 * Math.SQRT2 * 1.2533 * after / Math.sqrt(q);
+  return fall + err >= (fiber.nominalDbKm / 2000) * dist && fall - err <= (fiber.maxDbKm / 1000) * dist;
 }
 
 /** How the end of the record reads: lit (the trace still on fiber there), or a fall before it with the trace staying down. */
@@ -1117,7 +1174,7 @@ function readRecordEnd(res: SorEngineResult, fiber: FiberSlope, ends: number[]):
       while (from > Math.max(to, n - 32) && Math.abs(res.trace[from - 1] - last) <= 1) from--;
       const lastNoise = sampleNoise(res, from, n);
       // (last samples that never came down under the trace before the reflection are still on it, and on no floor)
-      if (last >= level - 0.5 || (lastNoise !== null && !noiseJumps(e, lastNoise, level - last))) { readUpTo = to; sd = v.sd; }
+      if (last >= level - 0.5 || (!noisy(res, from, n) && !(clip !== null && median(res.trace, from, n) <= clip + 0.0015) && lastNoise !== null && lastNoise <= NOISE_SPREAD_DB && !noiseJumps(e, lastNoise, level - last))) { readUpTo = to; sd = v.sd; }
       break;
     }
   }
@@ -2002,6 +2059,12 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
       }
     }
   }
+  // ── An end the record stays quiet after, to its last sample: kept where it is, but never a proof of a break
+  if (recordEndM === null) {
+    const quiet = merged0.filter((e) => e.type === 'end' && !e.flags.includes('beyond-end') && !e.flags.includes('end-unconfirmed') && !e.saturated && quietPast(res, fiberSlope, e.xM));
+    for (const e of quiet) addFlag(e, 'end-unconfirmed');
+    if (quiet.length) warn(`The trace drops at ${fm(quiet[0].xM)} but does not come down to the noise floor before the record ends, at ${fm(lastSampleM)}: light may go on past the drop (a splitter or a heavy loss), so this trace cannot confirm a break there. Shoot again with a longer range and a wider pulse.`);
+  }
   if (sorEnd && engEnd && !sorEnd.flags.includes('end-not-seen-on-trace')) {
     const d = engEnd.xM - sorEnd.xM;
     if (Math.abs(d) > Math.max(2 * W, 10, 3 * dx)) warn(`The OTDR marked the end at ${fm(sorEnd.xM)}; the independent analysis puts it at ${fm(engEnd.xM)} (${d > 0 ? '+' : ''}${fm(d)}). ${d > 0 ? 'Backscatter continues past the OTDR\'s end marker: check the end threshold used on the unit.' : 'The trace falls before the OTDR\'s end marker.'}`);
@@ -2078,6 +2141,7 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
     warn('This trace has more reflections than the analysis can read in its time: it stopped reading their tails and echo positions, so the trace is not taken as proof that the light goes past the front panel, and the end it shows is not confirmed. Check the trace by hand, or shoot it again.');
     for (const e of merged) if (e.type === 'end') { addFlag(e, 'end-unconfirmed'); addFlag(e, 'analysis-stopped'); }
   }
+  const dropM = merged.some((e) => e.type === 'end') ? null : merged.find((e) => e.type !== 'front' && (e.lossDb ?? 0) >= END_STEP_DB)?.xM ?? null;
   const out: AnalyzedTrace & { agreement?: Agreement } = {
     id: (opts.sha256 ?? '').slice(0, 16),
     fileName: opts.fileName ?? '',
@@ -2085,6 +2149,7 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
     meta,
     events: merged,
     sorEvents: sEv,
+    lastSampleM,
     engineEvents: eEv,
     // (a lit record's end is not seen: the end-of-record event carries where the light is last seen)
     endM: recordEndM !== null ? null : endM,
@@ -2096,7 +2161,10 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
     ...(endFrom ? { endFrom } : {}),
     // (a record that ends lit has no floor on it: the floor estimate is its own last samples, so neither the backscatter
     // nor a reflection proves light against it; continuity.ts then never reads reaches on it)
-    ...(outOfWork ? { lightProvenToM: res.x0M, lightProvenAtM: res.x0M } : proof && recordEndM === null ? { lightProvenToM: proof.toM, lightProvenAtM: proof.atM } : {}),
+    ...(outOfWork ? { lightProvenToM: res.x0M, lightProvenAtM: res.x0M } : recordEndM !== null ? {} : proof ? { lightProvenToM: proof.toM, lightProvenAtM: proof.atM }
+      // (no end found, no proof by the backscatter, and a big drop listed: the light is proven to the drop and no further.
+      // A field left out reads as not checked, and with no end that would read reaches at any length)
+      : dropM !== null ? { lightProvenToM: dropM + proofWindowM(W, dx), lightProvenAtM: dropM } : {}),
     ...(rises.length && !outOfWork && recordEndM === null ? { lightReflectedAtM: rises[rises.length - 1], lightRisesM: rises } : {}),
     agreement: {
       sorEvents: sEv.length, comparable: sorComparable, confirmed: matchedSor,

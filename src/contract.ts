@@ -108,6 +108,8 @@ export interface TraceEvent {
 export type EventRole = 'launch' | 'patch' | 'splice' | 'splitter' | 'bend' | 'fault' | 'end' | 'ghost';
 
 export interface AnalyzedTrace {
+  /** the last real sample of the trace (display m), the file's padding left out */
+  lastSampleM?: number;
   id: string;                       // assigned by the store (sha256 prefix of the file)
   fileName: string;
   sha256: string;
