@@ -16,7 +16,7 @@ Code: `src/trace/labels.ts` (roles, `validateLabels`, `applyLabels`, `labelsNote
 | Role | Says | What it changes |
 |---|---|---|
 | `launch` | the end of the launch cable | The trace's launch becomes this event ("Set by hand"): the distance past the launch cable counts from here, the span starts here, multi-trace alignment starts the fiber here, and the shot-quality launch checks use it. The undetected-launch warning in `find_fault` is skipped. Graded as a connector (0.75 dB). |
-| `patch` | a connector or patch | Fault pick and grading use the connector limit (0.75 dB), whatever it measured as. Reflectance is graded against the connector kind (`connector_kind`, `connector_kind_by_event`). |
+| `patch` | a connector or patch | Fault pick and grading use the connector limit (0.75 dB), whatever it measured as. Reflectance is graded against the connector kind (`connector_kind`, `connector_kind_by_event`). Exception: an event the analysis flagged `possible-ghost` stays out of the grade whatever label it gets; inspect the connector itself. |
 | `splice` | a splice | Splice limit (0.3 dB); a reflective one is graded as a mechanical splice. |
 | `splitter` | known plant | Never a fault candidate. Graded against the profile's splitter loss when it has one, else not graded. The cable batch does not count its loss as damage. |
 | `bend` | a real loss that is not a splice or connector | Held to the splice limit (0.3 dB). Stays a fault candidate. Grading: over the limit the fiber fails "as a bend"; under it, it passes with a note that a bend is not planned plant. |
