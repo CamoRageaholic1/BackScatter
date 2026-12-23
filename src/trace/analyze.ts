@@ -9,7 +9,8 @@
  * engine sample 0, so display = engine x + result.x0M.
  */
 import { beforeFlatM, lastLightM, onTheFiber } from './last-fall.js';
-import { endDoubtAt, loneSpikePast } from './end-doubt.js';
+import { beforeTailM, endDoubtAt, fallReads, loneSpikePast } from './end-doubt.js';
+import { lossNoiseDb } from './loss-noise.js';
 import type { AnalyzedTrace, FaultPick, SorFile, SorKeyEvent, SorWriteInput, TraceEvent, TraceEventType } from '../contract.js';
 import { BSEngine } from '../engine.js';
 import { atLambdaInClass, BSC_PLAUSIBLE_DB, MM_CABLED_MAX_ATT_DBKM, MM_OTDR_BSC_DB, MULTIMODE_FIBER, wavelengthClass } from './fiber.js';
@@ -1513,8 +1514,13 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
     maxDbKm: multimode ? (res.settings.lambda < 1000 ? 1.5 * MM850_MAX_ATT_DBKM : 3) : 1.5,
     nominalDbKm: multimode ? (res.settings.lambda < 1000 ? 2.5 : 0.8) : res.settings.lambda < 1400 ? 0.35 : 0.22,
   };
+  const fallSamples = { trace: res.trace, n: res.n - res.levels.padSamples, dx: res.dx, x0M: res.x0M, pulseWidthM: res.pulseWidthM, maxDbKm: fiberSlope.maxDbKm, nominalDbKm: fiberSlope.nominalDbKm };
+  const reflectionsM = [...sEv, ...eEv].filter((e) => e.type !== 'front' && (e.saturated || e.reflDb !== null)).map((e) => e.xM);
   // (how far fiber-like backscatter is seen without a gap from the front: the positive proof of light)
-  const proof = lightProvenTo(res, fiberSlope), provenTo = proof?.toM ?? null;
+  const proof0 = lightProvenTo(res, fiberSlope);
+  // (and no further than a reflection the receiver is still recovering from: end-doubt.ts beforeTailM)
+  const heldAt = proof0 && beforeTailM(fallSamples, proof0.toM, reflectionsM);
+  const proof = proof0 && heldAt! < proof0.toM ? { toM: heldAt!, atM: Math.min(proof0.atM, heldAt!) } : proof0, provenTo = proof?.toM ?? null;
   let endTail: AnalyzedTrace['endTail'];
   // (echo positions: x_a + x_b - x_c over the front and the reflections 45 dB or stronger, as flagGhosts)
   // (the engine's events too: a marker can sit off the reflection it marks)
@@ -2225,7 +2231,7 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
   if (recordEndM === null && !outOfWork) {
     const s = { trace: res.trace, n: res.n - res.levels.padSamples, dx: res.dx, x0M: res.x0M, pulseWidthM: res.pulseWidthM, maxDbKm: fiberSlope.maxDbKm, nominalDbKm: fiberSlope.nominalDbKm };
     const x = lastLightM(s, res.n);
-    if (x !== null) out.lastLightM = x;
+    if (x !== null) out.lastLightM = beforeTailM(s, x, reflectionsM);
     // (and none by the backscatter from where the trace is shown to be flat: a floor over a lower floor)
     if (out.lightProvenToM !== undefined) {
       const to = beforeFlatM(s, out.lightProvenToM);
@@ -2240,13 +2246,26 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
     for (const e of out.events) if ((e.type === 'end' || e.flags.includes('otdr-end-marker')) && !e.flags.includes('end-of-record') && onTheFiber(s, e.xM, proven)) addFlag(e, 'light-seen-past');
   }
   if (res.levels.floorFromLastRun) out.floorFromLastRun = true;
+  // How well each loss can be read on this trace (loss-noise.ts): the grade never fails one over its limit by less.
+  if (!outOfWork) {
+    const s = { trace: res.trace, n: res.n - res.levels.padSamples, dx: res.dx, x0M: res.x0M, pulseWidthM: res.pulseWidthM, maxDbKm: fiberSlope.maxDbKm, nominalDbKm: fiberSlope.nominalDbKm };
+    out.events.forEach((e, i) => {
+      if (e.lossDb === null || e.type === 'end' || e.type === 'front') return;
+      const se = lossNoiseDb(s, e.xM, out.events[i - 1]?.xM ?? res.x0M, out.events[i + 1]?.xM ?? Infinity);
+      if (se !== null) e.lossSeDb = se;
+    });
+  }
+  // (a receiver still recovering from the end's reflection holds the trace over the floor: that is no light)
+  if (out.endTail && out.endFloor && !outOfWork && fallReads({ trace: res.trace, n: res.n - res.levels.padSamples, dx: res.dx, x0M: res.x0M, pulseWidthM: res.pulseWidthM, maxDbKm: fiberSlope.maxDbKm, nominalDbKm: fiberSlope.nominalDbKm }, out.endTail.tailEndM, out.endFloor.floorM) !== 'fiber') out.endFloor.recovering = true;
   // What the samples say against the end as a break (end-doubt.ts); continuity.ts reads both. Adds no event and moves none.
   const doubted = lightEndOf(out);
   if (doubted && !outOfWork) {
     const s = { trace: res.trace, n: res.n - res.levels.padSamples, dx: res.dx, x0M: res.x0M, pulseWidthM: res.pulseWidthM, maxDbKm: fiberSlope.maxDbKm, nominalDbKm: fiberSlope.nominalDbKm };
     const dark = endIsDark(doubted), marked = res.levels.padSamples > 0 && sEv.some((e) => (e.type === 'end' || e.flags.includes('otdr-end-marker')) && Math.abs(e.xM - doubted.xM) <= Math.max(W, 4 * dx));
-    const why = endDoubtAt(s, doubted.xM, dark, marked, out.endTail && Math.abs(out.endTail.reflectionM - doubted.xM) <= Math.max(4 * W, 50) ? out.endTail.tailEndM : doubted.xM);
+    const provenM = Math.max(out.lightProvenAtM ?? out.lightProvenToM ?? -Infinity, out.lastLightM ?? -Infinity);
+    const why = endDoubtAt(s, doubted.xM, dark, marked, out.endTail && Math.abs(out.endTail.reflectionM - doubted.xM) <= Math.max(4 * W, 50) ? out.endTail.tailEndM : doubted.xM, seenToM(out, doubted), provenM);
     if (why) out.endDoubt = { endM: doubted.xM, why };
+    else if (provenM > doubted.xM + Math.max(4 * W, 50) && fallReads(s, doubted.xM + 2 * W, provenM) === 'unclear') out.unclearPastEnd = { endM: doubted.xM };
     const spike = dark ? loneSpikePast(s, doubted.xM) : null;
     if (spike !== null && !isEcho(spike, spike)) out.spikePastEnd = { endM: doubted.xM, xM: spike };
   }

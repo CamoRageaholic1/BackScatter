@@ -27,7 +27,7 @@ import { cleanList, cleanText, round } from './sanitize.js';
 import { allEvents, findEvent, getStored, launchOf, refinePick, resolutionM, ServiceError, undetectedLaunchCandidate } from './service.js';
 import type { ServiceCtx } from './types.js';
 import { currentUnits, fmtDist, reunitText } from '../units.js';
-import { darkBreak, endDoubtOf, lastSampleOf, noEndShortfall, analysisStopped, atEndOfRecord, recordEndsLit, continuityOf, continuityOfEnd, endAllowance, endInterval, latestEndM, reachesByReflectionAlone, splitterBeforeEnd, endUnconfirmed, hiddenShortfall, proofShortfall, lightEndOf, notSeenOnTrace, seenToM, traceEndOf, unresolvedShortfall, type Continuity } from '../trace/continuity.js';
+import { darkBreak, unclearBreak, endDoubtOf, lastSampleOf, noEndShortfall, analysisStopped, atEndOfRecord, recordEndsLit, continuityOf, continuityOfEnd, endAllowance, endInterval, latestEndM, reachesByReflectionAlone, splitterBeforeEnd, endUnconfirmed, hiddenShortfall, proofShortfall, lightEndOf, notSeenOnTrace, seenToM, traceEndOf, unresolvedShortfall, type Continuity } from '../trace/continuity.js';
 import { gradeStored, qualityOf } from './workbench.js';
 import { DIG_SAFE_LINE } from '../report/text.js';
 import { runSampleJob, type GainerReading, type GainersJob } from './measure-job.js';
@@ -650,7 +650,7 @@ export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<Faul
   let confidence: FaultFinding['confidence'] = 'high';
   // (the past-splitter warning leaves the confidence as it was)
   if (warnings.length - (ww ? 1 : 0) - (ps ? 1 : 0) > 0 || (expectedLengthM === null && fault.event.type === 'end' && fault.event.role !== 'fault')) confidence = 'medium';
-  if (dark || pick.lowSignal || quality?.severity === 'fail' || gainers.length || analysisStopped(t) || gc.unread || doubtedShort(t, expectedEndM) || unconfirmedShort(t, expectedEndM) || litRecord(t, expectedEndM) || noEndShortfall(t, expectedEndM) || unresolvedShortfall(t, expectedEndM) || hiddenShortfall(t, expectedEndM) || proofShortfall(t, expectedEndM)) confidence = 'low';
+  if (dark || (outcome === 'break' && unclearBreak(t, fault.event)) || pick.lowSignal || quality?.severity === 'fail' || gainers.length || analysisStopped(t) || gc.unread || doubtedShort(t, expectedEndM) || unconfirmedShort(t, expectedEndM) || litRecord(t, expectedEndM) || noEndShortfall(t, expectedEndM) || unresolvedShortfall(t, expectedEndM) || hiddenShortfall(t, expectedEndM) || proofShortfall(t, expectedEndM)) confidence = 'low';
   // the named place and the trace's end disagree by more than the shot's +/-: one step less sure
   if (ww) confidence = lower(confidence);
   // reaching shown by a reflection alone, past where the backscatter is lost: low, as a864fd0 gave such traces
@@ -707,7 +707,7 @@ export async function describeEvent(ctx: ServiceCtx, a: { traceId: string; event
   const ps = pastSplitterWarning(t, expectedEndM);
   const dark = outcome === 'break' && darkBreak(t, event, expectedEndM);
   const warnings = cleanList([...(ps ? [ps] : []), ...(dark ? [DARK_BREAK_WARNING] : []), ...(gainers.length ? [gainerWarning(t, gainers)] : []), ...(gc.unread ? [unreadGainerWarning(gc)] : []), ...doubtWarning(t, expectedEndM), ...endWarnings(t, event, expectedEndM), ...(ww ? [ww] : []), ...(ghostNamed ? [ghostWarning(t, event, false)] : []), ...(lw ? [lw] : [])], 8, 600);
-  let confidence: FaultFinding['confidence'] = dark || gainers.length || analysisStopped(t) || gc.unread || doubtedShort(t, expectedEndM) || unconfirmedShort(t, expectedEndM) || litRecord(t, expectedEndM) || noEndShortfall(t, expectedEndM) || unresolvedShortfall(t, expectedEndM) || hiddenShortfall(t, expectedEndM) || proofShortfall(t, expectedEndM) ? 'low' : 'medium';
+  let confidence: FaultFinding['confidence'] = dark || (outcome === 'break' && unclearBreak(t, event)) || gainers.length || analysisStopped(t) || gc.unread || doubtedShort(t, expectedEndM) || unconfirmedShort(t, expectedEndM) || litRecord(t, expectedEndM) || noEndShortfall(t, expectedEndM) || unresolvedShortfall(t, expectedEndM) || hiddenShortfall(t, expectedEndM) || proofShortfall(t, expectedEndM) ? 'low' : 'medium';
   if (ww) confidence = lower(confidence);
   const g0 = gainers.find((g) => g.event.id !== event.id);
   const alternatives = g0

@@ -3,20 +3,25 @@
  * samples speak against is cannot tell, never a break. Simulated records only.
  */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { analyzeTrace } from '../src/trace/analyze.js';
-import { continuityOf, darkBreak, lightEndOf } from '../src/trace/continuity.js';
+import { continuityOf, darkBreak, lightEndOf, unclearBreak } from '../src/trace/continuity.js';
 import { applyLabels } from '../src/trace/labels.js';
 import { DARK_BREAK_WARNING } from '../src/tools/finding.js';
-import { endDoubtAt, loneSpikePast } from '../src/trace/end-doubt.js';
+import { beforeTailM, endDoubtAt, fallReads, loneSpikePast } from '../src/trace/end-doubt.js';
 import { lastRunFloor, shownFlat } from '../src/trace/last-run-floor.js';
+import { grade } from '../src/span/grade.js';
+import { DEFAULT_PROFILE_ID, resolveProfile } from '../src/span/profiles.js';
+import { defineSpan } from '../src/span/span.js';
 import { parseSor } from '../src/sor/parse.js';
 import { writeSor } from '../src/sor/write.js';
 import { templateAnswer } from '../src/agent/deterministic.js';
-import type { AnalyzedTrace } from '../src/contract.js';
+import type { AnalyzedTrace, TraceEvent } from '../src/contract.js';
 import { defaultDeps } from '../src/tools/deps.js';
 import { findFault } from '../src/tools/finding.js';
 import { analyzeBytes, getStored } from '../src/tools/service.js';
+import { gradeStored } from '../src/tools/workbench.js';
 import { testConfig, testCtx } from './service-doubles.js';
 
 const ctx = testCtx({}, defaultDeps(testConfig({})));
@@ -176,3 +181,93 @@ describe('fiber past an end at a reflection', () => {
   });
 });
 
+
+describe('a loss over its limit by less than its own noise is not graded', () => {
+  const noisy = (lossDb: number, floorDb: number, seed = 5) => read(shot({ fiberM: 20000, recordM: 60000, floorDb, seed, refl: 8, loss: (x) => (x > 12000 ? lossDb : 0) }));
+  const splice = (lossDb: number, lossSeDb: number) => ({ id: 'sor-7', source: 'sor' as const, index: 7, xM: 12000, type: 'nonreflective' as const, lossDb, lossSeDb, reflDb: null, saturated: false, attBeforeDbPerKm: 0.2, flags: [] });
+  it('the error follows the noise, and a quiet trace reads a loss well', () => {
+    const se = (floorDb: number) => noisy(1, floorDb).events.find((e) => e.type === 'nonreflective' && Math.abs(e.xM - 12000) < 300)?.lossSeDb;
+    const quiet = se(-50), loud = se(-32);
+    assert.ok(quiet !== undefined && quiet < 0.02, String(quiet));
+    assert.ok(loud === undefined || loud > 3 * quiet!, String(loud));
+  });
+  it('0.42 dB against 0.30: not graded at +/- 0.2 dB, FAIL at +/- 0.05 dB; 1 dB fails either way', () => {
+    const t = noisy(0, -50), p = resolveProfile(DEFAULT_PROFILE_ID);
+    const all = (lossDb: number, lossSeDb: number) => {
+      const v = { ...t, events: [...t.events, splice(lossDb, lossSeDb)].sort((a, b) => a.xM - b.xM) };
+      return grade(v, defineSpan(v, {}), p, 1550);
+    };
+    const check = (lossDb: number, lossSeDb: number) => all(lossDb, lossSeDb).checks.find((c) => c.eventId === 'sor-7' && c.name === 'splice loss')!;
+    // (a reading over the limit is never a PASS of the fiber)
+    const g = all(0.42, 0.1);
+    assert.deepEqual([g.pass, g.notGraded], [false, true]); assert.match(g.summary, /^NOT GRADED/);
+    const open = check(0.42, 0.1);
+    assert.equal(open.pass, null); assert.match(open.why, /too noisy to grade; use more averaging or a longer pulse/);
+    assert.equal(check(0.42, 0.025).pass, false);
+    assert.equal(check(1, 0.1).pass, false);
+    assert.equal(check(0.2, 0.1).pass, true);
+  });
+  it('a broken fiber fails however noisy a loss on it reads', async () => {
+    const { stored } = await analyzeBytes(ctx, shot({ fiberM: 20000, recordM: 60000, floorDb: -50, refl: 8 }), 'x.sor');
+    const e = splice(0.42, 0.1), v = { ...stored, trace: { ...stored.trace, events: [...stored.trace.events, e].sort((a, b) => a.xM - b.xM) } };
+    const whole = (await gradeStored(v, { expected_length_m: 20000 })).grade, broken = (await gradeStored(v, { expected_length_m: 30000 })).grade;
+    assert.deepEqual([whole.continuity, whole.pass, whole.notGraded], ['reaches', false, true], whole.summary);
+    assert.deepEqual([broken.continuity, broken.pass, broken.notGraded], ['break', false, undefined], broken.summary);
+  });
+});
+
+describe('the receiver recovering from an open end is no light past it (real instrument files)', () => {
+  // (file, meters past the stated end at which the fiber is broken: 6416e8b said break at each)
+  const past: Array<[string, number[]]> = [
+    ['example1-noyes-ofl280-fastreporter-save.sor', [500, 2500]], ['example2-exfo-maxtester730c.sor', [97, 150, 224]], ['example3-anritsu-accessmastermt9085.sor', [798, 1278]],
+    ['example4-exfo-ftb4ftbx730c-mfdgainer-1310nm.sor', [94, 116]], ['example4-exfo-ftb4ftbx730c-mfdgainer-1550nm.sor', [116, 145]], ['example5-exfo-rtu2ftbx735c-sm7r-ea-hrd.sor', [150]],
+  ];
+  for (const [file, at] of past) it(file, () => {
+    const t = analyzeTrace(parseSor(readFileSync(new URL(`./fixtures/sor/${file}`, import.meta.url)))), end = lightEndOf(t)!;
+    for (const m of at) assert.equal(continuityOf(t, end.xM + m), 'break', `${m} m past the end`);
+    assert.equal(continuityOf(t, end.xM), 'reaches');
+  });
+  it('a slope the noise hides is no proof of light: tails of 5 to 10 dB per km at low signal', () => {
+    const g = gauss(11);
+    for (const k of [5, 7, 10]) {
+      // (150 m of tail, 4 m a sample, with 1.5 dB of noise: the slope cannot be read)
+      const y = Float32Array.from({ length: 600 }, (_, i) => -20 - i * 0.0008 - (i > 300 ? 3 + (i - 300) * 0.004 * k : 0) + (i > 300 ? 1.5 * g() : 0));
+      const s = { trace: y, n: 600, dx: 4, x0M: 0, pulseWidthM: 10, maxDbKm: 1.5, nominalDbKm: 0.35 };
+      assert.notEqual(fallReads(s, 1220, 1370), 'fiber', `${k} dB per km`);
+      assert.notEqual(endDoubtAt(s, 1200, false, false, 1200, 1200, 1370), 'fiber-goes-on-past-end', `${k} dB per km`);
+    }
+  });
+  it('a proof of light does not walk down a receiver tail: it ends at the reflection, listed or not', () => {
+    // (100 ns, a strong break at 2,000 m, the trace 2 dB lower after it and falling 18 dB per km for 600 m)
+    const g = gauss(3), y = Float32Array.from({ length: 6000 }, (_, i) => {
+      const x = i * 0.5; if (x >= 2000 && x < 2010) return -8;
+      return (x < 2000 ? -20 - x * 0.00035 : x < 2600 ? -22.7 - (x - 2010) * 0.018 : -33.3) + 0.02 * g();
+    });
+    const s = { trace: y, n: 6000, dx: 0.5, x0M: 0, pulseWidthM: 10, maxDbKm: 1.5, nominalDbKm: 0.35 };
+    for (const listed of [[2000], []]) { const at = beforeTailM(s, 2400, listed); assert.ok(at >= 1990 && at <= 2002, `ends at ${at}`); }
+    // (multimode at 850 nm: the event search takes up to 9 dB per km for fiber, a tail of 6 is none)
+    const mm = { ...s, maxDbKm: 9, nominalDbKm: 2.5, trace: Float32Array.from(y, (_, i) => -20 - i * 0.003 + 0.02 * g()) };
+    assert.equal(fallReads(mm, 100, 1500), 'steeper');
+    // (one step is no tail, and a tail with the floor after it is no fiber, whatever the average slope)
+    const step = { ...s, trace: Float32Array.from(y, (_, i) => -20 - i * 0.000175 - (i > 2000 ? 3 : 0) + 0.02 * g()) };
+    assert.equal(fallReads(step, 500, 1500), 'unclear');
+    const both = { ...s, trace: Float32Array.from(y, (_, i) => (i < 400 ? -20 - i * 0.0025 : -21) + 0.02 * g()) };
+    assert.equal(fallReads(both, 0, 1200) === 'fiber' && fallReads(both, 0, 400) === 'fiber', false);
+    // (a connector on a fiber: the same reflection, and fiber after it)
+    const on = { ...s, trace: Float32Array.from(y, (v, i) => (i * 0.5 >= 2010 ? -20.5 - i * 0.5 * 0.00035 + 0.02 * g() : v)) };
+    assert.equal(beforeTailM(on, 2400, [2000]), 2400);
+  });
+  it('and a break with such a stretch past it is low confidence', () => {
+    const end = { xM: 1200 } as TraceEvent;
+    assert.equal(unclearBreak({ unclearPastEnd: { endM: 1200 } } as AnalyzedTrace, end), true);
+    assert.equal(unclearBreak({ unclearPastEnd: { endM: 900 } } as AnalyzedTrace, end), false);
+    assert.equal(unclearBreak({} as AnalyzedTrace, end), false);
+  });
+  it('but fiber proven far past an end stands against a break there: 120 km at 10 us, a splice read as the end', () => {
+    const y = Float32Array.from({ length: 4000 }, (_, i) => -20 - i * 0.0035 - (i > 2000 ? 1 : 0)), s = { trace: y, n: 4000, dx: 10, x0M: 0, pulseWidthM: 100, maxDbKm: 1.5, nominalDbKm: 0.35 };
+    assert.equal(fallReads(s, 20200, 38000), 'fiber');
+    assert.equal(endDoubtAt(s, 20000, false, false, 20000, 20000, 38000), 'fiber-goes-on-past-end');
+    const tail = { ...s, trace: Float32Array.from(y, (v, i) => (i > 2000 ? v - (i - 2000) * 0.1 : v)) };
+    assert.equal(fallReads(tail, 20200, 21000), 'steeper');
+  });
+});
