@@ -15,6 +15,7 @@ import { lossAcross } from './connector-loss.js';
 import { lossNoiseDb } from './loss-noise.js';
 import { pastEvent } from './on-fiber.js';
 import { unlistedLoss } from './unlisted-loss.js';
+import { unlistedReflection } from './unlisted-reflection.js';
 import type { AnalyzedTrace, FaultPick, SorFile, SorKeyEvent, SorWriteInput, TraceEvent, TraceEventType } from '../contract.js';
 import { BSEngine } from '../engine.js';
 import { atLambdaInClass, BSC_PLAUSIBLE_DB, MM_CABLED_MAX_ATT_DBKM, MM_OTDR_BSC_DB, MULTIMODE_FIBER, wavelengthClass } from './fiber.js';
@@ -2283,6 +2284,16 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
     const end = lightEndOf(out), toM = end ? Math.min(end.xM, seenToM(out, end)) : null;
     const u = toM === null ? null : unlistedLoss(fallSamples, out.events.map((e) => ({ xM: e.xM, reflective: e.reflDb !== null || !!e.saturated || !(e.type === 'nonreflective' || e.type === 'splitter') })), (out.events[0]?.xM ?? 0) + Math.max(8 * res.pulseWidthM, 50), toM, end !== null && toM === end.xM && (end.reflDb !== null || !!end.saturated));
     if (u) out.unlistedLoss = u;
+    // (and the strongest reflection that is in no list, clear of the front's own dead zone and of the end)
+    const front = out.events[0]?.xM ?? 0, bump = (xM: number): TraceEvent => ({ id: 'rise', source: 'engine', index: -1, xM, type: 'reflective', lossDb: null, reflDb: null, saturated: true, attBeforeDbPerKm: null, flags: [] });
+    const reflOf = (h: number) => (h > 0 ? res.settings.bsc + 10 * Math.log10(res.settings.pulseNs / (res.rx?.peakFactor || 1)) + 10 * Math.log10(Math.pow(10, h / 5) - 1) : null);
+    // (every reflection the samples show is a source, listed or not and weak ones too: off a -1 dB reflector at the end the echo of a -55 dB connector stands well over the noise)
+    const shown = end === null ? [] : risesBefore(fallSamples, end.xM).filter((x) => out.events.every((e) => Math.abs(e.xM - x) > tol));
+    const isEcho = (x: number, others: number[]) => { const g = echoTable([...out.events, ...[...others, ...shown.filter((v) => Math.abs(v - x) > tol)].map(bump)], front, tol); return g.all(x) !== null || g.all(x + fallSamples.n * fallSamples.dx) !== null; };
+    const r = toM === null ? null : unlistedReflection(fallSamples, out.events, front + Math.max(8 * res.pulseWidthM, 50), toM - 2 * res.pulseWidthM, reflOf, res.satLevelDb,
+      // (an echo from past the end of the record folds back into it)
+      isEcho);
+    if (r) out.unlistedReflection = r;
   }
   if (!outOfWork && out.events.every((e) => e.type === 'front') && darkFromPort(fallSamples, out.events[0]?.xM ?? 0)) out.darkFromPort = true;
   if (res.levels.floorFromLastRun) out.floorFromLastRun = true;
