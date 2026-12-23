@@ -163,35 +163,80 @@ function fallsAsFiber(s: FallSamples, first: number, end: number): boolean {
   return false;
 }
 
+/** The noise grows less than this many times over a fall: both sides of it are a floor. */
+const FLOOR_NOISE_RATIO = 1.5;
+const NOISE_SAMPLES = 256;
+
 /**
- * How far back from toM (display m) the trace is shown to be flat, a floor and not fiber: toM itself when it is not. The
- * backscatter proof (lightProvenTo in analyze.ts) reads two pulse widths at a time, too short to tell the two apart.
+ * Where a floor that ends at sample `end` starts, when the noise shows it is one, or null. Light near the floor gets noisier
+ * (in dB) as it falls: 2 dB down is 2.5 times the noise. A floor that falls to a lower floor keeps its noise. No answer where
+ * the trace past the fall is constant (it has no noise to compare).
+ */
+function floorBefore(s: FallSamples, end: number, W: number, first: number): number | null {
+  const w = Math.max(32, 4 * W), y = s.trace;
+  if (end - w < first) return null;
+  const at = reading(y, end - w, end).med;
+  let a = end - w;
+  while (a - w >= first && Math.abs(reading(y, a - w, a).med - at) < 1) a -= w;
+  // (measured over as much of both sides as there is, up to NOISE_SAMPLES: a short stretch gives the noise too roughly)
+  const own = noiseOf(y, Math.max(a, end - NOISE_SAMPLES), end, W);
+  if (!(own > 0)) return null;
+  for (const gap of [1, 2, 4, 8, 16]) {
+    const q = end + gap * W;
+    if (q + w > s.n) return null;
+    if (at - reading(y, q, q + w).med < 2) continue;
+    const past = noiseOf(y, q, Math.min(s.n, q + Math.max(w, NOISE_SAMPLES)), W);
+    if (past < own / 3 || past > FLOOR_NOISE_RATIO * own) return null;
+    // (a bump on the floor: the floor before it is lower, and no light either)
+    while (a - w >= first && reading(y, a - w, a).med < at + 1) a -= w;
+    return a;
+  }
+  return null;
+}
+
+/** The noise of samples a to b: the median change over a pulse width, which the slope of the fiber hardly moves. */
+function noiseOf(y: ArrayLike<number>, a: number, b: number, W: number): number {
+  const d: number[] = [];
+  for (let i = a; i + W < b; i++) d.push(Math.abs(y[i + W] - y[i]));
+  return d.length ? d.sort((p, q) => p - q)[d.length >> 1] : 0;
+}
+
+/**
+ * How far back from toM (display m) the light can still be: where the trace is shown to be flat, a floor and not fiber,
+ * starts, or toM itself when it is flat nowhere before it. Nothing past a floor is light, whatever its level: a bump on the
+ * floor stands over it like fiber does. The backscatter proof (lightProvenTo in analyze.ts) reads two pulse widths at a time,
+ * too short to tell a floor from fiber.
  */
 export function beforeFlatM(s: FallSamples, toM: number): number {
   const W = Math.max(1, Math.round(s.pulseWidthM / s.dx)), first = 5 + 2 * W;
-  let end = Math.min(s.n, Math.round((toM - s.x0M) / s.dx));
-  for (let moved = false; ; moved = true) {
-    let flat = 0;
-    for (let len = 32; !flat; len *= 2) {
+  let end = Math.min(s.n, Math.round((toM - s.x0M) / s.dx)), light = toM;
+  const quiet = floorBefore(s, end, W, first);
+  if (quiet !== null) { end = quiet; light = Math.min(light, s.x0M + quiet * s.dx); }
+  // (each turn takes the shortest stretch before `end` that can be judged; past a step inside it, the stretch before the step)
+  for (let turns = 0; turns < FALLS_JUDGED && end - first >= 32; turns++) {
+    let next: number | null = null;
+    for (let len = 32; next === null; len *= 2) {
       const a = Math.max(first, end - len), v = slopeOf(s, a, end);
       if (v) {
-        const se = v.se * smoothing(s, a, end, v.dbKm);
-        if (3 * se <= s.nominalDbKm / 2) {
-          if (v.dbKm + 3 * se >= s.nominalDbKm / 2 || stepInside(s, a, end, v.dbKm)) return moved ? s.x0M + end * s.dx : toM;
-          flat = end - a;
-        }
+        const se = v.se * smoothing(s, a, end, v.dbKm), step = stepAt(s, a, end, v.dbKm);
+        if (step !== null) next = Math.min(step - W, end - 16);
+        else if (v.dbKm + 3 * se < s.nominalDbKm / 2) { next = a; light = Math.min(light, s.x0M + a * s.dx); }
+        else if (v.dbKm - 3.5 * se > 0) return light;
       }
-      if (!flat && a === first) return moved ? s.x0M + end * s.dx : toM;
+      if (a === first && next === null) return light;
     }
-    end -= flat;
+    end = next!;
   }
+  return light;
 }
 
 /** The least step (dB) inside a stretch that keeps its slope from being read as fiber's. */
 const STEP_INSIDE_DB = 0.5;
 
-/** The trace steps down or up inside samples a to b: at the places where it leaves its own straight line the most. */
-function stepInside(s: FallSamples, a: number, b: number, dbKm: number): boolean {
+const stepInside = (s: FallSamples, a: number, b: number, dbKm: number): boolean => stepAt(s, a, b, dbKm) !== null;
+
+/** Where the trace steps down or up inside samples a to b, one of the places where it leaves its own straight line the most; null when it does not. */
+function stepAt(s: FallSamples, a: number, b: number, dbKm: number): number | null {
   const y = s.trace, k = (-dbKm * s.dx) / 1000, W = Math.max(1, Math.round(s.pulseWidthM / s.dx)), w = Math.max(64, 4 * W);
   let m = 0;
   for (let i = a; i < b; i++) m += y[i] - k * (i - a);
@@ -207,9 +252,9 @@ function stepInside(s: FallSamples, a: number, b: number, dbKm: number): boolean
     if (p - a < 16 || b - q < 16) continue;
     const u = reading(y, Math.max(a, p - w), p), v = reading(y, q, Math.min(b, q + w));
     const fiber = (s.nominalDbKm / 1000) * s.dx * ((Math.min(b, q + w) + q - p - Math.max(a, p - w)) / 2);
-    if (Math.abs(u.med - v.med - fiber) > Math.max(STEP_INSIDE_DB, 3 * Math.hypot(u.se, v.se))) return true;
+    if (Math.abs(u.med - v.med - fiber) > Math.max(STEP_INSIDE_DB, 3 * Math.hypot(u.se, v.se))) return at;
   }
-  return false;
+  return null;
 }
 
 /** How much larger than for independent samples the error of a slope over a to b is: from the residuals' correlation. */
