@@ -11,7 +11,7 @@ import { cleanFileName, cleanList, cleanText } from './sanitize.js';
 import type { AuditEvent, Deps, ServiceCtx } from './types.js';
 import { fmtDist, reunitText, withUnits } from '../units.js';
 import { applyLabels, EVENT_ID_RE, EVENT_ROLES, isRole, ROLE_LABEL, validateLabels, type Labels } from '../trace/labels.js';
-import { atEndOfRecord, hiddenShortfall, lightEndOf, noEndShortfall, proofShortfall, reachesByLastLight, seenToM, unresolvedShortfall } from '../trace/continuity.js';
+import { atEndOfRecord, endAllowance, hiddenShortfall, lightEndOf, noEndShortfall, proofShortfall, reachesByLastLight, seenToM, unresolvedShortfall } from '../trace/continuity.js';
 
 export class ServiceError extends Error {
   readonly status: number;
@@ -449,7 +449,7 @@ export function refinePick(deps: Pick<Deps, 'pickFaultEvent'>, t: AnalyzedTrace,
   if (fault.event.type === 'end' && atEndOfRecord(fault.event)) return recordEnd(fault);
   if (expectedEndM === null) return { fault, notes, lowSignal: false };
   const W = resolutionM(t) ?? 10;
-  const tolEnd = Math.max(0.02 * expectedEndM, 50, 4 * W, 2 * (t.meta.spacingM || 0));
+  const tolEnd = endAllowance(t, expectedEndM).toleranceM;
   const nearEnd = (e: TraceEvent) => Math.abs(e.xM - expectedEndM) <= tolEnd;
   let tr = t;
   if (fault.event.type !== 'end' && nearEnd(fault.event)) {

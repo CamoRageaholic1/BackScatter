@@ -4,7 +4,7 @@
  * the grade (/v1/traces/:id/grade with an expected length), the fiber PDF and CSV, and the cable batch.
  *
  *   reaches      the light is seen to the expected far end, within the allowance for records that are a
- *                little off (2 % of the expected distance, at least 50 m) or within the shot's own +/- (one
+ *                little off (2 % of the expected length past the launch cable, at least 50 m) or within the shot's own +/- (one
  *                pulse width, or the sample spacing), and the samples prove light that far (proofOfLightM), with
  *                or without an end found: the OTDR's marker is not light. Never when the expected end is past the
  *                last real sample by more than the shot's +/-, unless the light is seen to end inside the record,
@@ -20,8 +20,8 @@
  *                expected end is past the last real sample and no fall is seen before it (no end was found, the
  *                OTDR's marker sits out there, or the record stops where the light does)
  *
- * The end tolerance is the same number the fault pick has always used: max(2 % of the expected distance,
- * 50 m, 4 pulse widths, 2 sample spacings). The analysis (src/trace/analyze.ts) sets the flags read here;
+ * The end tolerance is the same number the fault pick has always used: max(2 % of the expected length
+ * past the launch cable, 50 m, 4 pulse widths, 2 sample spacings). The analysis (src/trace/analyze.ts) sets the flags read here;
  * see test/end-grid.test.ts.
  */
 import type { EndDoubt } from './end-doubt.js';
@@ -121,16 +121,22 @@ export function markedPastLightM(t: AnalyzedTrace, e: TraceEvent): number | null
 }
 
 /**
- * The records allowance: records a little off, RECORDS_FRACTION of the expected distance and at least
+ * The records allowance: records a little off, RECORDS_FRACTION of the expected length past the launch cable and at least
  * RECORDS_FLOOR_M. An owner's decision (review 8 item 4a: the table of broken and healthy cells under 50 m,
  * 10 m and two pulse widths for the floor); change it here only.
  */
 export const RECORDS_FRACTION = 0.02;
 export const RECORDS_FLOOR_M = 50;
 
+/**
+ * The records allowance on an expected fiber length (m past the launch cable, whose own length is no record that can be off).
+ * The one place it is computed: the verdict, the fault pick, the shot quality and the cable batch all take it from here.
+ */
+export const recordsAllowanceM = (lengthM: number): number => Math.max(RECORDS_FRACTION * lengthM, RECORDS_FLOOR_M);
+
 /** The allowances on the expected far end (display m). */
 export interface EndAllowance {
-  /** records a little off: 2 % of the expected distance, at least 50 m */
+  /** records a little off: 2 % of the expected length past the launch cable, at least 50 m */
   recordsM: number;
   /** the shot's own +/- on an end: one pulse width, or the sample spacing (at least 1 m) */
   plusMinusM: number;
@@ -142,7 +148,7 @@ export interface EndAllowance {
 
 export function endAllowance(t: AnalyzedTrace, expectedEndM: number): EndAllowance {
   const W = pulseWidthOf(t), dx = t.meta.spacingM || 0;
-  const recordsM = Math.max(RECORDS_FRACTION * expectedEndM, RECORDS_FLOOR_M);
+  const launchM = t.launch?.detected && t.launch.xM !== null ? Math.max(0, t.launch.xM) : 0, recordsM = recordsAllowanceM(expectedEndM - launchM);
   const pulseM = Math.max(4 * W, 2 * dx);
   return { recordsM, plusMinusM: Math.max(W, dx, 1), pulseM, toleranceM: Math.max(recordsM, pulseM) };
 }

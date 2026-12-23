@@ -15,7 +15,7 @@ import type { AnalyzedTrace, TraceEvent } from '../contract.js';
 import { cleanText } from '../tools/sanitize.js';
 import { addStep, EPS, f1, f2, fm, isReflective, mad, median, shotInfo, traceRef, usableEvents, type ShotInfo, type Step } from './common.js';
 import { DEFAULTS } from './sources.js';
-import { continuityOf, noEndShortfall, recordEndsLit } from '../trace/continuity.js';
+import { continuityOf, noEndShortfall, recordEndsLit, recordsAllowanceM } from '../trace/continuity.js';
 
 export interface CableOptions {
   /** expected fiber length from the fiber start (display metres), e.g. from the as-built */
@@ -154,7 +154,7 @@ export function cableSummary(traces: AnalyzedTrace[], opts: CableOptions = {}): 
   if (opts.expectedLengthM !== undefined && Number.isFinite(opts.expectedLengthM) && opts.expectedLengthM > 0) {
     exp = opts.expectedLengthM;
     how = 'given';
-    tolEnd = Math.max(DEFAULTS.endRelTol.value * exp, 50, 2 * base);
+    tolEnd = Math.max(recordsAllowanceM(exp), 2 * base);
     addStep(steps, 'Expected fiber length', exp, 'm', `given; a fiber reaches it within max(2 % x ${fm(exp)}, ${fm(50)}, 2 x ${fm(base)}) = ${fm(tolEnd)}`);
   } else if (lens.length) {
     const top = Math.max(...lens);
