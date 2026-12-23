@@ -397,3 +397,15 @@ export function endInterval(t: AnalyzedTrace, end: TraceEvent): { fromM: number;
 export function continuityOf(t: AnalyzedTrace, expectedEndM: number | null): Continuity | null {
   return expectedEndM === null ? null : continuityOfEnd(t, lightEndOf(t), expectedEndM);
 }
+
+/**
+ * How far short of the expected end a fiber that reaches it is seen to end, when that is more than the shot's +/-: it reaches
+ * by the allowance for records that are a little off, and every surface that says so gives the number. Null otherwise.
+ */
+export function shortWithinRecords(t: AnalyzedTrace, expectedEndM: number): { shortM: number; endM: number; allowedM: number } | null {
+  const end = lightEndOf(t);
+  if (!end) return null;
+  const endM = reachesByReflectionAlone(t, expectedEndM) && t.lightReflectedAtM !== undefined ? t.lightReflectedAtM : seenToM(t, end);
+  const a = endAllowance(t, expectedEndM), shortM = expectedEndM - endM;
+  return shortM > a.plusMinusM ? { shortM, endM, allowedM: a.recordsM } : null;
+}

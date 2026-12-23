@@ -8,7 +8,7 @@
  * from the front panel on (engine x = 0 at the front panel); result.x0M is the display distance of
  * engine sample 0, so display = engine x + result.x0M.
  */
-import { beforeFlatM, lastLightM } from './last-fall.js';
+import { beforeFlatM, lastLightM, onTheFiber } from './last-fall.js';
 import { endDoubtAt, loneSpikePast } from './end-doubt.js';
 import type { AnalyzedTrace, FaultPick, SorFile, SorKeyEvent, SorWriteInput, TraceEvent, TraceEventType } from '../contract.js';
 import { BSEngine } from '../engine.js';
@@ -2231,6 +2231,13 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
       const to = beforeFlatM(s, out.lightProvenToM);
       if (to < out.lightProvenToM) { out.lightProvenAtM = Math.min(out.lightProvenAtM ?? Infinity, to); out.lightProvenToM = to; }
     }
+  }
+  // An event taken as the far end, or under the OTDR's end marker, with light past it is a connector on the fiber (span/grade.ts
+  // grades it). Moves no event and changes no type: the far end and continuity stay as they were.
+  if (!outOfWork) {
+    const s = { trace: res.trace, n: res.n - res.levels.padSamples, dx: res.dx, x0M: res.x0M, pulseWidthM: res.pulseWidthM, maxDbKm: fiberSlope.maxDbKm, nominalDbKm: fiberSlope.nominalDbKm };
+    const proven = recordEndM !== null ? null : Math.max(out.lightProvenAtM ?? -Infinity, out.lastLightM ?? -Infinity);
+    for (const e of out.events) if ((e.type === 'end' || e.flags.includes('otdr-end-marker')) && !e.flags.includes('end-of-record') && onTheFiber(s, e.xM, proven)) addFlag(e, 'light-seen-past');
   }
   if (res.levels.floorFromLastRun) out.floorFromLastRun = true;
   // What the samples say against the end as a break (end-doubt.ts); continuity.ts reads both. Adds no event and moves none.
