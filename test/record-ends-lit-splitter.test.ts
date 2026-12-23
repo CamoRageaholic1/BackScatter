@@ -62,3 +62,45 @@ describe('R1: a real far end with a short floor after it is the far end', () => 
     });
   }
 });
+
+describe('R2: a loss and then a gainer near the end of a lit record is no proof of a break', () => {
+  for (const [at, gap, nm] of [[1933, 30, 1310], [1800, 30, 1550], [1900, 20, 1310]] as const) {
+    it(`4 dB at ${at} m and a 0.6 dB gainer ${gap} m on, ${nm} nm, a 2,000 m record`, () => {
+      let s = at + gap;
+      const r = () => (s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+      const slope = nm === 1310 ? 0.00035 : 0.0002;
+      const samples = Array.from({ length: 2000 }, (_, x) => (x < 5 ? -10 : -20 - slope * x - (x > at ? 4 : 0) + (x > at + gap ? 0.6 : 0) + (r() - 0.5) * 0.02));
+      const t = analyzeTrace(parseSor(writeSor({ wavelengthNm: nm, pulseNs: 30, groupIndex: 1.4682, backscatterCoefDb: -81.9, spacingM: 1, samplesDb: samples, events: [], averagingTimeS: 30 })));
+      assert.equal(continuityOf(t, 3000), 'cannot_tell', show(t));
+    });
+  }
+});
+
+describe('R1: a short clipped floor after a reflective end, broken up by the noise over it, is a floor', () => {
+  /** 100 ns, 0.2 dB/km to 8 km, a 15 dB reflection and its tail, then 65 m of noise in linear power clipped at 0.3 sigma */
+  const shot = (snrDb: number, avg: number, seed: number): AnalyzedTrace => {
+    let s = seed;
+    const r = () => (s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+    const g = () => Math.sqrt(-2 * Math.log(r() + 1e-12)) * Math.cos(2 * Math.PI * r());
+    const dx = 0.85, len = 8000, W = 10.2, n = Math.round((len + 65) / dx), noise = 10 ** ((-1.6 - snrDb) / 5), fall = Math.exp(-dx / 3);
+    const ns = Array.from({ length: n + avg }, g), samples: number[] = [];
+    let y = 1;
+    for (let i = 0; i < n; i++) {
+      const x = i * dx, p = x < len ? 10 ** ((-0.0002 * x) / 5) : x < len + W ? 10 ** ((-1.6 + 15) / 5) : 0;
+      y = fall * y + (1 - fall) * p;
+      let z = 0;
+      for (let j = 0; j < avg; j++) z += ns[i + j];
+      samples.push(i < 5 ? -10 : -20 + 5 * Math.log10(Math.max(y + (noise * z) / Math.sqrt(avg), 0.3 * noise)));
+    }
+    const events = [{ distanceM: len, spliceLossDb: 0, reflectanceDb: -35, slopeDbPerKm: 0.2, isEnd: true, kind: 'reflective' as const }];
+    return analyzeTrace(parseSor(writeSor({ wavelengthNm: 1550, pulseNs: 100, groupIndex: 1.4682, backscatterCoefDb: -81.9, spacingM: dx, samplesDb: samples, events, averagingTimeS: 30 })));
+  };
+  it('4 to 8 dB over the floor, 40 shots: the far end, and a break when the fiber should be longer', () => {
+    const wrong: string[] = [];
+    for (const snr of [4, 5, 6, 8]) for (const avg of [1, 4]) for (let seed = 1; seed <= 5; seed++) {
+      const t = shot(snr, avg, 1000 * snr + 100 * avg + seed), a = continuityOf(t, 8000), b = continuityOf(t, 10400);
+      if (a !== 'reaches' || b !== 'break') wrong.push(`${snr} dB, avg ${avg}, seed ${seed}: ${a}, ${b} ${show(t)}`);
+    }
+    assert.deepEqual(wrong, []);
+  });
+});
