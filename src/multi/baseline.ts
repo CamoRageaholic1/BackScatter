@@ -127,7 +127,8 @@ export function compareBaseline(baseline: AnalyzedTrace, current: AnalyzedTrace,
     if ((cEnd && !b) || (bEnd && !c) || (cEnd && b && !bEnd)) continue; // the end change covers these
     if (c && b) {
       const dl = comparable && c.lossDb !== null && b.lossDb !== null ? c.lossDb - b.lossDb : null;
-      const dr = comparable && c.reflDb !== null && b.reflDb !== null ? c.reflDb - b.reflDb : null;
+      // (a number on an event coded non-reflective is no reflection to compare)
+      const dr = comparable && c.reflDb !== null && b.reflDb !== null && isReflective(c) && isReflective(b) ? c.reflDb - b.reflDb : null;
       let listed = false;
       if (dl !== null && Math.abs(dl) >= lossThr - EPS && !(cEnd && bEnd)) {
         listed = true;
@@ -140,7 +141,7 @@ export function compareBaseline(baseline: AnalyzedTrace, current: AnalyzedTrace,
         push({ kind: 'reflectance-changed', xM: p.xM, baselineXM: b.xM, baseline: side(b), current: side(c), deltaLossDb: dl, deltaReflDb: dr, score: Math.abs(dr) / 10 + (dr > 0 ? 0.05 : 0),
           work: `${f1(c.reflDb!)} - ${f1(b.reflDb!)} = ${dr > 0 ? '+' : ''}${f1(dr)} dB (threshold ${f1(reflThr)} dB)`,
           note: dr > 0 ? `The reflection at ${fm(p.xM)} is ${f1(dr)} dB stronger than in the baseline: a dirty, damaged or loosened connector, or a crack opening.` : `The reflection at ${fm(p.xM)} is ${f1(-dr)} dB weaker than in the baseline: cleaned, re-terminated, or now mated.` });
-      } else if (comparable && b.reflDb === null && !b.saturated && c.reflDb !== null && c.type !== 'launch' && !cEnd) {
+      } else if (comparable && !isReflective(b) && c.reflDb !== null && isReflective(c) && c.type !== 'launch' && !cEnd) {
         listed = true;
         push({ kind: 'became-reflective', xM: p.xM, baselineXM: b.xM, baseline: side(b), current: side(c), deltaLossDb: dl, deltaReflDb: null, score: 0.4 + Math.max(0, dl ?? 0),
           work: `baseline non-reflective, now ${f1(c.reflDb)} dB`, note: `The event at ${fm(p.xM)} was non-reflective in the baseline and now reflects (${f1(c.reflDb)} dB): a crack or a partial break opening at a splice.` });

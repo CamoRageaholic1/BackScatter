@@ -19,6 +19,7 @@
  */
 import type { AnalyzedTrace, EventRole, TraceEvent, TraceEventType } from '../contract.js';
 import { fmtDist } from '../units.js';
+import { isReflective } from './reflection.js';
 
 export const EVENT_ROLES: readonly EventRole[] = ['launch', 'patch', 'splice', 'splitter', 'bend', 'fault', 'end', 'ghost'];
 
@@ -49,7 +50,7 @@ export function cleanLabels(x: unknown): Labels {
   return out;
 }
 
-const measured = (e: TraceEvent): TraceEventType => (e.reflDb !== null || e.saturated ? 'reflective' : 'nonreflective');
+const measured = (e: TraceEvent): TraceEventType => (isReflective(e) ? 'reflective' : 'nonreflective');
 
 function eventsById(t: AnalyzedTrace): Map<string, TraceEvent> {
   const m = new Map<string, TraceEvent>();

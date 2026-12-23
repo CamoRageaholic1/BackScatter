@@ -47,11 +47,14 @@ export function csvField(v: CsvCell, max = 500): string {
   return NEEDS_QUOTES.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }
 
+/** The reasons of a fiber stand in one cell: ten of up to 600 characters, whole (a spreadsheet cell holds 32,767). */
+const REASONS_MAX = 6200;
+
 /** Rows to CSV bytes (UTF-8, CRLF after every record; optional BOM for spreadsheets that need it). */
 export function csvBytes(header: string[], rows: CsvCell[][], opts: { bom?: boolean } = {}): Uint8Array {
   const lines = [header.map((h) => csvField(h)).join(',')];
   for (const r of rows) {
-    const cells = header.map((_, i) => csvField(r[i]));
+    const cells = header.map((name, i) => csvField(r[i], name === 'reasons' ? REASONS_MAX : undefined));
     lines.push(cells.join(','));
   }
   const text = (opts.bom ? '\ufeff' : '') + lines.join('\r\n') + '\r\n';
@@ -131,7 +134,7 @@ export function cableCsv(input: CableReportInput, opts: { bom?: boolean } = {}):
       inp.cable?.id, inp.cable?.name, f.fiberId, f.fileName, lam.length === 1 ? n(lam[0], 0) : lam.map((x) => String(Math.round(x))).join('/'),
       n(inUnit(f.lengthM), 2), n(f.lossDb, 3), n(f.dbPerKm, 3), n(f.events, 0),
       w?.id, n(inUnit(w?.xM), 2), n(w?.lossDb, 3), n(w?.reflDb, 2), n(inUnit(f.faultM), 2), passText(f.pass),
-      (Array.isArray(f.reasons) ? f.reasons : []).slice(0, 10).map((r) => plain(r, 200)).join('; '),
+      (Array.isArray(f.reasons) ? f.reasons : []).slice(0, 10).map((r) => plain(r, 600)).join('; '),
       n(inUnit(f.rangeFromM), 2), n(inUnit(f.rangeToM), 2),
     ];
   });

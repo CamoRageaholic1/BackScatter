@@ -24,6 +24,7 @@ import type { AnalyzedTrace, FaultPick, TraceEvent } from '../contract.js';
 import { isGainerReading } from '../measure/measure.js';
 import type { StoredTrace } from '../store.js';
 import { labelsNote } from '../trace/labels.js';
+import { countsAsConnector } from '../trace/reflection.js';
 import { cleanList, cleanText, round } from './sanitize.js';
 import { allEvents, findEvent, getStored, launchOf, NO_CLEAR_FAULT, refinePick, resolutionM, ServiceError, undetectedLaunchCandidate } from './service.js';
 import type { ServiceCtx } from './types.js';
@@ -255,7 +256,7 @@ export function concernOf(e: TraceEvent, checks: GradeCheck[]): Concern | null {
     return { check: c.name as Concern['check'], value, limit, over: c.pass === false || value > limit, marginal: Math.abs(value - limit) <= margin };
   });
   if (!mine.some((c) => c.name === 'event loss') && e.lossDb !== null && e.lossDb > 0) {
-    const limit = e.type === 'launch' || e.type === 'reflective' || e.reflDb !== null || e.role === 'patch' || e.role === 'launch' ? CONNECTOR_MAX_DB : SPLICE_MAX_DB;
+    const limit = countsAsConnector(e) ? CONNECTOR_MAX_DB : SPLICE_MAX_DB;
     all.push({ check: 'event loss', value: e.lossDb, limit, over: e.lossDb > limit, marginal: Math.abs(e.lossDb - limit) <= LOSS_MARGIN(limit) });
   }
   const flagged = all.filter((c) => c.over || c.marginal);

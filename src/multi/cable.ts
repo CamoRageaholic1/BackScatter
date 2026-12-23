@@ -13,7 +13,7 @@
  */
 import type { AnalyzedTrace, TraceEvent } from '../contract.js';
 import { cleanText } from '../tools/sanitize.js';
-import { addStep, EPS, f1, f2, fm, isReflective, mad, median, shotInfo, traceRef, usableEvents, type ShotInfo, type Step } from './common.js';
+import { addStep, countsAsConnector, EPS, f1, f2, fm, mad, median, shotInfo, traceRef, usableEvents, type ShotInfo, type Step } from './common.js';
 import { DEFAULTS } from './sources.js';
 import { continuityOf, noEndShortfall, recordEndsLit, recordsAllowanceM } from '../trace/continuity.js';
 
@@ -213,7 +213,7 @@ export function cableSummary(traces: AnalyzedTrace[], opts: CableOptions = {}): 
     for (const e of usableEvents(t)) {
       if (e.type === 'end' || e.type === 'launch' || e.type === 'gain' || e.id === s.startEventId || e.role === 'splitter' || e.lossDb === null) continue;
       if (e.xM <= s.startM + tolE || (s.endM !== null && e.xM >= s.endM - tolE)) continue;
-      const lim = isReflective(e) ? Math.max(largeLoss, connMax) : largeLoss;
+      const lim = countsAsConnector(e) ? Math.max(largeLoss, connMax) : largeLoss;
       if (e.lossDb >= lim - EPS) pts.push({ row: r, what: 'loss', fiberM: (e.xM - s.startM) * k, displayM: e.xM, lossDb: e.lossDb, eventId: e.id });
     }
   });

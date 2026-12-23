@@ -27,6 +27,7 @@ import type { AnalyzedTrace, SorFile, TraceEvent } from '../contract.js';
 import { BSEngine } from '../engine.js';
 import { fmtDist as fm } from '../units.js';
 import { clearOfRiseM } from '../trace/end-doubt.js';
+import { isReflective } from '../trace/reflection.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -138,7 +139,7 @@ const f3 = (v: number) => v.toFixed(3);
 // ───────────────────────────── shared helpers (also used by quality.ts)
 
 export const isGhost = (e: TraceEvent) => e.role === 'ghost' || e.flags.includes('possible-ghost') || e.flags.includes('ignored');
-export const isReflective = (e: TraceEvent) => e.reflDb !== null || e.saturated || e.type === 'reflective' || e.type === 'front';
+export { isReflective };
 
 /** Engine nominal dead zones (display m) for a pulse and wavelength: event, attenuation, attenuation after a saturating reflection. */
 export function deadZonesFor(pulseNs: number, wavelengthNm: number): { edz: number; adz: number; adzSat: number; widthM: number } {
