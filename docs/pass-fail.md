@@ -262,6 +262,7 @@ A grade is only as good as what the shot shows. Where a reading cannot be truste
 
 Other limits:
 
+- A healthy fiber can FAIL on attenuation or span loss when the OTDR's range is set so short that the record ends while the instrument is still recovering from the reflection at the end of the fiber: the slow fall of the trace there can look exactly like bad fiber. Seen mostly at 850 nm; some of these shots read PASS in 2.4.0. The trace alone cannot tell the two apart: in simulated shots, damaged fiber right behind the last connector fell just as such a tail does, so the service keeps the FAIL. What to do: shoot again with the range at 1.5 to 2 times the fiber length, or from the far end, before you repair anything.
 - BackScatteR is not meant for grading shots through a splitter. What it says past one is not proven, a PASS there included. Test each leg on its own.
 - Multimode: a loss of the fiber that reads below zero is not recognized as no measurement, so it can pass.
 - One-way traces: splice losses between dissimilar fibers read high or low (a gainer); grade those from the bidirectional average (the multi-trace module).
