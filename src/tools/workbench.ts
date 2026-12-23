@@ -266,11 +266,14 @@ export async function gradeStored(s: StoredTrace, a: GradeArgs = {}): Promise<Gr
     ...(a.budget_counts ? { budgetCounts: a.budget_counts } : {}),
     orlDb: s.sor.eventSummary?.orlDb ?? null,
   };
+  // (the trace does not show where the fiber ends: the event at the OTDR's end marker is not graded as a connector)
+  const askedM = a.expected_length_m ?? s.expectedM;
+  opts.endUnconfirmed = askedM !== undefined && Number.isFinite(askedM) ? continuityAt(t, launchOf(t) + askedM) === 'cannot_tell' : recordEndsLit(t);
   let g = grade(t, span, profile, nm, opts);
   // With an expected length (the caller's, else the one a person last gave for this trace) the grade also answers
   // continuity (src/trace/continuity.ts): a fiber the trace does not show reaching it is never a PASS. Cannot tell:
   // not graded, unless checks fail, which stay a FAIL and say the far end is not confirmed; a break: FAIL.
-  const expectedM = a.expected_length_m ?? s.expectedM;
+  const expectedM = askedM;
   if (expectedM !== undefined) {
     if (!(Number.isFinite(expectedM) && expectedM >= 1 && expectedM <= 400000)) throw new ServiceError(400, 'invalid_request', 'expected_length_m must be 1 to 400000 meters.');
     const launchM = launchOf(t);
