@@ -191,7 +191,12 @@ export function fiberReportPdf(input: FiberReportInput): Uint8Array {
   // -- verdict
   pdf.y += 6;
   pdf.heading('Verdict', 40);
-  if (!verdict) {
+  const notGraded = verdict ? '' : pdfText(inp.notGraded, 700);
+  if (notGraded) {
+    pdf.text(`Not graded${job.profileName ? ` against ${job.profileName}` : ''}.`, PAGE.left, pdf.y, { size: 9, color: INK.muted }, CONTENT_W);
+    pdf.y += 16;
+    bullets(pdf, [notGraded]);
+  } else if (!verdict) {
     pdf.text('Not graded: no pass/fail profile was applied to this trace.', PAGE.left, pdf.y, { size: 9, color: INK.muted }, CONTENT_W);
     pdf.y += 16;
   } else {

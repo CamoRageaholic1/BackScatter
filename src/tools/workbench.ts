@@ -659,8 +659,8 @@ export async function fiberFile(ctx: ServiceCtx, traceId: string, format: FiberF
     events,
     launchM: launchOf(t),
     ...(g?.span ? { span: { startM: g.span.start.xM, endM: g.span.end.xM, lengthM: g.span.lengthM, lossDb: g.span.loss.levelDb ?? g.span.loss.sumDb } } : {}),
-    ...(brk ? { verdict: { pass: false, reasons: [brk.summary, ...(g?.grade.reasons ?? [])] }, fault: { eventId: brk.eventId, xM: brk.xM } } : g && !g.grade.notGraded ? { verdict: { pass: g.grade.pass, reasons: g.grade.reasons } } : {}),
-    notes: cleanList([...(noFaultNote ? [noFaultNote] : []), ...(g?.grade.notGraded && (g.grade.continuity === 'cannot_tell' || !g.span) ? [g.grade.reasons[0]] : []), ...(unsure && unsure.words ? [unsure.words] : []),
+    ...(brk ? { verdict: { pass: false, reasons: [brk.summary, ...(g?.grade.reasons ?? [])] }, fault: { eventId: brk.eventId, xM: brk.xM } } : g && !g.grade.notGraded ? { verdict: { pass: g.grade.pass, reasons: g.grade.reasons } } : g ? { notGraded: cleanText(g.grade.reasons[0] ?? g.grade.summary, 700) } : {}),
+    notes: cleanList([...(noFaultNote ? [noFaultNote] : []), ...(unsure && unsure.words ? [unsure.words] : []),
       // a FAIL whose far end is not confirmed says both, in the notes as well as the verdict's reasons
       ...(g && !g.grade.notGraded && !g.grade.pass && g.grade.continuity === 'cannot_tell' ? g.grade.reasons.filter((x) => /^The far end is not confirmed/.test(x)) : []), ...(g ? g.grade.notes.filter((x) => /^The light ends at |^The fiber is taken to end at /.test(x)) : []), ...(t.labels?.length ? [labelLine(t)] : []), ...(g ? g.quality.findings.filter((f) => f.severity !== 'info').map((f) => f.message) : [])], 12, 300),
   };
