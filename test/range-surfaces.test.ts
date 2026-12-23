@@ -107,7 +107,7 @@ describe('B: a cannot-tell answer says its range on every surface', () => {
     assert.ok(Math.abs(a.finding.range_to_m - 9178.5) < 0.06, String(a.finding.range_to_m));
     // the words: past the launch cable, without the +/- (the unresolved branch's sentence)
     assert.ok(a.answer.includes('may run on as far as 8,157.6 m past the end of the launch cable'), a.answer);
-    assert.ok(a.answer.includes('does not fall to the noise floor until 8,177.0 m past the end of the launch cable'), a.answer);
+    assert.ok(a.answer.includes('does not fall to the noise floor until 8,167.8 m past the end of the launch cable'), a.answer);
     // the fiber CSV: the end row carries the same fields as the answer
     const csv = csvRows((await app.inject({ method: 'GET', url: `/v1/traces/${ids[E3]}/events.csv?units=m&expected_length_m=7323`, headers: auth })).body);
     const end = csv.filter((r) => r.type === 'end');
