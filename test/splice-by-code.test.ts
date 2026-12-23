@@ -13,14 +13,16 @@ import { withUnits } from '../src/units.js';
 import { testConfig, testCtx } from './service-doubles.js';
 
 const LEN = 12000, AT = 6000;
-interface Shot { loss: number; refl: number | null; code?: 'nonreflective' | 'reflective'; peak?: number; pulseNs?: number; seed?: number; fiberId?: string }
+interface Shot { loss: number; refl: number | null; code?: 'nonreflective' | 'reflective'; peak?: number; pulseNs?: number; seed?: number; fiberId?: string; /** the peak is cut off this far (dB) over the fiber, as at the top of the format's scale */ cutDb?: number }
 /** 12 km with one event at 6 km. `refl` and `code`: what the OTDR's list says of it; `peak`: the reflection that is really there. */
 function shot(o: Shot): Uint8Array {
   const pulseNs = o.pulseNs ?? 100;
   const joint = o.peak !== undefined ? { t: 'connector', loss: o.loss, refl: o.peak } : { t: 'splice', loss: o.loss };
   const q: any = simShot({ elements: [{ t: 'fiber', len: AT }, joint, { t: 'fiber', len: LEN - AT }, { t: 'end', refl: -14.7 }] } as never, { lambda: 1550, pulseNs, seed: o.seed ?? 3, avgSec: 60 }).sor.data;
+  const i = Math.round(AT / q.spacingM), top = o.cutDb === undefined ? Infinity : q.samplesDb[i - 20] + o.cutDb;
+  const samplesDb = Array.from(q.samplesDb as ArrayLike<number>, (v, j) => (Math.abs(j - i) < 200 ? Math.min(v, top) : v));
   return writeSor({
-    wavelengthNm: 1550, pulseNs, groupIndex: 1.4682, backscatterCoefDb: -81.9, spacingM: q.spacingM, samplesDb: [...q.samplesDb], averagingTimeS: 60, general: { cableId: 'NF-1', fiberId: o.fiberId ?? '1' },
+    wavelengthNm: 1550, pulseNs, groupIndex: 1.4682, backscatterCoefDb: -81.9, spacingM: q.spacingM, samplesDb, averagingTimeS: 60, general: { cableId: 'NF-1', fiberId: o.fiberId ?? '1' },
     events: [
       { distanceM: AT, spliceLossDb: o.loss, reflectanceDb: o.refl, slopeDbPerKm: 0.2, isEnd: false, kind: o.code ?? 'nonreflective' },
       { distanceM: LEN, spliceLossDb: 0, reflectanceDb: -14.7, slopeDbPerKm: 0.2, isEnd: true, kind: 'reflective' },
@@ -89,6 +91,12 @@ describe('the code says non-reflective, the number says a reflection (above -60 
     for (const loss of [0.46, 0.7]) for (const seed of [1, 2]) {
       const g = await (await open({ loss, refl: -58, peak: -58, pulseNs: 1000, seed })).grade(LEN);
       assert.equal(word(g), 'NOT GRADED', `${loss}: ${g.summary}`);
+    }
+  });
+  it('a clear peak, but cut off at less than half the claimed height: a reflection is there, so no FAIL as a splice', async () => {
+    for (const pulseNs of [30, 100]) for (const loss of [0.4, 0.63]) {
+      const g = await (await open({ loss, refl: -42, peak: -42, pulseNs, cutDb: 3 })).grade(LEN);
+      assert.equal(word(g), 'NOT GRADED', `${pulseNs} ns, ${loss}: ${g.summary}`);
     }
   });
   it('the samples show that there is none: a splice', async () => {
