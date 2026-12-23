@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { fiberFile, gradeTrace } from '../src/tools/workbench.js';
 import { findFault } from '../src/tools/finding.js';
-import { analyzeBytes, getStored } from '../src/tools/service.js';
+import { analyzeBytes } from '../src/tools/service.js';
 import { defaultDeps } from '../src/tools/deps.js';
 import { parseSor } from '../src/sor/parse.js';
 import { writeSor } from '../src/sor/write.js';
