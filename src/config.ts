@@ -161,7 +161,7 @@ export interface Config {
     maxOutputTokens: number;
     /**
      * The AI second opinion (POST /v1/traces/:id/review): advisory only, Anthropic only, off unless
-     * REVIEW_ENABLED=true. The model is ANTHROPIC_REVIEW_MODEL (default claude-opus-5-5, whatever ANTHROPIC_MODEL is).
+     * REVIEW_ENABLED=true. The model is ANTHROPIC_REVIEW_MODEL (default claude-opus-5-6, whatever ANTHROPIC_MODEL is).
      */
     review: { enabled: boolean; model: string; deadlineMs: number; effort: 'low' | 'medium' | 'high' };
   };
@@ -234,7 +234,7 @@ export class ConfigError extends Error {
 
 export const DEFAULT_ANTHROPIC_BASE_URL = 'https://api.anthropic.com';
 export const ANTHROPIC_HOST = 'api.anthropic.com';
-export const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-5-5';
+export const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-5-6';
 export const DEFAULT_BEDROCK_BASE_URL = 'https://bedrock-mantle.us-east-1.api.aws/v1';
 /** https://bedrock-mantle.<region>.api.aws/v1 (the SDK's /openai/v1 alias on the same host is also accepted). */
 export const BEDROCK_MANTLE_URL_RE = /^https:\/\/bedrock-mantle\.[a-z]{2}(?:-[a-z]+)+-\d{1,2}\.api\.aws(?:\/openai)?\/v1\/?$/;
@@ -538,7 +538,7 @@ export function readVersion(): string {
  * (MCP over stdio, the CLI, the eval): auth settings are ignored there and forced to disabled.
  */
 /** The second opinion's model when ANTHROPIC_REVIEW_MODEL is not set (docs/models.md: fewer false alarms on clean traces than Sonnet). */
-export const DEFAULT_REVIEW_MODEL = 'claude-opus-5-5';
+export const DEFAULT_REVIEW_MODEL = 'claude-opus-5-6';
 
 export function loadConfig(env: Record<string, string | undefined> = process.env, opts: { local?: boolean } = {}): Config {
   const present: Record<string, string> = {};

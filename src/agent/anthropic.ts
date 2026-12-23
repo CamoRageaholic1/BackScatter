@@ -15,7 +15,7 @@
  *    stop_reason max_tokens is a truncated turn and gets the shared retry at twice the budget.
  *  - prompt caching: top-level cache_control, so each turn reads the tools, the system prompt and
  *    the earlier turns from the cache.
- *  - stop_reason refusal (or a context overflow) ends the run: its tools are never run, and runAgent
+ *  - stop_reason refusal (or schema_enforcement_failed, or a context overflow) ends the run: its tools are never run, and runAgent
  *    returns the deterministic answer with the reason.
  * SDK retries are off (maxRetries 0); withRetry() in client.ts retries 429, 5xx (529 overloaded
  * included) and connection errors with jitter and Retry-After, inside the run's deadline.
@@ -84,6 +84,8 @@ export class AnthropicDriver implements Driver {
         { signal },
       );
       if (msg.stop_reason === 'refusal') throw new ModelStopError('the model declined the request (stop_reason refusal)');
+      // (Claude Sonnet 5.6 and Opus 5.6: the output never matched its schema. Discard the turn and run none of its tools)
+      if ((msg.stop_reason as string) === 'schema_enforcement_failed') throw new ModelStopError('the model could not write a valid tool call (stop_reason schema_enforcement_failed)');
       if (msg.stop_reason === 'model_context_window_exceeded') throw new ModelStopError('the transcript exceeded the model context window');
       return { msg, truncated: msg.stop_reason === 'max_tokens' };
     });

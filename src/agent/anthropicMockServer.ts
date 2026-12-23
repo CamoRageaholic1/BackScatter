@@ -14,6 +14,7 @@
  *   mock-long / mock-always-long   stop_reason max_tokens (first attempt under 8000 / every attempt)
  *   mock-slow                      answers after 3 s
  *   mock-refuse                    stop_reason refusal on the first call
+ *   mock-schema-fail               stop_reason schema_enforcement_failed, with a cut-off tool call that must not run
  *   mock-multi-<n>                 like mock-good, but the first assistant turn carries n tool_use blocks
  *                                  (the find_fault call, then n-1 read-only analyze_trace calls), to
  *                                  test several calls in one turn and the per-turn cap
@@ -32,6 +33,7 @@
  *   review-distances     text full of distances and losses
  *   review-verdict       text full of verdict words
  *   review-refuse        stop_reason refusal
+ *   review-schema-fail   stop_reason schema_enforcement_failed, with cut-off JSON
  *   review-bad-json      not JSON first, a good answer after the repair turn
  *   review-always-bad    an answer that never matches the schema
  *   review-empty-content no content blocks at all (end_turn)
@@ -186,6 +188,7 @@ export async function startAnthropicMockServer(opts: { apiKey?: string; port?: n
 
     if (isReview) {
       if (behavior === 'review-refuse') return reply([], 'refusal', 0);
+      if (behavior === 'review-schema-fail') return reply([{ type: 'text', text: '{"observations": [' }], 'schema_enforcement_failed', 20);
       if (behavior === 'review-empty-content') return reply([], 'end_turn', 0);
       if (behavior === 'review-thinking-only') return reply([thinking], 'end_turn', 20);
       const answer = reviewScript(behavior, msgs);
@@ -193,6 +196,7 @@ export async function startAnthropicMockServer(opts: { apiKey?: string; port?: n
     }
     if (behavior === 'mock-always-long' || (behavior === 'mock-long' && Number(body.max_tokens) < 8000)) return reply([thinking], 'max_tokens', Number(body.max_tokens));
     if (behavior === 'mock-refuse') return reply([], 'refusal', 0);
+    if (behavior === 'mock-schema-fail') return reply([thinking, { type: 'tool_use', id: nextId('toolu'), name: 'find_fault', input: {} }], 'schema_enforcement_failed', 20);
 
     const evs: Ev[] = [];
     for (const m of msgs) {
