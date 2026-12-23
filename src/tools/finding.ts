@@ -27,7 +27,7 @@ import { cleanList, cleanText, round } from './sanitize.js';
 import { allEvents, findEvent, getStored, launchOf, refinePick, resolutionM, ServiceError, undetectedLaunchCandidate } from './service.js';
 import type { ServiceCtx } from './types.js';
 import { currentUnits, fmtDist, reunitText } from '../units.js';
-import { endDoubtOf, lastSampleOf, noEndShortfall, analysisStopped, atEndOfRecord, recordEndsLit, continuityOf, continuityOfEnd, endAllowance, endInterval, latestEndM, reachesByReflectionAlone, splitterBeforeEnd, endUnconfirmed, hiddenShortfall, proofShortfall, lightEndOf, notSeenOnTrace, seenToM, traceEndOf, unresolvedShortfall, type Continuity } from '../trace/continuity.js';
+import { darkBreak, endDoubtOf, lastSampleOf, noEndShortfall, analysisStopped, atEndOfRecord, recordEndsLit, continuityOf, continuityOfEnd, endAllowance, endInterval, latestEndM, reachesByReflectionAlone, splitterBeforeEnd, endUnconfirmed, hiddenShortfall, proofShortfall, lightEndOf, notSeenOnTrace, seenToM, traceEndOf, unresolvedShortfall, type Continuity } from '../trace/continuity.js';
 import { gradeStored, qualityOf } from './workbench.js';
 import { DIG_SAFE_LINE } from '../report/text.js';
 import { runSampleJob, type GainerReading, type GainersJob } from './measure-job.js';
@@ -317,6 +317,7 @@ const DOUBT_WORDS: Record<NonNullable<ReturnType<typeof endDoubtOf>>, string> = 
   'no-fall-at-end': 'the trace does not fall there',
   'falls-again-past-end': 'the trace falls again further on, so light goes on past it',
   'fiber-goes-on-past-end': 'the trace past it still falls as fiber does',
+  'otdr-end-at-expected-end': 'the OTDR marks the end of the fiber at the expected length',
   'reflection-at-expected-end': 'there is a reflection at the expected length, past it',
 };
 function doubtWarning(t: AnalyzedTrace, expectedEndM: number | null): string[] {
@@ -324,6 +325,8 @@ function doubtWarning(t: AnalyzedTrace, expectedEndM: number | null): string[] {
   if (!why || !end) return [];
   return [`The light seems to end at ${fmtDist(seenTo(t, end) - launchOf(t), true)}${launchOf(t) > 0 ? ' past the end of the launch cable' : ''}, but ${DOUBT_WORDS[why]}: this trace is not proof of a break there.`];
 }
+/** On every break read at an end with no reflection (continuity.ts darkBreak): one wording, kept here only. */
+export const DARK_BREAK_WARNING = 'The light drops into the noise here: that is a break, or a splitter whose branches are too weak to see. If a splitter is at this spot, label it, or shoot with a longer pulse or from the other end.';
 function endWarnings(t: AnalyzedTrace, pick: TraceEvent, expectedEndM: number | null): string[] {
   const ws = (t.warnings ?? []).filter((w) => END_WARNING.test(w));
   if (!ws.length) return [];
@@ -642,11 +645,12 @@ export async function findFault(ctx: ServiceCtx, a: FindFaultArgs): Promise<Faul
   const ghost = ghostThatWouldBePicked(ctx, t, expectedEndM, fault.event);
   const ww = widenedWarning(t, point);
   const ps = pastSplitterWarning(t, expectedEndM);
-  const warnings = cleanList([...(ps ? [ps] : []), ...(gainers.length ? [gainerWarning(t, gainers)] : []), ...(gc.unread ? [unreadGainerWarning(gc)] : []), ...doubtWarning(t, expectedEndM), ...endWarnings(t, fault.event, expectedEndM), ...(ww ? [ww] : []), ...(ghost ? [ghostWarning(t, ghost, true)] : []), ...pick.notes, ...(lw ? [lw] : [])], 8, 600);
+  const dark = outcome === 'break' && darkBreak(t, fault.event, expectedEndM);
+  const warnings = cleanList([...(ps ? [ps] : []), ...(dark ? [DARK_BREAK_WARNING] : []), ...(gainers.length ? [gainerWarning(t, gainers)] : []), ...(gc.unread ? [unreadGainerWarning(gc)] : []), ...doubtWarning(t, expectedEndM), ...endWarnings(t, fault.event, expectedEndM), ...(ww ? [ww] : []), ...(ghost ? [ghostWarning(t, ghost, true)] : []), ...pick.notes, ...(lw ? [lw] : [])], 8, 600);
   let confidence: FaultFinding['confidence'] = 'high';
   // (the past-splitter warning leaves the confidence as it was)
   if (warnings.length - (ww ? 1 : 0) - (ps ? 1 : 0) > 0 || (expectedLengthM === null && fault.event.type === 'end' && fault.event.role !== 'fault')) confidence = 'medium';
-  if (pick.lowSignal || quality?.severity === 'fail' || gainers.length || analysisStopped(t) || gc.unread || doubtedShort(t, expectedEndM) || unconfirmedShort(t, expectedEndM) || litRecord(t, expectedEndM) || noEndShortfall(t, expectedEndM) || unresolvedShortfall(t, expectedEndM) || hiddenShortfall(t, expectedEndM) || proofShortfall(t, expectedEndM)) confidence = 'low';
+  if (dark || pick.lowSignal || quality?.severity === 'fail' || gainers.length || analysisStopped(t) || gc.unread || doubtedShort(t, expectedEndM) || unconfirmedShort(t, expectedEndM) || litRecord(t, expectedEndM) || noEndShortfall(t, expectedEndM) || unresolvedShortfall(t, expectedEndM) || hiddenShortfall(t, expectedEndM) || proofShortfall(t, expectedEndM)) confidence = 'low';
   // the named place and the trace's end disagree by more than the shot's +/-: one step less sure
   if (ww) confidence = lower(confidence);
   // reaching shown by a reflection alone, past where the backscatter is lost: low, as a864fd0 gave such traces
@@ -701,8 +705,9 @@ export async function describeEvent(ctx: ServiceCtx, a: { traceId: string; event
   const ghostNamed = event.flags.includes('possible-ghost') && !event.flags.includes('ignored') && event.role !== 'ghost';
   const ww = widenedWarning(t, point);
   const ps = pastSplitterWarning(t, expectedEndM);
-  const warnings = cleanList([...(ps ? [ps] : []), ...(gainers.length ? [gainerWarning(t, gainers)] : []), ...(gc.unread ? [unreadGainerWarning(gc)] : []), ...doubtWarning(t, expectedEndM), ...endWarnings(t, event, expectedEndM), ...(ww ? [ww] : []), ...(ghostNamed ? [ghostWarning(t, event, false)] : []), ...(lw ? [lw] : [])], 8, 600);
-  let confidence: FaultFinding['confidence'] = gainers.length || analysisStopped(t) || gc.unread || doubtedShort(t, expectedEndM) || unconfirmedShort(t, expectedEndM) || litRecord(t, expectedEndM) || noEndShortfall(t, expectedEndM) || unresolvedShortfall(t, expectedEndM) || hiddenShortfall(t, expectedEndM) || proofShortfall(t, expectedEndM) ? 'low' : 'medium';
+  const dark = outcome === 'break' && darkBreak(t, event, expectedEndM);
+  const warnings = cleanList([...(ps ? [ps] : []), ...(dark ? [DARK_BREAK_WARNING] : []), ...(gainers.length ? [gainerWarning(t, gainers)] : []), ...(gc.unread ? [unreadGainerWarning(gc)] : []), ...doubtWarning(t, expectedEndM), ...endWarnings(t, event, expectedEndM), ...(ww ? [ww] : []), ...(ghostNamed ? [ghostWarning(t, event, false)] : []), ...(lw ? [lw] : [])], 8, 600);
+  let confidence: FaultFinding['confidence'] = dark || gainers.length || analysisStopped(t) || gc.unread || doubtedShort(t, expectedEndM) || unconfirmedShort(t, expectedEndM) || litRecord(t, expectedEndM) || noEndShortfall(t, expectedEndM) || unresolvedShortfall(t, expectedEndM) || hiddenShortfall(t, expectedEndM) || proofShortfall(t, expectedEndM) ? 'low' : 'medium';
   if (ww) confidence = lower(confidence);
   const g0 = gainers.find((g) => g.event.id !== event.id);
   const alternatives = g0

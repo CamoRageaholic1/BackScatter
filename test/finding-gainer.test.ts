@@ -12,7 +12,7 @@ import { loadConfig } from '../src/config.js';
 import { makeCases, type EvalCase } from '../src/eval/make-cases.js';
 import { TraceStore } from '../src/store.js';
 import { defaultDeps } from '../src/tools/deps.js';
-import { describeEvent, findFault } from '../src/tools/finding.js';
+import { DARK_BREAK_WARNING, describeEvent, findFault } from '../src/tools/finding.js';
 import { analyzeBytes, makeAnalyzer } from '../src/tools/service.js';
 import type { ServiceCtx } from '../src/tools/types.js';
 import { ctxOver } from './service-doubles.js';
@@ -63,7 +63,9 @@ describe('describe_event: gainer check', () => {
     const ff = await findFault(ctx, { traceId, expectedLengthM: c.expectedLengthM });
     assert.ok(!ff.warnings.some((w) => /gainer/i.test(w)), 'no gainer on this shot');
     const de = await describeEvent(ctx, { traceId, eventId: ff.fault.event.id, expectedLengthM: c.expectedLengthM });
-    assert.equal(de.confidence, 'medium');
+    // (a break with no reflection of its own is low since 2.4.1: a splitter with weak branches looks the same)
+    assert.equal(de.confidence, 'low');
+    assert.ok(de.warnings.includes(DARK_BREAK_WARNING));
     assert.ok(!de.warnings.some((w) => /gainer/i.test(w)));
   });
 });
