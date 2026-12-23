@@ -2410,7 +2410,8 @@
   var FAR_END_WHY = 'The far end is not confirmed: this trace cannot show whether the fiber reaches its expected length.';
   // Why a grade with no graded check is neither pass nor fail, in one sentence.
   var NOT_GRADED_WHY = 'No graded check applies at this wavelength with these limits, so there is no pass or fail.';
-  function notGradedWhy(gr) { return gr && gr.profile && gr.wavelengthNm ? 'No check in ' + gr.profile.name + ' applies at ' + gr.wavelengthNm + ' nm, so there is no pass or fail.' : NOT_GRADED_WHY; }
+  // (the server's own reason, unless it is that no limit applies: a trace with no fiber on it, an end that can be a connector)
+  function notGradedWhy(gr) { var r = gr && gr.reasons && gr.reasons[0]; return r && !/^No check could be graded/.test(r) ? r : gr && gr.profile && gr.wavelengthNm ? 'No check in ' + gr.profile.name + ' applies at ' + gr.wavelengthNm + ' nm, so there is no pass or fail.' : NOT_GRADED_WHY; }
   // Text the server wrote for the last answer (its deterministic next steps and warnings, never the model's words), in the unit now.
   function askText(t) { return convertText(t, state.askDetUnit || state.askUnit, state.unit); }
   // The next steps worth showing: a shot-quality fix is listed under the trace, so it is pointed to, not repeated.
@@ -2578,6 +2579,8 @@
     if (ctg && !ctFails) out.appendChild(h('p', { class: 'answer-text', role: 'status' }, h('strong', { text: 'Cannot tell' }), ': ' + CANNOT_TELL_DETAIL));
     else out.appendChild(h('p', { class: 'answer-text', role: 'status' }, h('strong', { text: (ng ? 'Not graded' : gr.pass ? 'Pass: all ' + graded.length + ' graded checks pass' : 'Fail: ' + failed.length + ' of ' + graded.length + ' checks fail') }), ng ? '. ' + notGradedWhy(gr) : ' (' + gr.profile.name + ' at ' + gr.wavelengthNm + ' nm, ' + gr.connectorKind.toUpperCase() + ' connectors)'));
     if (ctFails) out.appendChild(h('p', { class: 'answer-text' }, FAR_END_WHY));
+    // (no stretch of fiber was found to grade: said beside Cannot tell too, with what to do about it)
+    if (ctg && ng && g.span === null) out.appendChild(h('p', { class: 'answer-text' }, notGradedWhy(gr)));
     if (!gr.pass && !ng && (!ctg || ctFails)) {
       out.appendChild(h('h3', { class: 'sub-h', text: 'Why it fails' }));
       var ol = h('ol', { class: 'fails' });

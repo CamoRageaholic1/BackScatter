@@ -299,7 +299,7 @@ export function defineSpan(t: AnalyzedTrace, opts: SpanOptions = {}): Span {
     end = { xM: receiveEvent ? receiveEvent.xM : farEndX, eventId: receiveEvent?.id ?? null, source: 'far-end', cable: false, note: 'No receive cable given: the span ends at the far end of the fiber.' };
   } else {
     const last = real.filter((e) => e.type !== 'front' && !e.flags.includes('beyond-end')).pop();
-    if (!last) throw new NoSpanError('This trace shows no end of the fiber and no event after the OTDR port, so there is nothing on it to grade. Check the range, the pulse width and the averaging time, and shoot again.');
+    if (!last) throw new NoSpanError('No end of the fiber and no event after the OTDR port was found on this trace, so there is no stretch of fiber to grade. If the plot shows where the fiber ends, add an event there; otherwise check the range, the pulse width and the averaging time, and shoot again.');
     receiveEvent = last;
     farEndX = last.xM;
     farEndEvent = last;
@@ -323,7 +323,7 @@ export function defineSpan(t: AnalyzedTrace, opts: SpanOptions = {}): Span {
   }
   if (!(end.xM > start.xM + tolIn)) {
     if (opts.launchEnd === undefined && opts.receiveStart === undefined && opts.receiveCableM === undefined) {
-      throw new NoSpanError(`The last event on this trace is the end of the launch cable (${fm(start.xM)}): no fiber is seen past it to grade. If there is no launch cable, change the label of that event; if there is, check the connection there and shoot again with a longer range.`);
+      throw new NoSpanError(`The last event on this trace is the end of the launch cable (${fm(start.xM)}), and no end of the fiber was found after it, so there is no stretch of fiber to grade. If the plot shows where the fiber ends, add an event there; if that event is not the end of a launch cable, change its label. Otherwise shoot again with a longer range.`);
     }
     throw new SpanError(`The span end (${fm(end.xM)}) must come after the span start (${fm(start.xM)}): check the launch cable end and the receive cable start.`);
   }
