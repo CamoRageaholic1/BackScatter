@@ -1863,7 +1863,7 @@
   function isMarginal(f) { return !!(f && f.outcome === 'event_of_concern' && f.concern && f.concern.marginal && !f.concern.not_held); }
   // The OTDR marked the end and the trace does not show it: never said as an end that was seen, and its +/- means nothing.
   function markedOnly(f) { return !!f && typeof f.light_seen_to_past_launch_m === 'number'; }
-  function outcomeTitle(f) { return !f ? '' : f.outcome === 'end_of_fiber' && markedOnly(f) ? 'End marked by the OTDR' : isMarginal(f) ? 'Marginal event' : OUTCOME_TITLE[f.outcome] || 'The pick'; }
+  function outcomeTitle(f) { return !f ? '' : f.outcome === 'end_of_fiber' && markedOnly(f) ? 'End marked by the OTDR' : isMarginal(f) ? 'Marginal event' : f.outcome === 'reaches_expected' && seemsToReach(f) ? 'Seems to reach the expected length' + (f.type === 'end' ? '' : ', largest event') : OUTCOME_TITLE[f.outcome] || 'The pick'; }
   function outcomeShort(f) { return !f ? '' : f.outcome === 'end_of_fiber' && markedOnly(f) ? 'Marked end' : isMarginal(f) ? 'Marginal' : f.outcome === 'reaches_expected' && f.type !== 'end' ? 'Largest event' : f.outcome === 'reaches_expected' ? 'Far end' : OUTCOME_SHORT[f.outcome] || 'Pick'; }
   // A finding that sends someone to look at something (a break, a hand-marked fault, an event over or near a limit).
   function isProblem(f) { return !!f && (f.outcome === 'break' || f.outcome === 'marked_fault' || f.outcome === 'event_of_concern'); }
