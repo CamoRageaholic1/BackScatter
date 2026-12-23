@@ -116,6 +116,8 @@ const LIGHT_PAST = 'light-seen-past';
 const MAYBE_PAST = 'light-maybe-past';
 const NOT_LISTED = 'is not in the event list';
 const NO_LOSS = 'loss at this connector not measured';
+/** How the reason starts when a reflection inside the span has no loss reading. */
+const UNREAD_LOSS = 'The loss of the connector at ';
 
 /**
  * The event at the OTDR's end marker on a trace that does not confirm the end (GradeOptions.endUnconfirmed): very likely the
@@ -237,6 +239,11 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
         checks.push({ ...base, name: 'reflectance', value: null, limit: lim.value, unit: 'dB', pass: true, source: src(lim),
           why: `${where}: no measurable reflection (it reads non-reflective, as a good APC connector does), under the ${f1(lim.value)} dB ${label} limit.` });
       }
+    }
+    // (a listed reflection inside the span whose loss nobody read: within its reflectance limit it can still be a bad connector.
+    // Not the ends of the span, and not the event at the OTDR's end marker, which is judged on the light past it.)
+    if (position === 'inside' && (gAs === 'connector' || gAs === 'mechanical-splice') && e.lossDb === null && doubt === null && !e.flags.includes('otdr-end-marker') && e.type !== 'end') {
+      doubt = `${UNREAD_LOSS}${fm(e.xM)} (${e.id}) could not be measured: the trace beside it is too short or too noisy, or another reflection is too close. The fiber is not graded. Shoot again with a shorter pulse or from the far end, or measure the loss with cursors and add the event by hand.`;
     }
     eventGrades.push({ eventId: e.id, xM: e.xM, role: e.role ?? null, type: e.type, position, gradedAs: gAs, checks });
   };
@@ -431,7 +438,7 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
   return {
     profile: { id: profile.id, name: profile.name }, wavelengthNm: lam, fiberMode: mode, connectorKind: kindDefault,
     pass: pass && !undecided, ...(notGraded || undecided ? { notGraded: true as const } : {}), ...(undecided ? { endUnclear: true as const } : {}),
-    summary: undecided ? (doubt!.includes(NOT_LISTED) ? `NOT GRADED: a loss of about ${f1(u!.lossDb)} dB at ${fm(u!.xM)} ${NOT_LISTED}.` : doubt!.includes(NO_LOSS) ? `NOT GRADED: ${NO_LOSS}.` : 'NOT GRADED: the trace does not show whether the last event is the end of the fiber or a connector on it.') : summary,
+    summary: undecided ? (doubt!.includes(NOT_LISTED) ? `NOT GRADED: a loss of about ${f1(u!.lossDb)} dB at ${fm(u!.xM)} ${NOT_LISTED}.` : doubt!.startsWith(UNREAD_LOSS) ? `NOT GRADED: ${doubt!.split(': ')[0].replace(UNREAD_LOSS, 'the loss of the connector at ')}.` : doubt!.includes(NO_LOSS) ? `NOT GRADED: ${NO_LOSS}.` : 'NOT GRADED: the trace does not show whether the last event is the end of the fiber or a connector on it.') : summary,
     reasons: undecided ? [doubt!] : reasons, notes, checks, events: eventGrades, budget,
   };
 }
