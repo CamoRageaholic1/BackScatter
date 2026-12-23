@@ -84,6 +84,8 @@ export interface FiberReportInput {
   events: ReportEvent[];
   span?: { startM: number; endM: number; lengthM: number; lossDb: number | null; dbPerKm?: number | null };
   verdict?: { pass: boolean; reasons: string[] };
+  /** no verdict although a profile was applied: the grade's first reason (without it the report says that no profile was applied) */
+  notGraded?: string;
   notes?: string[];
   /** Display meters of the end of the launch cable (0 or absent: none detected). The events CSV adds a past-the-launch-cable distance column from it. */
   launchM?: number;
