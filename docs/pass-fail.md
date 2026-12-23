@@ -252,9 +252,17 @@ A grade is only as good as what the shot shows. Where a reading cannot be truste
 
 ## Known limits
 
+**A bad fiber can still read PASS in three cases.** All three were counted on simulated shots.
+
+- **A bad connector or splice shortly before the end of the fiber** (up to 50 m or 20 pulse widths before it). The fiber behind it is too short to read its loss, the strong reflection of the end covers it, or the OTDR's end mark on it is taken for the end. **[PLACEHOLDER 2.4.1: count from the candidate.]** What to do: shoot from the other end, where the event is far from the end, or use a shorter pulse.
+- **A bad connector 1 to 4 pulse widths after a splice that is in the event list.** The two are too close together to be read apart. **[PLACEHOLDER 2.4.1: count from the candidate.]** What to do: use a shorter pulse, and look at the plot just after every listed splice.
+- **No expected length was given, and a bad connector is taken for the end of the fiber.** The fiber is then graded only up to it. **[PLACEHOLDER 2.4.1: count from the candidate.]** What to do: always enter the expected length. The service then sees that the fiber should go on.
+
+Other limits:
+
 - Multimode: a loss of the fiber that reads below zero is not recognized as no measurement, so it can pass.
 - One-way traces: splice losses between dissimilar fibers read high or low (a gainer); grade those from the bidirectional average (the multi-trace module).
-- A record that ends before the trace comes down to the noise floor (the OTDR's range set shorter than the fiber) is recognized from its samples and reads cannot tell and `NOT GRADED` (or FAIL, when another check fails): never a pass, and never a break at the end of the record ([api.md](api.md) has the rule). The recognition has limits:
+- A record that ends before the trace comes down to the noise floor (the OTDR's range set shorter than the fiber) is recognized from its samples and reads cannot tell and `NOT GRADED`, or FAIL when another check fails ([api.md](api.md) has the rule). The recognition has limits:
   - A long pulse whose trace has already faded into noise by the end of its record is not a lit record, and it can still read as a break where it fades, though the fiber goes on. In simulated 10 us shots at 1310 nm of 120 and 160 km fibers with the range set to 100 to 140 km, 7 of 30 read as a break, all at low confidence; the other 23 read cannot tell.
   - **[PLACEHOLDER 2.4.1, splitters: a splitter close to the end of a lit record. The lead sends the final numbers after the fix. Do not release with this line.]**
 
