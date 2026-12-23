@@ -295,7 +295,7 @@ export async function gradeStored(s: StoredTrace, a: GradeArgs = {}): Promise<Gr
       g = { ...g, reasons: [...g.reasons, noEnd ?? farEndSentence(expectedM, seen, basis)].slice(0, 8) };
     }
     // (a break fails the fiber however noisy its losses read, and with no stretch found to grade)
-    if ((c !== 'reaches' && g.pass) || (c === 'break' && (!span || (g.notGraded && g.checks.some((k) => k.tooNoisy))))) {
+    if ((c !== 'reaches' && g.pass) || (c === 'break' && (!span || g.endUnclear || (g.notGraded && g.checks.some((k) => k.tooNoisy))))) {
       const end = lightEndOf(t);
       const seen = end ? fmtDist(seenToM(t, end) - launchM) : null;
       const basis = launchM > 0 ? ' past the end of the launch cable' : '';
@@ -304,7 +304,7 @@ export async function gradeStored(s: StoredTrace, a: GradeArgs = {}): Promise<Gr
         : `The fiber ends at ${seen}${basis}, short of its expected length (${fmtDist(expectedM)}${basis}): no continuity (break).`;
       g = c === 'cannot_tell'
         ? { ...g, pass: false, notGraded: true, summary: 'NOT GRADED: the far end is not confirmed on this trace.', reasons: [why, ...g.notes.filter((x) => x.startsWith(MARKED_END_NOTE))].slice(0, 8) }
-        : { ...g, pass: false, notGraded: undefined, summary: 'FAIL: the fiber ends short of its expected length (break).', reasons: [why, ...g.reasons].slice(0, 8) };
+        : { ...g, pass: false, notGraded: undefined, endUnclear: undefined, summary: 'FAIL: the fiber ends short of its expected length (break).', reasons: [why, ...g.reasons].slice(0, 8) };
     }
   } else if (recordEndsLit(t)) {
     // With no expected length, a record that ends before the trace reaches the noise floor shows no end of the fiber at

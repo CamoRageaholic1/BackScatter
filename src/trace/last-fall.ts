@@ -29,7 +29,7 @@ const FALL_MIN_SAMPLES = 24, SHORT_MIN_SAMPLES = 8, SHORT_FALL_DB = 3;
  * correlation is read on residuals held to three times the spread: a reflection in the window is not noise, and counted as
  * noise it would hide the fall right after the brightest ends.
  */
-function reading(y: ArrayLike<number>, a: number, b: number): { med: number; se: number } {
+export function reading(y: ArrayLike<number>, a: number, b: number): { med: number; se: number } {
   const s = stats(y, a, b), top = (3 * s.se * Math.sqrt(b - a)) / 1.2533;
   const e = Float64Array.from({ length: b - a }, (_, i) => Math.max(-top, Math.min(top, y[a + i] - s.med)));
   let c0 = 0, corr = 1;
@@ -168,7 +168,7 @@ function fallsAsFiber(s: FallSamples, first: number, end: number): boolean {
 
 /** The noise grows less than this many times over a fall: both sides of it are a floor. */
 const FLOOR_NOISE_RATIO = 1.5;
-const NOISE_SAMPLES = 256;
+export const NOISE_SAMPLES = 256;
 
 /**
  * Where a floor that ends at sample `end` starts, when the noise shows it is one, or null. Light near the floor gets noisier
@@ -198,7 +198,7 @@ function floorBefore(s: FallSamples, end: number, W: number, first: number): num
 }
 
 /** The noise of samples a to b: the median change over a pulse width, which the slope of the fiber hardly moves. */
-function noiseOf(y: ArrayLike<number>, a: number, b: number, W: number): number {
+export function noiseOf(y: ArrayLike<number>, a: number, b: number, W: number): number {
   const d: number[] = [];
   for (let i = a; i + W < b; i++) d.push(Math.abs(y[i + W] - y[i]));
   return d.length ? d.sort((p, q) => p - q)[d.length >> 1] : 0;
@@ -297,68 +297,4 @@ export function lastLightM(s: FallSamples, total: number): number | null {
   if (!half || !eighth) return null;
   const falls = (v: { dbKm: number; se: number }) => v.dbKm - 3 * v.se >= s.nominalDbKm / 2;
   return falls(half) && falls(eighth) && eighth.dbKm - 3 * eighth.se <= s.maxDbKm ? s.x0M + (n - 1) * s.dx : null;
-}
-
-/** Light past an event is at most this many times as noisy as the light before it, where no slope is shown. */
-const QUIET_RATIO = 2.5;
-/** The least the samples stand over the level before an event to show its reflection (dB). */
-const REFLECTION_SEEN_DB = 1;
-
-/**
- * The samples show an event at xM (display m) to be on the fiber and not its end: its reflection, and light past it. The
- * light is the caller's proof (provenM, display m), or a stretch after the event shown to fall as fiber does, on a record
- * that is lit to its end. More than max(4 pulse widths, 50 m) past the event: nearer, the marker can just be a little off.
- */
-export function onTheFiber(s: FallSamples, xM: number, provenM: number | null): boolean {
-  const y = s.trace, W = Math.max(1, Math.round(s.pulseWidthM / s.dx)), k = Math.round((xM - s.x0M) / s.dx), w = Math.max(16, 4 * W);
-  const past = k + Math.max(4 * W, Math.ceil(50 / s.dx));
-  if (k - 2 * W - w < 5 || past >= s.n) return false;
-  const before = reading(y, k - 2 * W - w, k - 2 * W);
-  let top = -Infinity;
-  // (the middle of three: one noisy sample is no reflection)
-  for (let i = k - W; i + 2 < Math.min(s.n, k + 2 * W + 3); i++) top = Math.max(top, Math.min(Math.max(y[i], y[i + 1]), Math.max(y[i + 1], y[i + 2]), Math.max(y[i], y[i + 2])));
-  if (top - before.med < Math.max(REFLECTION_SEEN_DB, 4 * noiseOf(y, k - 2 * W - w, k - 2 * W, W))) return false;
-  if (provenM !== null && provenM > s.x0M + past * s.dx && noTail(s, past, Math.min(s.n, Math.round((provenM - s.x0M) / s.dx)))) return true;
-  const noise = noiseOf(y, k - 2 * W - w, k - 2 * W, W), after = Math.min(s.n, past + Math.max(w, NOISE_SAMPLES)), own = noiseOf(y, k + 4 * W, after, W);
-  // (as quiet as the fiber before the event: a floor less than 3 dB under light is several times as noisy as it)
-  const quiet = own <= QUIET_RATIO * noise;
-  if (provenM === null) {
-    if (quiet && after - k - 4 * W >= W + 8 && before.med - reading(y, k + 4 * W, after).med < 3 && level(s, k + 4 * W, after)) return true;
-    // (from the end of the record back: another event on the way can break the straight line)
-    for (let end = s.n; end - 16 > past; end = past + ((end - past) >> 1)) if (fallsAsFiber(s, past, end)) return true;
-  } else if (quiet && fallsAsFiber(s, past, s.n)) return true;
-  return quietThenNoisy(s, k + 4 * W, past + w, before.med, noise, W);
-}
-
-/** Samples a to b fall no more from their first half to their second than fiber does: a reflection's tail falls faster. */
-function level(s: FallSamples, a: number, b: number): boolean {
-  const mid = (a + b) >> 1;
-  return Math.abs(reading(s.trace, a, mid).med - reading(s.trace, mid, b).med) < 0.2 + (s.maxDbKm * (b - a) * s.dx) / 2000;
-}
-
-/**
- * Some stretch of samples a to b falls no faster than fiber can. After a strong end reflection a real receiver recovers over
- * hundreds of meters, smoothly, at 3 dB/km and more (the example files of four instruments): light to the eye, and none.
- */
-function noTail(s: FallSamples, a: number, b: number): boolean {
-  for (let parts = 1; parts <= 8; parts *= 2) for (let i = 0; i < parts; i++) {
-    const p = a + Math.floor(((b - a) * i) / parts), q = a + Math.floor(((b - a) * (i + 1)) / parts), v = slopeOf(s, p, q);
-    if (v && v.dbKm + 2 * v.se * smoothing(s, p, q, v.dbKm) <= s.maxDbKm) return true;
-  }
-  return b - a < 64 && level(s, a, b);
-}
-
-/**
- * A stretch too short to show its slope is still light when it is level, no higher than the fiber before the event and
- * about as quiet, and the record ends in a floor lower and far noisier than it: a floor does not get noisier by falling. A
- * reflection's tail is not level.
- */
-function quietThenNoisy(s: FallSamples, a: number, b: number, before: number, noise: number, W: number): boolean {
-  const y = s.trace, w = Math.max(64, 4 * W);
-  if (b + w > s.n || b - a < 32) return false;
-  const p = reading(y, a, b).med, own = noiseOf(y, a, b, W);
-  if (p > before + 0.5 || !level(s, a, b) || !(own > 0)) return false;
-  // (light 5 dB lower on the display is 10 times as noisy)
-  if (own > 3 * noise * 10 ** (Math.max(0, before - p) / 5)) return false;
-  return p - reading(y, s.n - w, s.n).med >= 2 && noiseOf(y, s.n - w, s.n, W) > 5 * own;
 }
