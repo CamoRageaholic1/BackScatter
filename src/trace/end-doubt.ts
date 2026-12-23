@@ -5,6 +5,7 @@
  */
 import { fallsAsFiber, lastFallM, reading, slopeOf, smoothing, STEP_SIDE_SAMPLES, type FallSamples } from './last-fall.js';
 import { shownFlat } from './last-run-floor.js';
+import { slidingWindow } from './sliding-window.js';
 
 export type EndDoubt = 'record-stops-at-end' | 'no-fall-at-end' | 'falls-again-past-end' | 'fiber-goes-on-past-end' | 'record-ends-in-tail';
 
@@ -149,7 +150,9 @@ export function clearOfRiseM(s: { y: ArrayLike<number>; dx: number; x0: number }
   if (from < 0 || a >= b) return xM;
   // (the scatter from sample to sample, so that a slope or a step does not count as noise)
   const steps = Float64Array.from({ length: a - from }, (_, i) => Math.abs(s.y[from + i + 1] - s.y[from + i])).sort(), over = Math.max(0.3, (6 * 1.4826 * steps[steps.length >> 1]) / Math.SQRT2);
-  const up = (i: number) => { const ref = medianOf(s.y, i - w, i) + over; return s.y[i] > ref && s.y[i + 1] > ref; };
+  // (w is even)
+  const win = slidingWindow(s.y), h = w >> 1;
+  const up = (i: number) => { const ref = (win.kth(i - w, i, h - 1) + win.kth(i - w, i, h)) / 2 + over; return s.y[i] > ref && s.y[i + 1] > ref; };
   // (from half a pulse width past the event: placed at the foot of its own rise, that rise is the nearest)
   let i = Math.min(b + (W >> 1) + 1, s.y.length - 2);
   while (i >= a && !up(i)) i--;
@@ -240,7 +243,8 @@ function offLine(s: FallSamples, a: number, start: number, end: number, h: numbe
   const flat = Float64Array.from({ length: end - a }, (_, i) => s.trace[a + i] + (s.nominalDbKm / 1000) * s.dx * i);
   const line = reading(flat, 0, start - a), off = 4 * line.se * Math.sqrt(1 + (start - a) / h);
   if (off > 1) return 'hidden';
-  for (let u = start - a; u + h <= end - a; u++) if (Math.abs(medianOf(flat, u, u + h) - line.med) > Math.max(0.3, off)) return a + u;
+  const win = slidingWindow(flat), m = h >> 1, median = (u: number) => (h % 2 ? win.kth(u, u + h, m) : (win.kth(u, u + h, m - 1) + win.kth(u, u + h, m)) / 2);
+  for (let u = start - a; u + h <= end - a; u++) if (Math.abs(median(u) - line.med) > Math.max(0.3, off)) return a + u;
   return 'on';
 }
 
