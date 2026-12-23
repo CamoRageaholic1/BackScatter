@@ -396,16 +396,18 @@ export function noEventSeen(t: AnalyzedTrace): boolean {
 }
 
 /** What to do about a trace with no event: the shot and the connection at the OTDR, never a place along the fiber. */
-export function noEventSteps(t: AnalyzedTrace): string[] {
+export function noEventSteps(t: AnalyzedTrace, reachesM: number | null = null): string[] {
   const port = 'Check the connection at the OTDR: clean and scope the port and the patch cord, and try another patch cord.';
-  const shot = 'Shoot again with the range set to 1.5 to 2 times the fiber length, and with a longer pulse or more averaging.';
+  // (a fiber shown to reach its expected length, on a record that already runs well past it: the range is not what is missing)
+  const covered = reachesM !== null && lastSampleOf(t) >= 1.5 * (launchOf(t) + reachesM);
+  const shot = covered ? 'Shoot again with more averaging, or from the other end.' : 'Shoot again with the range set to 1.5 to 2 times the fiber length, and with a longer pulse or more averaging.';
   return t.darkFromPort ? [port, shot, 'Shoot the fiber from the far end too: light from there shows whether the fiber is whole up to this port.']
     : ['If the plot shows an event or the end of the fiber, add an event there by hand; if the fiber ends there, label it as the far end of the fiber too. The answer and the grade then use it.', shot, port];
 }
 
 /** The answer on a trace with no event, in one or two sentences: the one wording every output uses. */
 export function noEventText(t: AnalyzedTrace, reachesM: number | null): string {
-  if (reachesM !== null) return `No event found: the fiber reaches its expected length (${fmtDist(reachesM, true)}), and no splice, connector or break shows on the way.`;
+  if (reachesM !== null) return `No event found: the light reaches the expected length (${fmtDist(reachesM, true)}), but the analysis placed no event on this trace, so no splice or connector was checked. Look at the plot.`;
   return t.darkFromPort
     ? 'No event found, and no light is seen past the OTDR port. A bad or unmated patch cord, a break right at the port, or a pulse too weak for this fiber look the same on this trace, so it cannot tell which.'
     : 'No event found: the analysis placed no splice, connector, break or end of the fiber on this trace, so it cannot tell whether the fiber is good. If the recording stops just after the end of the fiber, set the range to 1.5 to 2 times the length.';
@@ -596,7 +598,10 @@ function launchWarning(stored: StoredTrace): string | null {
  */
 export function nextStepsFor(f: Pick<FaultFinding, 'stored' | 'point' | 'fault' | 'quality' | 'expectedLengthM' | 'confidence' | 'outcome'>, lowSignal = false, gainer = false, unresolved = false, noEnd = false, shortRecord = false, doubted = false): string[] {
   const e = f.point.event;
-  if (f.outcome === 'no_event') return noEventSteps(f.stored.trace);
+  if (f.outcome === 'no_event') {
+    const t = f.stored.trace, len = f.expectedLengthM;
+    return noEventSteps(t, len !== null && continuityAt(t, launchOf(t) + len) === 'reaches' ? len : null);
+  }
   const past = fmtDist(f.point.pastLaunchM, true);
   const pm = fmtDist(f.point.plusMinusM);
   // With no launch cable there is one plain number: no basis label.

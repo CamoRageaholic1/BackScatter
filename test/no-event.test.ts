@@ -158,6 +158,15 @@ describe('no event past the OTDR port', () => {
       }
     } finally { await mock.close(); }
   });
+  it('light seen to the expected length: only that is said, nothing was checked, and no longer range where it is long enough', async () => {
+    for (const [len, covered] of [[4900, false], [3300, true]] as const) {
+      const a = (await post('/v1/ask', { trace_id: lit, expected_length_m: len, deterministic_only: true })).json();
+      assert.deepEqual([a.outcome, a.continuity, a.finding, a.grade?.pass ?? false], ['no_event', 'reaches', null, false], a.headline);
+      assert.match(a.headline, /the light reaches the expected length .* no splice or connector was checked\. Look at the plot\./);
+      assert.doesNotMatch(JSON.stringify(a), /shows on the way|No break found/);
+      assert.equal(/1\.5 to 2 times/.test(a.nextSteps.join(' ')), !covered, a.nextSteps.join(' '));
+    }
+  });
   it('an event added by hand is then the answer', async () => {
     const r = await post(`/v1/traces/${lit}/events`, { x_m: 2500 });
     assert.ok(r.statusCode === 200 || r.statusCode === 201, r.body);
