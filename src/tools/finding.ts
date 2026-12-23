@@ -420,7 +420,7 @@ export function noEventSteps(t: AnalyzedTrace, reachesM: number | null = null): 
   const covered = reachesM !== null && lastSampleOf(t) >= 1.5 * (launchOf(t) + reachesM);
   const shot = covered ? 'Shoot again with more averaging, or from the other end.' : 'Shoot again with the range set to 1.5 to 2 times the fiber length, and with a longer pulse or more averaging.';
   return t.darkFromPort ? [port, shot, 'Shoot the fiber from the far end too: light from there shows whether the fiber is whole up to this port.']
-    : ['If the plot shows an event or the end of the fiber, add an event there by hand; if the fiber ends there, label it as the far end of the fiber too. The answer and the grade then use it.', shot, port];
+    : ['If the plot shows an event or the end of the fiber, add an event there by hand; if the fiber ends there, enter the expected length first (if it is not given yet), then label it as the far end of the fiber too. The answer and the grade then use it.', shot, port];
 }
 
 /** The answer on a trace with no event, in one or two sentences: the one wording every output uses. */

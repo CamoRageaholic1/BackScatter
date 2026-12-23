@@ -249,7 +249,7 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
     // (a reflection further on that proves light, the one reaching rests on: light got past this event)
     const reflectedPast = (t.lightReflectedAtM ?? -Infinity) > e.xM + W;
     const ownEnd = !e.role && !reflectedPast && !e.flags.includes(LIGHT_PAST) && openTail !== undefined && e.xM >= openTail.fromM - 2 * W, atEnd = ownEnd && e.xM <= openTail!.fromM + 2 * W;
-    const OWN_END = `The trace past it can be the instrument recovering from this reflection, so it is ${OPEN_END} and not a connector: it is not failed. Shoot again with a longer range (1.5 to 2 times the fiber length), or label it as the end.`;
+    const OWN_END = `The trace past it can be the instrument recovering from this reflection, so it is ${OPEN_END} and not a connector: it is not failed. Enter the expected length first (if it is not given yet), then label it as the end if the fiber ends there; or shoot again with a longer range (1.5 to 2 times the fiber length).`;
     const IN_TAIL = `The trace past ${fm(openTail?.fromM ?? 0)} can be the instrument recovering from the reflection there and not fiber, so this is not failed. Shoot again with a longer range (1.5 to 2 times the fiber length).`;
     const checks: Check[] = [];
     const where = `${e.id} at ${fm(e.xM)}`;
@@ -353,7 +353,7 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
     } else note('No receive cable: the last connector is not graded.');
     const lim = last ? rv[opts.connectorKindByEvent?.[last.id] ?? kindDefault].value : 0;
     if (last && last.role !== 'end' && last.flags.includes(MAYBE_PAST) && (last.saturated || (last.reflDb !== null && last.reflDb > lim))) {
-      doubt = `The trace goes on past ${fm(last.xM)} (${last.id}) in a way that can be fiber or the instrument's own recovery after an open end. As a connector it would be over the ${f1(lim)} dB reflectance limit${last.reflDb !== null ? ` (${f1(last.reflDb)} dB)` : ''}, so the fiber is not graded. If the fiber ends there, label the event as the end; if not, shoot again with a longer range or from the far end.`;
+      doubt = `The trace goes on past ${fm(last.xM)} (${last.id}) in a way that can be fiber or the instrument's own recovery after an open end. As a connector it would be over the ${f1(lim)} dB reflectance limit${last.reflDb !== null ? ` (${f1(last.reflDb)} dB)` : ''}, so the fiber is not graded. Enter the expected length first (if it is not given yet); if the fiber ends there, then label it as the end, and if not, shoot again with a longer range or from the far end.`;
     }
   }
 
