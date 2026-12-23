@@ -5,6 +5,7 @@
 import type { EventRole } from '../contract.js';
 import { ROLE_LABEL } from '../trace/labels.js';
 import { CONTENT_W, INK, PAGE, Pdf } from './pdf.js';
+import { eventResult } from './row-result.js';
 import { drawTrace, PLOT_EXTRA, type PlotMarker } from './trace-plot.js';
 import { DIG_SAFE_LINE, fmt, fmtDate, fmtDist, fmtNm, fmtTrim, fmtU, inUnit, num, pdfText, reportDate, unitSym } from './text.js';
 import type { FiberReportInput, ReportCheck, ReportEvent, ReportJob } from './types.js';
@@ -26,20 +27,22 @@ interface Row {
   att: number | null;
   checks: Array<{ text: string; pass: boolean | null }>;
   pass: boolean | null;
+  /** not graded, said in words (a row without checks has a dash) */
+  open: boolean;
   fault: boolean;
   labeled: boolean;
 }
 
 const COLS = [
-  { key: 'id', label: 'Event', w: 44 },
+  { key: 'id', label: 'Event', w: 40 },
   { key: 'src', label: 'Source', w: 32 },
   { key: 'type', label: 'Type / role', w: 122 },
-  { key: 'x', label: 'Distance (m)', w: 52, right: true },
+  { key: 'x', label: 'Distance (m)', w: 50, right: true },
   { key: 'loss', label: 'Loss (dB)', w: 38, right: true },
   { key: 'refl', label: 'Refl. (dB)', w: 40, right: true },
   { key: 'att', label: 'dB/km', w: 34, right: true },
-  { key: 'checks', label: 'Checks', w: 132 },
-  { key: 'res', label: 'Result', w: 46 },
+  { key: 'checks', label: 'Checks', w: 142 },
+  { key: 'res', label: 'Result', w: 42 },
 ] as const;
 
 export function cleanJob(j: ReportJob | undefined): Required<ReportJob> {
@@ -74,8 +77,7 @@ function rowOf(e: ReportEvent, faultId: string | null): Row {
   const flags = Array.isArray(e?.flags) ? e.flags : [];
   const role = roleText(e?.role);
   const checks = (Array.isArray(e?.checks) ? e.checks : []).slice(0, MAX_CHECKS).map((c) => ({ text: checkText(c), pass: c?.pass === true ? true : c?.pass === false ? false : null }));
-  let pass: boolean | null = e?.pass === true ? true : e?.pass === false ? false : null;
-  if (pass === null && checks.length && checks.some((c) => c.pass !== null)) pass = checks.every((c) => c.pass !== false);
+  const res = eventResult(e);
   const typeLine = (pdfText(e?.type, 24) || 'event') + (flags.includes('saturated') ? ' (sat)' : '');
   let roleLine: string | null = null;
   if (src === 'hand') roleLine = role ? `${role}, added by hand` : 'added by hand';
@@ -85,7 +87,7 @@ function rowOf(e: ReportEvent, faultId: string | null): Row {
   return {
     id, x: num(e?.xM), typeLine, roleLine, source: src,
     loss: num(e?.lossDb), refl: num(e?.reflDb), att: num(e?.attBeforeDbPerKm),
-    checks, pass,
+    checks, pass: res === 'pass' ? true : res === 'fail' ? false : null, open: res === 'not graded',
     fault: (faultId !== null && e?.id === faultId) || e?.role === ('fault' as EventRole),
     labeled: !!role,
   };
@@ -240,6 +242,12 @@ export function bullets(pdf: Pdf, items: string[], size = 9): void {
   }
 }
 
+/** A check on one line, or its result on a line of its own where the column is too narrow. */
+function checkLinesOf(pdf: Pdf, text: string, w: number, bold: boolean): string[] {
+  const st = { size: 7.5, bold }, cut = text.lastIndexOf(': ') + 1;
+  return pdf.width(text, st) <= w || !cut ? pdf.wrap(text, w, st) : [...pdf.wrap(text.slice(0, cut), w, st), ...pdf.wrap(text.slice(cut + 1), w, st)];
+}
+
 function eventTable(pdf: Pdf, rows: Row[], notShown: number): void {
   pdf.heading('Events', 60);
   const head = () => {
@@ -259,9 +267,10 @@ function eventTable(pdf: Pdf, rows: Row[], notShown: number): void {
   }
   head();
   const lh = 8.8;
-  const typeW = COLS[2].w - 6;
+  const typeW = COLS[2].w - 6, checksW = COLS[7].w - 6;
   for (const r of rows) {
-    const checkLines = r.checks.length ? r.checks : [{ text: '-', pass: null }];
+    // (written out in full: the result decides, so it is never cut)
+    const checkLines = r.checks.length ? r.checks.flatMap((c) => checkLinesOf(pdf, c.text, checksW, c.pass === false).map((text) => ({ text, pass: c.pass }))) : [{ text: '-', pass: null }];
     // the role on the type's line when both fit, else on a line of its own
     const typeHead = r.roleLine ? r.typeLine + ' / ' : r.typeLine;
     const oneLine = !r.roleLine || pdf.width(typeHead, { size: 7.5 }) + pdf.width(r.roleLine, { size: 7.5, italic: true }) <= typeW;
@@ -297,7 +306,7 @@ function eventTable(pdf: Pdf, rows: Row[], notShown: number): void {
     put(6, fmt(r.att, 3)); x += COLS[6].w;
     checkLines.forEach((c, i) => put(7, c.text, { bold: c.pass === false }, i * lh));
     x += COLS[7].w;
-    pdf.result(r.pass, x + 3, y, 7.5);
+    if (r.open) pdf.text('not graded', x + 3, y, { size: 7.5 }); else pdf.result(r.pass, x + 3, y, 7.5);
     pdf.rule(y + h - 1.5, PAGE.left, PAGE.right, INK.grid, 0.3);
     pdf.y += h;
   }

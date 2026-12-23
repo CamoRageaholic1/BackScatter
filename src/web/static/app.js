@@ -1609,13 +1609,19 @@
     return null;
   }
   function gradeNow() { return state.grade && state.grade.trace_id === state.traceId ? state.grade : null; }
+  // What an event row says: PASS only when every check of it was graded and passed; one FAIL makes it FAIL; else not graded.
+  // The same rule as rowResult in src/report/row-result.ts (the PDF and the CSV); test/row-result.test.ts holds the two together.
+  function rowResult(checks) {
+    if (!checks.length) return null;
+    if (checks.some(function (c) { return c.pass === false; })) return 'fail';
+    return checks.every(function (c) { return c.pass === true; }) ? 'pass' : 'not graded';
+  }
   function gradeMarks() {
     var out = {}, g = gradeNow();
     if (!g) return out;
     (g.grade.events || []).forEach(function (eg) {
-      var graded = eg.checks.filter(function (c) { return c.pass !== null; });
-      var failed = graded.filter(function (c) { return c.pass === false; });
-      out[eg.eventId] = { pass: graded.length ? !failed.length : null, why: (failed.length ? failed : eg.checks).map(function (c) { return c.why; }).join(' '), as: eg.gradedAs };
+      var failed = eg.checks.filter(function (c) { return c.pass === false; }), res = rowResult(eg.checks);
+      out[eg.eventId] = { pass: res === 'pass' ? true : res === 'fail' ? false : null, why: (failed.length ? failed : eg.checks).map(function (c) { return c.why; }).join(' '), as: eg.gradedAs };
     });
     return out;
   }
@@ -1645,7 +1651,7 @@
     evs.forEach(function (e) {
       var lab = labelOf(e.id), mk = marks[e.id], man = e.source === 'manual';
       var engType = lab ? lab.engineType : e.type;
-      var said = dispId(e.id) + ', ' + (e.role ? ROLE_WORD[e.role] + ' (labeled by hand; detected as ' + detectedWord(engType).toLowerCase() + ')' : detectedWord(engType)) + ' at ' + D(e.xM) + ' from the OTDR port' + (e.id === fid ? ', ' + outcomeShort(state.finding).toLowerCase() + ' (the fault finding)' : '') + (mk && mk.pass !== null ? ', result ' + (mk.pass ? 'pass' : 'fail') : '');
+      var said = dispId(e.id) + ', ' + (e.role ? ROLE_WORD[e.role] + ' (labeled by hand; detected as ' + detectedWord(engType).toLowerCase() + ')' : detectedWord(engType)) + ' at ' + D(e.xM) + ' from the OTDR port' + (e.id === fid ? ', ' + outcomeShort(state.finding).toLowerCase() + ' (the fault finding)' : '') + (mk ? ', result ' + (mk.pass === null ? 'not graded' : mk.pass ? 'pass' : 'fail') : '');
       var rowTab = e.id === rov ? '0' : '-1';
       var tr = h('tr', { tabindex: rowTab, 'data-id': e.id, 'data-ev': e.id, 'data-k': 'row', class: [e.id === fid && isProblem(state.finding) ? 'is-fault' : '', e.id === state.selEvent ? 'is-sel' : '', e.role === 'ghost' ? 'is-ghost' : '', e.id === state.flashEvent ? 'is-new' : ''].join(' ').trim() || null, 'aria-label': said });
       var cellRole = h('td', { class: 'c-role' });

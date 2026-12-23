@@ -11,6 +11,7 @@
  * length capped) and guarded. OWASP notes that no CSV escaping is safe in every spreadsheet: treat
  * the file as data.
  */
+import { eventResult } from './row-result.js';
 import { fmt as fmtHuman, inUnit, num, plain, unitSym } from './text.js';
 import type { CableReportInput, FiberReportInput, ReportCheck } from './types.js';
 
@@ -95,14 +96,13 @@ export function eventsCsv(input: FiberReportInput, opts: { bom?: boolean } = {})
   const launchM = num(inp.launchM) ?? 0;
   const rows: CsvCell[][] = events.map((e) => {
     const checks = Array.isArray(e.checks) ? e.checks : [];
-    let pass: boolean | null = e.pass === true ? true : e.pass === false ? false : null;
-    if (pass === null && checks.some((c) => c?.pass === true || c?.pass === false)) pass = checks.every((c) => c?.pass !== false);
+    const res = eventResult(e);
     const src = e.source === 'sor' ? 'otdr' : e.source === 'engine' ? 'engine' : 'hand';
     return [
       f.name, f.cableId, f.fiberId, n(f.wavelengthNm, 0), e.id, src, e.type, e.role ?? '',
       src === 'hand' ? 'added' : e.role ? 'labeled' : '',
       n(inUnit(e.xM), 2), n(e.lossDb, 3), n(e.reflDb, 2), n(e.attBeforeDbPerKm, 3),
-      checksText(checks), checks.filter((c) => c?.pass === false).map((c) => plain(c?.name, 24)).join('; '), passText(pass),
+      checksText(checks), checks.filter((c) => c?.pass === false).map((c) => plain(c?.name, 24)).join('; '), passText(res === 'pass' ? true : res === 'fail' ? false : null),
       launchM > 0 && num(e.xM) !== null ? n(inUnit((e.xM as number) - launchM), 2) : null,
       n(inUnit(e.rangeFromM), 2), n(inUnit(e.rangeToM), 2),
     ];

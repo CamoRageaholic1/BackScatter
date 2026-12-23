@@ -577,12 +577,10 @@ function reportEvents(t: AnalyzedTrace, g: GradeResult | null): ReportEvent[] {
     .map((e) => {
       const eg = byId.get(e.id);
       const checks = eg?.checks.map((c) => ({ name: c.name, value: c.value, limit: c.limit, unit: c.unit, pass: c.pass })) ?? undefined;
-      const graded = checks?.filter((c) => c.pass !== null) ?? [];
       return {
         id: e.id, xM: e.xM, type: e.type, role: e.role ?? null, lossDb: e.lossDb, reflDb: e.reflDb, attBeforeDbPerKm: e.attBeforeDbPerKm,
         source: e.source, flags: e.flags,
         ...(checks ? { checks } : {}),
-        ...(graded.length ? { pass: graded.every((c) => c.pass === true) } : {}),
       };
     });
 }

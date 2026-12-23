@@ -120,7 +120,7 @@ One row per event, sorted by distance. Columns:
 - `source`: `otdr`, `engine` or `hand`.
 - `marked_by_hand`: `added` for a hand-added event, `labeled` for a labeled one, otherwise empty.
 - `checks`: each check as text (for example `event loss 0.450 dB limit 0.300 fail`), separated by `; `.
-- `result`: `pass`, `fail`, or empty (not graded).
+- `result`: `pass`, `fail`, or empty (not graded). `pass` only when every check of the row was graded and passed; one failed check makes it `fail`. Otherwise it is empty, and `checks` says which one was not graded (over its limit but not certain, never read, or read as a gain). The PDF and the page say "not graded" there.
 
 ## Cable table (CSV)
 
