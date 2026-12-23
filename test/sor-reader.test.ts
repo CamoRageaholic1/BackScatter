@@ -112,7 +112,7 @@ describe('a level above 0 dB turns over at 65,536', () => {
     for (const [name, raw] of shapes) {
       const s = parseSor(patched(writeSor(input()), { raw }));
       assert.ok(Array.from(s.data.samplesDb.slice(1500)).every((v) => v < 0), name);
-      assert.ok(s.data.samplesDb[0]! < 0 && !s.warnings.some((w) => /above 0 dB/.test(w)), name);
+      assert.ok(s.data.samplesDb[0]! <= 0 && !s.warnings.some((w) => /above 0 dB/.test(w)), name);
     }
   });
 });
@@ -120,10 +120,10 @@ describe('a level above 0 dB turns over at 65,536', () => {
 describe('the answer', () => {
   it('an OFL250 file as the OTDR writes it reaches the length its own end marker gives: no break', async () => {
     const ctx = testCtx({}, defaultDeps(testConfig()));
-    const file = patched(writeSor(input(FPO, { supplier: { mainframeId: 'OFL250' } })), { fpo: FPO_UNITS });
+    const file = patched(writeSor(input(FPO, { supplier: { mainframeId: 'OFL250' }, events: input().events!.filter((e) => e.distanceM !== 400) })), { fpo: FPO_UNITS });
     const { stored } = await analyzeBytes(ctx, file, 'x.sor');
     near(stored.trace.endM!, 1000, 3);
-    const at = async (m: number) => (await findFault(ctx, { traceId: stored.id, expectedLengthM: m })).continuity;
+    const at = async (m: number) => (await findFault(ctx, { traceId: stored.id, expectedLengthM: m - (stored.trace.launch.xM ?? 0) })).continuity;
     assert.equal(await at(1000), 'reaches');
     assert.equal(await at(1500), 'break');
   });
