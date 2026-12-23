@@ -5,8 +5,8 @@
  * grades PASS; a row that moves either way, better or worse, fails its test, so a later fix is noticed and this list
  * is updated. No other cell's judge changes and nothing is skipped (test/end-grid.test.ts).
  *
- * - 25 full-grid cells and sweep 13 and 115: healthy fibers past a lossy connector (and an APC far end behind a 1:64
- *   splitter) that the shot cannot prove reaching, plus two broken cells (a 3 dB -45 dB connector 3 W before a -45 dB
+ * - 24 full-grid cells and sweep 13 and 115: healthy fibers past a lossy connector that the shot cannot prove reaching
+ *   (an APC far end behind a 1:64 splitter was one, and reads reaches since the last fall counts as proof, 2026-12-22), plus two broken cells (a 3 dB -45 dB connector 3 W before a -45 dB
  *   break at 100 ns) that read cannot tell; the 27 red rows of rounds eleven to thirteen. Round fifteen (David,
  *   2026-11-29): the cell with the table end 4.5 W past reads reaches with grade FAIL, 47.6 m short and inside the
  *   allowance, since the walk-back reads the weak connector before the break.
@@ -37,7 +37,6 @@ export interface KnownResult {
 
 /** End-grid cells and sweep cases (by name). */
 export const KNOWN_GRID_ROWS: ReadonlyMap<string, KnownResult> = new Map<string, KnownResult>([
-  ["healthy APC far end behind a 1:64 splitter, 1000 ns", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
   ["connector: 3 dB -25 dB at 3000 m, 1000 ns, 1 W (102 m) of fiber to a -14.7 dB far end", { cls: 'cannot', grade: 'none', conf: 'low' }],
   ["connector: 3 dB -25 dB at 3000 m, 1000 ns, 3 W (306 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
   ["connector: 3 dB -25 dB at 3000 m, 1000 ns, 4 W (408 m) of fiber to a -60 dB far end", { cls: 'cannot', grade: 'FAIL', conf: 'low' }],
