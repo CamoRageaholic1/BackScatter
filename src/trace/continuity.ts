@@ -422,6 +422,6 @@ export function shortWithinRecords(t: AnalyzedTrace, expectedEndM: number): { sh
 export function endNotShown(t: AnalyzedTrace): boolean {
   if (t.events.some(isSplitter)) return false;
   const end = lightEndOf(t);
-  if (t.endM === null || !end) return true;
+  if (t.endM === null || !end || t.reflectionPastEndM !== undefined) return true;
   return endDoubtOf(t, end, null) !== null || continuityOf(t, seenToM(t, end)) !== 'reaches';
 }

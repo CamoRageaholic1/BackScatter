@@ -123,6 +123,8 @@ export interface AnalyzedTrace {
   darkFromPort?: true;
   /** the largest drop in the samples between two events that no event explains (src/trace/unlisted-loss.ts), display m */
   unlistedLoss?: { xM: number; lossDb: number; seDb: number };
+  /** a reflection past the end of the light that is no echo (display m): the light got past what was taken for the end (src/trace/unlisted-reflection.ts) */
+  reflectionPastEndM?: number;
   /** the strongest reflection in the samples that no event stands for (src/trace/unlisted-reflection.ts), display m; saturated: at least this strong */
   unlistedReflection?: { xM: number; reflDb: number; saturated?: true };
   /** Why the end of the light at endM (display m) is no proof of a break (src/trace/end-doubt.ts); left out when nothing speaks against it. */

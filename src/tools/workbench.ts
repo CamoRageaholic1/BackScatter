@@ -321,7 +321,9 @@ export async function gradeStored(s: StoredTrace, a: GradeArgs = {}): Promise<Gr
   } else if (g.pass && span?.end.source === 'far-end' && endNotShown(t)) {
     // With no expected length nothing says where the fiber should end, so the trace has to: an end that the rules for an
     // expected length would not accept (none found, doubted by the samples, or past the proof of light) carries no PASS. A fiber with a splitter is left as it is.
-    const why = 'The trace does not show where the fiber ends, so what is graded may not be the whole fiber: it is not graded. Enter the expected length, and shoot again with a longer range or more averaging if the end is still not shown.';
+    const past = t.reflectionPastEndM;
+    const why = past !== undefined ? `The trace shows a reflection at ${fmtDist(past - launchOf(t))}${launchOf(t) > 0 ? ' past the end of the launch cable' : ''}, past the place taken for the end of the fiber: light gets past it, so that place can be a connector and not the end. It is not graded. Enter the expected length, or add the event by hand at the real end and label it as the end.`
+      : 'The trace does not show where the fiber ends, so what is graded may not be the whole fiber: it is not graded. Enter the expected length, and shoot again with a longer range or more averaging if the end is still not shown.';
     g = { ...g, continuity: 'cannot_tell', pass: false, notGraded: true, summary: 'NOT GRADED: the trace does not show where the fiber ends.', reasons: [why] };
   }
   const findings = shotQuality(t, s.sor, { ...(span ? { span } : {}), ...(a.group_index !== undefined ? { cableGroupIndex: a.group_index } : {}) });
