@@ -36,7 +36,7 @@ describe('a reflection the receiver may be recovering from', () => {
   it('is not failed: NOT GRADED, and the reason says why and what to do', () => {
     const g = at(bad(), { fromM: 4800 });
     assert.deepEqual([g.pass, g.notGraded], [false, true], g.summary);
-    assert.match(g.reasons.join(' '), /very likely the open end of the fiber and not a connector.*longer range|very likely the open end of the fiber and not a connector.*label it as the end/s);
+    assert.match(g.reasons.join(' '), /very likely the open end of the fiber and not a connector: it is not failed\. Enter the expected length first .*, then label it as the end if the fiber ends there; or shoot again with a longer range/s);
   });
   it('an event further on in the recovery is not failed either', () => assert.equal(at(bad(), { fromM: 4700 }).notGraded, true));
   it('a reflection proven past it is light that got past it: not the open end, and it stays a FAIL', () => {

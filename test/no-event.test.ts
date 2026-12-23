@@ -77,7 +77,7 @@ describe('no event past the OTDR port', () => {
       assert.match(a.nextSteps.join(' '), /longer pulse or more averaging/);
       assert.match(a.nextSteps[which === 'dark' ? 0 : 2], /connection at the OTDR/);
       if (which === 'lit') assert.match(a.headline, /If the recording stops just after the end of the fiber, set the range to 1\.5 to 2 times the length/);
-      if (which === 'lit') assert.match(a.nextSteps.join(' '), /add an event there by hand; if the fiber ends there, label it as the far end/);
+      if (which === 'lit') assert.match(a.nextSteps.join(' '), /add an event there by hand; if the fiber ends there, enter the expected length first \(if it is not given yet\), then label it as the far end/);
     });
   }
   it('MCP: find_fault has no finding to report, and analyze_trace names no fault', async () => {
@@ -155,7 +155,7 @@ describe('no event past the OTDR port', () => {
         const r = await runAgent(ctx, { traceId: id, note: 'x' }, { model, api: 'chat' });
         assert.deepEqual([r.outcome, r.finding, r.fault, r.alternative ?? null], ['no_event', null, null, null], model);
         assert.match(r.answer, /No event found/, model);
-        assert.match(r.nextSteps.join(' '), /label it as the far end/, model);
+        assert.match(r.nextSteps.join(' '), /enter the expected length first.*, then label it as the far end/, model);
         assert.equal(r.modelNote, undefined, model);
       }
     } finally { await mock.close(); }
