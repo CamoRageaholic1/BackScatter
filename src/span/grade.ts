@@ -7,10 +7,10 @@
  *   splice                -> splice (a reflective splice is a mechanical splice)
  *   bend                  -> held to the splice limit; over it, the fiber fails "as a bend"
  *   ghost                 -> not graded (not a real event; the span already leaves ghosts out)
- *   splitter              -> the profile's splitter loss when it has one, else not graded
+ *   splitter              -> the profile's splitter loss when it has one, else not graded (only by this label, never by size)
  *   fault                 -> fails (a person marked it the fault), with its loss against its kind's limit
  *   end                   -> not graded (the far end)
- *   no label: reflective  -> connector; non-reflective -> splice
+ *   no label: reflective  -> connector; non-reflective -> splice, however large the drop
  * A gain (negative loss) on a one-way trace is not failed: it needs the average of both directions.
  *
  * Checks: event loss vs the limit for its kind, reflectance vs the connector kind's limit (UPC, APC,
@@ -22,7 +22,7 @@
  */
 import type { AnalyzedTrace, EventRole, TraceEvent, TraceEventType } from '../contract.js';
 import { BSEngine } from '../engine.js';
-import { backscatterProofAtM, isSplitter, pulseWidthOf } from '../trace/continuity.js';
+import { backscatterProofAtM, isSplitter, pulseWidthOf, unnamedDrop } from '../trace/continuity.js';
 import { attenuationLimit, modeForWavelength, sourceText, type ConnectorKind, type FiberMode, type Limit, type Profile } from './profiles.js';
 import { listedPastEnd, pastEndDoubt } from './past-end.js';
 import { isReflective, type Span, type SpanStep } from './span.js';
@@ -285,7 +285,7 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
         const noisy = tooNoisy(e.lossDb, lim.limit.value, e.lossSeDb), pass = noisy ? null : e.lossDb <= lim.limit.value + 1e-9;
         if (noisy) note(`Loss at ${fm(e.xM)} (${e.id}) not graded: ${TOO_NOISY}.`);
         // (a drop of a splitter's size that nobody named: say what it can be, not what to do to a splice)
-        const unnamed = e.type === 'splitter' && !e.role && pass === false;
+        const unnamed = unnamedDrop(e) && pass === false;
         const what = noisy ? `${f2(e.lossDb)} dB reads over the ${f2(lim.limit.value)} dB ${lim.word} limit by less than the noise of the reading (+/- ${f2(2 * e.lossSeDb!)} dB): ${TOO_NOISY}` : gAs === 'bend' ? `marked by hand as a bend: ${f2(e.lossDb)} dB is ${pass ? 'under' : 'over'} the ${f2(lim.limit.value)} dB splice limit${pass ? ', so it passes, but a bend is not planned plant: find it before it gets worse' : ', so the fiber fails as a bend (look for a tight radius, a crush or ice at that spot)'}`
           : `${f2(e.lossDb)} dB ${pass ? 'is within' : 'is over'} the ${f2(lim.limit.value)} dB ${lim.word} limit${pass ? '' : gAs === 'connector' || gAs === 'reference-connector' ? ': inspect and clean both ends, then re-test' : unnamed ? ': it can be a break or another bad place, a splice or a connector; check it there' : ': re-splice it'}`;
         checks.push({ ...base, name: gAs === 'bend' ? 'bend loss' : `${lim.word.split(' (')[0]} loss`, value: e.lossDb, limit: lim.limit.value, unit: 'dB', pass, ...(noisy ? { tooNoisy: true as const } : {}), source: src(lim.limit), why: `${where}${by}${unnamed ? '' : `, graded as a ${gAs.replace('-', ' ')}`}: ${what}.${unnamed ? ' If this is a splitter, label it as one.' : ''}${engineOnly}` });
@@ -319,7 +319,7 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
       doubt = `${UNREAD_LOSS}${fm(e.xM)} (${e.id}) could not be measured: the trace beside it is too short or too noisy, or another reflection is too close. The fiber is not graded. Shoot again with a shorter pulse or from the far end, or measure the loss with cursors and add the event by hand.`;
     }
     // (any event the OTDR set its end marker on while the light goes on past it: units put it on a drop over their end threshold, and
-    // no loss is read there. A splitter the code knows stays as it was, and an event by hand with a loss stands for it.)
+    // no loss is read there. A splitter a person labeled stays as it was, and an event by hand with a loss stands for it.)
     if (position === 'inside' && gAs !== 'not-graded' && e.lossDb === null && doubt === null && e.flags.includes('otdr-end-marker') && e.flags.includes('light-continues') && !isSplitter(e)
       && !t.events.some((m) => m.source === 'manual' && m.lossDb !== null && Math.abs(m.xM - e.xM) <= 4 * W)) {
       doubt = `${MARKED_LOSS}${fm(e.xM)} (${e.id}), was not read: the OTDR set its end mark here and gave no loss, and the fiber goes on past it. That says nothing about the event itself, good or bad, so the fiber is not graded. Shoot from the other end. If the place is well before the end of the fiber, you can also put a cursor on it on the plot and add the event by hand ("Add event at A"); the service reads its loss there.`;
@@ -598,7 +598,7 @@ export function notHeldAgainst(g: GradeResult, span: Pick<Span, 'start' | 'end'>
   const open = mine.find((c) => c.onTail || c.tooNoisy);
   if (open?.onTail) return open.why.includes(OPEN_END) ? 'not graded: it may be the open end of the fiber' : 'not graded: it may be the instrument recovering from a reflection';
   if (open) return 'not graded: it is over the limit by less than the noise of the reading';
-  if (own?.gradedAs === 'splitter' && mine.some((c) => c.pass === null)) return e.role === 'splitter' ? 'not graded: it is labeled as a splitter' : 'not graded: the service takes it for a splitter. If there is none, label it as a splice';
+  if (own?.gradedAs === 'splitter' && mine.some((c) => c.pass === null)) return 'not graded: it is labeled as a splitter';
   const passed = mine.find((c) => c.pass === true);
   if (passed) return `within the ${passed.limit!.toFixed(what === 'loss' ? 2 : 1)} dB limit the grade uses`;
   if (!span) return 'not graded: no stretch of fiber to grade was found';

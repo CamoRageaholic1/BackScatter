@@ -1,7 +1,7 @@
 /**
  * Events of the OTDR's own table past the end the span stops at: when one reads over a limit, the light got further than that
  * end, or the table is wrong there, so the end is not settled and the fiber is no PASS. What our own analysis finds out there
- * can be the receiver recovering after the open end, and is not asked. Splitters are left out (src/trace/continuity.ts).
+ * can be the receiver recovering after the open end, and is not asked. Splitters a person labeled are left out.
  */
 import type { AnalyzedTrace, TraceEvent } from '../contract.js';
 import { isSplitter, pulseWidthOf } from '../trace/continuity.js';

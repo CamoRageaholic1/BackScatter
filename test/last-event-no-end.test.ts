@@ -44,5 +44,9 @@ describe('no end found: the last listed event is checked like any other', () => 
     assert.match(last(event(3000, 3.5), 2990).reasons[0], /label it as one/);
     assert.ok(!/last event in the list/.test(last(event(3000, 3.5, { role: 'splitter' }), 2990).reasons.join(' ')));
   });
-  it('a splitter is left as it was', () => assert.ok(!/last event in the list/.test(last(event(3000, 7), 2990).reasons.join(' '))));
+  it('a 7 dB step nobody named is no splitter by its size: NOT GRADED; labeled as one, nothing is held against it', () => {
+    const g = last(event(3000, 7), 2990);
+    assert.equal(g.notGraded, true, g.summary); assert.match(g.reasons[0], /last event in the list, sor-9 at 3,000.*reads over a limit/);
+    assert.ok(!/last event in the list/.test(last(event(3000, 7, { role: 'splitter' }), 2990).reasons.join(' ')));
+  });
 });

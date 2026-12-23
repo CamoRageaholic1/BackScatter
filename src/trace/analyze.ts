@@ -23,7 +23,7 @@ import { timeToM } from '../sor/parse.js';
 import { writeSor } from '../sor/write.js';
 import { estimateBackscatterStart, estimateDetectionNoise, estimateEndTail, estimateFloor, estimateSaturation, floorClip, kthSmallest, median, paddingAtEnd, type DetectionNoise, type TailEstimate } from './levels.js';
 import { fmtDist as fm } from '../units.js';
-import { endIsDark, lightEndOf, proofWindowM, seenToM, SPLITTER_STEP_DB } from './continuity.js';
+import { endIsDark, lightEndOf, proofWindowM, seenToM, unnamedDrop } from './continuity.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -208,7 +208,9 @@ function applyTail(rx: any, tail: TailEstimate, satLevelDb: number, tailPeakIsCl
 function engType(t: string, i: number): TraceEventType {
   if (i === 0) return 'front';
   switch (t) {
-    case 'reflective': case 'nonreflective': case 'gain': case 'splitter': case 'end': case 'launch': return t;
+    case 'reflective': case 'nonreflective': case 'gain': case 'end': case 'launch': return t;
+    // (the engine's guess from the size of the drop: only a person's label makes a splitter, isSplitter in continuity.ts)
+    case 'splitter': return 'nonreflective';
     default: return 'unknown';
   }
 }
@@ -1479,7 +1481,7 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
       const drop = before !== null && after !== null ? before - after : null;
       addFlag(sorEnd, 'otdr-end-marker');
       addFlag(sorEnd, 'light-continues');
-      if (drop !== null && drop > 0) { sorEnd.lossDb = drop; sorEnd.type = drop >= SPLITTER_STEP_DB ? 'splitter' : 'nonreflective'; addFlag(sorEnd, 'loss-measured-on-trace'); }
+      if (drop !== null && drop > 0) { sorEnd.lossDb = drop; sorEnd.type = 'nonreflective'; addFlag(sorEnd, 'loss-measured-on-trace'); }
       else sorEnd.type = 'nonreflective';
       for (const e of sEv) e.flags = e.flags.filter((f) => f !== 'beyond-end');
       for (const e of shown) e.flags = e.flags.filter((f) => f !== 'beyond-end');
@@ -2295,7 +2297,7 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
   // A drop no event explains, up to where the light is read to end (a ghost explains none of its own place).
   if (!outOfWork) {
     const end = lightEndOf(out), toM = end ? Math.min(end.xM, seenToM(out, end)) : null;
-    const u = toM === null ? null : unlistedLoss(fallSamples, out.events.map((e) => ({ xM: e.xM, reflective: e.reflDb !== null || !!e.saturated || !(e.type === 'nonreflective' || e.type === 'splitter') })), (out.events[0]?.xM ?? 0) + Math.max(8 * res.pulseWidthM, 50), toM, end !== null && toM === end.xM && (end.reflDb !== null || !!end.saturated));
+    const u = toM === null ? null : unlistedLoss(fallSamples, out.events.map((e) => ({ xM: e.xM, reflective: e.reflDb !== null || !!e.saturated || e.type !== 'nonreflective' })), (out.events[0]?.xM ?? 0) + Math.max(8 * res.pulseWidthM, 50), toM, end !== null && toM === end.xM && (end.reflDb !== null || !!end.saturated));
     if (u) out.unlistedLoss = u;
     // (and the strongest reflection that is in no list, clear of the front's own dead zone and of the end)
     const front = out.events[0]?.xM ?? 0, bump = (xM: number): TraceEvent => ({ id: 'rise', source: 'engine', index: -1, xM, type: 'reflective', lossDb: null, reflDb: null, saturated: true, attBeforeDbPerKm: null, flags: [] });
@@ -2394,7 +2396,7 @@ function lossWhy(e: TraceEvent, thr?: number): string {
     : e.role === 'splice' ? 'splice loss (marked by hand)'
     : e.role === 'bend' ? 'loss marked by hand as a bend (look for a tight radius, a crush or ice)'
     : e.type === 'launch' ? 'loss at the first connector (the end of the launch cable, usually the FDP / patch panel: inspect and clean it)'
-    : e.type === 'splitter' ? 'drop, too large for a good splice or connector (a break or another bad place, a splice or a connector: check it there; if it is a splitter, label it as one),'
+    : unnamedDrop(e) ? 'drop, too large for a good splice or connector (a break or another bad place, a splice or a connector: check it there; if it is a splitter, label it as one),'
     : e.flags.includes('light-continues') ? 'drop where the OTDR stopped its event table (light continues past it)'
     : e.reflDb !== null ? 'reflective loss (connector or mechanical splice)' : 'non-reflective loss (splice, bend or crush)';
   const lim = limitFor(e, thr);
