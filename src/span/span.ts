@@ -100,6 +100,8 @@ export interface Span {
     receiveConnector: { eventDb: number | null; levelDb: number | null } | null;
     /** levelDb - sumDb */
     differenceDb: number | null;
+    /** the part of levelDb that only one of the two lines before the end reads (stopAt); a FAIL needs both */
+    oneLineDb?: number;
   };
   /** a receive cable was given and the trace reaches it (ok), or ends before it (brokenAtM, display m) */
   continuity: { ok: boolean; brokenAtM: number | null; note: string };
@@ -373,12 +375,16 @@ export function defineSpan(t: AnalyzedTrace, opts: SpanOptions = {}): Span {
   // it is: the line is fitted to the end and to where the rise starts, and the one that reads the greater loss counts.
   const beforeEnd = [...all].reverse().find((e) => e.xM < end.xM - 2 * dx) ?? null;
   const endClearM = S ? clearOfRiseM(S, end.xM, W, beforeEnd?.xM ?? start.xM) : end.xM;
-  /** Where a fit before the end stops: at the end, or where its reflection starts when that line reads the greater loss. */
-  const stopAt = (fit: (toM: number) => Fit | null, lossOf: (f: Fit) => number): number => {
-    if (endClearM >= end.xM) return end.xM;
+  /**
+   * Where a fit before the end stops: at the end, or where its reflection starts when that line reads the greater loss; and by
+   * how much the greater reading is over the other: one line alone takes a span loss PASS away, but makes no FAIL (grade.ts).
+   */
+  const stopAt = (fit: (toM: number) => Fit | null, lossOf: (f: Fit) => number): { toM: number; over: number } => {
+    if (endClearM >= end.xM) return { toM: end.xM, over: 0 };
     const whole = fit(end.xM), clear = fit(endClearM);
-    return clear && (!whole || lossOf(clear) > lossOf(whole)) ? endClearM : end.xM;
+    return { toM: clear && (!whole || lossOf(clear) > lossOf(whole)) ? endClearM : end.xM, over: clear && whole ? Math.abs(lossOf(clear) - lossOf(whole)) : 0 };
   };
+  let oneLineDb = 0; // the part of the span loss (dB) that only one of the two lines reads
   const afterM = (e: TraceEvent | null): number => {
     if (!e) return Math.max(dz.adz, 2 * W) + 2 * dx;
     if (e.type === 'front' || e.saturated || (e.reflDb !== null && e.reflDb >= -30)) return dz.adzSat + 2 * dx;
@@ -414,12 +420,14 @@ export function defineSpan(t: AnalyzedTrace, opts: SpanOptions = {}): Span {
     }
     {
       const a = start.xM + (start.cable ? afterM(launchEvent) : Math.max(dz.adzSat, afterM(front)));
-      const nextX = firstIn ? firstIn.xM : stopAt((x) => fitLine(S, a, Math.min(x - beforeM, a + cap)), (f) => f.at(start.xM));
+      const stop = firstIn ? { toM: firstIn.xM, over: 0 } : stopAt((x) => fitLine(S, a, Math.min(x - beforeM, a + cap)), (f) => f.at(start.xM)), nextX = stop.toM;
+      if (!start.cable) oneLineDb += stop.over;
       fB = doFit('Level after the span start (fiber side)', a, Math.min(nextX - beforeM, a + cap), start.xM, 'just after the span start');
     }
     if (brokenAtM === null) {
       const prevX = lastIn ? lastIn.xM + afterM(lastIn) : start.xM + (start.cable ? afterM(launchEvent) : Math.max(dz.adzSat, afterM(front)));
-      const b = stopAt((x) => fitLine(S, Math.max(prevX, x - beforeM - cap), x - beforeM), (f) => -f.at(end.xM)) - beforeM;
+      const stop = stopAt((x) => fitLine(S, Math.max(prevX, x - beforeM - cap), x - beforeM), (f) => -f.at(end.xM)), b = stop.toM - beforeM;
+      if (!end.cable) oneLineDb += stop.over;
       fC = doFit('Level before the span end (fiber side)', Math.max(prevX, b - cap), b, end.xM, 'just before the span end');
     }
     if (end.cable && brokenAtM === null) {
@@ -467,7 +475,7 @@ export function defineSpan(t: AnalyzedTrace, opts: SpanOptions = {}): Span {
     if (src === 'none') {
       att = null;
       if (S) {
-        const from = a.x + afterM(a.e), toEnd = i === edges.length - 1 ? stopAt((x) => fitLine(S, from, x - beforeM), (g) => -g.slopePerM) : b.x;
+        const from = a.x + afterM(a.e), toEnd = i === edges.length - 1 ? stopAt((x) => fitLine(S, from, x - beforeM), (g) => -g.slopePerM).toM : b.x;
         const f = fitLine(S, from, toEnd - beforeM);
         if (f && f.b - f.a >= Math.max(10 * W, 100)) { att = -f.slopePerM * 1000; src = 'fit'; }
       }
@@ -508,7 +516,7 @@ export function defineSpan(t: AnalyzedTrace, opts: SpanOptions = {}): Span {
 
   return {
     start, end, lengthM, fiberLengthM, groupIndex: gi, iorUsed: ior, wavelengthNm: lam, pulseNs,
-    loss: { levelDb, levelUncertaintyDb, fiberOnlyLevelDb, sumDb, includesLaunchConnector, includesReceiveConnector, launchConnector, receiveConnector, differenceDb },
+    loss: { levelDb, levelUncertaintyDb, fiberOnlyLevelDb, sumDb, includesLaunchConnector, includesReceiveConnector, launchConnector, receiveConnector, differenceDb, ...(levelDb !== null && oneLineDb > 0 ? { oneLineDb } : {}) },
     events: inside,
     launchEvent: start.cable ? launchEvent : null,
     receiveEvent: end.cable && receiveEvent && Math.abs(receiveEvent.xM - end.xM) <= tolIn ? receiveEvent : null,

@@ -9,7 +9,7 @@
  * engine sample 0, so display = engine x + result.x0M.
  */
 import { beforeFlatM, lastLightM } from './last-fall.js';
-import { beforeTailM, endDoubtAt, fallReads, loneSpikePast, pastReflection, risesBefore, slopeWithin, clearOfRiseM, middleSlope, strongReflectionAfter } from './end-doubt.js';
+import { beforeTailM, endDoubtAt, fallReads, loneSpikePast, pastReflection, risesBefore, slopeWithin, clearOfRiseM, middleSlope, notAnEcho, strongReflectionAfter } from './end-doubt.js';
 import { lossNoiseDb } from './loss-noise.js';
 import type { AnalyzedTrace, FaultPick, SorFile, SorKeyEvent, SorWriteInput, TraceEvent, TraceEventType } from '../contract.js';
 import { BSEngine } from '../engine.js';
@@ -2112,7 +2112,7 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
   let maybeTail: AnalyzedTrace['maybeTail'] | null = null;
   const seenEnd = merged0.find((e) => e.type === 'end' && !e.flags.includes('beyond-end')), seenToEnd = recordEndM !== null ? lastSampleM : seenEnd?.source === 'engine' && seenEnd.reflDb === null ? seenEnd.xM : null;
   if (seenToEnd !== null) {
-    const tops = [...merged0.filter((e) => e.type !== 'front' && (e.reflDb !== null || e.saturated) && e.xM + 2 * W < seenToEnd).map((e) => e.xM), ...risesBefore(fallSamples, seenToEnd - 2 * W)].sort((a, b) => b - a);
+    const tops = [...merged0.filter((e) => e.type !== 'front' && (e.reflDb !== null || e.saturated) && e.xM + 2 * W < seenToEnd).map((e) => e.xM), ...risesBefore(fallSamples, seenToEnd - 2 * W)].sort((a, b) => b - a).filter(notAnEcho(W));
     let x = tops[0] ?? null;
     if (x !== null && pastReflection(fallSamples, x, seenToEnd) !== 'fiber') {
       // (a bump on the tail does not start it: back to the first reflection the whole stretch is a tail from)

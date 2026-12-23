@@ -110,6 +110,9 @@ function fiberIn(s: FallSamples, fromM: number, toM: number): boolean {
 /** The least stretch (pulse widths) past a reflection that can show a tail: nearer, every receiver is still recovering, on a fiber that goes on too. */
 const TAIL_SHOWN_W = 16;
 
+/** Keeps the reflections (display m) that are not the echo of another, at twice its distance: an echo starts no receiver tail. */
+export const notAnEcho = (pulseWidthM: number) => (x: number, _: number, all: number[]): boolean => !all.some((y) => Math.abs(2 * y - x) < 4 * pulseWidthM);
+
 /**
  * Whether a reflection as strong as the one at xM (within 3 dB at the top) stands further on: light reaches it, so the fiber
  * does not end at xM. (An echo has come back over both ends and is far weaker.)

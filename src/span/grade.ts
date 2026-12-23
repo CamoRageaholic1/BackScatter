@@ -328,6 +328,11 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
       checks.push({ name: 'span loss vs budget', value: lossDb, limit: limitDb, unit: 'dB', pass: null, source: src(b.connectorDb), why: `The span runs past the OTDR's end marker, which this trace does not confirm as the end of the fiber, so its ${f2(lossDb)} dB is not graded against the ${f2(limitDb)} dB budget.` });
     } else if (lossDb > limitDb && overTail(span.end.xM)) {
       checks.push({ name: 'span loss vs budget', value: lossDb, limit: limitDb, unit: 'dB', pass: null, onTail: true, source: src(b.connectorDb), why: `Span loss ${f2(lossDb)} dB against a ${f2(limitDb)} dB budget. ${tailWhy}` });
+    } else if (lossDb > limitDb && span.sections.some((s) => s.attDbPerKm !== null && s.attDbPerKm > attL.value && uneven(s))) {
+      // (the span loss is read off the same line as that section's slope)
+      checks.push({ name: 'span loss vs budget', value: lossDb, limit: limitDb, unit: 'dB', pass: null, onTail: true, source: src(b.connectorDb), why: `Span loss ${f2(lossDb)} dB against a ${f2(limitDb)} dB budget, but on one of its sections ${unevenWhy}` });
+    } else if (lossDb > limitDb && lossDb - (span.loss.oneLineDb ?? 0) <= limitDb) {
+      checks.push({ name: 'span loss vs budget', value: lossDb, limit: limitDb, unit: 'dB', pass: null, onTail: true, source: src(b.connectorDb), why: `Span loss ${f2(lossDb)} dB is over the ${f2(limitDb)} dB budget only when the stretch right before the end is read one of two ways (the reflection at the end can bend it), so this is not graded: shoot again with a shorter pulse, or from the other end.` });
     } else {
       const se = span.loss.levelDb !== null ? span.loss.levelUncertaintyDb : null, noisy = tooNoisy(lossDb, limitDb, se);
       if (noisy) note(`Span loss not graded: ${TOO_NOISY}.`);
