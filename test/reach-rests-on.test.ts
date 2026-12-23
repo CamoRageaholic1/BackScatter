@@ -5,10 +5,11 @@
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { templateAnswer } from '../src/agent/deterministic.js';
+import { askFindingOf, templateAnswer } from '../src/agent/deterministic.js';
 import { writeSor } from '../src/sor/write.js';
 import { defaultDeps } from '../src/tools/deps.js';
-import { findFault } from '../src/tools/finding.js';
+import { compactFinding } from '../src/tools/compact.js';
+import { describeEvent, findFault } from '../src/tools/finding.js';
 import { analyzeBytes } from '../src/tools/service.js';
 import { reachRestsOn, reachesPastBackscatter, shortfallData, shortWithinRecords } from '../src/trace/continuity.js';
 import { testConfig, testCtx } from './service-doubles.js';
@@ -45,7 +46,7 @@ const stored = async (b: Uint8Array) => (await analyzeBytes(ctx, b, 'row.sor')).
 
 describe('the reflection a reaching is said to rest on', () => {
   it('is at the far end, never a connector on the way; the confidence stays low', async () => {
-    let met = 0;
+    let met = 0, others = 0;
     for (let seed = 1; seed <= 12; seed++) {
       const st = await stored(shot({ nm: 850, pulseNs: 100, refl: -50, tailDbKm: 5, tailM: 400, connector: -30, seed }, L)), t = st.trace;
       if (!reachesPastBackscatter(t, L) || L - t.lightReflectedAtM! <= 50) continue;
@@ -56,8 +57,15 @@ describe('the reflection a reaching is said to rest on', () => {
       assert.equal(f.confidence, 'low');
       assert.doesNotMatch(text, /shows the light reaching the far end/, text);
       assert.match(text, /[Ww]hat looks like the last light is at [\d.,]+ (m|km)[^.]*?, close to the noise: confirm it from the far end before you rely on it\./, text);
+      // (the same evidence, the same words where the model picked another event, at any confidence)
+      for (const e of t.events.filter((x) => x.type !== 'front' && x.id !== f.fault.event.id)) {
+        const other = askFindingOf(compactFinding(await describeEvent(ctx, { traceId: st.id, eventId: e.id, expectedLengthM: L - (t.launch.detected ? t.launch.xM ?? 0 : 0) })).data, 'model', 'medium');
+        assert.doesNotMatch(JSON.stringify(other), /last light the trace shows/);
+        if (/last light/.test(JSON.stringify(other))) others++;
+      }
     }
     assert.ok(met > 0, 'the shape is met');
+    assert.ok(others > 0, 'the other events are met');
   });
   const t0 = { meta: { pulseNs: 100, ior: 1.4682, spacingM: 1, rangeM: 5000 }, events: [{ id: 'e', type: 'end', source: 'engine', xM: 1000, flags: [], reflDb: null, saturated: false }], engineEvents: [], endM: 1000, lightProvenToM: 700, lightProvenAtM: 690 };
   const at = (o: object, exp = 1000, launchM = 0) => reachRestsOn({ ...t0, ...o } as never, exp, launchM);

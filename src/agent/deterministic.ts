@@ -118,10 +118,8 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
     ? `, ${dist(d.short_of_expected_m, true)} short of the expected length: inside the ${dist(d.records_allowance_m, true)} allowed for records that are a little off (2 % of the expected length, at least ${dist(50)})` : '';
   const byReflection = reflAt !== null
     ? ` ${bsTo !== null ? `The backscatter is seen to ${dist(bsTo, true)}${lc} and is lost in the noise after it; a` : 'No backscatter is seen to the far end; a'} reflection at ${dist(reflAt, true)}${lc} shows the light reaching the far end${reflRecords}.`
-    : litTo !== null ? ` ${bsTo !== null && bsTo < litTo ? `The backscatter is seen to ${dist(bsTo, true)}${lc} and gets lost in the noise after it; ${d.confidence === 'low' ? 'what' : 'the'}` : d.confidence === 'low' ? 'What' : 'The'} ${d.confidence === 'low'
-      // (a receiver still recovering can look like light there: not said as a fact)
-      ? `looks like the last light is at ${dist(litTo, true)}${lc}, close to the noise: confirm it from the far end before you rely on it.${reflRecords ? ` That is ${reflRecords.slice(2)}.` : ''}`
-      : `last light the trace shows is at ${dist(litTo, true)}${lc}${reflRecords}.`}` : '';
+    // (a receiver still recovering can look like light there: said as what it looks like, whatever the confidence)
+    : litTo !== null ? ` ${bsTo !== null && bsTo < litTo ? `The backscatter is seen to ${dist(bsTo, true)}${lc} and gets lost in the noise after it; what` : 'What'} looks like the last light is at ${dist(litTo, true)}${lc}, close to the noise: confirm it from the far end before you rely on it.${reflRecords ? ` That is ${reflRecords.slice(2)}.` : ''}` : '';
   // (a fiber that reaches only by the records allowance says so whatever the picked event is)
   // cannot tell because the light is seen to the end of the record, which ends before the trace reaches the noise floor
   // (src/trace/analyze.ts: the range set shorter than the fiber): where the record ends is where the light is last seen
