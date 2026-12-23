@@ -421,6 +421,11 @@ export function continuityOf(t: AnalyzedTrace, expectedEndM: number | null): Con
   return expectedEndM === null ? null : continuityOfEnd(t, lightEndOf(t), expectedEndM);
 }
 
+/** Whether reaching the expected end rests on the last light only: that can be the instrument recovering, so every sentence says "seems to". */
+export function reachesByLastLight(t: AnalyzedTrace, expectedEndM: number | null, launchM: number): boolean {
+  return reachRestsOn(t, expectedEndM, launchM)?.by === 'last-light';
+}
+
 /**
  * The shortfall and the allowance as data: given wherever the end shown (or a reflection past the backscatter) lies more than the shot's +/- short of the
  * expected end. Measured from the last light where reaching rests on that; null where it could only be measured from a reflection that is

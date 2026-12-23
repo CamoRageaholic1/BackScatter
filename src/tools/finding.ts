@@ -28,7 +28,7 @@ import { cleanList, cleanText, round } from './sanitize.js';
 import { allEvents, findEvent, getStored, launchOf, NO_CLEAR_FAULT, refinePick, resolutionM, ServiceError, undetectedLaunchCandidate } from './service.js';
 import type { ServiceCtx } from './types.js';
 import { currentUnits, fmtDist, reunitText } from '../units.js';
-import { markedPastLightM, darkBreak, unclearBreak, endDoubtOf, lastSampleOf, noEndShortfall, analysisStopped, atEndOfRecord, recordEndsLit, continuityOf, continuityOfEnd, endAllowance, endInterval, latestEndM, reachesPastBackscatter, splitterBeforeEnd, endUnconfirmed, hiddenShortfall, proofShortfall, lightEndOf, notSeenOnTrace, seenToM, traceEndOf, unresolvedShortfall, type Continuity } from '../trace/continuity.js';
+import { markedPastLightM, darkBreak, unclearBreak, endDoubtOf, lastSampleOf, noEndShortfall, analysisStopped, atEndOfRecord, recordEndsLit, continuityOf, continuityOfEnd, endAllowance, endInterval, latestEndM, reachesByLastLight, reachesPastBackscatter, splitterBeforeEnd, endUnconfirmed, hiddenShortfall, proofShortfall, lightEndOf, notSeenOnTrace, seenToM, traceEndOf, unresolvedShortfall, type Continuity } from '../trace/continuity.js';
 import { NO_CLEAR_FAULT_WHY, NO_END_NO_FAULT_WHY } from '../trace/analyze.js';
 import { gradeSays, notHeldAgainst, type GradeSays } from '../span/grade.js';
 import { gradeStored, qualityOf } from './workbench.js';
@@ -283,6 +283,8 @@ export function continuityAt(t: AnalyzedTrace, expectedEndM: number | null): Con
  */
 // (and the end of the light at the end of the record, or at a fall too close to it to confirm: src/trace/analyze.ts)
 const END_WARNING = /^The OTDR marked the end at |^The OTDR's end-of-fiber marker at |^No light is seen past |^The record ends before the trace reaches the noise floor|^The trace falls at |^The trace drops at /;
+/** The analysis' warning on a marker the trace goes on past (src/trace/analyze.ts): the marker, the end taken and the distance between. */
+const PAST_MARKER = /^The OTDR's end-of-fiber marker at (.+?) is not where the light ends: the backscatter goes on past it to a clean end at (.+?), ([\d.,]+ k?m) further on\. .*$/;
 /** With an expected far end: the record stops before it, so a break read on it can also be a range set too short. */
 export function recordShortOf(t: AnalyzedTrace, expectedEndM: number | null): boolean {
   return expectedEndM !== null && t.lastSampleM !== undefined && lastSampleOf(t) < expectedEndM;
@@ -355,7 +357,9 @@ function endWarnings(t: AnalyzedTrace, pick: TraceEvent, expectedEndM: number | 
   }
   // the analysis writes these on the OTDR's scale; the rest of the finding is past the launch cable
   const scale = launchOf(t) > 0 ? ' (These distances are the OTDR\'s readings, not past the launch cable.)' : '';
-  return bears ? ws.map((w) => reunitText(w) + scale) : [];
+  // (where reaching rests on the last light, what goes on past the marker can be the receiver: no "clean end" is claimed)
+  const seems = reachesByLastLight(t, expectedEndM, launchOf(t));
+  return bears ? ws.map((w) => reunitText(seems ? w.replace(PAST_MARKER, (_, marker: string, end: string, on: string) => `The trace goes on past the OTDR's end-of-fiber marker at ${marker}, ${on} further, to ${end}. That can be fiber, or the instrument recovering from a reflection: confirm the end from the far end before you rely on it.`) : w) + scale) : [];
 }
 
 /** Heuristic ghosts (not a person's ghost label) as plain events, to see what the pick would be without the heuristic. */

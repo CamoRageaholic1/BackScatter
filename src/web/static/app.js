@@ -1881,6 +1881,7 @@
     if (f.outcome === 'break') return 'Break: the light ends short of the expected length';
     if (f.outcome === 'end_of_fiber' && markedOnly(f)) return 'The OTDR marks the end here, but this trace shows light only to ' + D(f.light_seen_to_past_launch_m) + '. Without the expected length, that is not proof of a break';
     if (f.outcome === 'end_of_fiber') return 'The light ends here. Without the expected length, that is not proof of a break';
+    if (f.outcome === 'reaches_expected' && seemsToReach(f)) return 'The fiber seems to reach its expected length: confirm it from the far end' + (f.type === 'end' ? '' : '. This is its largest event');
     if (f.outcome === 'reaches_expected') return calm ? 'No fault found on this trace' : f.type === 'end' ? 'No break: the fiber reaches its expected length' : 'No break: the fiber reaches its expected length. This is its largest event';
     if (f.outcome === 'event_of_concern') {
       var refl = f.concern && f.concern.check === 'reflectance';
@@ -1901,8 +1902,10 @@
   // port, a fade into the noise, a grade that names a fault or a doubt: "The grade of this trace is FAIL: ...") is a real
   // caution and keeps the caution style.
   function isNoFaultNote(w) { return /^The fiber reaches the far end and no event reaches 0\.\d+ dB/.test(String(w || '')); }
+  // Reaching rests on what looks like the last light, which can also be the instrument recovering from a reflection.
+  function seemsToReach(f) { return !!f && f.reaches_expected === true && typeof f.light_shown_to_past_launch_m === 'number'; }
   function isCalm(f, ask) {
-    if (!f || f.outcome !== 'reaches_expected' || f.concern || f.continuity === 'cannot_tell') return false;
+    if (!f || f.outcome !== 'reaches_expected' || f.concern || f.continuity === 'cannot_tell' || seemsToReach(f)) return false;
     if (!ask || ask.disagreement) return false;
     if (ask.grade && ask.grade.pass === false) return false; // (the grade fails, for an event the answer does not name)
     var q = ask.fault && ask.fault.worst_quality_finding;
@@ -1918,6 +1921,7 @@
   function lengthWord(f) {
     if (isCannotTell(f)) return 'cannot tell: the far end is not confirmed';
     if (f.outcome === 'break' || f.reaches_expected === false) return 'ends short of the expected length';
+    if (seemsToReach(f)) return 'seems to reach the expected length, to be confirmed from the far end';
     if (f.reaches_expected === true) return 'reaches the expected length';
     return 'not checked: no expected length given';
   }

@@ -23,7 +23,7 @@ import { DEFAULT_PROFILE_ID, listProfiles, ProfileError, resolveProfile, type Co
 import { defineSpan, NoSpanError, SpanError, type Span } from '../span/span.js';
 import type { ManualEventRecord, StoredTrace } from '../store.js';
 import { continuityAt, endRange, farRangeWords, findFault, noEndSentence, noEventText, pointRange } from './finding.js';
-import { endNotShown, lightEndOf, markedPastLightM, markerPastEnd, recordEndsLit, seenToM, shortWithinRecords } from '../trace/continuity.js';
+import { endNotShown, lightEndOf, markedPastLightM, markerPastEnd, reachesByLastLight, recordEndsLit, seenToM, shortWithinRecords } from '../trace/continuity.js';
 import { cleanList, cleanText } from './sanitize.js';
 import { checkTraceId, getStored, launchOf, ServiceError, traceNotFound, viewOf } from './service.js';
 import type { ServiceCtx } from './types.js';
@@ -286,7 +286,9 @@ export async function gradeStored(s: StoredTrace, a: GradeArgs = {}): Promise<Gr
     const c = continuityAt(t, launchM + expectedM);
     if (c) g = { ...g, continuity: c };
     const short = c === 'reaches' ? shortWithinRecords(t, launchM + expectedM, launchM) : null;
-    if (short) g = { ...g, notes: [...g.notes, `The light ends at ${fmtDist(short.endM - launchM)}${launchM > 0 ? ' past the end of the launch cable' : ''}, ${fmtDist(short.shortM)} short of the expected length (${fmtDist(expectedM)}): inside the ${fmtDist(short.allowedM)} allowed for records that are a little off.`] };
+    const endAt = short ? `${fmtDist(short.endM - launchM)}${launchM > 0 ? ' past the end of the launch cable' : ''}` : '';
+    const seen = reachesByLastLight(t, launchM + expectedM, launchM) ? `What looks like the last light is at ${endAt}, but it can also be the instrument recovering from a reflection: confirm it from the far end before you rely on it. That is ` : `The light ends at ${endAt}, `;
+    if (short) g = { ...g, notes: [...g.notes, `${seen}${fmtDist(short.shortM)} short of the expected length (${fmtDist(expectedM)}): inside the ${fmtDist(short.allowedM)} allowed for records that are a little off.`] };
     const noEnd = noEndSentence(t, launchM + expectedM);
     if (c === 'cannot_tell' && !g.pass && !g.notGraded) {
       const end = lightEndOf(t);
@@ -662,7 +664,7 @@ export async function fiberFile(ctx: ServiceCtx, traceId: string, format: FiberF
     ...(brk ? { verdict: { pass: false, reasons: [brk.summary, ...(g?.grade.reasons ?? [])] }, fault: { eventId: brk.eventId, xM: brk.xM } } : g && !g.grade.notGraded ? { verdict: { pass: g.grade.pass, reasons: g.grade.reasons } } : g ? { notGraded: cleanText(g.grade.reasons[0] ?? g.grade.summary, 700) } : {}),
     notes: cleanList([...(noFaultNote ? [noFaultNote] : []), ...(unsure && unsure.words ? [unsure.words] : []),
       // a FAIL whose far end is not confirmed says both, in the notes as well as the verdict's reasons
-      ...(g && !g.grade.notGraded && !g.grade.pass && g.grade.continuity === 'cannot_tell' ? g.grade.reasons.filter((x) => /^The far end is not confirmed/.test(x)) : []), ...(g ? g.grade.notes.filter((x) => /^The light ends at |^The fiber is taken to end at /.test(x)) : []), ...(t.labels?.length ? [labelLine(t)] : []), ...(g ? g.quality.findings.filter((f) => f.severity !== 'info').map((f) => f.message) : [])], 12, 300),
+      ...(g && !g.grade.notGraded && !g.grade.pass && g.grade.continuity === 'cannot_tell' ? g.grade.reasons.filter((x) => /^The far end is not confirmed/.test(x)) : []), ...(g ? g.grade.notes.filter((x) => /^The light ends at |^What looks like the last light is at |^The fiber is taken to end at /.test(x)) : []), ...(t.labels?.length ? [labelLine(t)] : []), ...(g ? g.quality.findings.filter((f) => f.severity !== 'info').map((f) => f.message) : [])], 12, 400),
   };
   if (format === 'csv') return { bytes: eventsCsv(input, { bom: !!a.bom }), contentType: CONTENT_TYPES.csv, fileName: safeDownloadName([...nameParts, 'events'], 'csv', 'events'), expectedLengthM: expectedM ?? null };
   return { bytes: fiberReportPdf(input), contentType: CONTENT_TYPES.pdf, fileName: safeDownloadName([...nameParts, 'report'], 'pdf', 'report'), expectedLengthM: expectedM ?? null };

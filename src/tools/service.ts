@@ -11,7 +11,7 @@ import { cleanFileName, cleanList, cleanText } from './sanitize.js';
 import type { AuditEvent, Deps, ServiceCtx } from './types.js';
 import { fmtDist, reunitText, withUnits } from '../units.js';
 import { applyLabels, EVENT_ID_RE, EVENT_ROLES, isRole, ROLE_LABEL, validateLabels, type Labels } from '../trace/labels.js';
-import { atEndOfRecord, hiddenShortfall, lightEndOf, noEndShortfall, proofShortfall, seenToM, unresolvedShortfall } from '../trace/continuity.js';
+import { atEndOfRecord, hiddenShortfall, lightEndOf, noEndShortfall, proofShortfall, reachesByLastLight, seenToM, unresolvedShortfall } from '../trace/continuity.js';
 
 export class ServiceError extends Error {
   readonly status: number;
@@ -520,7 +520,8 @@ export function refinePick(deps: Pick<Deps, 'pickFaultEvent'>, t: AnalyzedTrace,
     }
   }
   if (fault.event.type !== 'end') return { fault, notes, lowSignal: false };
-  const reachWords = short ? 'The light is not seen as far as the far end' : 'The fiber reaches the far end';
+  const seems = !short && reachesByLastLight(t, expectedEndM, launchOf(t));
+  const reachWords = short ? 'The light is not seen as far as the far end' : seems ? 'The fiber seems to reach the far end (confirm it from there)' : 'The fiber reaches the far end';
 
   // No clear fault: the light reaches the far end and nothing crosses the threshold. Rank by loss.
   const tolX = Math.max(2 * W, 5, 2 * (t.meta.spacingM || 0));
@@ -561,7 +562,7 @@ export function refinePick(deps: Pick<Deps, 'pickFaultEvent'>, t: AnalyzedTrace,
     const loss = top.lossDb as number;
     const strong = loss >= 0.5;
     if (!strong) notes.push(`${reachWords} and no event reaches 0.5 dB; this is the largest loss (${loss.toFixed(2)} dB). Low confidence: confirm from the other end or at another wavelength.`);
-    return { fault: asPick(top, `Largest loss on a fiber that ${short ? 'is not seen as far as' : 'reaches'} its far end: ${loss.toFixed(2)} dB at ${pastLaunchText(t, top.xM)}.`), notes, lowSignal: !strong };
+    return { fault: asPick(top, `Largest loss on a fiber that ${short ? 'is not seen as far as' : seems ? 'seems to reach' : 'reaches'} its far end: ${loss.toFixed(2)} dB at ${pastLaunchText(t, top.xM)}.`), notes, lowSignal: !strong };
   }
   notes.push(`${reachWords} ${NO_CLEAR_FAULT}`);
   // (on a fiber that reaches, nothing to point at is the answer, not a doubt about it: the confidence follows

@@ -61,7 +61,10 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
     : `${dist(f.display_m, true)}${litToM === null ? ` (+/- ${dist(f.plus_minus_m)})` : ''}`;
   const marked = litToM === null ? null : `The OTDR marks the end at ${at}, event ${id}, but this trace shows light only to ${dist(litToM, true)}${launch ? ' past the end of the launch cable' : ''}.`;
   const exp = typeof d.expected_length_m === 'number' ? d.expected_length_m : null;
-  const reached0 = exp !== null && d.reaches_expected_length === true ? `No break found: the fiber reaches its expected length (${dist(exp, true)}). ` : '';
+  // (resting on the last light the trace shows and on no reflection: "seems to", at any confidence)
+  const litTo = typeof d.light_shown_to_past_launch_m === 'number' ? d.light_shown_to_past_launch_m : null;
+  const reaches = `No break found: the fiber ${litTo !== null ? 'seems to reach' : 'reaches'} its expected length (${exp === null ? '?' : dist(exp, true)})`;
+  const reached0 = exp !== null && d.reaches_expected_length === true ? `${reaches}. ` : '';
   // cannot tell (src/trace/continuity.ts): the end of the light was found, the far end is not confirmed
   const cannot = exp !== null && d.continuity === 'cannot_tell';
   const fe = typeof d.fiber_end_past_launch_m === 'number' ? `${dist(d.fiber_end_past_launch_m, true)}${launch ? ' past the end of the launch cable' : ''}` : null;
@@ -112,8 +115,6 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
   const proofText = (where: string) => `the light is proven only to ${dist(provenTo!, true)}${lc}: the ${proofKind} ${where} is not proof that the fiber under it is whole, so this trace cannot show whether the fiber goes on to its expected length (${dist(exp, true)}) or breaks before it.`;
   const reflAt = typeof d.reached_by_reflection_past_launch_m === 'number' ? d.reached_by_reflection_past_launch_m : null;
   const bsTo = typeof d.backscatter_seen_to_past_launch_m === 'number' ? d.backscatter_seen_to_past_launch_m : null;
-  // (the same, resting on the last light the trace shows and on no reflection)
-  const litTo = typeof d.light_shown_to_past_launch_m === 'number' ? d.light_shown_to_past_launch_m : null;
   const reflRecords = (reflAt !== null || litTo !== null) && typeof d.short_of_expected_m === 'number' && typeof d.records_allowance_m === 'number' && d.short_of_expected_m <= d.records_allowance_m
     ? `, ${dist(d.short_of_expected_m, true)} short of the expected length: inside the ${dist(d.records_allowance_m, true)} allowed for records that are a little off (2 % of the expected length, at least ${dist(50)})` : '';
   const byReflection = reflAt !== null
@@ -177,7 +178,7 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
     case 'reaches_expected':
       return type === 'end'
         ? byReflection
-          ? `No break found: the fiber reaches its expected length (${exp === null ? '?' : dist(exp, true)}).${byReflection} The answer names event ${id}, at ${at}.`
+          ? `${reaches}.${byReflection} The answer names event ${id}, at ${at}.`
           : byRecords
           ? `No break found: the fiber reaches its expected length (${exp === null ? '?' : dist(exp, true)}); the light ends at ${seenAt}, event ${id}${named}${byRecords}.${byReflection}`
           : `No break found: the fiber reaches its expected length (${exp === null ? '?' : dist(exp, true)}); the light ends at ${at}, event ${id}.${byReflection}`
@@ -241,6 +242,7 @@ export function askFindingOf(d: Record<string, unknown>, source: AskFinding['sou
     plus_minus_m: num(f.plus_minus_m),
     ...(typeof f.range_from_m === 'number' && typeof f.range_to_m === 'number' ? { range_from_m: f.range_from_m, range_to_m: f.range_to_m } : {}),
     ...(typeof f.light_seen_to_past_launch_m === 'number' ? { light_seen_to_past_launch_m: f.light_seen_to_past_launch_m } : {}),
+    ...(d.reaches_expected_length === true && typeof d.light_shown_to_past_launch_m === 'number' ? { light_shown_to_past_launch_m: d.light_shown_to_past_launch_m } : {}),
     loss_db: num(f.loss_db),
     refl_db: num(f.refl_db),
     confidence,
