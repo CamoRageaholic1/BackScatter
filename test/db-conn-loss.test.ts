@@ -210,6 +210,8 @@ describe('a connection lost inside a transaction (real server)', { skip: !url &&
                 await tx.query('SELECT 1');
               } else {
                 const running = tx.query('SELECT pg_sleep(30)');
+                // It can fail before the next line's own answer is back; the await below still gets the error.
+                running.catch(() => undefined);
                 await new Promise((r) => setTimeout(r, 200));
                 await db.query('SELECT pg_terminate_backend($1)', [pid]);
                 await running;
