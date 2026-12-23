@@ -2260,7 +2260,7 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
   // A drop no event explains, up to where the light is read to end (a ghost explains none of its own place).
   if (!outOfWork) {
     const end = lightEndOf(out), toM = end ? Math.min(end.xM, seenToM(out, end)) : null;
-    const u = toM === null ? null : unlistedLoss(fallSamples, out.events.map((e) => ({ xM: e.xM, reflective: e.reflDb !== null || !!e.saturated || !(e.type === 'nonreflective' || e.type === 'splitter') })), (out.events[0]?.xM ?? 0) + Math.max(8 * res.pulseWidthM, 50), toM);
+    const u = toM === null ? null : unlistedLoss(fallSamples, out.events.map((e) => ({ xM: e.xM, reflective: e.reflDb !== null || !!e.saturated || !(e.type === 'nonreflective' || e.type === 'splitter') })), (out.events[0]?.xM ?? 0) + Math.max(8 * res.pulseWidthM, 50), toM, end !== null && toM === end.xM && (end.reflDb !== null || !!end.saturated));
     if (u) out.unlistedLoss = u;
   }
   if (!outOfWork && out.events.every((e) => e.type === 'front') && darkFromPort(fallSamples, out.events[0]?.xM ?? 0)) out.darkFromPort = true;

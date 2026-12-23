@@ -43,6 +43,14 @@ describe('a loss no event explains', () => {
     assert.ok(Math.abs(near(false)!.lossDb - 1) < 0.2);
     assert.equal(near(true), null);
   });
+  it('a splice 4 pulse widths before the end: found when the end is a reflection, which starts sharply', () => {
+    for (const seed of [1, 2, 3]) {
+      const s = { trace: samples(1.5, 0.02, seed), n: N, dx: DX, x0M: 0, pulseWidthM: 102.1, maxDbKm: 1, nominalDbKm: 0.2 }, end = 12000 + 4 * 102.1;
+      const u = unlistedLoss(s, [{ xM: 0, reflective: true }], 900, end, true);
+      assert.ok(u && Math.abs(u.lossDb - 1.5) < 0.2 && Math.abs(u.xM - 12000) < 250, JSON.stringify(u));
+      assert.equal(unlistedLoss({ ...s, trace: samples(0, 0.02, seed) }, [{ xM: 0, reflective: true }], 900, end, true), null);
+    }
+  });
   it('the public files: none, their noise wanders and does not drop', () => {
     const dir = new URL('./fixtures/sor/', import.meta.url);
     for (const f of readdirSync(dir).filter((x) => x.endsWith('.sor'))) assert.equal(analyzeTrace(parseSor(readFileSync(new URL(f, dir)))).unlistedLoss, undefined, f);

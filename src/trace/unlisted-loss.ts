@@ -24,7 +24,7 @@ function spread(v: number[]): number {
 }
 
 /** events: every listed one (display m). Read from fromM to toM (display m), clear of each event's own dead zone. */
-export function unlistedLoss(s: FallSamples, events: readonly { xM: number; reflective: boolean }[], fromM: number, toM: number): UnlistedLoss | null {
+export function unlistedLoss(s: FallSamples, events: readonly { xM: number; reflective: boolean }[], fromM: number, toM: number, endReflective = false): UnlistedLoss | null {
   const W = Math.max(1, Math.round(s.pulseWidthM / s.dx)), at = (m: number) => Math.round((m - s.x0M) / s.dx);
   const lo = Math.max(5, at(fromM)), hi = Math.min(s.n, at(toM));
   // (half the space between the windows: the drop itself, or the drop under a reflection nobody listed)
@@ -44,10 +44,11 @@ export function unlistedLoss(s: FallSamples, events: readonly { xM: number; refl
     return { loss: u.my - v.my + k * d, se: Math.sqrt(res * (2 / n + (d * d) / (2 * sxx))) };
   };
   // (past a reflection: its pulse, and the receiver's recovery from it; a splice or a bend leaves only its pulse)
-  const stops = [{ k: lo, clear: 0 }, ...events.map((e) => ({ k: at(e.xM), clear: (e.reflective ? 8 : 2) * W })).filter((e) => e.k > lo && e.k < hi).sort((a, b) => a.k - b.k), { k: hi, clear: 0 }];
+  // (before a stop: a reflection starts sharply, so half a pulse width; a splice can be placed late on its own slope)
+  const stops = [{ k: lo, clear: 0, before: 2 * W }, ...events.map((e) => ({ k: at(e.xM), clear: (e.reflective ? 8 : 2) * W, before: Math.ceil((e.reflective ? 0.5 : 2) * W) })).filter((e) => e.k > lo && e.k < hi).sort((a, b) => a.k - b.k), { k: hi, clear: 0, before: Math.ceil((endReflective ? 0.5 : 2) * W) }];
   let best: { k: number; n: number; gap: number; loss: number; se: number; score: number } | null = null;
   for (let j = 0; j + 1 < stops.length; j++) {
-    const a = stops[j].k - lo + stops[j].clear, b = stops[j + 1].k - lo - 2 * W;
+    const a = stops[j].k - lo + stops[j].clear, b = stops[j + 1].k - lo - stops[j + 1].before;
     for (const gap of gaps) for (let n = Math.max(WINDOW_SAMPLES, 2 * W); 2 * n + 2 * gap <= b - a; n *= 2) {
       const step = Math.max(1, n >> 3), all: { loss: number; se: number }[] = [];
       for (let p = a; p + 2 * n + 2 * gap <= b; p += step) all.push(drop(p, n, gap));
