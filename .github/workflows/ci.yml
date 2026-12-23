@@ -115,7 +115,7 @@ jobs:
       # Builds locally and looks inside. Nothing is pushed.
       - name: Build
         run: docker build -t "$IMG" .
-      # What this image carries, in the log: the Alpine packages (all from the pinned base) and the OpenSSL and zlib
+      # What this image carries, in the log: the Alpine packages (from the pinned base, but for the three busybox ones the build upgrades) and the OpenSSL and zlib
       # inside Node, which Trivy does not assess.
       - name: What the image ships (OS packages, Node's own OpenSSL and zlib)
         run: |

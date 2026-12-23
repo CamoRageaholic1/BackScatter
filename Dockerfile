@@ -3,12 +3,12 @@
 #   docker run --rm -p 127.0.0.1:8080:8080 --read-only --tmpfs /tmp -e API_KEYS=... backscatter-api
 # The CLI is in the image as `bsx`:  docker run --rm ... backscatter-api bsx help
 # Local use with secrets: see docker-compose.yml and docs/docker.md.
-# Behind a TLS-inspecting proxy, pass its CA as a build secret (used for npm ci only, never stored in a layer):
+# Behind a TLS-inspecting proxy, pass its CA as a build secret (used for npm ci and the apk upgrade, never stored in a layer):
 #   docker build --secret id=build_ca,src=/path/to/corp-ca.pem -t backscatter-api .
 
 # Base image pinned by digest (the multi-arch index of node:26-alpine, read from the Docker Hub registry on 2026-12-15).
-# The tag stays for people; the digest is what the build uses, and it fixes the whole OS layer: the build installs and upgrades
-# no Alpine package. To move it, look the tag up again and change both stages:
+# The tag stays for people; the digest is what the build uses. It fixes the OS layer with one exception: three busybox
+# packages are upgraded in the runtime stage (see there). To move it, look the tag up again and change both stages:
 #   curl -fsSI -H "Authorization: Bearer $(curl -fsS 'https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/node:pull' | jq -r .token)" \
 #     -H 'Accept: application/vnd.oci.image.index.v1+json' https://registry-1.docker.io/v2/library/node/manifests/26-alpine | grep -i docker-content-digest
 # (or `docker buildx imagetools inspect node:26-alpine`).
@@ -31,8 +31,8 @@ COPY scripts/check-licenses.mjs ./scripts/
 # tree that still names dev packages `npm sbom` refuses (ESBOMPROBLEMS), and `npm sbom --omit=dev` on the full tree leaves
 # out runtime packages that dev tools also use (semver, debug, cross-spawn: 10 of 167 at 2.3.2). The same package.json goes
 # into the image; the runtime never reads devDependencies. scripts/check-sbom.mjs (the CI workflow runs it) compares the SBOM with
-# /app/node_modules. It covers the npm packages only: the Alpine and Node layers come from the base digest above, and
-# `apk info -v` on the built image lists what the OS layer carries.
+# /app/node_modules. It covers the npm packages only: the Alpine and Node layers come from the base digest above, except the
+# three busybox packages that float (runtime stage), and `apk info -v` on the built image lists what the OS layer carries.
 RUN npx tsc -p tsconfig.json \
  && npm prune --omit=dev --no-audit --no-fund \
  && node -e 'const f=require("fs");const p=JSON.parse(f.readFileSync("package.json","utf8"));delete p.devDependencies;f.writeFileSync("package.json",JSON.stringify(p,null,2)+"\n")' \
@@ -47,6 +47,28 @@ ENV NODE_ENV=production \
     ENVIRONMENT=production \
     HOST=0.0.0.0 \
     PORT=8080
+# The pinned base still carries busybox 1.38.0-r9 (busybox, busybox-binsh, ssl_client), which has CVE-2026-124747 (HIGH, a heap
+# overflow in wget's FTP resume), fixed in 1.38.0-r12. The newest node:26-alpine on 2026-12-22 (sha256:5f34ae84...) carried
+# r9 too. The service never uses wget over FTP (the health check below asks 127.0.0.1 over http); the packages are upgraded so
+# the image carries no package with a known HIGH fix outstanding, which the CI scan refuses.
+# These three FLOAT: they take whatever is newest on the base's Alpine branch (3.25) when the image is built (1.38.0-r13 on
+# 2026-12-22), so the digest above does not fix them. Their versions are NOT pinned on purpose: Alpine's branch repositories
+# keep only the current version of a package, so a pin breaks the build the day Alpine replaces it and holds back the next
+# fix. What an image carries is read from the built image (`apk info -v`), not from this file. Named packages only, so the
+# rest of the base stays what the digest says. Remove this step when a newer base digest carries the fix.
+# The step needs the Alpine package mirror (cdn.alpinelinux.org) at build time. Behind a TLS-inspecting proxy it also reads
+# the build secret: apk uses the default verify paths, which honour SSL_CERT_FILE and replace the public roots, so the secret
+# is joined to the system bundle in a tmpfs and that file is used (not tried behind a proxy). Neither the secret nor the
+# joined file is in a layer.
+RUN --mount=type=secret,id=build_ca \
+    --mount=type=tmpfs,target=/run/bundle \
+    set -eu; \
+    if [ -s /run/secrets/build_ca ]; then \
+      test -s /etc/ssl/certs/ca-certificates.crt; \
+      cat /etc/ssl/certs/ca-certificates.crt /run/secrets/build_ca > /run/bundle/ca.pem; \
+      export SSL_CERT_FILE=/run/bundle/ca.pem; \
+    fi; \
+    apk upgrade --no-cache busybox busybox-binsh ssl_client
 WORKDIR /app
 COPY --from=build --chown=root:root /app/package.json ./package.json
 COPY --from=build --chown=root:root /app/node_modules ./node_modules
