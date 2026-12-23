@@ -135,6 +135,8 @@ const NOT_LISTED = 'is not in the event list';
 const NO_LOSS = 'loss at this connector not measured';
 /** How the reason starts when a reflection inside the span has no loss reading. */
 const UNREAD_LOSS = 'The loss of the connector at ';
+/** The same for the event under the OTDR's end marker on a fiber that goes on past it. */
+const MARKED_LOSS = 'The loss at the OTDR\'s end marker, ';
 
 /**
  * The event at the OTDR's end marker on a trace that does not confirm the end (GradeOptions.endUnconfirmed): very likely the
@@ -271,9 +273,15 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
     }
     if (ownEnd) for (const c of checks) if (c.pass === false && !(atEnd && openTail!.litPast)) { c.pass = null; c.onTail = true; c.why = `${where}: ${c.name} ${f2(c.value!)} ${c.unit} would be over the ${f2(c.limit!)} ${c.unit} limit. ${atEnd ? OWN_END : IN_TAIL}`; }
     // (a listed reflection inside the span whose loss nobody read: within its reflectance limit it can still be a bad connector.
-    // Not the ends of the span, and not the event at the OTDR's end marker, which is judged on the light past it.)
+    // Not the ends of the span, and not the event at the OTDR's end marker, which is judged on the light past it, below.)
     if (position === 'inside' && (gAs === 'connector' || gAs === 'mechanical-splice') && e.lossDb === null && doubt === null && !e.flags.includes('otdr-end-marker') && e.type !== 'end') {
       doubt = `${UNREAD_LOSS}${fm(e.xM)} (${e.id}) could not be measured: the trace beside it is too short or too noisy, or another reflection is too close. The fiber is not graded. Shoot again with a shorter pulse or from the far end, or measure the loss with cursors and add the event by hand.`;
+    }
+    // (any event the OTDR set its end marker on while the light goes on past it: units put it on a drop over their end threshold, and
+    // no loss is read there. A splitter the code knows stays as it was, and an event by hand with a loss stands for it.)
+    if (position === 'inside' && gAs !== 'not-graded' && e.lossDb === null && doubt === null && e.flags.includes('otdr-end-marker') && e.flags.includes('light-continues') && !isSplitter(e)
+      && !t.events.some((m) => m.source === 'manual' && m.lossDb !== null && Math.abs(m.xM - e.xM) <= 4 * W)) {
+      doubt = `${MARKED_LOSS}${fm(e.xM)} (${e.id}), was not read: the OTDR set its end mark here and gave no loss, and the fiber goes on past it. That says nothing about the event itself, good or bad, so the fiber is not graded. Put a cursor on it on the plot and add the event by hand: its loss is then read there and graded. Or shoot from the other end.`;
     }
     eventGrades.push({ eventId: e.id, xM: e.xM, role: e.role ?? null, type: e.type, position, gradedAs: gAs, checks });
   };
@@ -524,7 +532,7 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
   return {
     profile: { id: profile.id, name: profile.name }, wavelengthNm: lam, fiberMode: mode, connectorKind: kindDefault,
     pass: pass && !undecided, ...(notGraded || undecided ? { notGraded: true as const } : {}), ...(undecided ? { endUnclear: true as const } : {}),
-    summary: undecided ? (reflUnlisted && doubt!.includes(reflUnlisted) ? `NOT GRADED: ${reflUnlisted}.` : doubt!.includes(NOT_LISTED) ? `NOT GRADED: a loss of about ${f1(u!.lossDb)} dB at ${fm(u!.xM)} ${NOT_LISTED}.` : doubt!.includes(NEGATIVE) ? `NOT GRADED: the loss of the fiber ${NEGATIVE}.` : doubt!.startsWith(UNREAD_LOSS) ? `NOT GRADED: ${doubt!.split(': ')[0].replace(UNREAD_LOSS, 'the loss of the connector at ')}.` : doubt!.includes(NO_LOSS) ? `NOT GRADED: ${NO_LOSS}.` : 'NOT GRADED: the trace does not show whether the last event is the end of the fiber or a connector on it.') : summary,
+    summary: undecided ? (reflUnlisted && doubt!.includes(reflUnlisted) ? `NOT GRADED: ${reflUnlisted}.` : doubt!.includes(NOT_LISTED) ? `NOT GRADED: a loss of about ${f1(u!.lossDb)} dB at ${fm(u!.xM)} ${NOT_LISTED}.` : doubt!.includes(NEGATIVE) ? `NOT GRADED: the loss of the fiber ${NEGATIVE}.` : doubt!.startsWith(UNREAD_LOSS) ? `NOT GRADED: ${doubt!.split(': ')[0].replace(UNREAD_LOSS, 'the loss of the connector at ')}.` : doubt!.startsWith(MARKED_LOSS) ? `NOT GRADED: ${doubt!.split(': ')[0].replace(MARKED_LOSS, 'the loss at the OTDR\'s end marker, ')}.` : doubt!.includes(NO_LOSS) ? `NOT GRADED: ${NO_LOSS}.` : 'NOT GRADED: the trace does not show whether the last event is the end of the fiber or a connector on it.') : summary,
     reasons: undecided ? [doubt!] : reasons, notes, checks, events: eventGrades, budget,
   };
 }
