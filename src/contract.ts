@@ -115,6 +115,12 @@ export interface AnalyzedTrace {
    * trace stays down, or the last real sample over a constant floor. Proof of light up to there and of nothing past it.
    */
   lastLightM?: number;
+  /** Why the end of the light at endM (display m) is no proof of a break (src/trace/end-doubt.ts); left out when nothing speaks against it. */
+  endDoubt?: { endM: number; why: 'record-stops-at-end' | 'no-fall-at-end' | 'falls-again-past-end' | 'fiber-goes-on-past-end' };
+  /** A lone reflection at xM past a dark end of the light at endM (display m): at the expected length it is the far end. */
+  spikePastEnd?: { endM: number; xM: number };
+  /** The noise floor was read back from the end of a record hardly longer than the fiber (src/trace/last-run-floor.ts). */
+  floorFromLastRun?: true;
   id: string;                       // assigned by the store (sha256 prefix of the file)
   fileName: string;
   sha256: string;
