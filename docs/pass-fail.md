@@ -260,11 +260,11 @@ A grade is only as good as what the shot shows. Where a reading cannot be truste
 
 Other limits:
 
+- BackScatteR is not meant for grading shots through a splitter. What it says past one is not proven, a PASS there included. Test each leg on its own.
 - Multimode: a loss of the fiber that reads below zero is not recognized as no measurement, so it can pass.
 - One-way traces: splice losses between dissimilar fibers read high or low (a gainer); grade those from the bidirectional average (the multi-trace module).
 - A record that ends before the trace comes down to the noise floor (the OTDR's range set shorter than the fiber) is recognized from its samples and reads cannot tell and `NOT GRADED`, or FAIL when another check fails ([api.md](api.md) has the rule). The recognition has limits:
   - A long pulse whose trace has already faded into noise by the end of its record is not a lit record, and it can still read as a break where it fades, though the fiber goes on. In simulated 10 us shots at 1310 nm of 120 and 160 km fibers with the range set to 100 to 140 km, 7 of 30 read as a break, all at low confidence; the other 23 read cannot tell.
-  - **[PLACEHOLDER 2.4.1, splitters: a splitter close to the end of a lit record. The lead sends the final numbers after the fix. Do not release with this line.]**
 
   When an expected length longer than the record is given, shot quality says `range-too-short` (fail): trust that over the verdict, and shoot again with the range at 1.5 to 2 times the fiber length.
 - The TIA and ISO values come from vendor and test-lab summaries of the standards, not the standards' own text; the APC reflectance under TIA and the 1625 nm inside-plant attenuation are defaults.
