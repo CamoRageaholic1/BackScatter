@@ -32,6 +32,19 @@ function noFallAtEnd(s: FallSamples, endM: number): boolean {
   return medianOf(s.trace, a, b) - medianOf(s.trace, c, d) - fiber < FALL_SHOWN_DB;
 }
 
+/** Light 3 dB over the noise scatters about 0.5 dB; noise itself about 2.4 dB, and over 1 dB when the unit smooths it. */
+const LIGHT_SCATTER_DB = 1;
+
+/**
+ * The OTDR's marker sits a little past the place the light is seen to end, in the noise: the fall is at that place, and the
+ * trace is noise on both sides of the marker. Light past the marker does not scatter so.
+ */
+function markerInNoise(s: FallSamples, endM: number, seenToM: number): boolean {
+  if (!(seenToM < endM)) return false;
+  const W = pulseSamples(s), a = indexOf(s, endM) + 2 * W, past = slopeOf(s, a, Math.min(s.n, a + Math.max(64, 4 * W)));
+  return past !== null && past.sd >= LIGHT_SCATTER_DB && !noFallAtEnd(s, seenToM);
+}
+
 /**
  * The trace falls again, for good, well past the end: the light ends there and not here. Not when the stretch between is
  * shown flat: that is a noise floor that changes level, and the end stands.
@@ -81,12 +94,13 @@ function fiberGoesOnPastEnd(s: FallSamples, endM: number, clearFromM: number): b
  * The first reason the end at endM is no proof of a break, or null. dark: the end has no reflection of its own.
  * markedOverConstant: only constant samples follow, and the OTDR marks its end there. A noise floor the unit clips to one
  * value and padding are the same samples; the OTDR's own mark makes them its floor, so the end stands. clearFromM: where the
- * tail of the end's reflection is over.
+ * tail of the end's reflection is over. seenToM: where the light is seen to end, when the OTDR's marker sits a little past it
+ * (the fall is there: at the marker the trace is noise on both sides).
  */
-export function endDoubtAt(s: FallSamples, endM: number, dark: boolean, markedOverConstant = false, clearFromM = endM): EndDoubt | null {
+export function endDoubtAt(s: FallSamples, endM: number, dark: boolean, markedOverConstant = false, clearFromM = endM, seenToM = endM): EndDoubt | null {
   if (recordStopsAtEnd(s, endM)) return markedOverConstant ? null : 'record-stops-at-end';
   // (a reflection's tail stands over the trace past it, and its echoes fall later: these two read ends without one)
-  if (dark && noFallAtEnd(s, endM)) return 'no-fall-at-end';
+  if (dark && noFallAtEnd(s, endM) && !markerInNoise(s, endM, seenToM)) return 'no-fall-at-end';
   if (dark && fallsAgainPastEnd(s, endM)) return 'falls-again-past-end';
   return fiberGoesOnPastEnd(s, endM, clearFromM) ? 'fiber-goes-on-past-end' : null;
 }
