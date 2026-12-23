@@ -6,6 +6,10 @@ Entries are written by hand: nothing generates them from `git log` or the tag me
 
 ## [Unreleased]
 
+### Fixed
+
+- The service did not start with Docker Compose after `cp .env.example .env`, the first step of the quickstart: Compose takes a comment after an empty `NAME=` as the value, so `CONNECTION_TIMEOUT_MS` and `SHUTDOWN_DEADLINE_MS` held text ("expected an integer"). The comments in `.env.example` are now on the line above, and the message names the cause. **Upgrade note:** in a `.env` copied from an earlier `.env.example`, delete the comment after every empty `NAME=`. `LEGAL_NAME`, `CONTACT_EMAIL`, `PUBLIC_URL`, `CORS_ORIGINS`, `AUDIT_LOG`, `PERSIST_DIR` and `MCP_FILE_ROOT` could hold comment text as well.
+
 ## [2.4.0] - 2026-12-15
 
 The terms of use move to version 2026-12-15 (the text changed in this release: see Added and Changed), so every browser is asked to agree again.
