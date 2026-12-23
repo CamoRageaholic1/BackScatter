@@ -2125,6 +2125,8 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
       maybeTail = { fromM: x, ...(before ? { before: { fromM, ...before, ...(middle !== null ? { middleDbKm: middle } : {}) } } : {}) };
     }
   }
+  // (a second reflection as strong further on: light got past the one the tail starts from, so that is a connector)
+  if (maybeTail && strongReflectionAfter(fallSamples, maybeTail.fromM)) maybeTail.litPast = true;
   // ── An end the record stays quiet after, to its last sample: kept where it is, but never a proof of a break
   if (recordEndM === null) {
     const quiet = merged0.filter((e) => e.type === 'end' && !e.flags.includes('beyond-end') && !e.flags.includes('end-unconfirmed') && !e.saturated && quietPast(res, fiberSlope, e.xM));

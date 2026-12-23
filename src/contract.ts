@@ -133,7 +133,7 @@ export interface AnalyzedTrace {
    * be fiber: it can be the receiver recovering. before: the fiber's own slope up to that reflection, from before.fromM, and
    * how far off it can be (two standard errors).
    */
-  maybeTail?: { fromM: number; before?: { fromM: number; dbKm: number; offDbKm: number; middleDbKm?: number } };
+  maybeTail?: { fromM: number; litPast?: true; before?: { fromM: number; dbKm: number; offDbKm: number; middleDbKm?: number } };
   /** A proof of light runs past the end at endM (display m), and the noise hides whether that is fiber or the receiver recovering: a break there is low confidence. */
   unclearPastEnd?: { endM: number };
   id: string;                       // assigned by the store (sha256 prefix of the file)

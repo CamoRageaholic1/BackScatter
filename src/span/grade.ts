@@ -192,6 +192,7 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
 
   const eventGrades: EventGrade[] = [];
   let doubt: string | null = null;
+  const W = BSEngine.pulseWidthM(t.meta.pulseNs, t.meta.ior || 1.4682);
   const gradeEvent = (e0: TraceEvent, position: EventGrade['position']) => {
     const gAs = gradedAsOf(e0, position, refCords, opts.endUnconfirmed === true);
     // (an event with light past it that the OTDR marked as the end: no loss was measured there, and a zero in the table is none)
@@ -200,6 +201,11 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
     const noRoom = e0.lossDb === 0 && e0.flags.includes('close-events') && gAs !== 'not-graded';
     const e: TraceEvent = unread ? { ...e0, lossDb: e0.lossAcross?.lossDb ?? null, lossSeDb: e0.lossAcross?.seDb } : noRoom ? { ...e0, lossDb: null } : e0;
     if (unread && !e0.lossAcross) doubt = `The trace shows light past ${fm(e.xM)} (${e.id}), so it is a connector on the fiber and not its end, and ${NO_LOSS}: the trace beside it is too short or too noisy to read one. The fiber is not graded. Shoot again with a longer range and more averaging, or measure the loss with cursors.`;
+    // (the reflection what may be the receiver's recovery starts from is very likely the fiber's own open end, and an event further on a kink in
+    // the recovery: no light is shown past it)
+    const ownEnd = !e.role && !e.flags.includes(LIGHT_PAST) && t.maybeTail !== undefined && e.xM >= t.maybeTail.fromM - 2 * W, atEnd = ownEnd && e.xM <= t.maybeTail!.fromM + 2 * W;
+    const OWN_END = 'The trace past it can be the instrument recovering from this reflection, so it is very likely the open end of the fiber and not a connector: it is not failed. Shoot again with a longer range (1.5 to 2 times the fiber length), or label it as the end.';
+    const IN_TAIL = `The trace past ${fm(t.maybeTail?.fromM ?? 0)} can be the instrument recovering from the reflection there and not fiber, so this is not failed. Shoot again with a longer range (1.5 to 2 times the fiber length).`;
     const checks: Check[] = [];
     const where = `${e.id} at ${fm(e.xM)}`;
     const by = e.role ? ` (labeled ${e.role})` : position === 'launch-end' ? ' (launch cable end)' : position === 'receive-start' ? ' (receive cable start)' : '';
@@ -259,6 +265,7 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
           why: `${where}: no measurable reflection (it reads non-reflective, as a good APC connector does), under the ${f1(lim.value)} dB ${label} limit.` });
       }
     }
+    if (ownEnd) for (const c of checks) if (c.pass === false && !(atEnd && t.maybeTail!.litPast && c.name === 'reflectance')) { c.pass = null; c.onTail = true; c.why = `${where}: ${c.name} ${f2(c.value!)} ${c.unit} would be over the ${f2(c.limit!)} ${c.unit} limit. ${atEnd ? OWN_END : IN_TAIL}`; }
     // (a listed reflection inside the span whose loss nobody read: within its reflectance limit it can still be a bad connector.
     // Not the ends of the span, and not the event at the OTDR's end marker, which is judged on the light past it.)
     if (position === 'inside' && (gAs === 'connector' || gAs === 'mechanical-splice') && e.lossDb === null && doubt === null && !e.flags.includes('otdr-end-marker') && e.type !== 'end') {
@@ -284,7 +291,7 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
       // like any other; without, it can be the end itself, and what would fail it decides nothing)
       const past = backscatterProofAtM(t) > last.xM + Math.max(4 * pulseWidthOf(t), 50);
       gradeEvent(last, 'inside');
-      const own = eventGrades[eventGrades.length - 1].checks, failed = own.filter((c) => c.pass === false), over = [...failed, ...own.filter((c) => c.tooNoisy)];
+      const own = eventGrades[eventGrades.length - 1].checks, failed = own.filter((c) => c.pass === false), over = [...failed, ...own.filter((c) => c.tooNoisy || c.onTail)];
       if (!past) eventGrades.pop();
       note(past ? `No end of the fiber was found after ${fm(last.xM)} (${last.id}): the fiber after that event is not graded.` : 'No receive cable: the last connector is not graded.');
       if (!(past && failed.length) && (over.length || own.some((c) => c.value === null && c.pass === null))) {
@@ -304,7 +311,7 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
       gradeEvent(e, 'inside');
       // (only looked at: neither its grade nor its notes go into the result)
       notes.length = kept; doubt = null;
-      const over = eventGrades.pop()!.checks.filter((c) => c.pass === false || c.tooNoisy);
+      const over = eventGrades.pop()!.checks.filter((c) => c.pass === false || c.tooNoisy || c.onTail);
       if (over.length) { doubt = pastEndDoubt(e, span.end.xM, over.some((c) => c.name !== 'reflectance')); break; }
     }
   }
@@ -320,7 +327,6 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
 
   // ── attenuation
   const attL = attenuationLimit(profile, lam, mode);
-  const W = BSEngine.pulseWidthM(t.meta.pulseNs, t.meta.ior || 1.4682);
   const minSec = opts.minSectionM ?? Math.max(500, 20 * W);
   // (the end of the record is no end of the fiber: what the trace shows past the last reflection can be the receiver)
   // (a span that runs on past the end of the light, to a second end marker, counts the fall there as loss)
@@ -488,16 +494,19 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
   // (every graded check passes, and the event taken as the end may be a bad connector: neither a PASS nor a FAIL)
   // (a drop the samples show and no event explains: nothing graded it, so no PASS)
   const u = t.unlistedLoss, inSpan = !!u && u.xM > span.start.xM && u.xM < span.end.xM && u.lossDb - pv.splice.value > 2 * u.seDb;
-  if (inSpan && doubt === null) doubt = `A loss of about ${f1(u!.lossDb)} dB at ${fm(u!.xM)} ${NOT_LISTED}, and it is over the ${f2(pv.splice.value)} dB splice limit (${src(pv.splice)}). Look at the trace there and add the event by hand; the fiber is not graded without it.`;
+  const onTail = inSpan && t.maybeTail !== undefined && !t.maybeTail.litPast && u!.xM > t.maybeTail.fromM;
+  if (inSpan && doubt === null) doubt = `A loss of about ${f1(u!.lossDb)} dB at ${fm(u!.xM)} ${NOT_LISTED}, and it is over the ${f2(pv.splice.value)} dB splice limit (${src(pv.splice)}).${onTail ? ` It can also be the instrument recovering from the strong reflection at ${fm(t.maybeTail!.fromM)}, and no loss at all: shoot again with a longer range to tell.` : ''} Look at the trace there and add the event by hand; the fiber is not graded without it.`;
   // (a negative reading can be the only check there was: the reason is still the reading, and a break still fails the fiber)
   const undecided = doubt !== null && (pass || (graded.length === 0 && open.length === 0 && doubt.includes(NEGATIVE)));
-  if (doubt !== null && !undecided) note(doubt);
-  const reasons = open.length ? open.map((c) => c.why) : notGraded
+  // (where to look comes before why the readings were not graded)
+  const look = open.length > 0 && doubt !== null && doubt.includes(NOT_LISTED) ? doubt : null;
+  if (doubt !== null && !undecided && look === null) note(doubt);
+  const reasons = open.length ? [...(look ? [look] : []), ...open.map((c) => c.why)] : notGraded
     ? [`No check could be graded against ${profile.name} at ${lam} nm (${checks.length ? 'every check lacked a value or a limit' : 'no limits at this wavelength and no events in the span'}${notes.length ? `; ${notes.length} note(s)` : ''}): the fiber is not graded.`]
     : pass
     ? [`All ${graded.length} graded checks pass against ${profile.name} at ${lam} nm${notes.length ? ` (${notes.length} note(s): some items were not graded)` : ''}.`]
     : failed.map((c) => c.why);
-  const summary = open.length ? `NOT GRADED (${profile.name}): ${open.length} loss reading${open.length > 1 ? 's' : ''} over the limit, but ${open.every((c) => c.onTail) ? 'on a stretch that can be the instrument recovering from a reflection' : TOO_NOISY}.` : notGraded
+  const summary = open.length ? `NOT GRADED (${profile.name}): ${open.length} ${open.some((c) => c.name === 'reflectance') ? '' : 'loss '}reading${open.length > 1 ? 's' : ''} over the limit, but ${open.every((c) => c.onTail) ? 'on a stretch that can be the instrument recovering from a reflection' : TOO_NOISY}.` : notGraded
     ? `NOT GRADED: no check could be graded against ${profile.name} at ${lam} nm.`
     : pass
     ? `PASS: ${graded.length} checks against ${profile.name} at ${lam} nm.`
