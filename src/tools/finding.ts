@@ -415,6 +415,7 @@ export function noEventSeen(t: AnalyzedTrace): boolean {
 
 /** What to do about a trace with no event: the shot and the connection at the OTDR, never a place along the fiber. */
 export function noEventSteps(t: AnalyzedTrace, reachesM: number | null = null): string[] {
+  if (t.scaleUnknown) return ['Save the trace again from the OTDR, or shoot the fiber again with another OTDR: this file does not show the scale of its distances.'];
   const port = 'Check the connection at the OTDR: clean and scope the port and the patch cord, and try another patch cord.';
   // (a fiber shown to reach its expected length, on a record that already runs well past it: the range is not what is missing)
   const covered = reachesM !== null && lastSampleOf(t) >= 1.5 * (launchOf(t) + reachesM);
@@ -425,6 +426,7 @@ export function noEventSteps(t: AnalyzedTrace, reachesM: number | null = null): 
 
 /** The answer on a trace with no event, in one or two sentences: the one wording every output uses. */
 export function noEventText(t: AnalyzedTrace, reachesM: number | null): string {
+  if (t.scaleUnknown) return 'The scale of this trace is not known: its distances can be ten times off, so no event, break or end of the fiber is placed on it, and it cannot tell whether the fiber is good.';
   if (reachesM !== null) return `No event found: the light reaches the expected length (${fmtDist(reachesM, true)}), but the analysis placed no event on this trace, so no splice or connector was checked. Look at the plot.`;
   return t.darkFromPort
     ? 'No event found, and no light is seen past the OTDR port. A bad or unmated patch cord, a break right at the port, or a pulse too weak for this fiber look the same on this trace, so it cannot tell which.'

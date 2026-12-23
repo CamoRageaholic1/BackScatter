@@ -3,14 +3,19 @@
  * front panel offset with no acquisition offset, and a level above 0 dB, which the format cannot hold and which turns over at 65,536.
  */
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import type { SorFile, SorWriteInput } from '../src/contract.js';
-import { parseSor, SorParseError } from '../src/sor/parse.js';
+import { parseSor, SCALE_UNKNOWN } from '../src/sor/parse.js';
 import { writeSor } from '../src/sor/write.js';
 import { defaultDeps } from '../src/tools/deps.js';
-import { findFault } from '../src/tools/finding.js';
-import { analyzeBytes } from '../src/tools/service.js';
-import { testConfig, testCtx } from './service-doubles.js';
+import { findFault, noEventText } from '../src/tools/finding.js';
+import { analyzeBytes, ServiceError } from '../src/tools/service.js';
+import { addManualEvent, cable, compareTraces, gradeStored } from '../src/tools/workbench.js';
+import { buildApp } from '../src/http/app.js';
+import { KEY, testConfig, testCtx } from './service-doubles.js';
 
 const DX = 0.5, FPO_UNITS = 400, IOR = 1.4682;
 /** 100 ps one way, in meters: 400 units are 8.17 m. */
@@ -60,8 +65,13 @@ describe('Noyes OFL250: the spacing', () => {
     near(s.data.spacingM, DX, 1e-4);
     assert.ok(s.warnings.some((w) => /1\/10/.test(w)));
   });
-  it('is refused when neither fits: no distance could be trusted', () => {
-    for (const range of [0, 0.4, 3, 40]) assert.throws(() => parseSor(patched(ofl, { range })), (e) => e instanceof SorParseError && /OFL250.*ten times.*range/.test(e.message), String(range));
+  it('is marked as not known when neither fits, and the file is still read', () => {
+    for (const range of [0, 0.4, 3, 40]) {
+      const s = parseSor(patched(ofl, { range }));
+      assert.equal(s.data.scaleUnknown, true, String(range));
+      assert.ok(s.warnings.includes(SCALE_UNKNOWN));
+    }
+    assert.equal(parseSor(ofl).data.scaleUnknown, undefined);
   });
   it('of another OTDR is never touched, whatever the range says', () => {
     const b = writeSor(input());
@@ -107,6 +117,8 @@ describe('a level above 0 dB turns over at 65,536', () => {
       ['an echo to -2 dB in it', (i, v) => (i < 1500 ? Math.max(0, v - 14_000) : i >= 2500 && i < 2506 ? 2_000 : Math.min(65_535, floor(i)))],
       ['clipped at the bottom', (i, v) => (i < 1500 ? Math.max(0, v - 14_000) : 65_535)],
       ['a fill value in the first sample', (i, v) => (i === 0 ? 56_650 : i < 1500 ? Math.max(0, v - 14_000) : Math.min(65_535, floor(i)))],
+      ['clipped, the record cut inside a late reflection', (i, v) => (i < 1500 ? Math.max(0, v - 7_000) : i >= 3990 ? 2_000 : 65_535)],
+      ['clipped, and the signal comes back and stays (a folded shot)', (i, v) => (i < 1500 ? Math.max(0, v - 7_000) : i >= 3000 ? 2_000 : 65_535)],
       ['clipped, with an echo', (i, v) => (i < 1500 ? Math.max(0, v - 14_000) : i >= 2500 && i < 2506 ? 2_000 : 65_535)],
     ];
     for (const [name, raw] of shapes) {
@@ -126,5 +138,59 @@ describe('the answer', () => {
     const at = async (m: number) => (await findFault(ctx, { traceId: stored.id, expectedLengthM: m - (stored.trace.launch.xM ?? 0) })).continuity;
     assert.equal(await at(1000), 'reaches');
     assert.equal(await at(1500), 'break');
+  });
+});
+
+describe('a file whose scale is not known', () => {
+  const config = testConfig(), file = patched(writeSor(input(FPO, { supplier: { mainframeId: 'OFL250' } })), { fpo: FPO_UNITS, range: 3 });
+  it('gives no event, no place and no grade, at any length and on every surface', async () => {
+    const ctx = testCtx({}, defaultDeps(config));
+    const { stored } = await analyzeBytes(ctx, file, 'x.sor');
+    assert.deepEqual([stored.trace.endM, stored.trace.events.filter((e) => e.type !== 'front').length, stored.trace.warnings[0]], [null, 0, SCALE_UNKNOWN]);
+    // (10 m lies inside every allowance at the front panel)
+    for (const m of [undefined, 10, 1000, 9000]) {
+      const f = await findFault(ctx, { traceId: stored.id, ...(m ? { expectedLengthM: m } : {}) }), g = (await gradeStored(stored, m ? { expected_length_m: m } : {})).grade;
+      assert.deepEqual([f.outcome, f.grade, f.fiberEndPastLaunchM, f.confidence, f.continuity], ['no_event', null, null, 'low', m ? 'cannot_tell' : null], String(m));
+      assert.deepEqual([g.pass, g.notGraded, g.summary, g.reasons[0]], [false, true, 'NOT GRADED: the scale of this trace is not known.', m ? g.reasons[0] : SCALE_UNKNOWN]);
+      const said = [noEventText(stored.trace, null), ...f.nextSteps, ...f.warnings, ...stored.trace.warnings].join(' ');
+      assert.doesNotMatch(said, /\d (m|ft|km)\b/, said);
+      assert.match(said, /ten times off/);
+    }
+  });
+  it('takes no event by hand and no comparison, and says why', async () => {
+    const ctx = testCtx({}, defaultDeps(config));
+    const { stored } = await analyzeBytes(ctx, file, 'x.sor'), { stored: good } = await analyzeBytes(ctx, writeSor(input()), 'y.sor');
+    const refused = (e: unknown) => e instanceof ServiceError && e.status === 422 && /ten times off/.test(e.message);
+    await assert.rejects(addManualEvent(ctx, stored.id, 400), refused);
+    for (const [a, b] of [[stored.id, good.id], [good.id, stored.id]] as const) await assert.rejects(compareTraces(ctx, 'baseline', a, b), refused);
+  });
+  it('is not graded in a cable, and does not count for the length of the others', async () => {
+    const ctx = testCtx({}, defaultDeps(config));
+    const ids: string[] = [];
+    for (const b of [file, writeSor(input()), writeSor(input(0, { averages: 5 }))]) ids.push((await analyzeBytes(ctx, b, 'x.sor')).stored.id);
+    const c = await cable(ctx, { trace_ids: ids }), row = c.summary.rows.find((r) => r.traceId === ids[0])!, g = c.grades[ids[0]!] as { pass: boolean; notGraded?: true };
+    assert.deepEqual([row.lengthM, g.pass, g.notGraded], [null, false, true]);
+    assert.notEqual(row.status, 'short');
+  });
+  it('is still there after a restart', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bsx-scale-'));
+    try {
+      const cfg = testConfig({ PERSIST_DIR: dir }), start = () => buildApp({ config: cfg, deps: defaultDeps(cfg), logger: false, auditStream: { write: () => undefined } });
+      const headers = { authorization: `Bearer ${KEY}` };
+      let app = await start();
+      const up = await app.inject({ method: 'POST', url: '/v1/traces', headers: { ...headers, 'content-type': 'application/octet-stream' }, payload: Buffer.from(file) });
+      assert.ok(up.statusCode < 300, up.body);
+      const id = up.json().id;
+      await app.close();
+      app = await start();
+      const got = await app.inject({ method: 'GET', url: `/v1/traces/${id}`, headers }), list = await app.inject({ method: 'GET', url: '/v1/traces', headers });
+      assert.equal(got.statusCode, 200, got.body);
+      assert.match(got.body, /ten times off/);
+      assert.match(list.body, new RegExp(id));
+      const ask = await app.inject({ method: 'POST', url: '/v1/ask', headers, payload: { trace_id: id, expected_length_m: 1000, deterministic_only: true } });
+      assert.deepEqual([ask.statusCode, ask.json().outcome, ask.json().finding, ask.json().grade], [200, 'no_event', null, null]);
+      for (const f of ['report.pdf', 'events.csv', 'plot.png']) assert.equal((await app.inject({ method: 'GET', url: `/v1/traces/${id}/${f}`, headers })).statusCode, 200, f);
+      await app.close();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

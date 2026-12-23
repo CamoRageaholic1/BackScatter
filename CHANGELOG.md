@@ -8,7 +8,7 @@ Entries are written by hand: nothing generates them from `git log` or the tag me
 
 ### Fixed
 
-- **Files of the Noyes OFL250 were read ten times too short.** The sample spacing in them was divided by ten for every file. Now it is divided only when the range in the file shows that it must be. When the range fits neither, the upload is refused with the reason, because every distance could be ten times off.
+- **Files of the Noyes OFL250 were read ten times too short.** The sample spacing in them was divided by ten for every file. Now it is divided only when the range in the file shows that it must be. When the range fits neither, the file is kept with a warning, and it is NOT GRADED: no event, break or end is placed on it, because every distance could be ten times off.
 - **The trace of some OTDRs stood about 10 m too far out** against the events in the same file (seen on a Noyes OFL250 and an Anritsu MT9085). These files give a front panel offset and no acquisition offset. It is used now when the reflections on the trace show that it counts, and a warning says so when they cannot show it.
 - **A signal above 0 dB was read as a hole near -65 dB** at the start of a trace. The file format cannot hold such a level, and the OTDR stores it a full turn lower. Those samples are read as above 0 dB now, with a warning. It hid bad splices on two long public traces. A true noise floor near -65 dB stays as it is.
 
