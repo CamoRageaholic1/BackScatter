@@ -32,5 +32,11 @@ describe('a listed reflection inside the span with no loss reading', () => {
   it('with a loss reading, a ghost, or no reflection: as before', () => {
     for (const e of [conn({ lossDb: 0.2 }), conn({ flags: ['possible-ghost'] }), event(4800, null)]) assert.equal(at(e).pass, true, at(e).summary);
   });
+  it('a zero the analysis writes where events are too close together is no reading; a zero without that flag is one', () => {
+    const g = at(conn({ lossDb: 0, flags: ['close-events', 'engine-only'] }));
+    assert.equal(g.notGraded, true); assert.match(g.summary, /could not be measured\.$/);
+    assert.equal(at(conn({ lossDb: 0 })).pass, true);
+    assert.match(at(conn({ lossDb: 1.2, flags: ['close-events'] })).summary, /^FAIL/);
+  });
   it('the far end and the event at its marker are not meant', () => assert.equal(at(conn({ flags: ['otdr-end-marker'], xM: 4999 })).pass, true));
 });
