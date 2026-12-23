@@ -63,5 +63,6 @@ export function peakInSamples(s: FallSamples, xM: number, heightDb: number, loss
     return null;
   }
   // (the light behind the event is lower by its loss, and that takes as much off the peak: what is left has to be clear, or nothing is proven)
-  return (heightDb - Math.max(0, lossDb)) / 2 >= clear ? false : null;
+  // (and a clear peak lower than the number claims is one all the same: cut off at the top of the scale, say)
+  return height < clear && (heightDb - Math.max(0, lossDb)) / 2 >= clear ? false : null;
 }
