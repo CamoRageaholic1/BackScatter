@@ -193,6 +193,8 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
   const eventGrades: EventGrade[] = [];
   let doubt: string | null = null;
   const W = BSEngine.pulseWidthM(t.meta.pulseNs, t.meta.ior || 1.4682);
+  // (fiber proven well past the reflection a tail is thought to start from, as behind a launch cable: that is not the open end)
+  const openTail = t.maybeTail && !((t.lightProvenToM ?? -Infinity) > t.maybeTail.fromM + Math.max(4 * W, 50)) ? t.maybeTail : undefined;
   const gradeEvent = (e0: TraceEvent, position: EventGrade['position']) => {
     const gAs = gradedAsOf(e0, position, refCords, opts.endUnconfirmed === true);
     // (an event with light past it that the OTDR marked as the end: no loss was measured there, and a zero in the table is none)
@@ -203,9 +205,9 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
     if (unread && !e0.lossAcross) doubt = `The trace shows light past ${fm(e.xM)} (${e.id}), so it is a connector on the fiber and not its end, and ${NO_LOSS}: the trace beside it is too short or too noisy to read one. The fiber is not graded. Shoot again with a longer range and more averaging, or measure the loss with cursors.`;
     // (the reflection what may be the receiver's recovery starts from is very likely the fiber's own open end, and an event further on a kink in
     // the recovery: no light is shown past it)
-    const ownEnd = !e.role && !e.flags.includes(LIGHT_PAST) && t.maybeTail !== undefined && e.xM >= t.maybeTail.fromM - 2 * W, atEnd = ownEnd && e.xM <= t.maybeTail!.fromM + 2 * W;
+    const ownEnd = !e.role && !e.flags.includes(LIGHT_PAST) && openTail !== undefined && e.xM >= openTail.fromM - 2 * W, atEnd = ownEnd && e.xM <= openTail!.fromM + 2 * W;
     const OWN_END = 'The trace past it can be the instrument recovering from this reflection, so it is very likely the open end of the fiber and not a connector: it is not failed. Shoot again with a longer range (1.5 to 2 times the fiber length), or label it as the end.';
-    const IN_TAIL = `The trace past ${fm(t.maybeTail?.fromM ?? 0)} can be the instrument recovering from the reflection there and not fiber, so this is not failed. Shoot again with a longer range (1.5 to 2 times the fiber length).`;
+    const IN_TAIL = `The trace past ${fm(openTail?.fromM ?? 0)} can be the instrument recovering from the reflection there and not fiber, so this is not failed. Shoot again with a longer range (1.5 to 2 times the fiber length).`;
     const checks: Check[] = [];
     const where = `${e.id} at ${fm(e.xM)}`;
     const by = e.role ? ` (labeled ${e.role})` : position === 'launch-end' ? ' (launch cable end)' : position === 'receive-start' ? ' (receive cable start)' : '';
@@ -265,7 +267,7 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
           why: `${where}: no measurable reflection (it reads non-reflective, as a good APC connector does), under the ${f1(lim.value)} dB ${label} limit.` });
       }
     }
-    if (ownEnd) for (const c of checks) if (c.pass === false && !(atEnd && t.maybeTail!.litPast && c.name === 'reflectance')) { c.pass = null; c.onTail = true; c.why = `${where}: ${c.name} ${f2(c.value!)} ${c.unit} would be over the ${f2(c.limit!)} ${c.unit} limit. ${atEnd ? OWN_END : IN_TAIL}`; }
+    if (ownEnd) for (const c of checks) if (c.pass === false && !(atEnd && openTail!.litPast)) { c.pass = null; c.onTail = true; c.why = `${where}: ${c.name} ${f2(c.value!)} ${c.unit} would be over the ${f2(c.limit!)} ${c.unit} limit. ${atEnd ? OWN_END : IN_TAIL}`; }
     // (a listed reflection inside the span whose loss nobody read: within its reflectance limit it can still be a bad connector.
     // Not the ends of the span, and not the event at the OTDR's end marker, which is judged on the light past it.)
     if (position === 'inside' && (gAs === 'connector' || gAs === 'mechanical-splice') && e.lossDb === null && doubt === null && !e.flags.includes('otdr-end-marker') && e.type !== 'end') {

@@ -4,21 +4,28 @@
  * it, so it is a connector and its reflectance still fails. A person's label and light seen past it win. Simulated only.
  */
 import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import type { AnalyzedTrace, TraceEvent } from '../src/contract.js';
+import { makeCases } from '../src/eval/make-cases.js';
 import { simShot } from '../src/multi/sim.js';
 import { grade } from '../src/span/grade.js';
 import { DEFAULT_PROFILE_ID, resolveProfile } from '../src/span/profiles.js';
 import { defineSpan } from '../src/span/span.js';
 import { defaultDeps } from '../src/tools/deps.js';
 import { analyzeBytes } from '../src/tools/service.js';
+import { gradeStored } from '../src/tools/workbench.js';
 import { testConfig, testCtx } from './service-doubles.js';
 
 const stored = async () => {
   const ctx = testCtx({}, defaultDeps(testConfig({})));
   return (await analyzeBytes(ctx, simShot({ elements: [{ t: 'fiber', len: 2000 }, { t: 'event', loss: 0.05 }, { t: 'fiber', len: 3000 }, { t: 'end', refl: -45 }] }, { lambda: 1550, pulseNs: 100, seed: 4 }).bytes, 'e.sor')).stored;
 };
-const { trace: base, sor } = await stored();
+const { trace: whole, sor } = await stored();
+// (light is proven up to the reflection a tail starts from and not past it)
+const base: AnalyzedTrace = { ...whole, lightProvenToM: 4700 };
 const event = (xM: number, lossDb: number | null, more: Partial<TraceEvent> = {}): TraceEvent => ({ ...base.events[base.events.length - 1], id: 'sor-9', source: 'sor', xM, type: 'nonreflective', lossDb, lossSeDb: undefined, reflDb: null, saturated: false, flags: [], ...more } as TraceEvent);
 const graded = (t: AnalyzedTrace) => grade(t, defineSpan(t, { sor }), resolveProfile(DEFAULT_PROFILE_ID), 1550, {});
 
@@ -34,6 +41,20 @@ describe('a reflection the receiver may be recovering from', () => {
   it('stays a FAIL: a second strong reflection further on, light seen past it, a label, an event before the tail, no tail', () => {
     for (const [e, tail] of [[bad(), { fromM: 4800, litPast: true }], [bad({ flags: ['light-seen-past'] }), { fromM: 4800 }], [bad({ role: 'splice' }), { fromM: 4800 }], [bad({ xM: 4500 }), { fromM: 4800 }], [bad(), undefined]] as const)
       assert.match(at(e, tail).summary, /^FAIL/, JSON.stringify([e.flags, e.role, e.xM, tail]));
+  });
+  it('fiber proven well past the reflection, as behind a launch cable: it is not the open end, and what is bad stays a FAIL', () => {
+    const on = (provenM: number) => graded({ ...base, lightProvenToM: provenM, events: [...base.events, bad({ xM: 4500, lossDb: 3, reflDb: -20 })].sort((a, b) => a.xM - b.xM), maybeTail: { fromM: 1000 } });
+    assert.match(on(4400).summary, /^FAIL/);
+    assert.equal(on(1010).notGraded, true, on(1010).summary);
+  });
+  it('the eval case with 1 km of launch cable and a 9.64 dB splice 3 km further on stays a FAIL', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bsx-open-end-'));
+    try {
+      const { cases } = makeCases({ outDir: dir, scenarios: ['first-light'] }), c = cases.find((x) => x.id === 'first-light-s4-1550-seed2');
+      assert.ok(c, 'the case exists');
+      const st = (await analyzeBytes(testCtx({}, defaultDeps(testConfig({}))), new Uint8Array(readFileSync(join(dir, c.file))), 'x.sor')).stored;
+      assert.match((await gradeStored(st, {})).grade.summary, /^FAIL.*splice loss/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
   it('a drop in the samples past it can be the recovery too, and the text says so', () => {
     const g = (tail: AnalyzedTrace['maybeTail']) => { const r = graded({ ...base, unlistedLoss: { xM: 4900, lossDb: 5, seDb: 0.05 }, maybeTail: tail }); return [r.summary, ...r.reasons, ...r.notes].join(' '); };
