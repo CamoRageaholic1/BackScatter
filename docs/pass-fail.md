@@ -240,6 +240,9 @@ A grade is only as good as what the shot shows. Where a reading cannot be truste
 | The OTDR's own list has an event over a limit past the place the fiber is taken to end | Look at that event on the plot; shoot again or enter the expected length |
 | A loss is over its limit by less than twice its own noise | More averaging or a longer pulse |
 | The samples show a drop over the splice limit that no listed event explains | Look at the named place and add the event by hand |
+| The samples show a reflection over the connector's reflectance limit that no listed event stands for | Look at the named place and add the event by hand; the fiber is then graded with it |
+| No expected length was given, and the OTDR marks the end further on than this trace shows light (by more than 2 % of the distance, 50 m and 4 pulse widths) | Enter the expected length |
+| No expected length was given, and a reflection that is no echo stands past the place taken for the end | Enter the expected length, or add the event at the real end and label it as the end |
 | A connector inside the span has no loss reading, or a loss of 0 dB flagged `close-events` (two events too close together to measure) | A shorter pulse, or shoot from the other end |
 | The loss of the fiber, or the attenuation of a section, reads below zero | A shorter pulse, or shoot from the other end: a strong reflection probably covers the end |
 | What is over a limit lies where the trace can be the receiver recovering from a strong reflection | A longer range, or label the reflection as the end |
