@@ -334,12 +334,21 @@ export function endTolerance(t: AnalyzedTrace, expectedEndM: number): number {
 /** An end that is not proof of a break (src/trace/continuity.ts). */
 const fades = endUnconfirmed;
 
+/**
+ * Continuity at a picked end, never at odds with the trace's own (continuityAt): the pick can be another end than the end of
+ * the light (an engine end before an OTDR end the trace does not confirm). Where the trace as a whole cannot tell, neither can
+ * the pick: one answer never says break, or reaches, and cannot tell. Of 90 such simulated picks 3 were at a real break.
+ */
+function pickContinuity(t: AnalyzedTrace, e: TraceEvent, expectedEndM: number): Continuity {
+  return continuityAt(t, expectedEndM) === 'cannot_tell' ? 'cannot_tell' : continuityOfEnd(t, e, expectedEndM);
+}
+
 /** Which kind of answer the picked event is. A verdict never comes from this: only from the grade or the ends-short check. */
 export function outcomeOf(t: AnalyzedTrace, e: TraceEvent, expectedEndM: number | null, concern: Concern | null): FindingOutcome {
   if (e.role === 'fault') return 'marked_fault';
   if (e.type === 'end') {
     if (expectedEndM === null) return 'end_of_fiber';
-    const c = continuityOfEnd(t, e, expectedEndM);
+    const c = pickContinuity(t, e, expectedEndM);
     return c === 'break' ? 'break' : c === 'cannot_tell' ? 'end_of_fiber' : 'reaches_expected';
   }
   if (concern) return 'event_of_concern';
@@ -409,7 +418,7 @@ function rangeWords(p: FindingPoint, basis: string): string {
 
 function continuityGrade(t: AnalyzedTrace, e: TraceEvent, expectedEndM: number | null, grade: FaultFinding['grade'], point?: FindingPoint): FaultFinding['grade'] {
   if (expectedEndM === null || e.type !== 'end' || e.role === 'fault' || fades(e)) return grade;
-  if (continuityOfEnd(t, e, expectedEndM) !== 'break') return grade;
+  if (pickContinuity(t, e, expectedEndM) !== 'break') return grade;
   // Both distances on the same basis as the headline: past the launch cable (the OTDR's own reading is labeled).
   // With no detected launch cable the OTDR's number is the only number: no basis label, no repeat.
   const launchM = launchOf(t);
