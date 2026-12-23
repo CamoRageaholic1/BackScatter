@@ -4,6 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { gradeSays } from '../src/span/grade.js';
 import { writeSor } from '../src/sor/write.js';
 import { defaultDeps } from '../src/tools/deps.js';
 import { findFault } from '../src/tools/finding.js';
@@ -39,10 +40,14 @@ describe('a guessed splitter is graded as a splice', () => {
     assert.equal(at.type, 'splitter', 'the analysis still guesses');
     const g = await grade();
     assert.match(g.summary, /^FAIL/);
-    assert.match(g.reasons[0], /at 14\.\d+ km, graded as a splice: 5\.\d+ dB is over the 0\.30 dB splice limit: re-splice it\..* If this is a splitter, label it as one\.$/);
+    assert.match(g.reasons[0], /at 14\.\d+ km: 5\.\d+ dB is over the 0\.30 dB splice limit: it can be a break or another bad place, a splice or a connector; check it there\. If this is a splitter, label it as one\./);
+    assert.ok(g.reasons[0].indexOf('label it as one.') < 184, 'the advice survives the 200 characters of the CSV and the 240 of the MCP answer');
+    assert.match(gradeSays(g)!.step, /splice limit\. It can be a break or another bad place, a splice or a connector; check it there\.$/);
     const f = await findFault(ctx, { traceId: id, expectedLengthM: LEN });
     assert.equal(f.outcome, 'event_of_concern');
     assert.equal(f.fault.event.id, at.id);
+    assert.match(f.fault.why, /5\.\d+ dB drop, too large for a good splice or connector \(a break or another bad place, a splice or a connector: check it there; if it is a splitter, label it as one\), at 14\.\d+ km/);
+    assert.doesNotMatch(`${g.reasons.join(' ')} ${f.fault.why}`, /re-splice it|splitter-size/);
   });
   it('a person\'s label decides: a splitter is not graded, a splice fails without the advice', async () => {
     const a = await load(5.5);
