@@ -275,7 +275,7 @@ export function recordShortOf(t: AnalyzedTrace, expectedEndM: number | null): bo
 }
 const SHORT_RECORD_STEP = 'The record stops before the expected length: the range may simply be too short. Shoot again with a longer range (1.5 to 2 times the fiber length) before anyone digs.';
 /** What to do when no end was found and the light is not shown as far as the expected end (noEndShortfall). */
-const NO_END_STEP = 'This trace shows no end of the light: shoot again with a longer range (1.5 to 2 times the fiber length) before calling it a break or calling the fiber good.';
+const NO_END_STEP = 'This trace does not confirm the end of the fiber: shoot again with a longer range (1.5 to 2 times the fiber length) before calling it a break or calling the fiber good.';
 
 /**
  * Why a fiber with no end seen inside its record is not shown reaching its expected length, in one sentence with the advice,
@@ -286,7 +286,7 @@ export function noEndSentence(t: AnalyzedTrace, expectedEndM: number | null): st
   if (!n || expectedEndM === null) return null;
   const launchM = launchOf(t), basis = launchM > 0 ? ' past the end of the launch cable' : '';
   const length = `its expected length (${fmtDist(expectedEndM - launchM)}${basis})`;
-  const what = n.edgeM !== null ? `the record stops where the light ends (${fmtDist(n.edgeM - launchM)}${basis}), with no fall to the noise floor after it`
+  const what = n.edgeM !== null ? `the light is last seen at ${fmtDist(n.edgeM - launchM)}${basis}, near the end of the record`
     : n.markerM === null ? 'no end of the light was found' : `the OTDR's end marker (${fmtDist(n.markerM - launchM)}${basis}) is past the last sample, and a marker is not light`;
   const why = n.past
     ? `the record ends at ${fmtDist(n.lastM - launchM)}${basis}, before ${length}, so this trace cannot show whether the fiber goes on or breaks past there`
