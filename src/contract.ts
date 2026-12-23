@@ -122,6 +122,8 @@ export interface AnalyzedTrace {
   spikePastEnd?: { endM: number; xM: number };
   /** The noise floor was read back from the end of a record hardly longer than the fiber (src/trace/last-run-floor.ts). */
   floorFromLastRun?: true;
+  /** A proof of light runs past the end at endM (display m), and the noise hides whether that is fiber or the receiver recovering: a break there is low confidence. */
+  unclearPastEnd?: { endM: number };
   id: string;                       // assigned by the store (sha256 prefix of the file)
   fileName: string;
   sha256: string;
@@ -160,7 +162,7 @@ export interface AnalyzedTrace {
    * answer's range reaches floorM (src/trace/continuity.ts latestEndM). The end of the record when the trace
    * never comes down to the floor.
    */
-  endFloor?: { endM: number; floorM: number };
+  endFloor?: { endM: number; floorM: number; recovering?: true };   // recovering: from the end's tail to the floor the trace is not shown to fall as slowly as fiber
   /**
    * How far fiber-like backscatter is seen without a gap from the front (display m): over the floor, falling as
    * fiber does, across events only where it resumes at or under its level before them. The positive proof
