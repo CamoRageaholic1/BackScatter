@@ -207,7 +207,7 @@ There is no written compatibility or deprecation policy yet. Versions are number
 **Docker Compose:**
 
 ```sh
-git fetch --tags && git checkout v2.4.1        # the version you want
+git fetch --tags && git checkout v2.4.2        # the version you want
 docker compose up -d --build --wait
 docker compose exec backscatter-api node -p 'require("/app/package.json").version'
 ```

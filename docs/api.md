@@ -37,7 +37,7 @@ Both answers carry `Cache-Control: no-store`. After `SIGTERM` the server stops l
 
 ```json
 {
-  "service": "backscatter-api", "version": "2.4.1", "environment": "production", "terms_version": "2026-12-15+a1b2c3d4",
+  "service": "backscatter-api", "version": "2.4.2", "environment": "production", "terms_version": "2026-12-15+a1b2c3d4",
   "auth": { "mode": "proxy", "via": "gate", "key_id": "u1a2b3c4d5e6f7a8", "scopes": ["read", "locate", "ask"], "user": "tech@example.com", "name": "A. Tech", "gate": "cloudflare" },
   "ai": { "provider": "anthropic", "model": "claude-sonnet-5-6", "api": "messages", "max_steps": 8, "review": { "available": true, "model": "claude-opus-5-6" } },
   "store": { "entries": 3, "held": 2, "persist": "memory", "ttl_min": 60 },
@@ -87,6 +87,8 @@ Upload and analyze one `.sor` file.
   "carried": { "labels_kept": [ { "event_id": "sor-2", "role": "splice" } ], "labels_dropped": [ { "event_id": "eng-1", "role": "bend", "reason": "..." } ], "events_kept": [ "man-1" ] }
 }
 ```
+
+`trace.scaleUnknown` is `true`, and otherwise absent, when the file does not show the scale of its distances: they can be ten times off. No event, break or end is then placed on the trace, `warnings` says why, and it is NOT GRADED. Adding an event by hand to it, or comparing it, answers `422 scale_unknown`.
 
 `expected_length_m` is the length the server keeps for the trace ([below](#the-expected-length-the-server-keeps)): null for a new file, and the kept one when the same file is uploaded again, which keeps it as it keeps labels. `carried` is optional and appears only when the upload replaced a trace of the same file that held labels or hand-added events (see below). `reused` appears only when the stored analysis was reused.
 

@@ -104,7 +104,7 @@ The report is grey scale only. PASS and FAIL are words with a drawn check or cro
 
 ## Cable report (PDF)
 
-- **One row per fiber**: fiber, file, wavelength, length, loss, number of events, where the fault is (for fibers that end short), the worst event, and the result with up to three reasons. A 24-fiber cable fits on one page; larger counts continue onto the next pages.
+- **One row per fiber**: fiber, file, wavelength, length, loss, number of events, where the fault is (for fibers that end short), the worst event, and the result with its reasons: each whole or not at all, and what is left out is counted (`and N more: open this fiber`). A 24-fiber cable fits on one page; larger counts continue onto the next pages.
 - **Badge**: ALL PASS, n FAIL, or n PASS.
 - **Totals**: pass, fail and not graded; loss min / average / max; lengths; events; faults found.
 - **Likely cable damage**: the clusters, meaning distances where several fibers break or lose light together ([multi-trace.md](multi-trace.md)). Cluster distances count from the start of the fiber, launch cable not included, as the "Length" column does. When no launch cable is entered, labeled or detected, they count from the OTDR port, or from the zero point set on the OTDR (a user offset), and a launch cable beyond it is included. "Fault at" and "Worst event" are OTDR readings from the OTDR port, launch cable included; when a zero point was set on the OTDR (a user offset), they count from the zero point set on the OTDR; launch cable beyond that point is still included. The note under the table says which, and names the fibers when only some were shot that way; a PDF without a place of likely damage has no such note. All are in the unit asked for (`units=ft|m`, default feet).
@@ -160,6 +160,8 @@ Every string printed in a PDF may come from a `.sor` file or from a person (the 
 Caps: 1000 events, 8 checks per event, 20 reasons, 30 notes, 1728 fibers. Malformed values print as `-`; the PDF and CSV builders do not throw on bad input.
 
 ## The `.sor` export
+
+Do not load the exported file to grade it: grade the original ([Known limits](pass-fail.md#known-limits)).
 
 `labeled.sor` is the uploaded file with its event table replaced by the table as a person corrected it. It is an SR-4731 Issue 2 file, written by `src/sor/write.ts` and then patched by `src/report/sor-export.ts`.
 
