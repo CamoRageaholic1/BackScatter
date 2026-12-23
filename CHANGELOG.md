@@ -6,6 +6,10 @@ Entries are written by hand: nothing generates them from `git log` or the tag me
 
 ## [Unreleased]
 
+### Fixed
+
+- A broken fiber no longer reads as reaching its expected length, or PASS, because the OTDR's real pulse is up to 25 % longer than its file says (a connector 1 to 4 pulse widths before the break, 3 to 20 us). A few good fibers whose light is seen only just to the edge of the allowance now read cannot tell: 12 of 955 in the test set.
+
 ## [2.4.0] - 2026-12-15
 
 The terms of use move to version 2026-12-15 (the text changed in this release: see Added and Changed), so every browser is asked to agree again.
