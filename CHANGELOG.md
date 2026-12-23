@@ -28,7 +28,7 @@ Entries are written by hand: nothing generates them from `git log` or the tag me
 
 - **API: `scaleUnknown: true` on the trace of a file whose scale is not known.** Adding an event by hand to it, or comparing it with another trace, is refused with `422 scale_unknown`.
 
-**Still open, to be fixed in 2.5.0** ([Known limits](docs/pass-fail.md#known-limits)): a `.sor` file exported from BackScatteR can grade differently from the original, so always grade the original; and on a file whose scale is not known, the cursors and the shot quality do not say so. The cases in which a bad fiber can still read PASS are open too.
+**Still open, to be fixed in 2.5.0** ([Known limits](docs/pass-fail.md#known-limits)): a `.sor` file exported from BackScatteR can grade differently from the original, so always grade the original; in the cable list on the page, the fiber that is open shows its own verdict and not the cable's, so a fiber that ends short of the others can say "Pass, length not checked" there (the cable CSV and PDF are right); on a file whose scale is not known, the cursors and the shot quality do not say so; and very noisy files, or files with about 1,000 reflective events, take about three times as long to read as in 2.4.0, since 2.4.1 (up to about 1.1 seconds for one file on our test machine). The cases in which a bad fiber can still read PASS are open too.
 
 ## [2.4.1] - 2026-12-23
 
