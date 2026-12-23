@@ -59,6 +59,34 @@ for (const [what, lightTo] of [['lit to the end of the record', REC * 2], ['the 
   });
 }
 
+describe("a connector's loss under the end marker, its reflectance within the limit (-45 dB)", () => {
+  for (const [what, lightTo] of [['lit to the end of the record', REC * 2], ['the real end seen at 9,000 m', 9000]] as const) {
+    for (const exp of [undefined, CX, 9000]) for (const sd of [0.02, 0.1]) {
+      const at = `${what}, ${exp ? `expected ${exp} m` : 'no expected length'}, noise ${sd} dB`;
+      it(`1.5 dB (limit 0.75) is a FAIL that names the loss: ${at}`, async () => {
+        const { grade } = await gradeTrace(ctx, await shot(-45, 1.5, lightTo, sd), exp ? { expected_length_m: exp } : {});
+        assert.equal(grade.pass, false, grade.summary);
+        const c = grade.events.flatMap((e) => e.checks).find((x) => /loss/.test(x.name) && x.pass === false);
+        assert.ok(c && Math.abs(c.value! - 1.5) < 0.15, `${grade.summary} ${c?.value}`);
+      });
+      it(`0.1 dB is within the limit, and measured: ${at}`, async () => {
+        const { grade } = await gradeTrace(ctx, await shot(-45, 0.1, lightTo, sd), exp ? { expected_length_m: exp } : {});
+        const c = grade.events.flatMap((e) => e.checks).find((x) => /loss/.test(x.name) && Math.abs((x.xM ?? 0) - CX) < 10);
+        assert.ok(c?.pass === true && Math.abs(c.value! - 0.1) < 0.15, `${c?.value} ${c?.why}`);
+      });
+    }
+  }
+  it('a loss that cannot be measured is never a PASS: NOT GRADED, and the reason says so', async () => {
+    // (light for 90 m past the connector: seen, and too short to read a loss to a quarter of a dB in this noise)
+    for (const seed of [1, 2, 3, 4]) {
+      const { grade, stored } = await gradeTrace(ctx, await shot(-45, 1.5, CX + 90, 0.3, seed), {});
+      const lit = stored.trace.events.some((e) => e.flags.includes('light-seen-past'));
+      assert.ok(grade.pass === false || !lit, grade.summary);
+      if (grade.notGraded && lit) assert.match(grade.reasons.join(' '), /loss at this connector not measured/);
+    }
+  });
+});
+
 describe('the far end itself is still no connector', () => {
   for (const sd of [0.02, 0.2]) for (const seed of [1, 2, 3]) {
     it(`an open end at the marker with only noise past it (noise ${sd} dB, seed ${seed})`, async () => {

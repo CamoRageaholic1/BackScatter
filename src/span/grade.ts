@@ -112,6 +112,7 @@ export const MARKED_END_NOTE = "The event at the OTDR's end marker,";
 const LIGHT_PAST = 'light-seen-past';
 /** The stretch past the event can be fiber, or the receiver's slow recovery after an open end: not decided, so no PASS and no FAIL rests on it. */
 const MAYBE_PAST = 'light-maybe-past';
+const NO_LOSS = 'loss at this connector not measured';
 
 /**
  * The event at the OTDR's end marker on a trace that does not confirm the end (GradeOptions.endUnconfirmed): very likely the
@@ -168,8 +169,13 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
   };
 
   const eventGrades: EventGrade[] = [];
-  const gradeEvent = (e: TraceEvent, position: EventGrade['position']) => {
-    const gAs = gradedAsOf(e, position, refCords, opts.endUnconfirmed === true);
+  let doubt: string | null = null;
+  const gradeEvent = (e0: TraceEvent, position: EventGrade['position']) => {
+    const gAs = gradedAsOf(e0, position, refCords, opts.endUnconfirmed === true);
+    // (an event with light past it that the OTDR marked as the end: no loss was measured there, and a zero in the table is none)
+    const unread = e0.flags.includes(LIGHT_PAST) && !e0.lossDb && gAs !== 'not-graded';
+    const e: TraceEvent = unread ? { ...e0, lossDb: e0.lossAcross?.lossDb ?? null, lossSeDb: e0.lossAcross?.seDb } : e0;
+    if (unread && !e0.lossAcross) doubt = `The trace shows light past ${fm(e.xM)} (${e.id}), so it is a connector on the fiber and not its end, and ${NO_LOSS}: the trace beside it is too short or too noisy to read one. The fiber is not graded. Shoot again with a longer range and more averaging, or measure the loss with cursors.`;
     const checks: Check[] = [];
     const where = `${e.id} at ${fm(e.xM)}`;
     const by = e.role ? ` (labeled ${e.role})` : position === 'launch-end' ? ' (launch cable end)' : position === 'receive-start' ? ' (receive cable start)' : '';
@@ -232,7 +238,6 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
     eventGrades.push({ eventId: e.id, xM: e.xM, role: e.role ?? null, type: e.type, position, gradedAs: gAs, checks });
   };
 
-  let doubt: string | null = null;
   if (span.launchEvent && span.start.cable) gradeEvent(span.launchEvent, 'launch-end');
   else if (span.start.cable) note(`The launch cable end at ${fm(span.start.xM)} has no event, so the first connector is not graded.`);
   else note('No launch cable: the first connector is not graded.');
@@ -397,7 +402,7 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
   return {
     profile: { id: profile.id, name: profile.name }, wavelengthNm: lam, fiberMode: mode, connectorKind: kindDefault,
     pass: pass && !undecided, ...(notGraded || undecided ? { notGraded: true as const } : {}), ...(undecided ? { endUnclear: true as const } : {}),
-    summary: undecided ? 'NOT GRADED: the trace does not show whether the last event is the end of the fiber or a connector on it.' : summary,
+    summary: undecided ? (doubt!.includes(NO_LOSS) ? `NOT GRADED: ${NO_LOSS}.` : 'NOT GRADED: the trace does not show whether the last event is the end of the fiber or a connector on it.') : summary,
     reasons: undecided ? [doubt!] : reasons, notes, checks, events: eventGrades, budget,
   };
 }

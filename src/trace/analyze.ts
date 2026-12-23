@@ -10,6 +10,7 @@
  */
 import { beforeFlatM, lastLightM } from './last-fall.js';
 import { beforeTailM, endDoubtAt, fallReads, loneSpikePast } from './end-doubt.js';
+import { lossAcross } from './connector-loss.js';
 import { lossNoiseDb } from './loss-noise.js';
 import { pastEvent } from './on-fiber.js';
 import type { AnalyzedTrace, FaultPick, SorFile, SorKeyEvent, SorWriteInput, TraceEvent, TraceEventType } from '../contract.js';
@@ -2247,6 +2248,11 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
     for (const e of out.events) if ((e.type === 'end' || e.flags.includes('otdr-end-marker')) && !e.flags.includes('end-of-record')) {
       const past = pastEvent(s, e.xM, proven);
       if (past) addFlag(e, past === 'light' ? 'light-seen-past' : 'light-maybe-past');
+      if (past !== 'light' || e.lossDb) continue;
+      // (its loss, which nobody measured: between the events on both sides, and no further than the light goes)
+      const others = out.events.filter((o) => o !== e && !o.flags.includes('possible-ghost')).map((o) => o.xM), last = proven ?? s.x0M + (s.n - 1) * s.dx;
+      const l = lossAcross(s, e.xM, Math.max(s.x0M, ...others.filter((x) => x < e.xM)), Math.min(last > e.xM ? last : Infinity, s.x0M + (s.n - 1) * s.dx, ...others.filter((x) => x > e.xM)));
+      if (l) e.lossAcross = l;
     }
   }
   if (res.levels.floorFromLastRun) out.floorFromLastRun = true;
