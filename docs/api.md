@@ -398,6 +398,8 @@ Scope `read`. Define the span (launch and receive cables) and grade the fiber ag
 
 `pass` on a check is `true`, `false`, or `null` (not graded, `why` says why). Errors: `invalid_profile` (400, one line per problem in the profile), `span_invalid` (422: a span end not on the trace, the end before the start, an implausible group index).
 
+`span` is `null` when no stretch of fiber to grade was found on the trace: no end of the fiber and no event after the OTDR port, or the end of the launch cable as the last event. The grade is then `notGraded: true` with `pass: false`, and `reasons[0]` says why and what to do (when the plot shows where the fiber ends, add an event there with `POST /v1/traces/:id/events`). A fiber the trace shows to break short of its expected length is still a FAIL. `span_invalid` is only for cable settings in the request that do not fit the trace. The MCP tool `grade_trace` gives `span: null` and `not_graded: true` in the same cases.
+
 ```sh
 curl -s -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
   -d '{}' http://127.0.0.1:8080/v1/traces/$ID/grade | jq '.grade.summary'
