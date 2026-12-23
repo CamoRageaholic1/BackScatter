@@ -2290,11 +2290,7 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
     // (every reflection the samples show is a source, listed or not and weak ones too: off a -1 dB reflector at the end the echo of a -55 dB connector stands well over the noise)
     const shown = end === null ? [] : risesBefore(fallSamples, end.xM).filter((x) => out.events.every((e) => Math.abs(e.xM - x) > tol));
     const isEcho = (x: number, others: number[]) => { const g = echoTable([...out.events, ...[...others, ...shown.filter((v) => Math.abs(v - x) > tol)].map(bump)], front, tol); return g.all(x) !== null || g.all(x + fallSamples.n * fallSamples.dx) !== null; };
-    // (a slow receiver puts the end too late, after its own reflection: the last rise before the end, within the end tolerance
-    // and with no fiber proven past it, is the end itself. An end the OTDR marked is not placed by us, and none is excused there)
-    const rises = end === null || end.source === 'sor' ? [] : risesBefore(fallSamples, end.xM + Math.max(8 * res.pulseWidthM, 12 * dx)).filter((x) => x <= end.xM + 2 * res.pulseWidthM), lastRise = rises.length ? Math.max(...rises) : null;
-    const ownEnd = lastRise !== null && lastRise >= end!.xM - Math.max(4 * res.pulseWidthM, 50) && !((out.lightProvenToM ?? -Infinity) > lastRise + 2 * res.pulseWidthM) ? lastRise : Infinity;
-    const r = toM === null ? null : unlistedReflection(fallSamples, out.events, front + Math.max(8 * res.pulseWidthM, 50), Math.min(toM, ownEnd) - 2 * res.pulseWidthM, reflOf, res.satLevelDb,
+    const r = toM === null ? null : unlistedReflection(fallSamples, out.events, front + Math.max(8 * res.pulseWidthM, 50), toM - 2 * res.pulseWidthM, reflOf, res.satLevelDb,
       // (an echo from past the end of the record folds back into it)
       isEcho);
     if (r) out.unlistedReflection = r;
