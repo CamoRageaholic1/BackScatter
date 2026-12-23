@@ -2403,6 +2403,9 @@ function lossWhy(e: TraceEvent, thr?: number): string {
   return `${f2(e.lossDb ?? 0)} dB ${what} at ${fm(e.xM)}. ${trust(e)}${vs}`;
 }
 
+/** Why the end is named when no event is worth it (findFault in src/tools/finding.ts says it otherwise where a loss was never read). */
+export const NO_CLEAR_FAULT_WHY = 'No event before the far end comes near the connector / splice limits. No clear fault on this trace: check the far-end connection, the other wavelength, and the connectors at both ends.';
+
 /** Choose the most likely fault event for a trouble call. */
 export function pickFaultEvent(t: AnalyzedTrace, opts: PickOptions = {}): FaultPick {
   const thr = opts.thresholdDb;
@@ -2480,7 +2483,7 @@ export function pickFaultEvent(t: AnalyzedTrace, opts: PickOptions = {}): FaultP
     const note = endEv ? (endEv.xM > exp + tolEnd ? `The trace runs ${fm(endEv.xM - exp)} past the expected end (${fm(endEv.xM)} vs ${fm(exp)}): check the fiber and route. ` : `The fiber reaches its expected end (${fm(endEv.xM)} vs ${fm(exp)} expected), so the fault is a loss, not a break. `) : '';
     if (lossy.length) return pick(lossy[0], `${note}Largest loss: ${LW(lossy[0])}`, lossy.concat(small, farEnd, endEv ? [endEv] : []));
     if (small.length) return pick(small[0], `${note}Nothing is over the connector / splice limits; the largest event: ${LW(small[0])} A loss this size can still take a marginal link down.${longer}`, small.concat(farEnd, endEv ? [endEv] : []));
-    if (endEv) return pick(endEv, `${note}No event before the far end comes near the connector / splice limits. No clear fault on this trace: check the far-end connection, the other wavelength, and the connectors at both ends.${longer}`, farEnd);
+    if (endEv) return pick(endEv, `${note}${NO_CLEAR_FAULT_WHY}${longer}`, farEnd);
   }
   if (endEv) {
     return pick(endEv, `${endWhy(endEv)}${unseen ? '' : ' On an outage call that is where the light stops, the most likely break.'} ${trust(endEv)} If ${fm(endEv.xM)} is the known length of this fiber, look at the loss events instead.`, lossy.concat(small));
