@@ -24,6 +24,7 @@
  * 50 m, 4 pulse widths, 2 sample spacings). The analysis (src/trace/analyze.ts) sets the flags read here;
  * see test/end-grid.test.ts.
  */
+import type { EndDoubt } from './end-doubt.js';
 import type { AnalyzedTrace, TraceEvent } from '../contract.js';
 
 export type Continuity = 'reaches' | 'break' | 'cannot_tell';
@@ -34,6 +35,19 @@ export const notSeenOnTrace = (e: TraceEvent): boolean => e.flags.includes('end-
 /** An end that is not proof of a break: a fade into the noise, an OTDR end not seen on the trace, or an end the analysis could not confirm. */
 export const endUnconfirmed = (e: TraceEvent): boolean =>
   e.flags.includes('in-noise') || e.flags.includes('near-noise') || e.flags.includes('end-unconfirmed') || notSeenOnTrace(e);
+
+/** The samples speak against this end as a break (src/trace/end-doubt.ts): why, or null. */
+export function endDoubtOf(t: AnalyzedTrace, end: TraceEvent | null, expectedEndM: number | null): EndDoubt | 'reflection-at-expected-end' | null {
+  if (!end) return null;
+  if (t.endDoubt && Math.abs(t.endDoubt.endM - end.xM) < 1) return t.endDoubt.why;
+  const s = t.spikePastEnd;
+  return s && expectedEndM !== null && Math.abs(s.endM - end.xM) < 1
+    && Math.abs(s.xM - expectedEndM) < Math.max(endAllowance(t, expectedEndM).recordsM, 2 * pulseWidthOf(t)) ? 'reflection-at-expected-end' : null;
+}
+
+/** An end short of the expected length that does not prove a break: unconfirmed, or the samples speak against it. */
+const breakNotProven = (t: AnalyzedTrace, end: TraceEvent, expectedEndM: number): boolean =>
+  endUnconfirmed(end) || endDoubtOf(t, end, expectedEndM) !== null;
 
 /**
  * An end at the end of the record: the trace never comes down to the noise floor, so the light is seen to the last
@@ -245,6 +259,9 @@ export function proofShortfall(t: AnalyzedTrace, expectedEndM: number | null): {
 export function continuityOfEnd(t: AnalyzedTrace, end: TraceEvent | null, expectedEndM: number): Continuity {
   const c = continuityOfEnd0(t, end, expectedEndM);
   if (c === 'reaches' && pastRecord(t, end, expectedEndM)) return 'cannot_tell';
+  // (a floor read off the last samples, on a record that stops before the expected end: a drop just before the end of the
+  // record, at a splitter, looks the same, so the fall is no proof of the far end)
+  if (c === 'reaches' && t.floorFromLastRun && expectedEndM > lastSampleOf(t)) return 'cannot_tell';
   // "Reaches" is a positive proof: fiber-like backscatter seen without a gap to within the allowance of the
   // expected end (AnalyzedTrace.lightProvenToM). Without it the answer is never reaches, only cannot tell.
   // (a real analysis leaves lightProvenToM out when it found no proof, and always gives lastSampleM: with it, the absence
@@ -313,14 +330,14 @@ function continuityOfEnd0(t: AnalyzedTrace, end: TraceEvent | null, expectedEndM
   const hidden = hiddenAfter(t, end);
   if (hidden) {
     if (expectedEndM - hidden.fromM <= Math.max(a.recordsM, a.plusMinusM)) return 'reaches';
-    if (expectedEndM > hidden.toM + a.toleranceM) return endUnconfirmed(end) ? 'cannot_tell' : 'break';
+    if (expectedEndM > hidden.toM + a.toleranceM) return breakNotProven(t, end, expectedEndM) ? 'cannot_tell' : 'break';
     return 'cannot_tell';
   }
   // (an end the trace cannot place closer than back to a reflection's rise reaches only from that rise)
   if (expectedEndM - earliestEndM(t, end) <= Math.max(a.recordsM, a.plusMinusM)) return 'reaches';
   // (a break is judged at the latest the end can be: a pulse width before the samples first stand at the floor)
   if (expectedEndM - latestEndM(t, end) <= a.toleranceM) return 'cannot_tell';
-  return endUnconfirmed(end) ? 'cannot_tell' : 'break';
+  return breakNotProven(t, end, expectedEndM) ? 'cannot_tell' : 'break';
 }
 
 /**

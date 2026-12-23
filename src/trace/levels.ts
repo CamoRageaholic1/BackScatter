@@ -7,6 +7,7 @@
  *    rx.tauRecM, rx.kTail)
  *  - backscatter level after the front (res.bsLevelDb)
  */
+import { lastRunFloor } from './last-run-floor.js';
 
 const K = Math.LN10 / 5; // display dB -> ln(linear)
 /** The engine's tolerated fit misfit (engine.js MISFIT_DB), added in quadrature to its dB noise. */
@@ -76,16 +77,24 @@ export function floorClip(y: Float32Array): number | null {
   return c >= Math.max(5, 0.002 * y.length) ? vmin : null;
 }
 
-export interface FloorEstimate { floorDb: number; tailIsNoise: boolean; from: number; to: number; note: string | null }
+/** lastRun: read back from the end of the record (last-run-floor.ts), not by the percentile below. */
+export interface FloorEstimate { floorDb: number; tailIsNoise: boolean; from: number; to: number; note: string | null; lastRun?: true }
 
 /**
  * Noise floor: RMS (linear) of sub-windows of the record after the fiber, 25th percentile across
  * them. The low quantile skips a receiver recovery tail and ghost spikes in the noise; sub-windows
  * that are all at the display floor (receiver undershoot after a big reflection) are skipped.
+ * On a record with too little floor for that (its range hardly longer than the fiber) the floor is read back from the end
+ * of the record instead (last-run-floor.ts). dx: meters per sample. Padding is no measurement: neither a floor nor a clip level.
  */
-export function estimateFloor(y: Float32Array, from: number, wS: number, pad: number): FloorEstimate {
+export function estimateFloor(y: Float32Array, from: number, wS: number, pad: number, dx: number): FloorEstimate {
+  const clipDb = floorClip(y.subarray(0, y.length - pad));
+  const usual = floorByPercentile(y, from, wS, pad, clipDb);
+  return lastRunFloor(y, wS, pad, dx, clipDb, usual.floorDb) ?? usual;
+}
+
+function floorByPercentile(y: Float32Array, from: number, wS: number, pad: number, clipDb: number | null): FloorEstimate {
   const n = y.length - pad;
-  const clipDb = floorClip(y);
   let a = Math.max(0, Math.min(from, n - 64));
   if (n - a < 64) a = Math.max(0, n - 64);
   const L = Math.max(32, Math.min(256, Math.ceil(4 * wS)));

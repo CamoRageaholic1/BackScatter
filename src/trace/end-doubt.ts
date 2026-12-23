@@ -1,0 +1,90 @@
+/**
+ * Why the end the analysis placed is not proof of a break, read on the samples alone. A break is a fall to the noise floor
+ * after which nothing follows; each check below is one way the samples say otherwise. They matter only where the answer would
+ * be a break (continuity.ts): a doubted end is then cannot tell. They never make a fiber reach.
+ */
+import { lastFallM, slopeOf, type FallSamples } from './last-fall.js';
+import { shownFlat } from './last-run-floor.js';
+
+export type EndDoubt = 'record-stops-at-end' | 'no-fall-at-end' | 'falls-again-past-end' | 'fiber-goes-on-past-end';
+
+/** The least fall (dB) that shows light ending at an end with no reflection. */
+const FALL_SHOWN_DB = 1;
+
+function medianOf(y: ArrayLike<number>, a: number, b: number): number {
+  const v = Float64Array.from({ length: b - a }, (_, i) => y[a + i]).sort(), h = v.length >> 1;
+  return v.length % 2 ? v[h] : (v[h - 1] + v[h]) / 2;
+}
+const pulseSamples = (s: FallSamples) => Math.max(1, Math.ceil(s.pulseWidthM / s.dx));
+const indexOf = (s: FallSamples, xM: number) => Math.round((xM - s.x0M) / s.dx);
+
+/** The record stops within a pulse width (or 4 samples) of the end: it cannot show what follows. */
+function recordStopsAtEnd(s: FallSamples, endM: number): boolean {
+  return s.x0M + (s.n - 1) * s.dx - endM < Math.max(s.pulseWidthM, 4 * s.dx);
+}
+
+/** The trace two pulse widths past the end is as high as before it, what fiber falls in between taken off: nothing ended there. */
+function noFallAtEnd(s: FallSamples, endM: number): boolean {
+  const W = pulseSamples(s), w = Math.max(32, 2 * W), k = indexOf(s, endM);
+  const a = Math.max(0, k - W - w), b = k - W, c = Math.min(k + 2 * W, s.n), d = Math.min(s.n, c + w);
+  if (b - a < 8 || d - c < 8) return false;
+  const fiber = ((s.nominalDbKm / 1000) * s.dx * (c + d - a - b)) / 2;
+  return medianOf(s.trace, a, b) - medianOf(s.trace, c, d) - fiber < FALL_SHOWN_DB;
+}
+
+/**
+ * The trace falls again, for good, well past the end: the light ends there and not here. Not when the stretch between is
+ * shown flat: that is a noise floor that changes level, and the end stands.
+ */
+function fallsAgainPastEnd(s: FallSamples, endM: number): boolean {
+  const last = lastFallM(s);
+  if (last === null || last <= endM + Math.max(4 * s.pulseWidthM, 50)) return false;
+  return !shownFlat(s.trace, indexOf(s, endM) + 2 * pulseSamples(s), indexOf(s, last), s.dx);
+}
+
+/** Both halves of the trace past the end fall as fiber does: it is fiber, whatever level the end was read against. */
+function fiberGoesOnPastEnd(s: FallSamples, endM: number): boolean {
+  const a = indexOf(s, endM) + 2 * pulseSamples(s), h = a + ((s.n - a) >> 1);
+  if (s.n - a < 64) return false;
+  const asFiber = (v: { dbKm: number; se: number } | null) => {
+    if (!v) return false;
+    const least = v.dbKm - 3 * v.se;
+    return least >= s.nominalDbKm / 2 && least <= s.maxDbKm && v.dbKm <= 1.5 * s.maxDbKm;
+  };
+  return asFiber(slopeOf(s, a, h)) && asFiber(slopeOf(s, h, s.n));
+}
+
+/**
+ * The first reason the end at endM is no proof of a break, or null. dark: the end has no reflection of its own.
+ * markedOverConstant: only constant samples follow, and the OTDR marks its end there. A noise floor the unit clips to one
+ * value and padding are the same samples; the OTDR's own mark makes them its floor, so the end stands.
+ */
+export function endDoubtAt(s: FallSamples, endM: number, dark: boolean, markedOverConstant = false): EndDoubt | null {
+  if (recordStopsAtEnd(s, endM)) return markedOverConstant ? null : 'record-stops-at-end';
+  // (a reflection's tail stands over the trace past it, and its echoes fall later: these two read ends without one)
+  if (dark && noFallAtEnd(s, endM)) return 'no-fall-at-end';
+  if (dark && fallsAgainPastEnd(s, endM)) return 'falls-again-past-end';
+  return fiberGoesOnPastEnd(s, endM) ? 'fiber-goes-on-past-end' : null;
+}
+
+/** How far a pulse-wide stretch must stand over the median past the end, and over any other such stretch there (dB). */
+const SPIKE_DB = 5, SPIKE_ALONE_DB = 2;
+
+/**
+ * A lone reflection past an end that has none (display m), or null: the far end of a fiber whose light past a splitter is
+ * under the noise shows as a spike out of it. A broken fiber has nothing at its expected length to reflect.
+ */
+export function loneSpikePast(s: FallSamples, endM: number): number | null {
+  const W = Math.max(1, Math.round(s.pulseWidthM / s.dx)), from = indexOf(s, endM) + 2 * pulseSamples(s), at: number[] = [], v: number[] = [];
+  for (let i = from; i + W <= s.n; i += Math.max(1, W >> 1)) {
+    let p = 0;
+    for (let k = i; k < i + W; k++) p += 10 ** (s.trace[k] / 5);
+    at.push(s.x0M + (i + W / 2) * s.dx); v.push(5 * Math.log10(p / W));
+  }
+  if (v.length < 8) return null;
+  let top = 0;
+  for (let i = 1; i < v.length; i++) if (v[i] > v[top]) top = i;
+  let next = -Infinity;
+  for (let i = 0; i < v.length; i++) if (Math.abs(at[i] - at[top]) > 4 * s.pulseWidthM && v[i] > next) next = v[i];
+  return v[top] - medianOf(v, 0, v.length) > SPIKE_DB && v[top] - next > SPIKE_ALONE_DB ? at[top] : null;
+}

@@ -9,6 +9,7 @@
  * engine sample 0, so display = engine x + result.x0M.
  */
 import { lastLightM } from './last-fall.js';
+import { endDoubtAt, loneSpikePast } from './end-doubt.js';
 import type { AnalyzedTrace, FaultPick, SorFile, SorKeyEvent, SorWriteInput, TraceEvent, TraceEventType } from '../contract.js';
 import { BSEngine } from '../engine.js';
 import { atLambdaInClass, BSC_PLAUSIBLE_DB, MM_CABLED_MAX_ATT_DBKM, MM_OTDR_BSC_DB, MULTIMODE_FIBER, wavelengthClass } from './fiber.js';
@@ -77,7 +78,7 @@ export interface SorEngineResult {
   /** index of sample 0 in sor.data.samplesDb */
   iStart: number;
   levels: {
-    clipped: boolean; tailIsNoise: boolean; floorClipDb: number | null; bscAssumed: boolean; padSamples: number;
+    clipped: boolean; tailIsNoise: boolean; floorFromLastRun: boolean; floorClipDb: number | null; bscAssumed: boolean; padSamples: number;
     detection: DetectionNoise | null; tail: TailEstimate | null; satFrom: 'clip' | 'sor-saturated' | 'none';
     /** block-average factor applied before analysis (1 = full resolution) */
     decim: number;
@@ -131,7 +132,7 @@ export function sorToResult(sor: SorFile): SorEngineResult {
   const sorEnd = sor.events.find((e) => e.isEnd) ?? null;
   const kEnd = sorEnd ? kOf(sorEnd.distanceM) : null;
   const postFrom = kEnd !== null && kEnd < n - pad - 64 ? Math.ceil(kEnd + 2 * wS + 10) : Math.floor(0.8 * (n - pad));
-  const floor = estimateFloor(trace, postFrom, wS, pad);
+  const floor = estimateFloor(trace, postFrom, wS, pad, dx);
   const det = estimateDetectionNoise(trace, wS, floor.floorDb, n - pad, BSEngine.dbSpread, sor.events.map((e) => kOf(e.distanceM)));
   const noiseRmsDb = det ? det.noiseRmsDb : floor.floorDb;
 
@@ -172,7 +173,7 @@ export function sorToResult(sor: SorFile): SorEngineResult {
     bsLevelDb, noiseRmsDb, floorDb: floor.floorDb, misfitDb: det ? det.misfitDb : undefined, satLevelDb, pulseWidthM: W, liveDetected: false, warnings: [],
     ...(isMultimode(lambda) && lambda < 1000 ? { maxAttDbKm: MM850_MAX_ATT_DBKM } : {}),
     rx, x0M, iStart: i0,
-    levels: { clipped: clip.clipped, tailIsNoise: floor.tailIsNoise, floorClipDb: floorClip(trace), bscAssumed, padSamples: pad, detection: det, tail, satFrom, decim },
+    levels: { clipped: clip.clipped, tailIsNoise: floor.tailIsNoise, floorFromLastRun: floor.lastRun === true, floorClipDb: floorClip(trace.subarray(0, n - pad)), bscAssumed, padSamples: pad, detection: det, tail, satFrom, decim },
   };
 }
 
@@ -1891,7 +1892,8 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
     return out;
   };
   if (engEnd && !endNotFound && Number.isFinite(res.floorDb)) {
-    const clean = cleanEndAt(res, engEnd.xM);
+    // (a floor read back from the end of a short record: too little record for cleanEndAt is not a fade, so the step is read on what is left)
+    const clean = cleanEndAt(res, engEnd.xM) || (res.levels.floorFromLastRun && endStepAt(res, engEnd.xM) === null && (endStepLeft(res, fiberSlope, engEnd.xM) ?? -Infinity) >= CLEAN_STEP_DB);
     if (clean) engEnd.flags = engEnd.flags.filter((f) => !FADE_FLAGS.includes(f));
     const fades = engEnd.flags.filter((f) => FADE_FLAGS.includes(f));
     const readAsEngine = (e: TraceEvent) => {
@@ -2221,6 +2223,17 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
   if (recordEndM === null && !outOfWork) {
     const x = lastLightM({ trace: res.trace, n: res.n - res.levels.padSamples, dx: res.dx, x0M: res.x0M, pulseWidthM: res.pulseWidthM, maxDbKm: fiberSlope.maxDbKm, nominalDbKm: fiberSlope.nominalDbKm }, res.n);
     if (x !== null) out.lastLightM = x;
+  }
+  if (res.levels.floorFromLastRun) out.floorFromLastRun = true;
+  // What the samples say against the end as a break (end-doubt.ts); continuity.ts reads both. Adds no event and moves none.
+  const doubted = lightEndOf(out);
+  if (doubted && !outOfWork) {
+    const s = { trace: res.trace, n: res.n - res.levels.padSamples, dx: res.dx, x0M: res.x0M, pulseWidthM: res.pulseWidthM, maxDbKm: fiberSlope.maxDbKm, nominalDbKm: fiberSlope.nominalDbKm };
+    const dark = doubted.reflDb === null && !doubted.saturated, marked = res.levels.padSamples > 0 && sEv.some((e) => (e.type === 'end' || e.flags.includes('otdr-end-marker')) && Math.abs(e.xM - doubted.xM) <= Math.max(W, 4 * dx));
+    const why = endDoubtAt(s, doubted.xM, dark, marked);
+    if (why) out.endDoubt = { endM: doubted.xM, why };
+    const spike = dark ? loneSpikePast(s, doubted.xM) : null;
+    if (spike !== null && !isEcho(spike, spike)) out.spikePastEnd = { endM: doubted.xM, xM: spike };
   }
   if (opts.keepResult) out.result = Object.assign(res, { analysis: an });
   return out;

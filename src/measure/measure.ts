@@ -242,7 +242,7 @@ function ctxOf(sor: MeasureSor): Ctx {
   const end = sor.events.find((e) => e.isEnd);
   const kEnd = end ? (end.distanceM - x0) / dx : null;
   const from = kEnd !== null && kEnd < n - pad - 64 ? Math.ceil(kEnd + 2 * wS + 10) : Math.floor(0.8 * (n - pad));
-  const fl = estimateFloor(y, from, wS, pad);
+  const fl = estimateFloor(y, from, wS, pad, dx);
   const sat = estimateSaturation(y, wS);
   // sanity: a noise floor sits well below the backscatter near the start (a record with a long constant
   // tail, e.g. a display floor or a noiseless simulation, can fool the estimate); else use the tail value
