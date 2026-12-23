@@ -4,8 +4,8 @@ The agent is optional. With `AI_PROVIDER=off` every answer is deterministic. Wit
 
 | Job | Setting | Model |
 |---|---|---|
-| Fault finding (`/v1/ask`, `bsx ask`) | `ANTHROPIC_MODEL` | `claude-sonnet-5-5` (default) |
-| AI second opinion on the trace pictures (opt-in) | `ANTHROPIC_REVIEW_MODEL` | `claude-opus-5-5` (default; [why](#ai-second-opinion)) |
+| Fault finding (`/v1/ask`, `bsx ask`) | `ANTHROPIC_MODEL` | `claude-sonnet-5-6` (default) |
+| AI second opinion on the trace pictures (opt-in) | `ANTHROPIC_REVIEW_MODEL` | `claude-opus-5-6` (default; [why](#ai-second-opinion)) |
 
 ## Why a 20B model is enough
 
@@ -71,7 +71,7 @@ Per call, the output budget (`AGENT_MAX_OUTPUT_TOKENS`, default 4096) covers rea
 
 | Setting | Effect on the request |
 |---|---|
-| `ANTHROPIC_MODEL` (default `claude-sonnet-5-5`) | `model`; any Claude model that takes adaptive thinking and `output_config.effort` |
+| `ANTHROPIC_MODEL` (default `claude-sonnet-5-6`) | `model`; any Claude model that takes adaptive thinking and `output_config.effort` |
 | `AGENT_REASONING_EFFORT` (default `low`) | `output_config.effort`, with `thinking: {type: "adaptive"}`. `low` is enough for copying tool results; it is sent explicitly because the model's own default differs |
 | `AGENT_MAX_OUTPUT_TOKENS` (default 4096) | `max_tokens`, thinking included. `stop_reason: max_tokens` is a truncated turn: retried once at twice the budget, then the fallback |
 | `AGENT_TIMEOUT_MS`, `AGENT_RETRIES`, `AGENT_DEADLINE_MS`, `AGENT_MAX_STEPS` | as for Bedrock. SDK retries are off; the shared policy retries 429, 529 (overloaded), other 5xx and network errors with full jitter and `Retry-After`, never 4xx |
@@ -86,7 +86,7 @@ Wire details: custom tools from the same zod schemas, `tool_choice: auto` (curre
 - *Local development*: `ANTHROPIC_API_KEY=...` in your shell or in `.env` (gitignored).
 - *Production*: keep the key in AWS Secrets Manager (or another secrets manager) and let the platform hand it to the process. On EKS, sync it with the External Secrets Operator or the Secrets Store CSI driver into the `backscatter-secrets` Secret as `ANTHROPIC_API_KEY` (the Deployment already loads that Secret with `envFrom`), or into the `backscatter-files` Secret mounted at `/run/secrets` with `ANTHROPIC_API_KEY_FILE=/run/secrets/anthropic-key` ([docs/eks.md](eks.md)). On ECS, a task definition `secrets` entry. With Docker Compose, a file in `./secrets` (mounted read-only at `/run/secrets`). No code change, and no secrets-manager SDK in the service.
 
-Test it offline: `npx tsx src/cli.ts eval mock --provider anthropic` (the scripted models over `src/agent/anthropicMockServer.ts`, a strict Messages API double). The first real run, with your key: `ANTHROPIC_API_KEY=... npx tsx src/cli.ts eval run --provider anthropic claude-sonnet-5-5`.
+Test it offline: `npx tsx src/cli.ts eval mock --provider anthropic` (the scripted models over `src/agent/anthropicMockServer.ts`, a strict Messages API double). The first real run, with your key: `ANTHROPIC_API_KEY=... npx tsx src/cli.ts eval run --provider anthropic claude-sonnet-5-6`.
 
 ## AI second opinion
 
@@ -95,7 +95,7 @@ An optional, advisory review of the trace pictures by a vision model on the Anth
 | Setting | Effect |
 |---|---|
 | `REVIEW_ENABLED` (default `false`) | the operator opts in; also needs `AI_PROVIDER=anthropic` and the key. Bedrock Mantle never gets the review (the gpt-oss models read no images, and there is no text-only fallback) |
-| `ANTHROPIC_REVIEW_MODEL` (default `claude-opus-5-5`, whatever `ANTHROPIC_MODEL` is) | `model` for the review; same name check. Fault finding (`/v1/ask`) keeps `ANTHROPIC_MODEL` (`claude-sonnet-5-5`) |
+| `ANTHROPIC_REVIEW_MODEL` (default `claude-opus-5-6`, whatever `ANTHROPIC_MODEL` is) | `model` for the review; same name check. Fault finding (`/v1/ask`) keeps `ANTHROPIC_MODEL` (`claude-sonnet-5-6`) |
 | `REVIEW_EFFORT` (default `medium`) | `output_config.effort`, with `thinking: {type: "adaptive"}` |
 | `REVIEW_DEADLINE_MS` (default 60000) | the whole review, retries included (504 `review_timeout`) |
 | `AGENT_MAX_OUTPUT_TOKENS` | `max_tokens` is the larger of this and 8192; a truncated answer is retried once at twice the budget |
@@ -108,10 +108,10 @@ One `messages.create` call: the system prompt as a text block with `cache_contro
 npx tsx src/cli.ts eval review mock     # scripted reviewers (good, empty, injection, out of range, flood, distances,
                                         # verdict, refuse, bad JSON then repaired, always bad): all neutralized,
                                         # 0 invalid passes, /v1/ask byte-identical before and after
-ANTHROPIC_API_KEY=... npx tsx src/cli.ts eval review run claude-sonnet-5-5 claude-opus-5-5
+ANTHROPIC_API_KEY=... npx tsx src/cli.ts eval review run claude-sonnet-5-6 claude-opus-5-6
 ```
 
-The live run scores seeded cases with known truth (an event of 0.3 to 1.2 dB hidden from both the list and the markers, the engine's natural misses near 0.9 dB, bends at 1550 and 1625 nm with the event masked, the ghost-of-moosehead and one-way gainer cases, the no-launch shots, a short-averaging shot) and the 44 clean cases. Bar: recall >= 70% on hidden events of 0.5 dB or more and >= 60% on all seeded cases, <= 0.3 false alarms ("check" or above, at no listed event) per clean trace, invalid output <= 2%, p95 latency <= 30 s. The live review eval (31 seeded cases and the 44 clean traces) found 100% of the hidden events of 0.5 dB or more on both models, but Sonnet raised 0.39 false alarms per clean trace (bar 0.3) and Opus 0.27, so `ANTHROPIC_REVIEW_MODEL` defaults to `claude-opus-5-5`. Fault finding (`ANTHROPIC_MODEL`) stays on `claude-sonnet-5-5`. Rerun both models with the command above after a model or prompt change.
+The live run scores seeded cases with known truth (an event of 0.3 to 1.2 dB hidden from both the list and the markers, the engine's natural misses near 0.9 dB, bends at 1550 and 1625 nm with the event masked, the ghost-of-moosehead and one-way gainer cases, the no-launch shots, a short-averaging shot) and the 44 clean cases. Bar: recall >= 70% on hidden events of 0.5 dB or more and >= 60% on all seeded cases, <= 0.3 false alarms ("check" or above, at no listed event) per clean trace, invalid output <= 2%, p95 latency <= 30 s. The live review eval (31 seeded cases and the 44 clean traces) found 100% of the hidden events of 0.5 dB or more on both models, but Sonnet raised 0.39 false alarms per clean trace (bar 0.3) and Opus 0.27, so the second opinion defaults to Opus. Those numbers were measured on `claude-sonnet-5-5` and `claude-opus-5-5`; the default is now the current Opus, `claude-opus-5-6`, which has not been through this eval yet. Fault finding (`ANTHROPIC_MODEL`) stays on `claude-sonnet-5-6`. Rerun both models with the command above after a model or prompt change.
 
 ## Running the eval
 

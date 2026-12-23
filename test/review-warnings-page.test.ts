@@ -22,7 +22,7 @@ async function reviewWith(extra: Record<string, unknown>) {
     const A = cutShot('A', 21);
     const up = await a.inject({ method: 'POST', url: '/v1/traces?name=' + A.file, headers: { ...auth, 'content-type': 'application/octet-stream' }, payload: Buffer.from(A.bytes) });
     const id = (up.json() as { id: string }).id;
-    const reply = { trace_id: id, status: 'ok', observations: [], model: 'claude-opus-5-5', latency_ms: 1200, ...extra };
+    const reply = { trace_id: id, status: 'ok', observations: [], model: 'claude-opus-5-6', latency_ms: 1200, ...extra };
     const page = loadPage(a, KEY, { link: (method, url) => (method === 'POST' && url === `/v1/traces/${id}/review` ? { json: reply } : undefined) });
     await page.settle();
     assert.equal(page.byId('review').hidden, false, 'the server offers the second opinion');

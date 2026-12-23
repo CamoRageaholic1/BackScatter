@@ -425,6 +425,8 @@ async function reviewIn(ctx: ServiceCtx, input: ReviewInput, opts: ReviewOptions
       return fail(err);
     }
     if (msg.stop_reason === 'refusal') return result('declined', [], { count: 0, reasons: {} });
+    // (Claude Sonnet 5.6 and Opus 5.6: the output never matched the schema. It is discarded, never repaired; asking again can work)
+    if ((msg.stop_reason as string) === 'schema_enforcement_failed') continue;
     const text = msg.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
     const j = parseModelJson(text);
     let problem: string;

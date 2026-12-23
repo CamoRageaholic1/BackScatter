@@ -193,7 +193,7 @@ Off by default. With `AI_PROVIDER=off`, `/v1/ask` answers from code alone. The m
 | `ANTHROPIC_API_KEY_FILE` | none | a file path | The key from a mounted file. | No |
 | `ANTHROPIC_BASE_URL` | `https://api.anthropic.com` | `https://` URL without credentials; `http://` only on a loopback address together with `AGENT_ALLOW_NON_AWS=true` | Anthropic API address. The API key and file text go to this host. | With `AI_PROVIDER=anthropic` the host must be `api.anthropic.com` or named in `AI_ALLOWED_HOSTS`; the `http://` test form is refused |
 | `AI_ALLOWED_HOSTS` | none | comma separated host names, or `host:port` (no scheme, path, user or wildcard) | The only hosts besides the provider's own (`bedrock-mantle.<region>.api.aws`, `api.anthropic.com`) the model client may reach, always over https. Name a gateway here before pointing `ANTHROPIC_BASE_URL` or `BEDROCK_MANTLE_BASE_URL` at it in production. A host name alone means the default https port; name `host:8443` for another. In production loopback, link-local and unspecified addresses (`127.0.0.1`, `169.254.169.254` in any spelling, `localhost`) are refused. Both clients refuse HTTP redirects. The service logs the endpoint's host at startup. When the base URL is on such a host, the Legal dialog's Privacy section says the data goes to a service in between that receives what is sent to the AI service. It does not print the host, because the dialog is readable before sign-in. A host listed here that the base URL does not use changes nothing. Moving the base URL from the provider's own address to a gateway, or back, changes the terms version, so everyone is asked to agree again. | The way to reach a gateway; plain http is never allowed |
-| `ANTHROPIC_MODEL` | `claude-sonnet-5-5` | 1 to 128 of letters, digits and `. _ : - /` | Model for fault finding (`/v1/ask`). | No |
+| `ANTHROPIC_MODEL` | `claude-sonnet-5-6` | 1 to 128 of letters, digits and `. _ : - /` | Model for fault finding (`/v1/ask`). | No |
 | `AGENT_MAX_STEPS` | `8` | 2 to 30 | Most model turns in one ask. | No |
 | `AGENT_TIMEOUT_MS` | `30000` | 1000 to 600000 | Time allowed for one model call. | No |
 | `AGENT_RETRIES` | `3` | 0 to 8 | Retries, with jitter, on a 429, a 5xx or a network error. | No |
@@ -209,7 +209,7 @@ Off by default, Anthropic only, advisory. It needs `AI_PROVIDER=anthropic`, an A
 | Setting | Default | Allowed | What it does | Production |
 |---|---|---|---|---|
 | `REVIEW_ENABLED` | `false` | boolean | Turns on the page's button and the review route. | No |
-| `ANTHROPIC_REVIEW_MODEL` | `claude-opus-5-5` | 1 to 128 of letters, digits and `. _ : - /` | Model for the second opinion only. Fault finding keeps `ANTHROPIC_MODEL`. | No |
+| `ANTHROPIC_REVIEW_MODEL` | `claude-opus-5-6` | 1 to 128 of letters, digits and `. _ : - /` | Model for the second opinion only. Fault finding keeps `ANTHROPIC_MODEL`. | No |
 | `REVIEW_EFFORT` | `medium` | `low`, `medium`, `high` | How hard the second-opinion model thinks. | No |
 | `REVIEW_DEADLINE_MS` | `60000` | 5000 to 600000 | Total time for one second opinion, retries included. Past it: `504 review_timeout`. | No |
 
@@ -220,7 +220,7 @@ These are read by the code that needs them, not by `src/config.ts`. The service 
 | Setting | Default | What it does |
 |---|---|---|
 | `BACKSCATTER_VENDOR_DIR` | found by walking up from `src/engine.ts` | Where the bundled engine files (`vendor/*.cjs`) are, if you moved them. |
-| `EVAL_MODELS` | `openai.gpt-oss-20b` (`claude-sonnet-5-5` with the Anthropic provider) | Default model list for the `bsx eval run` command. |
+| `EVAL_MODELS` | `openai.gpt-oss-20b` (`claude-sonnet-5-6` with the Anthropic provider) | Default model list for the `bsx eval run` command. |
 
 The image also sets `NODE_ENV=production`. BackScatteR's own code does not read it.
 

@@ -86,7 +86,7 @@ Three front doors open onto one deterministic core (code that always gives the s
 
 - a **REST API** and a small **web page** for people (drop one or many files, see the trace and the answer);
 - an **MCP server** (stdio and Streamable HTTP) for AI clients such as Claude Desktop, Claude Code and Open WebUI;
-- an optional **AI agent** on Amazon Bedrock Mantle (`openai.gpt-oss-20b` by default) or the Anthropic API (`claude-sonnet-5-5` by default) that reads the tech's note and drives the same tools.
+- an optional **AI agent** on Amazon Bedrock Mantle (`openai.gpt-oss-20b` by default) or the Anthropic API (`claude-sonnet-5-6` by default) that reads the tech's note and drives the same tools.
 
 ```mermaid
 flowchart LR
@@ -290,7 +290,7 @@ The same agent, the same tools and the same checks (the AI stays non-authoritati
 | `AI_PROVIDER` | `off` | `anthropic` selects this provider |
 | `ANTHROPIC_API_KEY` | | the API key; required when selected (startup fails without it, or without `ANTHROPIC_API_KEY_FILE`) |
 | `ANTHROPIC_API_KEY_FILE` | | a file holding the key (a mounted secret), read when `ANTHROPIC_API_KEY` is empty |
-| `ANTHROPIC_MODEL` | `claude-sonnet-5-5` | the model for fault finding (`/v1/ask`); any Claude model with adaptive thinking and effort |
+| `ANTHROPIC_MODEL` | `claude-sonnet-5-6` | the model for fault finding (`/v1/ask`); any Claude model with adaptive thinking and effort |
 | `ANTHROPIC_BASE_URL` | `https://api.anthropic.com` | https only |
 
 `AGENT_MAX_STEPS`, `AGENT_TIMEOUT_MS` (per call), `AGENT_RETRIES` (429, 529 overloaded, other 5xx, network), `AGENT_DEADLINE_MS`, `AGENT_MAX_OUTPUT_TOKENS` (`max_tokens`, thinking included) and `AGENT_REASONING_EFFORT` (`output_config.effort`) apply as for Bedrock; `AGENT_API` does not. The key is never logged and never returned: `/v1/status` reports only `keySet`.
@@ -300,7 +300,7 @@ The same agent, the same tools and the same checks (the AI stays non-authoritati
 ```sh
 AI_PROVIDER=anthropic
 ANTHROPIC_API_KEY=...            # from the Claude Console
-# ANTHROPIC_MODEL=claude-sonnet-5-5
+# ANTHROPIC_MODEL=claude-sonnet-5-6
 ```
 
 **Production**: do not bake the key into the image or a committed file. Keep it in AWS Secrets Manager (or another secrets manager) and let the platform inject it, either as the `ANTHROPIC_API_KEY` environment variable (on EKS, the External Secrets Operator or the Secrets Store CSI driver syncing it into the `backscatter-secrets` Secret the pod already reads; on ECS, a task definition `secrets` entry) or as a file on the existing `/run/secrets` mount with `ANTHROPIC_API_KEY_FILE=/run/secrets/anthropic-key`. No code change either way. Details: [docs/models.md](docs/models.md#anthropic-api).
@@ -314,7 +314,7 @@ It is off by default. To turn it on you need `AI_PROVIDER=anthropic`, an Anthrop
 | Variable | Default | |
 |---|---|---|
 | `REVIEW_ENABLED` | `false` | turns on the button and `POST /v1/traces/:id/review` (otherwise `409 review_unavailable`) |
-| `ANTHROPIC_REVIEW_MODEL` | `claude-opus-5-5` | the model for the second opinion only; fault finding keeps `ANTHROPIC_MODEL` |
+| `ANTHROPIC_REVIEW_MODEL` | `claude-opus-5-6` | the model for the second opinion only; fault finding keeps `ANTHROPIC_MODEL` |
 | `REVIEW_EFFORT` | `medium` | `low`, `medium` or `high`: how hard the model thinks |
 | `REVIEW_DEADLINE_MS` | `60000` | the longest one second opinion may take, retries included |
 
@@ -332,8 +332,8 @@ node dist/src/cli.js eval mock                         # scripted fake model (no
 node dist/src/cli.js eval mock --provider anthropic    # the same over the Anthropic Messages API
 node dist/src/cli.js eval review mock                  # the AI second opinion against scripted adversarial models
 BEDROCK_API_KEY=... node dist/src/cli.js eval run openai.gpt-oss-20b openai.gpt-oss-120b
-ANTHROPIC_API_KEY=... node dist/src/cli.js eval run --provider anthropic claude-sonnet-5-5
-ANTHROPIC_API_KEY=... node dist/src/cli.js eval review run claude-sonnet-5-5 claude-opus-5-5
+ANTHROPIC_API_KEY=... node dist/src/cli.js eval run --provider anthropic claude-sonnet-5-6
+ANTHROPIC_API_KEY=... node dist/src/cli.js eval review run claude-sonnet-5-6 claude-opus-5-6
 ```
 
 Reports land in `eval/out/` (JSON and a markdown table). A case is a hit when both the display distance and the distance past the launch cable are within the tolerance (the largest of 10 m, the pulse width and 0.5% of the distance). The baseline hits 39 of 44; the 5 misses are one-way "gainer" shots (a splice hidden behind a fiber-type change, seen from one end), and each is flagged "Possible gainer" at low confidence with the advice to shoot from the other end.

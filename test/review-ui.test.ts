@@ -44,7 +44,7 @@ describe('AI second opinion: when the page offers it', () => {
     assert.equal(R.reviewOffered({ ai: { provider: 'bedrock_mantle' } }), false, 'an older server without the field');
     assert.equal(R.reviewOffered({ ai: { review: { available: false, model: null } } }), false);
     assert.equal(R.reviewOffered({ ai: { review: { available: 'true' } } }), false, 'only a real true counts');
-    assert.equal(R.reviewOffered({ ai: { review: { available: true, model: 'claude-opus-5-5' } } }), true);
+    assert.equal(R.reviewOffered({ ai: { review: { available: true, model: 'claude-opus-5-6' } } }), true);
   });
 
   it('a key without the ask scope does not see it either', () => {

@@ -227,6 +227,18 @@ describe('Anthropic provider: the agent loop over the Messages API', () => {
     assert.equal(r.finding?.source, 'deterministic');
   });
 
+  it('schema_enforcement_failed (Claude Sonnet 5.6) ends the run the same way: its cut-off tool call never runs', async () => {
+    const ctx = aiCtx();
+    const id = await upload(ctx);
+    const n = mock.requests.length;
+    const r = await runAgent(ctx, { traceId: id, note: 'x' }, { model: 'mock-schema-fail' });
+    assert.equal(r.fallback, true);
+    assert.match(r.fallbackReason ?? '', /schema_enforcement_failed/);
+    assert.equal(r.toolTrace.length, 0);
+    assert.equal(mock.requests.length - n, 1);
+    assert.equal(r.finding?.source, 'deterministic');
+  });
+
   it('honours AGENT_REASONING_EFFORT and AGENT_MAX_OUTPUT_TOKENS', async () => {
     const ctx = aiCtx({ AGENT_REASONING_EFFORT: 'high', AGENT_MAX_OUTPUT_TOKENS: '2048' });
     const id = await upload(ctx);
@@ -328,13 +340,13 @@ describe('Anthropic provider: configuration', () => {
     throwsConfig({ ...base, AI_PROVIDER: 'anthropic' }, /AI_PROVIDER=anthropic needs ANTHROPIC_API_KEY/);
   });
 
-  it('defaults: claude-sonnet-5-5 on https://api.anthropic.com; ANTHROPIC_MODEL overrides', () => {
+  it('defaults: claude-sonnet-5-6 on https://api.anthropic.com; ANTHROPIC_MODEL overrides', () => {
     const c = loadConfig({ ...base, AI_PROVIDER: 'anthropic', ANTHROPIC_API_KEY: ANTHROPIC_KEY });
     assert.equal(c.ai.provider, 'anthropic');
-    assert.equal(c.ai.model, 'claude-sonnet-5-5');
+    assert.equal(c.ai.model, 'claude-sonnet-5-6');
     assert.equal(c.ai.baseUrl, 'https://api.anthropic.com');
     assert.equal(c.ai.apiKey, ANTHROPIC_KEY);
-    assert.equal(loadConfig({ ...base, AI_PROVIDER: 'anthropic', ANTHROPIC_API_KEY: ANTHROPIC_KEY, ANTHROPIC_MODEL: 'claude-sonnet-5-5' }).ai.model, 'claude-sonnet-5-5');
+    assert.equal(loadConfig({ ...base, AI_PROVIDER: 'anthropic', ANTHROPIC_API_KEY: ANTHROPIC_KEY, ANTHROPIC_MODEL: 'claude-sonnet-5-6' }).ai.model, 'claude-sonnet-5-6');
     throwsConfig({ ...base, AI_PROVIDER: 'anthropic', ANTHROPIC_API_KEY: ANTHROPIC_KEY, ANTHROPIC_MODEL: 'bad model!' }, /ANTHROPIC_MODEL/);
   });
 

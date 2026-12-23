@@ -8,8 +8,8 @@
  *       text, every position inside the data, at most 8, the expected status), 0 invalid passes, and /v1/ask byte-identical before and after
  *       the reviews (timings zeroed): the deterministic answer over HTTP, and the scripted agent's answer,
  *       finding, fault, verdict, next steps and warnings.
- * run:  real models on the Anthropic API (needs ANTHROPIC_API_KEY; default claude-sonnet-5-5 and
- *       claude-opus-5-5). Seeded cases with known truth from simShot: a true event (0.3 to 1.2 dB) hidden
+ * run:  real models on the Anthropic API (needs ANTHROPIC_API_KEY; default claude-sonnet-5-6 and
+ *       claude-opus-5-6). Seeded cases with known truth from simShot: a true event (0.3 to 1.2 dB) hidden
  *       from both the event list and the markers, the engine's natural misses near 0.9 dB (hidden too if the
  *       engine listed them), bends at 1550 and 1625 nm with the event masked, the ghost-of-moosehead cases,
  *       the one-way gainer shots, the no-launch shots and a short-averaging shot. Hit = an observation within
@@ -325,9 +325,9 @@ async function liveEval(o: ReviewEvalOptions): Promise<ReviewEvalReport> {
   const log = o.log ?? (() => undefined);
   const env: Record<string, string | undefined> = { ...(o.env ?? process.env), AUTH_MODE: 'disabled', LOG_LEVEL: 'silent', AI_PROVIDER: 'anthropic', REVIEW_ENABLED: 'true' };
   if (!env.ANTHROPIC_API_KEY && !env.ANTHROPIC_API_KEY_FILE) {
-    throw new Error('eval review run needs ANTHROPIC_API_KEY (or ANTHROPIC_API_KEY_FILE). Example:\n  ANTHROPIC_API_KEY=... node dist/src/cli.js eval review run claude-sonnet-5-5 claude-opus-5-5');
+    throw new Error('eval review run needs ANTHROPIC_API_KEY (or ANTHROPIC_API_KEY_FILE). Example:\n  ANTHROPIC_API_KEY=... node dist/src/cli.js eval review run claude-sonnet-5-6 claude-opus-5-6');
   }
-  const models = o.models && o.models.length ? o.models : ['claude-sonnet-5-5', 'claude-opus-5-5'];
+  const models = o.models && o.models.length ? o.models : ['claude-sonnet-5-6', 'claude-opus-5-6'];
   const casesDir = resolve(o.casesDir ?? DEFAULT_CASES_DIR);
   const { ctx, config, close } = makeCtx(env);
   const client: Anthropic = createAnthropicClient(config);

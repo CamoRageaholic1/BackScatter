@@ -39,7 +39,7 @@ Both answers carry `Cache-Control: no-store`. After `SIGTERM` the server stops l
 {
   "service": "backscatter-api", "version": "2.4.0", "environment": "production", "terms_version": "2026-12-15+a1b2c3d4",
   "auth": { "mode": "proxy", "via": "gate", "key_id": "u1a2b3c4d5e6f7a8", "scopes": ["read", "locate", "ask"], "user": "tech@example.com", "name": "A. Tech", "gate": "cloudflare" },
-  "ai": { "provider": "anthropic", "model": "claude-sonnet-5-5", "api": "messages", "max_steps": 8, "review": { "available": true, "model": "claude-opus-5-5" } },
+  "ai": { "provider": "anthropic", "model": "claude-sonnet-5-6", "api": "messages", "max_steps": 8, "review": { "available": true, "model": "claude-opus-5-6" } },
   "store": { "entries": 3, "held": 2, "persist": "memory", "ttl_min": 60 },
   "limits": { "max_upload_mb": 20, "trace_max_per_key": 200, "rate_limit_per_min": 120 },
   "mcp": { "http": "/mcp", "file_root": false },
@@ -209,14 +209,14 @@ What the numbers mean: `display_m` is the distance on the OTDR's display; `past_
 
 ### POST /v1/traces/:id/review
 
-The AI second opinion: advisory notes from a vision model on the trace pictures. Off unless the operator sets `REVIEW_ENABLED=true`, and only with `AI_PROVIDER=anthropic` (with Bedrock Mantle or `AI_PROVIDER=off` it answers 409 `review_unavailable`, and `/v1/status` reports `ai.review.available: false`). Scope `ask`; rate-limit cost 6. The model is `ANTHROPIC_REVIEW_MODEL` (default `claude-opus-5-5`; `/v1/ask` keeps `ANTHROPIC_MODEL`). It never runs by itself, never feeds `/v1/ask`, and never changes the fault, the verdict or the next steps.
+The AI second opinion: advisory notes from a vision model on the trace pictures. Off unless the operator sets `REVIEW_ENABLED=true`, and only with `AI_PROVIDER=anthropic` (with Bedrock Mantle or `AI_PROVIDER=off` it answers 409 `review_unavailable`, and `/v1/status` reports `ai.review.available: false`). Scope `ask`; rate-limit cost 6. The model is `ANTHROPIC_REVIEW_MODEL` (default `claude-opus-5-6`; `/v1/ask` keeps `ANTHROPIC_MODEL`). It never runs by itself, never feeds `/v1/ask`, and never changes the fault, the verdict or the next steps.
 
 Body (JSON, strict, at most 4 KB, all optional): `{ "units": "ft" | "m", "expected_length_m": 9000, "include_image": true }`. `expected_length_m` is context for the code's own answer only; `include_image` also returns the two pictures as base64 PNG.
 
 ```json
 {
   "trace_id": "33495250ceeb2f70", "advisory": true, "title": "AI second opinion",
-  "status": "ok", "model": "claude-opus-5-5", "units": "ft",
+  "status": "ok", "model": "claude-opus-5-6", "units": "ft",
   "observations": [
     {
       "id": "ai-1", "kind": "suspicious_splice", "x_m": 4150, "from_m": 4139.8, "to_m": 4160.2,

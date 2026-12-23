@@ -43,11 +43,11 @@ describe('AI second opinion: availability and settings', () => {
     assert.equal(reviewAvailable(testConfig({ AI_PROVIDER: 'anthropic', ANTHROPIC_API_KEY: 'k', REVIEW_ENABLED: 'true' })).available, true);
   });
 
-  it('ANTHROPIC_REVIEW_MODEL defaults to claude-opus-5-5, apart from ANTHROPIC_MODEL, and gets the same name check', () => {
-    assert.equal(testConfig().ai.review.model, 'claude-opus-5-5');
-    assert.equal(testConfig({ ANTHROPIC_MODEL: 'claude-sonnet-5-5' }).ai.review.model, 'claude-opus-5-5');
-    assert.equal(testConfig({ AI_PROVIDER: 'anthropic', ANTHROPIC_API_KEY: 'k' }).ai.model, 'claude-sonnet-5-5', 'fault finding keeps ANTHROPIC_MODEL');
-    assert.equal(testConfig({ ANTHROPIC_MODEL: 'claude-opus-5-5', ANTHROPIC_REVIEW_MODEL: 'claude-sonnet-5-5' }).ai.review.model, 'claude-sonnet-5-5');
+  it('ANTHROPIC_REVIEW_MODEL defaults to claude-opus-5-6, apart from ANTHROPIC_MODEL, and gets the same name check', () => {
+    assert.equal(testConfig().ai.review.model, 'claude-opus-5-6');
+    assert.equal(testConfig({ ANTHROPIC_MODEL: 'claude-sonnet-5-6' }).ai.review.model, 'claude-opus-5-6');
+    assert.equal(testConfig({ AI_PROVIDER: 'anthropic', ANTHROPIC_API_KEY: 'k' }).ai.model, 'claude-sonnet-5-6', 'fault finding keeps ANTHROPIC_MODEL');
+    assert.equal(testConfig({ ANTHROPIC_MODEL: 'claude-opus-5-6', ANTHROPIC_REVIEW_MODEL: 'claude-sonnet-5-6' }).ai.review.model, 'claude-sonnet-5-6');
     assert.throws(() => testConfig({ ANTHROPIC_REVIEW_MODEL: 'bad model; rm -rf' }), /ANTHROPIC_REVIEW_MODEL/);
     assert.equal(testConfig().ai.review.deadlineMs, 60000);
   });
@@ -157,6 +157,16 @@ describe('AI second opinion: the model call', () => {
     assert.equal(bad.status, 'invalid_output');
     assert.equal(bad.observations.length, 0);
     assert.equal(bad.usage.model_calls, 2, 'exactly one repair');
+  });
+
+  it('schema_enforcement_failed: the answer is discarded, asked once more, then invalid_output', async () => {
+    const ctx = ctxWith();
+    const id = await upload(ctx);
+    const n = mock.requests.length;
+    const r = await reviewTrace(ctx, { traceId: id }, { model: 'review-schema-fail' });
+    assert.equal(r.status, 'invalid_output');
+    assert.equal(r.usage.model_calls, 2);
+    assert.deepEqual(since(n).map((q) => (q.body as Record<string, any>).messages.length), [1, 1], 'the failed answer is never sent back');
   });
 
   it('an empty or thinking-only first answer is invalid_output with no repair turn (not a 502 from a rejected assistant turn)', async () => {
