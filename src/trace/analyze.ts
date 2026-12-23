@@ -2394,7 +2394,7 @@ function lossWhy(e: TraceEvent, thr?: number): string {
     : e.role === 'splice' ? 'splice loss (marked by hand)'
     : e.role === 'bend' ? 'loss marked by hand as a bend (look for a tight radius, a crush or ice)'
     : e.type === 'launch' ? 'loss at the first connector (the end of the launch cable, usually the FDP / patch panel: inspect and clean it)'
-    : e.type === 'splitter' ? 'splitter-size step (if the as-built has no splitter there, this is the fault)'
+    : e.type === 'splitter' ? 'drop, too large for a good splice or connector (a break or another bad place, a splice or a connector: check it there; if it is a splitter, label it as one),'
     : e.flags.includes('light-continues') ? 'drop where the OTDR stopped its event table (light continues past it)'
     : e.reflDb !== null ? 'reflective loss (connector or mechanical splice)' : 'non-reflective loss (splice, bend or crush)';
   const lim = limitFor(e, thr);

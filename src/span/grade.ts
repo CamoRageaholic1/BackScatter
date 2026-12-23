@@ -284,9 +284,11 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
       } else {
         const noisy = tooNoisy(e.lossDb, lim.limit.value, e.lossSeDb), pass = noisy ? null : e.lossDb <= lim.limit.value + 1e-9;
         if (noisy) note(`Loss at ${fm(e.xM)} (${e.id}) not graded: ${TOO_NOISY}.`);
+        // (a drop of a splitter's size that nobody named: say what it can be, not what to do to a splice)
+        const unnamed = e.type === 'splitter' && !e.role && pass === false;
         const what = noisy ? `${f2(e.lossDb)} dB reads over the ${f2(lim.limit.value)} dB ${lim.word} limit by less than the noise of the reading (+/- ${f2(2 * e.lossSeDb!)} dB): ${TOO_NOISY}` : gAs === 'bend' ? `marked by hand as a bend: ${f2(e.lossDb)} dB is ${pass ? 'under' : 'over'} the ${f2(lim.limit.value)} dB splice limit${pass ? ', so it passes, but a bend is not planned plant: find it before it gets worse' : ', so the fiber fails as a bend (look for a tight radius, a crush or ice at that spot)'}`
-          : `${f2(e.lossDb)} dB ${pass ? 'is within' : 'is over'} the ${f2(lim.limit.value)} dB ${lim.word} limit${pass ? '' : gAs === 'connector' || gAs === 'reference-connector' ? ': inspect and clean both ends, then re-test' : ': re-splice it'}`;
-        checks.push({ ...base, name: gAs === 'bend' ? 'bend loss' : `${lim.word.split(' (')[0]} loss`, value: e.lossDb, limit: lim.limit.value, unit: 'dB', pass, ...(noisy ? { tooNoisy: true as const } : {}), source: src(lim.limit), why: `${where}${by}, graded as a ${gAs.replace('-', ' ')}: ${what}.${engineOnly}${e.type === 'splitter' && !e.role && pass === false ? ' If this is a splitter, label it as one.' : ''}` });
+          : `${f2(e.lossDb)} dB ${pass ? 'is within' : 'is over'} the ${f2(lim.limit.value)} dB ${lim.word} limit${pass ? '' : gAs === 'connector' || gAs === 'reference-connector' ? ': inspect and clean both ends, then re-test' : unnamed ? ': it can be a break or another bad place, a splice or a connector; check it there' : ': re-splice it'}`;
+        checks.push({ ...base, name: gAs === 'bend' ? 'bend loss' : `${lim.word.split(' (')[0]} loss`, value: e.lossDb, limit: lim.limit.value, unit: 'dB', pass, ...(noisy ? { tooNoisy: true as const } : {}), source: src(lim.limit), why: `${where}${by}${unnamed ? '' : `, graded as a ${gAs.replace('-', ' ')}`}: ${what}.${unnamed ? ' If this is a splitter, label it as one.' : ''}${engineOnly}` });
       }
     }
 
