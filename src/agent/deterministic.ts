@@ -112,10 +112,13 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
   const proofText = (where: string) => `the light is proven only to ${dist(provenTo!, true)}${lc}: the ${proofKind} ${where} is not proof that the fiber under it is whole, so this trace cannot show whether the fiber goes on to its expected length (${dist(exp, true)}) or breaks before it.`;
   const reflAt = typeof d.reached_by_reflection_past_launch_m === 'number' ? d.reached_by_reflection_past_launch_m : null;
   const bsTo = typeof d.backscatter_seen_to_past_launch_m === 'number' ? d.backscatter_seen_to_past_launch_m : null;
-  const reflRecords = reflAt !== null && typeof d.short_of_expected_m === 'number' && typeof d.records_allowance_m === 'number'
+  // (the same, resting on the last light the trace shows and on no reflection)
+  const litTo = typeof d.light_shown_to_past_launch_m === 'number' ? d.light_shown_to_past_launch_m : null;
+  const reflRecords = (reflAt !== null || litTo !== null) && typeof d.short_of_expected_m === 'number' && typeof d.records_allowance_m === 'number'
     ? `, ${dist(d.short_of_expected_m, true)} short of the expected length: inside the ${dist(d.records_allowance_m, true)} allowed for records that are a little off (2 % of the expected length, at least ${dist(50)})` : '';
   const byReflection = reflAt !== null
-    ? ` ${bsTo !== null ? `The backscatter is seen to ${dist(bsTo, true)}${lc} and is lost in the noise after it; a` : 'No backscatter is seen to the far end; a'} reflection at ${dist(reflAt, true)}${lc} shows the light reaching the far end${reflRecords}.` : '';
+    ? ` ${bsTo !== null ? `The backscatter is seen to ${dist(bsTo, true)}${lc} and is lost in the noise after it; a` : 'No backscatter is seen to the far end; a'} reflection at ${dist(reflAt, true)}${lc} shows the light reaching the far end${reflRecords}.`
+    : litTo !== null ? ` ${bsTo !== null && bsTo < litTo ? `The backscatter is seen to ${dist(bsTo, true)}${lc} and gets lost in the noise after it; the` : 'The'} last light the trace shows is at ${dist(litTo, true)}${lc}${reflRecords}.` : '';
   // (a fiber that reaches only by the records allowance says so whatever the picked event is)
   // cannot tell because the light is seen to the end of the record, which ends before the trace reaches the noise floor
   // (src/trace/analyze.ts: the range set shorter than the fiber): where the record ends is where the light is last seen
