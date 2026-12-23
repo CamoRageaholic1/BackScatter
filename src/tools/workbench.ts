@@ -222,7 +222,7 @@ export interface GradeArgs {
 
 export interface GradeOutcome {
   stored: StoredTrace;
-  /** null: the trace shows no fiber to grade (NOT GRADED, the reason says why) */
+  /** null: no stretch of fiber to grade was found on the trace (NOT GRADED, the reason says why) */
   span: Span | null;
   grade: GradeResult;
   quality: { worst: string; findings: Finding[] };
@@ -274,7 +274,7 @@ export async function gradeStored(s: StoredTrace, a: GradeArgs = {}): Promise<Gr
   opts.endUnconfirmed = askedM !== undefined && Number.isFinite(askedM) ? continuityAt(t, launchOf(t) + askedM) === 'cannot_tell' : recordEndsLit(t);
   let g: GradeResult = span ? grade(t, span, profile, nm, opts) : {
     profile: { id: profile.id, name: profile.name }, wavelengthNm: nm, fiberMode: modeForWavelength(nm), connectorKind: a.connector_kind ?? (modeForWavelength(nm) === 'multimode' ? 'multimode' : 'upc'),
-    pass: false, notGraded: true, summary: 'NOT GRADED: this trace shows no fiber to grade.', reasons: [noSpan], notes: [], checks: [], events: [], budget: null,
+    pass: false, notGraded: true, summary: 'NOT GRADED: no stretch of fiber to grade was found on this trace.', reasons: [noSpan], notes: [], checks: [], events: [], budget: null,
   };
   // With an expected length (the caller's, else the one a person last gave for this trace) the grade also answers
   // continuity (src/trace/continuity.ts): a fiber the trace does not show reaching it is never a PASS. Cannot tell:
