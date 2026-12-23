@@ -4,10 +4,10 @@
  */
 import type { FaultPick, TraceEvent } from '../contract.js';
 import type { StoredTrace } from '../store.js';
-import { farRangeWords, pointRange, type FaultFinding } from './finding.js';
+import { farRangeWords, pointRange, recordShortOf, type FaultFinding } from './finding.js';
 import { fmtDist, reunitText } from '../units.js';
 import { cleanList, cleanText, round, untrustedBlock } from './sanitize.js';
-import { noEndShortfall, endAllowance, hiddenShortfall, lightEndOf, notSeenOnTrace, proofShortfall, recordEndOf, recordEndsLit, seenToM, unresolvedShortfall, reachesByReflectionAlone } from '../trace/continuity.js';
+import { endDoubtOf, lastSampleOf, noEndShortfall, endAllowance, hiddenShortfall, lightEndOf, notSeenOnTrace, proofShortfall, recordEndOf, recordEndsLit, seenToM, unresolvedShortfall, reachesByReflectionAlone } from '../trace/continuity.js';
 
 export const MAX_EVENTS = 24;
 
@@ -181,7 +181,9 @@ export function compactFinding(f: FaultFinding): { summary: string; data: Record
       data.records_allowance_m = round(a.recordsM, 1);
     }
   }
-  if (f.continuity === 'cannot_tell' && le && (notSeenOnTrace(le) || le.flags.includes('end-unconfirmed'))) data.far_end_not_confirmed = true;
+  if (f.continuity === 'cannot_tell' && le && (notSeenOnTrace(le) || le.flags.includes('end-unconfirmed') || endDoubtOf(t, le, f.expectedLengthM !== null ? f.point.launchM + f.expectedLengthM : null) !== null)) data.far_end_not_confirmed = true;
+  // a break on a record that stops before the expected length: the answer says the range may be too short
+  if (f.outcome === 'break' && f.expectedLengthM !== null && recordShortOf(t, f.point.launchM + f.expectedLengthM)) data.record_ends_past_launch_m = round(lastSampleOf(t) - f.point.launchM, 1);
   // (the light is seen to the end of the record, which ends before the trace reaches the noise floor, so the end of the
   // fiber is not seen, with or without an expected length: the words say so)
   if (recordEndsLit(t)) data.end_of_record = true;

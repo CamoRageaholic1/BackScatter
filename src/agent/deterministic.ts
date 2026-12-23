@@ -137,7 +137,9 @@ export function headlineFromCompact(d: Record<string, unknown>): string {
   switch (outcomeFrom(d)) {
     case 'break': {
       const short = exp !== null && typeof f.past_launch_m === 'number' ? `, ${dist(exp - f.past_launch_m, true)} short of the expected length (${dist(exp, true)})` : '';
-      return `Break: the light ends at ${at}${short}, event ${id}.${rangeText}`;
+      const recordM = typeof d.record_ends_past_launch_m === 'number' ? d.record_ends_past_launch_m : null;
+      const shortRecord = recordM === null ? '' : ` The record stops at ${dist(recordM, true)}${basisTxt}, before the expected length, so the range may simply be too short: shoot again with a longer range before anyone digs.`;
+      return `Break: the light ends at ${at}${short}, event ${id}.${rangeText}${shortRecord}`;
     }
     case 'end_of_fiber':
       return exp === null
