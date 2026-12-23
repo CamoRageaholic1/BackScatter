@@ -5,6 +5,7 @@
  * PASS over one that reads above the connector's reflectance limit.
  */
 import type { FallSamples } from './last-fall.js';
+import { slidingWindow } from './sliding-window.js';
 
 export interface UnlistedReflection { xM: number; reflDb: number; saturated?: true }
 
@@ -12,8 +13,6 @@ export interface UnlistedReflection { xM: number; reflDb: number; saturated?: tr
 const LEAST_RISE_DB = 3;
 /** The top stands this many standard deviations of the fiber before it over that fiber. */
 const CLEAR_SD = 8;
-
-const middle = (v: Float64Array): number => v.sort()[v.length >> 1];
 
 /**
  * The strongest echo the other reflections of a trace can give (dB): it has met three of them. A saturated one can be far
@@ -41,12 +40,16 @@ export function unlistedReflection(s: FallSamples, events: readonly { xM: number
     const pairs = Float64Array.from({ length: s.n - 1 - from }, (_, j) => Math.min(y[from + j], y[from + j + 1])).sort();
     noisePeak = pairs[Math.floor(0.98 * (pairs.length - 1))];
   }
+  const win = slidingWindow(y, s.n);
   for (let i = Math.max(n + W, at(fromM)); i < hi; i++) {
     // (a quick look first: two samples in a row well over the one a pulse width before them)
-    if (!(Math.min(y[i], y[i + 1]) > y[i - W] + LEAST_RISE_DB)) continue;
-    const before = Float64Array.from({ length: n }, (_, j) => y[i - W - n + j]), base = middle(before.slice()), sd = 1.4826 * middle(before.map((v) => Math.abs(v - base)));
-    const clear = Math.max(base + Math.max(LEAST_RISE_DB, CLEAR_SD * sd), noisePeak + LEAST_RISE_DB);
-    if (!(Math.min(y[i], y[i + 1]) > clear)) continue;
+    const low = Math.min(y[i], y[i + 1]);
+    if (!(low > y[i - W] + LEAST_RISE_DB) || !(low > noisePeak + LEAST_RISE_DB)) continue;
+    // (against the median of the fiber before it, and only then against its scatter)
+    const a = i - W - n, b = i - W, base = win.kth(a, b, n >> 1);
+    if (!(low > base + LEAST_RISE_DB)) continue;
+    const sd = 1.4826 * win.kthDistance(a, b, n >> 1, base);
+    if (!(low > base + Math.max(LEAST_RISE_DB, CLEAR_SD * sd))) continue;
     let top = i;
     for (let j = i; j <= Math.min(hi, i + 2 * W); j++) if (Math.min(y[j], y[j + 1]) > Math.min(y[top], y[top + 1])) top = j;
     // (two samples in a row: one can be the noise)
