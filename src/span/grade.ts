@@ -24,6 +24,7 @@ import type { AnalyzedTrace, EventRole, TraceEvent, TraceEventType } from '../co
 import { BSEngine } from '../engine.js';
 import { backscatterProofAtM, isSplitter, pulseWidthOf, unnamedDrop } from '../trace/continuity.js';
 import { attenuationLimit, modeForWavelength, sourceText, type ConnectorKind, type FiberMode, type Limit, type Profile } from './profiles.js';
+import { firstEventNear } from './event-near.js';
 import { listedPastEnd, pastEndDoubt } from './past-end.js';
 import { reflectionOf } from '../trace/reflection.js';
 import { isReflective, type Span, type SpanStep } from './span.js';
@@ -395,11 +396,12 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
   const lightEnd = span.events.find((e) => e.type === 'end' && e.xM < span.end.xM - 2 * W);
   const tail: AnalyzedTrace['maybeTail'] = t.maybeTail ?? (lightEnd && { fromM: lightEnd.xM }), overTail = (toM: number): boolean => tail !== undefined && toM > tail.fromM + 2 * W;
   const tailWhy = tail ? `The trace past ${fm(tail.fromM)} can be the instrument recovering from the reflection there and not fiber, so this is not graded: shoot again with a longer range (1.5 to 2 times the fiber length).` : '';
+  const eventNear = firstEventNear(t.events); // the event that ends a section
   // (on a record that ends lit: a slope that only part of the section makes, by folded light or a tail, fails nothing)
-  const uneven = (s: Span['sections'][number]): boolean => attL !== null && (t.events.find((e) => Math.abs(e.xM - s.toM) < 1)?.attMiddleDbPerKm ?? Infinity) <= attL.value;
+  const uneven = (s: Span['sections'][number]): boolean => attL !== null && (eventNear(s.toM)?.attMiddleDbPerKm ?? Infinity) <= attL.value;
   const unevenWhy = 'most of that stretch falls less than the limit, and only a part of it makes the slope (light from past the range, or the instrument recovering from a reflection), so this is not graded: shoot again with a longer range (1.5 to 2 times the fiber length).';
   // (one standard error of a section's attenuation, from the event that ends it)
-  const attSe = (s: Span['sections'][number]): number | null => t.events.find((e) => Math.abs(e.xM - s.toM) < 1)?.attSeDbPerKm ?? null;
+  const attSe = (s: Span['sections'][number]): number | null => eventNear(s.toM)?.attSeDbPerKm ?? null;
   // (the fiber before that reflection is graded on its own slope where that is clearly over the limit)
   const own = tail?.before, ownOver = attL && own && tail.fromM - own.fromM >= minSec && own.dbKm - own.offDbKm > attL.value && (own.middleDbKm ?? Infinity) > attL.value ? own : null;
   // (over the limit only with the first stretch after the port or a reflection, where the trace can still be falling from it)
