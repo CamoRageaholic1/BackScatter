@@ -60,6 +60,8 @@ export function lastRunFloor(y: Float32Array, wS: number, pad: number, dx: numbe
   const clipped = (v: number) => clipDb !== null && v <= clipDb + 0.0015;
   const power = (a: number, b: number) => { let p = 0; for (let i = a; i < b; i++) p += lin(y[i]); return p; };
   let start = n - RUN_MIN_SAMPLES, sum = power(start, n);
+  // (on a coarse record the last 24 samples can hold the fall itself: that is no one level, and the run starts after it)
+  while (n - start > RUN_STEP && db(power(start, start + RUN_STEP) / RUN_STEP) - db(power(start + RUN_STEP, n) / (n - start - RUN_STEP)) > RUN_FALL_DB) { start += RUN_STEP; sum = power(start, n); }
   while (start >= RUN_STEP) {
     const p = power(start - RUN_STEP, start);
     if (db(p / RUN_STEP) > db(sum / (n - start)) + RUN_TOLERANCE_DB) break;

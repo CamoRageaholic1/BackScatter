@@ -42,29 +42,53 @@ function fallsAgainPastEnd(s: FallSamples, endM: number): boolean {
   return !shownFlat(s.trace, indexOf(s, endM) + 2 * pulseSamples(s), indexOf(s, last), s.dx);
 }
 
-/** Both halves of the trace past the end fall as fiber does: it is fiber, whatever level the end was read against. */
-function fiberGoesOnPastEnd(s: FallSamples, endM: number): boolean {
-  const a = indexOf(s, endM) + 2 * pulseSamples(s), h = a + ((s.n - a) >> 1);
-  if (s.n - a < 64) return false;
-  const asFiber = (v: { dbKm: number; se: number } | null) => {
+/** The samples of the largest drop's two readings, and the least samples of one half of a stretch read as fiber. */
+const DROP_SAMPLES = 8;
+
+/** Where the trace past sample a makes its largest drop, if that is the end of some light (3 dB or more); else the end of the record. */
+function largestDropPast(s: FallSamples, a: number): number {
+  const W = pulseSamples(s);
+  let most = 3, at = s.n;
+  for (let i = a + DROP_SAMPLES; i + W + DROP_SAMPLES <= s.n; i += Math.max(1, W >> 2)) {
+    const d = medianOf(s.trace, i - DROP_SAMPLES, i) - medianOf(s.trace, i + W, i + W + DROP_SAMPLES);
+    if (d > most) { most = d; at = i; }
+  }
+  return at;
+}
+
+/**
+ * A stretch past the end, clear of its reflection's tail, falls as fiber does in both its halves: it is fiber, whatever
+ * level the end was read against. The stretch runs to the largest drop after it (the fiber's own end), or three quarters or
+ * half of the way there, since a connector or the far end's reflection can sit in the last part; four pulse widths at least.
+ * With no such drop only the whole stretch counts: a noise floor that drifts can fall like fiber over a part of it.
+ */
+function fiberGoesOnPastEnd(s: FallSamples, endM: number, clearFromM: number): boolean {
+  const a = Math.max(indexOf(s, endM) + 2 * pulseSamples(s), indexOf(s, clearFromM)), drop = largestDropPast(s, a), all = drop - a;
+  const asFiber = (p: number, q: number) => {
+    const v = slopeOf(s, p, q, DROP_SAMPLES);
     if (!v) return false;
-    const least = v.dbKm - 3 * v.se;
+    // (few samples say less of their own scatter)
+    const least = v.dbKm - (q - p < 32 ? 4 : 3) * v.se;
     return least >= s.nominalDbKm / 2 && least <= s.maxDbKm && v.dbKm <= 1.5 * s.maxDbKm;
   };
-  return asFiber(slopeOf(s, a, h)) && asFiber(slopeOf(s, h, s.n));
+  return (drop < s.n ? [1, 0.75, 0.5] : [1]).some((part) => {
+    const n = Math.floor(all * part), h = a + (n >> 1);
+    return n * s.dx >= 4 * s.pulseWidthM && asFiber(a, h) && asFiber(h, a + n);
+  });
 }
 
 /**
  * The first reason the end at endM is no proof of a break, or null. dark: the end has no reflection of its own.
  * markedOverConstant: only constant samples follow, and the OTDR marks its end there. A noise floor the unit clips to one
- * value and padding are the same samples; the OTDR's own mark makes them its floor, so the end stands.
+ * value and padding are the same samples; the OTDR's own mark makes them its floor, so the end stands. clearFromM: where the
+ * tail of the end's reflection is over.
  */
-export function endDoubtAt(s: FallSamples, endM: number, dark: boolean, markedOverConstant = false): EndDoubt | null {
+export function endDoubtAt(s: FallSamples, endM: number, dark: boolean, markedOverConstant = false, clearFromM = endM): EndDoubt | null {
   if (recordStopsAtEnd(s, endM)) return markedOverConstant ? null : 'record-stops-at-end';
   // (a reflection's tail stands over the trace past it, and its echoes fall later: these two read ends without one)
   if (dark && noFallAtEnd(s, endM)) return 'no-fall-at-end';
   if (dark && fallsAgainPastEnd(s, endM)) return 'falls-again-past-end';
-  return fiberGoesOnPastEnd(s, endM) ? 'fiber-goes-on-past-end' : null;
+  return fiberGoesOnPastEnd(s, endM, clearFromM) ? 'fiber-goes-on-past-end' : null;
 }
 
 /** How far a pulse-wide stretch must stand over the median past the end, and over any other such stretch there (dB). */
