@@ -9,7 +9,7 @@
  * engine sample 0, so display = engine x + result.x0M.
  */
 import { beforeFlatM, lastLightM } from './last-fall.js';
-import { beforeTailM, endDoubtAt, fallReads, loneSpikePast } from './end-doubt.js';
+import { beforeTailM, endDoubtAt, fallReads, loneSpikePast, pastReflection, risesBefore, slopeWithin, clearOfRiseM, middleSlope, notAnEcho, strongReflectionAfter } from './end-doubt.js';
 import { darkFromPort } from './dark-port.js';
 import { lossAcross } from './connector-loss.js';
 import { lossNoiseDb } from './loss-noise.js';
@@ -2081,6 +2081,10 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
       } else if (le.xM >= lastSampleM - tolSame) {
         for (const e of inRecord) if (e.xM >= lastSampleM - tolSame) { addFlag(e, 'end-of-record'); addFlag(e, 'end-unconfirmed'); }
         recordEndM = lastSampleM;
+      } else if ((le.reflDb !== null || le.saturated) && pastReflection(fallSamples, le.xM, lastSampleM) === 'tail' && !strongReflectionAfter(fallSamples, le.xM)) {
+        // (what goes on past the end's reflection falls faster than any fiber: the receiver recovering on a short record, no
+        // light. The end stays where it is.)
+        addFlag(le, 'tail-to-record-end');
       } else {
         // the trace goes on past the end with no drop to the floor, to the end of the record: the end is not where the light ends
         for (const e of inRecord) {
@@ -2105,6 +2109,20 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
         endM = x;
         if (stepDb === null) warn(`The trace falls at ${fm(x)} and stays down to the end of the record, only ${fm(lastSampleM - x)} further on: too little of the record is left past the fall to show the noise floor, so this trace cannot confirm that the light ends at ${fm(x)}. Shoot again with a longer range (1.5 to 2 times the fiber length).`);
       }
+    }
+  }
+  // (the light seen past the last reflection, to the end of the record or to the engine's end, may be the receiver recovering
+  // from it: no loss read on that stretch fails the fiber, span/grade.ts)
+  let maybeTail: AnalyzedTrace['maybeTail'] | null = null;
+  const seenEnd = merged0.find((e) => e.type === 'end' && !e.flags.includes('beyond-end')), seenToEnd = recordEndM !== null ? lastSampleM : seenEnd?.source === 'engine' && seenEnd.reflDb === null ? seenEnd.xM : null;
+  if (seenToEnd !== null) {
+    const tops = [...merged0.filter((e) => e.type !== 'front' && (e.reflDb !== null || e.saturated) && e.xM + 2 * W < seenToEnd).map((e) => e.xM), ...risesBefore(fallSamples, seenToEnd - 2 * W)].sort((a, b) => b - a).filter(notAnEcho(W));
+    let x = tops[0] ?? null;
+    if (x !== null && pastReflection(fallSamples, x, seenToEnd) !== 'fiber') {
+      // (a bump on the tail does not start it: back to the first reflection the whole stretch is a tail from)
+      for (const up of tops) if (pastReflection(fallSamples, up, seenToEnd) === 'tail') x = up;
+      const fromM = Math.max(0, ...merged0.filter((e) => e.xM < x - 2 * W).map((e) => e.xM)), to = clearOfRiseM({ y: fallSamples.trace, dx: fallSamples.dx, x0: fallSamples.x0M }, x, W, fromM) - 2 * W, before = slopeWithin(fallSamples, fromM + 4 * W, to), middle = recordEndM !== null ? middleSlope(fallSamples, fromM + 4 * W, to) : null;
+      maybeTail = { fromM: x, ...(before ? { before: { fromM, ...before, ...(middle !== null ? { middleDbKm: middle } : {}) } } : {}) };
     }
   }
   // ── An end the record stays quiet after, to its last sample: kept where it is, but never a proof of a break
@@ -2208,6 +2226,7 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
     noiseFloorDb: Number.isFinite(res.floorDb) ? res.floorDb : null,
     warnings,
     ...(endTail ? { endTail } : {}),
+    ...(maybeTail ? { maybeTail } : {}),
     ...(endFrom ? { endFrom } : {}),
     // (a record that ends lit has no floor on it: the floor estimate is its own last samples, so neither the backscatter
     // nor a reflection proves light against it; continuity.ts then never reads reaches on it)
@@ -2269,6 +2288,12 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
   if (!outOfWork) {
     const s = { trace: res.trace, n: res.n - res.levels.padSamples, dx: res.dx, x0M: res.x0M, pulseWidthM: res.pulseWidthM, maxDbKm: fiberSlope.maxDbKm, nominalDbKm: fiberSlope.nominalDbKm };
     out.events.forEach((e, i) => {
+      if (i) {
+        const from = out.events[i - 1].xM + 4 * res.pulseWidthM, to = clearOfRiseM({ y: s.trace, dx: s.dx, x0: s.x0M }, e.xM, res.pulseWidthM, out.events[i - 1].xM) - 2 * res.pulseWidthM;
+        const slope = slopeWithin(s, from, to), middle = recordEndM !== null ? middleSlope(s, from, to) : null;
+        if (slope) e.attSeDbPerKm = slope.offDbKm / 2;
+        if (middle !== null) e.attMiddleDbPerKm = middle;
+      }
       if (e.lossDb === null || e.type === 'end' || e.type === 'front') return;
       const se = lossNoiseDb(s, e.xM, out.events[i - 1]?.xM ?? res.x0M, out.events[i + 1]?.xM ?? Infinity);
       if (se !== null) e.lossSeDb = se;
@@ -2284,6 +2309,8 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
     const provenM = Math.max(out.lightProvenAtM ?? out.lightProvenToM ?? -Infinity, out.lastLightM ?? -Infinity);
     const why = endDoubtAt(s, doubted.xM, dark, marked, out.endTail && Math.abs(out.endTail.reflectionM - doubted.xM) <= Math.max(4 * W, 50) ? out.endTail.tailEndM : doubted.xM, seenToM(out, doubted), provenM);
     if (why) out.endDoubt = { endM: doubted.xM, why };
+    // (the end stays at the marker, but a real connector's recovery on a record this short looks the same: no break rests on it)
+    else if (doubted.flags.includes('tail-to-record-end')) out.endDoubt = { endM: doubted.xM, why: 'record-ends-in-tail' };
     else if (provenM > doubted.xM + Math.max(4 * W, 50) && fallReads(s, doubted.xM + 2 * W, provenM) === 'unclear') out.unclearPastEnd = { endM: doubted.xM };
     const spike = dark ? loneSpikePast(s, doubted.xM) : null;
     if (spike !== null && !isEcho(spike, spike)) out.spikePastEnd = { endM: doubted.xM, xM: spike };
