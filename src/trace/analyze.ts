@@ -1032,10 +1032,30 @@ function clipped(res: SorEngineResult, i0: number, i1: number): boolean {
 }
 
 /**
+ * Samples i0 to i1 hit a clip level again and again: they leave their lowest value by more than NOISE_SPREAD_DB and come
+ * back to exactly it, twice or more. A clipped floor too short for levels.ts to name its clip level (floorClipDb) shows
+ * this way, broken up by the noise peaks over it. Light with noise does not return to one exact value, and a reflection's
+ * tail settles to it once.
+ */
+function returnsToClip(res: SorEngineResult, i0: number, i1: number): boolean {
+  let low = Infinity;
+  for (let i = i0; i < i1; i++) low = Math.min(low, res.trace[i]);
+  let returns = 0, seen = false, left = false;
+  for (let i = i0; i < i1; i++) {
+    const v = res.trace[i];
+    if (v <= low + 0.0005) { if (left) returns++; seen = true; left = false; }
+    else if (seen && v > low + NOISE_SPREAD_DB) left = true;
+  }
+  return returns >= 2;
+}
+
+/**
  * What the samples after display x show, to sample n (the end of the record):
  * - floor: the noise jumps past x, or the trace is flat (it falls less than half the nominal slope, by three times its error);
- * - lit: neither, and the trace falls no faster than fiber can, so a splitter or a loss with light going on past it;
- * - unknown: too few samples, or a fall faster than fiber's (a reflection's recovery tail).
+ * - lit: neither, and the trace is shown to fall (by more than three times its error) and no faster than fiber can, so a
+ *   splitter or a loss with light going on past it;
+ * - unknown: too few samples, a fall inside its error (a short quiet floor reads so too), or one faster than fiber's (a
+ *   reflection's recovery tail). The callers take it as they take a floor: the drop may be the end.
  */
 function afterDrop(res: SorEngineResult, fiber: FiberSlope, x: number, n: number): 'floor' | 'lit' | 'unknown' {
   const W = res.pulseWidthM, dx = res.dx, L = Math.max(16 * dx, 4 * W), at = (m: number) => Math.round((m - res.x0M) / dx);
@@ -1057,7 +1077,8 @@ function afterDrop(res: SorEngineResult, fiber: FiberSlope, x: number, n: number
 
 /**
  * The samples after an end at display x never come down to a floor before the record ends: a drop of END_STEP_DB or more
- * to samples that are quiet to the last one (not noisy, not at the clip level), with noise that fits light that lost that
+ * to samples that are quiet to the last one (not noisy, where a spread without FLOOR_NOISE_MIN_DB of sample noise is a
+ * step, such as a gainer, and not at the clip level), with noise that fits light that lost that
  * much (10^(s/5) times the noise before the drop, within FLOOR_NOISE_JUMP above it and FITS_LIGHT below it, the lower
  * bound only where the noise before is over the format's own steps), and neither falling faster than fiber can (a
  * reflection's tail) nor shown flat. That is what faint light past a splitter looks like. No fall to the floor is on the
@@ -1072,11 +1093,12 @@ function quietPast(res: SorEngineResult, fiber: FiberSlope, x: number): boolean 
   const m = n - i0, before = sampleNoise(res, b0, b1), after = sampleNoise(res, i0, n);
   if (before === null || after === null) return false;
   const step = median(res.trace, b0, b1) - median(res.trace, i0, n), grown = 10 ** (step / 5) * before;
-  if (step < END_STEP_DB || after > NOISE_SPREAD_DB || noisy(res, i0, n) || clipped(res, i0, n)) return false;
+  if (step < END_STEP_DB || after > NOISE_SPREAD_DB || (after > FLOOR_NOISE_MIN_DB && noisy(res, i0, n)) || clipped(res, i0, n)) return false;
   if (after > FLOOR_NOISE_JUMP * grown || (before > 2 * SAMPLE_NOISE_MIN_DB && after < grown / FITS_LIGHT)) return false;
   const q = Math.floor(m / 3), fall = median(res.trace, i0, i0 + q) - median(res.trace, n - q, n), dist = (m - q) * dx;
   const err = 3 * Math.SQRT2 * 1.2533 * after / Math.sqrt(q);
-  return fall + err >= (fiber.nominalDbKm / 2000) * dist && fall - err <= (fiber.maxDbKm / 1000) * dist;
+  // (a rise past the error is a gainer on the fiber: a floor is flat, it does not rise)
+  return (fall + err >= (fiber.nominalDbKm / 2000) * dist || fall + err < 0) && fall - err <= (fiber.maxDbKm / 1000) * dist;
 }
 
 /** How the end of the record reads: lit (the trace still on fiber there), or a fall before it with the trace staying down. */
@@ -1091,27 +1113,29 @@ interface RecordEndRead {
 /**
  * Whether the trace is still lit at the end of the record (the range set shorter than the fiber), read on the samples
  * alone: not on the floor estimate, which is the trace's own last samples when the record ends lit, and which a clipped
- * run anywhere in the trace marks as noise. Lit when all of these hold:
- * - the last stretch (as levels.ts estimateFloor's windows: 4 pulse widths, 32 to 256 samples) is not noise: a spread
- *   of at most 0.5 dB (the smaller of the standard deviation and the lower half's spread, so a reflection, which only
- *   raises samples, is not noise) and no sample at the display floor (clipping elsewhere in the trace does not count,
- *   nor the record's own last samples when they are the only ones at that level), and no padding written under it (a
- *   constant at the display floor or CLEAN_STEP_DB under the last samples is the floor);
- * - no end in the record has a step of CLEAN_STEP_DB or more after it, read on the record that is left (endStepLeft);
- * - nowhere from the backscatter's start (a whole reflection past it, clear of the front's own) to the end of the record
- *   does the trace fall CLEAN_STEP_DB or more and stay down: windows of two pulse widths, each (the lowest of it and
- *   the windows a whole reflection before it, so a reflection and its recovery tail are never a fall) held against the
- *   last samples and the highest level after it past an end's dead zone, to the end of the record, plus what the fiber
- *   falls over the gap to the first window past that dead zone at the trace's own slope before the window (one and a
- *   half times it; at least the nominal slope, at most fiber.maxDbKm), so a multimode or 1310 nm fiber's own fall is not
- *   read as a drop, and a reflection, a connector or a range alias on a lit record is not a fall: the trace does not
- *   stay down past it;
- * - the trace falls as fiber does over its last stretch (half the record, at least 10 pulse widths and 250 m) and over
- *   the last quarter of it: at least half the nominal slope, and by more than three times the noise of the levels
- *   compared. A floor is flat, however smooth. A rise in the stretch that stands out of the trace's other falls (a
- *   gainer, a section of other fiber) is added back with the fiber's fall over it, so it does not hide that fall.
- * A fall found on the way (fallM) is where the light is last seen at the fiber's level, CLEAN_STEP_DB over the last
- * samples.
+ * run anywhere in the trace marks as noise. In order:
+ * 1. The last stretch (as levels.ts estimateFloor's windows: 4 pulse widths, 32 to 256 samples) has no sample at the
+ *    display floor (the record's own last samples do not count when they are the only ones at that level).
+ * 2. When that stretch is not quiet but the trace just before it is, the record is read up to there: a reflection and its
+ *    recovery tail, or a splitter's drop, is not noise. Only when the last samples are still at the level before it, or
+ *    are light themselves: not noisy, not at a clip level (known, or returned to again and again: returnsToClip), at most
+ *    NOISE_SPREAD_DB of sample noise, and no noise jump. A short floor after a real end is never cut off. When nothing is
+ *    cut, the stretch must spread at most 0.5 dB (the smaller of the standard deviation and the lower half's spread).
+ * 3. No padding is written under the last samples (a constant at the display floor or CLEAN_STEP_DB under them).
+ * 4. No end in the record has a step of CLEAN_STEP_DB or more after it, on the record that is left (endStepLeft), unless
+ *    light is shown going on past it (afterDrop: lit). Undecided counts as an end.
+ * 5. Nowhere from the backscatter's start (a whole reflection past it) does the trace fall CLEAN_STEP_DB or more and stay
+ *    down to the end of the record, unless light is shown going on past the fall (afterDrop: lit). Windows of two pulse
+ *    widths, each at the lowest of it and the windows a whole reflection before it (a reflection and its tail are never a
+ *    fall), are held against the last samples and the highest level after it past an end's dead zone, plus one and a half
+ *    times what the fiber falls over the gap (its own slope before the window, nominal to fiber.maxDbKm). The last such
+ *    fall is fallM: where the light is last seen at the fiber's level.
+ * 6. With no such fall, nowhere does the noise jump and stay up to the end of the record (noiseJumps): a drop under
+ *    CLEAN_STEP_DB into a floor, or a fade into one.
+ * 7. The trace falls as fiber does over its last stretch (half the record, at least 10 pulse widths and 250 m) and over
+ *    the last quarter of it: at least half the nominal slope, and by more than three times the noise of the levels
+ *    compared. A rise that stands out of the trace's other falls (a gainer, a section of other fiber) is added back.
+ * Not lit does not mean the light ends here: an end the record stays quiet after is kept but unconfirmed (quietPast).
  */
 function readRecordEnd(res: SorEngineResult, fiber: FiberSlope, ends: number[]): RecordEndRead {
   const W = res.pulseWidthM, dx = res.dx, pad = res.levels.padSamples;
@@ -1174,7 +1198,7 @@ function readRecordEnd(res: SorEngineResult, fiber: FiberSlope, ends: number[]):
       while (from > Math.max(to, n - 32) && Math.abs(res.trace[from - 1] - last) <= 1) from--;
       const lastNoise = sampleNoise(res, from, n);
       // (last samples that never came down under the trace before the reflection are still on it, and on no floor)
-      if (last >= level - 0.5 || (!noisy(res, from, n) && !(clip !== null && median(res.trace, from, n) <= clip + 0.0015) && lastNoise !== null && lastNoise <= NOISE_SPREAD_DB && !noiseJumps(e, lastNoise, level - last))) { readUpTo = to; sd = v.sd; }
+      if (last >= level - 0.5 || (!noisy(res, from, n) && !(clip !== null && median(res.trace, from, n) <= clip + 0.0015) && !returnsToClip(res, to, n) && lastNoise !== null && lastNoise <= NOISE_SPREAD_DB && !noiseJumps(e, lastNoise, level - last))) { readUpTo = to; sd = v.sd; }
       break;
     }
   }
