@@ -129,8 +129,6 @@ export const DEFAULTS = {
   connectorMaxDb: { value: 0.75, src: 'TIA-568 connector limit (src/trace/analyze.ts)' },
   /** cable batch: fibers in different tubes of one cable differ in length by up to this fraction */
   clusterRelTol: { value: 0.002, src: 'named default' },
-  /** cable batch: an expected length from the as-built is uncertain by this fraction (as pickFaultEvent) */
-  endRelTol: { value: 0.02, src: 'src/trace/analyze.ts pickFaultEvent convention' },
   /** cable batch outliers: total loss this far from the median (and 3 MADs) */
   outlierLossDb: { value: 0.5, src: 'named default' },
   /** cable batch outliers: this many more or fewer events than the median (and 3 MADs) */
