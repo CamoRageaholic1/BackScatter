@@ -2404,6 +2404,7 @@ function lossWhy(e: TraceEvent, thr?: number): string {
 }
 
 /** Why the end is named when no event is worth it (findFault in src/tools/finding.ts says it otherwise where a loss was never read). */
+export const NO_END_NO_FAULT_WHY = 'No clear fault: no end of fiber and no loss event of note.';
 export const NO_CLEAR_FAULT_WHY = 'No event before the far end comes near the connector / splice limits. No clear fault on this trace: check the far-end connection, the other wavelength, and the connectors at both ends.';
 
 /** Choose the most likely fault event for a trouble call. */
@@ -2492,7 +2493,7 @@ export function pickFaultEvent(t: AnalyzedTrace, opts: PickOptions = {}): FaultP
   if (small.length) return pick(small[0], `No end of fiber and nothing over the connector / splice limits. Largest event: ${LW(small[0])}${longer}`, small);
   const any = usable.filter((e) => e.lossDb !== null).sort((a, b) => Math.abs(b.lossDb!) - Math.abs(a.lossDb!))[0] ?? usable[usable.length - 1] ?? t.events[t.events.length - 1];
   if (!any) throw new Error('This trace has no events to choose from.');
-  return pick(any, `No clear fault: no end of fiber and no loss event of note. Closest thing to a fault: ${describe(any)}. ${trust(any)}${longer}`, []);
+  return pick(any, `${NO_END_NO_FAULT_WHY} Closest thing to a fault: ${describe(any)}. ${trust(any)}${longer}`, []);
 }
 
 // ───────────────────────────── Backscatter Result -> .sor

@@ -138,17 +138,38 @@ const UNREAD_LOSS = 'The loss of the connector at ';
 /** The same for the event under the OTDR's end marker on a fiber that goes on past it. */
 const MARKED_LOSS = 'The loss at the OTDR\'s end marker, ';
 
+/** What an answer says instead of "no clear fault" (src/tools/finding.ts): a sentence, and the first next step. */
+export interface GradeSays { unread?: string; says: string; step: string }
+/** The first sentence of a reason without its full stop (a number's own point is not one). */
+const firstOf = (r: string): string => r.split(/\.(?=\s+[A-Z(])/)[0].replace(/\.$/, '');
+const capital = (x: string): string => x.charAt(0).toUpperCase() + x.slice(1);
+
 /**
- * What the grade says was never read, for the words of an answer (src/tools/finding.ts), from its own reasons and notes: the
- * loss at the OTDR's end marker, or a loss or reflection over its limit that no event in the list stands for. Null: nothing.
+ * "No clear fault" is said only when the grade of the same trace names no fault and no doubt. Null: it names none (a PASS).
+ * Else its first reason, in the grade's own words: the place that fails, what was not read, or why nothing was graded.
  */
-export function unreadIn(g: { reasons: string[]; notes: string[] }): { what: string; step: string } | null {
-  for (const r of [...g.reasons, ...g.notes]) {
-    if (r.startsWith(MARKED_LOSS)) return { what: `the loss at ${r.slice(MARKED_LOSS.length).split(' (')[0]} was not read`, step: 'Shoot from the other end, or, well before the end of the fiber, put a cursor there on the plot and add the event by hand ("Add event at A").' };
-    const m = new RegExp(`^(?:On the trace, a|A) ((loss|reflection) of .* ${NOT_LISTED}), and it is over`).exec(r);
-    if (m) return { what: `a ${m[1]}`, step: m[2] === 'loss' ? 'Look at the trace there and add the event by hand.' : 'Inspect and clean the connector there, or add the event by hand.' };
+export function gradeSays(g: Pick<GradeResult, 'pass' | 'notGraded' | 'summary' | 'reasons' | 'notes'>): GradeSays | null {
+  if (g.pass) return null;
+  const r = g.reasons[0] ?? g.summary;
+  if (!g.notGraded) {
+    // ("sor-2 at 1,532.4 m, graded as a splice: 3.36 dB is over the 0.30 dB splice limit: re-splice it.")
+    const m = /^(.* (?:limit|budget|minimum)(?: at \d+ nm)?)(?: \([^)]*(?:\([^)]*\)[^)]*)*\))?: (.*)$/.exec(firstOf(r));
+    const what = m ? m[1] : firstOf(r);
+    return { says: `The grade of this trace is FAIL: ${what}.`, step: `No break found, but the grade is FAIL: ${what}.${m ? ` ${capital(m[2])}.` : ''}` };
   }
-  return null;
+  const open = (what: string, step: string): GradeSays => ({ unread: what, says: `${capital(what)}, so this trace cannot say there is no fault.`, step: `No break found, but ${what}. ${step}` });
+  if (r.startsWith(MARKED_LOSS)) return open(`the loss at ${r.slice(MARKED_LOSS.length).split(' (')[0]} was not read`, 'Shoot from the other end, or, well before the end of the fiber, put a cursor there on the plot and add the event by hand ("Add event at A").');
+  const m = new RegExp(`^(?:On the trace, a|A) ((loss|reflection) of .* ${NOT_LISTED}), and it is over`).exec(r);
+  if (m) return open(`a ${m[1]}`, m[2] === 'loss' ? 'Look at the trace there and add the event by hand.' : 'Inspect and clean the connector there, or add the event by hand.');
+  // (nothing to grade against is no suspicion: said as it is, and the usual next step stays)
+  if (g.summary.startsWith('NOT GRADED: no check could be graded')) {
+    const nm = g.notes.map((n) => /has no attenuation limit at (\d+) nm/.exec(n)?.[1]).find(Boolean);
+    const why = nm ? `There are no attenuation limits for ${nm} nm, so nothing was graded.` : 'Nothing on this trace could be graded.';
+    return { says: why, step: `No break found. ${why} If service is still down, check the far-end equipment and connection, the other wavelength, and the connectors at both ends.` };
+  }
+  const short = /^NOT GRADED: (.*)\.$/.exec(g.summary)?.[1] ?? firstOf(r);
+  const todo = r.split(/\.\s+(?=[A-Z])/).find((x) => /^(Shoot|Enter|Look|Inspect|Measure)\b/.test(x)) ?? /\b(shoot again .*)$/.exec(r)?.[1];
+  return { says: `The fiber is not graded: ${short}.`, step: `No break found, but the fiber is not graded: ${short}.${todo ? ` ${capital(todo.replace(/\.$/, ''))}.` : ''}` };
 }
 
 /**

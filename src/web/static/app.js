@@ -1898,12 +1898,13 @@
   // warning that reads "low confidence the fiber is fine", the opposite of what is meant. So when every warning is such a note,
   // and nothing else is wrong (no concern, no failed shot, no AI disagreement), the answer is calm: no confidence chip, no
   // alarm box. Any other warning (a possible gainer, a guessed launch cable, the far-end equipment taken as the end, a bad FDP
-  // port, a fade into the noise, a loss nobody read: "no event in the list reaches 0.15 dB, but ...") is a real caution and
-  // keeps the caution style.
+  // port, a fade into the noise, a grade that names a fault or a doubt: "The grade of this trace is FAIL: ...") is a real
+  // caution and keeps the caution style.
   function isNoFaultNote(w) { return /^The fiber reaches the far end and no event reaches 0\.\d+ dB/.test(String(w || '')); }
   function isCalm(f, ask) {
     if (!f || f.outcome !== 'reaches_expected' || f.concern || f.continuity === 'cannot_tell') return false;
     if (!ask || ask.disagreement) return false;
+    if (ask.grade && ask.grade.pass === false) return false; // (the grade fails, for an event the answer does not name)
     var q = ask.fault && ask.fault.worst_quality_finding;
     if (q && q.severity === 'fail') return false;
     return (ask.warnings || []).every(isNoFaultNote);
