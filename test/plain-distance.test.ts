@@ -42,8 +42,10 @@ describe('one plain number when there is no launch cable', () => {
       // (the Verdict carries the one-sided range a reflection's tail leaves, in the same plain numbers: round eleven, R1)
       assert.match(r.grade.summary, /^FAIL: the fiber ends at [\d,.]+ ft, short of the expected length \([\d,.]+ ft\): no continuity \(break\)\.(?: The break may be as near as [\d,.]+ ft\.)?(?: The fiber may run on as far as [\d,.]+ ft\.)?$/);
       // (round twelve: the range reaches where the samples first stand at the noise floor, 2,121 ft, less the +/-; the
-      // reflection's tail reading had stopped at 2,015 ft with the trace still 4 dB over the floor)
-      assert.match(r.answer, /Verdict: FAIL: the fiber ends at 1,761 ft, short of the expected length \(4,921 ft\): no continuity \(break\)\. The fiber may run on as far as 2,117 ft\./);
+      // reflection's tail reading had stopped at 2,015 ft with the trace still 4 dB over the floor. 2.4.1: that stretch falls
+      // at 88 dB per km, which is the receiver recovering and no fiber, so the range ends with the tail again; where the
+      // stretch is not shown steeper than fiber it still reaches the floor)
+      assert.match(r.answer, /Verdict: FAIL: the fiber ends at 1,761 ft, short of the expected length \(4,921 ft\): no continuity \(break\)\. The fiber may run on as far as 2,015 ft\./);
       // (a plain +/-, or the one-sided range a reflection's tail leaves: round eleven, R1)
       assert.match(r.nextSteps[0], /^Look for (?:a break about [\d,.]+ ft, within \+\/- |the break at [\d,.]+ ft; if the fiber is whole there, on to [\d,.]+ ft\.$)/);
     } finally {
