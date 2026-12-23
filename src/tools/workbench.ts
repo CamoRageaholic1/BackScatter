@@ -17,6 +17,7 @@ import type { ManualEvent } from '../measure/measure.js';
 import { bendCheck, bidirectional, cableSummary, compareBaseline } from '../multi/index.js';
 import { shotQuality, worstSeverity, type Finding } from '../quality/quality.js';
 import { timeToM } from '../sor/parse.js';
+import { moreReasons } from '../report/text.js';
 import { cableCsv, cableReportPdf, CONTENT_TYPES, eventsCsv, fiberInputFromTrace, fiberReportPdf, safeDownloadName, sorWithEvents } from '../report/index.js';
 import type { CableReportInput, FiberReportInput, ReportEvent, ReportJob } from '../report/index.js';
 import { grade, MARKED_END_NOTE, type GradeOptions, type GradeResult } from '../span/grade.js';
@@ -494,6 +495,8 @@ export async function cable(ctx: ServiceCtx, a: CableArgs, read: ReadonlyMap<str
 export async function cableWork(stored: readonly CableEntry[], a: CableWorkArgs): Promise<CableComputed> {
   const summary = cableSummary(stored.map((s) => s.trace), a.expected_length_m !== undefined ? { expectedLengthM: a.expected_length_m } : {});
   const grades: Record<string, CableGrade | { error: string }> = {};
+  /** by trace id: why each of its checks failed, all of them (the reasons below are the first few) */
+  const failed = new Map<string, string[]>();
   for (const s of stored) {
     try {
       // Each fiber at the batch's length when it gives one, else at the one a person last gave for that fiber. A fiber shot at
@@ -504,6 +507,7 @@ export async function cableWork(stored: readonly CableEntry[], a: CableWorkArgs)
       // (gradeStored and endRange read only the entry's id, trace, sor and expectedM, which CableEntry carries)
       const g = await gradeStored(s as StoredTrace, { profile: a.profile, ...(atM !== undefined ? { expected_length_m: atM } : {}) });
       grades[s.id] = { pass: g.grade.pass, ...(g.grade.notGraded ? { notGraded: true as const } : {}), ...(g.grade.continuity ? { continuity: g.grade.continuity } : {}), summary: g.grade.summary, reasons: g.grade.reasons.slice(0, 5), expected_length_m: atM ?? s.expectedM ?? null };
+      failed.set(s.id, g.grade.checks.filter((c) => c.pass === false).map((c) => c.why));
     } catch (e) {
       grades[s.id] = { error: cleanText((e as Error).message, 200) };
     }
@@ -543,6 +547,13 @@ export async function cableWork(stored: readonly CableEntry[], a: CableWorkArgs)
     // nothing failing is not graded ("all checks pass" does not stand, since the far end is not confirmed).
     if (g && 'pass' in g && !g.pass && !g.notGraded) grades[r.traceId] = { ...g, continuity: 'cannot_tell', reasons: (g.reasons.some((x) => /^The far end is not confirmed/.test(x)) ? [...g.reasons, ...far] : [...g.reasons, why, ...far]).slice(0, 6) };
     else grades[r.traceId] = { pass: false, notGraded: true, continuity: 'cannot_tell', summary: 'NOT GRADED: the far end is not confirmed on this trace.', reasons: [why, ...far], ...(g && 'pass' in g ? { expected_length_m: g.expected_length_m } : {}) };
+  }
+  // (a fiber with more failing places than its reasons name says so, last: the list, the CSV and the PDF show them as they stand here)
+  for (const [id, whys] of failed) {
+    const g = grades[id];
+    if (!g || !('reasons' in g) || g.pass || g.notGraded) continue;
+    const left = whys.filter((w) => !g.reasons.includes(w)).length;
+    if (left) grades[id] = { ...g, reasons: [...g.reasons, moreReasons(left)] };
   }
   return { summary, grades, rangeWords };
 }
