@@ -8,7 +8,8 @@ import { gradeSays } from '../src/span/grade.js';
 import { writeSor } from '../src/sor/write.js';
 import { defaultDeps } from '../src/tools/deps.js';
 import { findFault } from '../src/tools/finding.js';
-import { analyzeBytes, setEventLabel } from '../src/tools/service.js';
+import { compactFinding } from '../src/tools/compact.js';
+import { analyzeBytes, getStored, setEventLabel } from '../src/tools/service.js';
 import { gradeTrace } from '../src/tools/workbench.js';
 import { testConfig, testCtx } from './service-doubles.js';
 
@@ -37,7 +38,7 @@ describe('a guessed splitter is graded as a splice', () => {
   };
   it('5.5 dB the OTDR does not list: FAIL with its place, and how to say it is a splitter', async () => {
     const { ctx, id, at, grade } = await load(5.5);
-    assert.equal(at.type, 'splitter', 'the analysis still guesses');
+    assert.equal(at.type, 'nonreflective', 'no type of splitter without a label');
     const g = await grade();
     assert.match(g.summary, /^FAIL/);
     assert.match(g.reasons[0], /at 14\.\d+ km: 5\.\d+ dB is over the 0\.30 dB splice limit: it can be a break or another bad place, a splice or a connector; check it there\. If this is a splitter, label it as one\./);
@@ -61,11 +62,19 @@ describe('a guessed splitter is graded as a splice', () => {
     assert.match(h.summary, /^FAIL/);
     assert.doesNotMatch(h.reasons[0], /label it as one/);
   });
-  it('4.5 dB and a listed drop: a FAIL as before, without the advice', async () => {
-    for (const x of [await load(4.5), await load(5.5, true)]) {
-      const g = await x.grade();
-      assert.match(g.summary, /^FAIL/);
-      assert.doesNotMatch(g.reasons.join(' '), /label it as one/);
+  it('4.5 dB: a FAIL as before, without the advice; a listed drop of that size gets the same words as one the analysis found', async () => {
+    const a = await (await load(4.5)).grade(), b = await (await load(5.5, true)).grade();
+    for (const g of [a, b]) assert.match(g.summary, /^FAIL/);
+    assert.doesNotMatch(a.reasons.join(' '), /label it as one/);
+    assert.match(b.reasons[0], /splice limit: it can be a break or another bad place, a splice or a connector; check it there\. If this is a splitter, label it as one\.$/);
+  });
+  it('no answer, page or file names a splitter nobody labeled', async () => {
+    for (const listed of [false, true]) {
+      const { ctx, id } = await load(5.5, listed);
+      const t = (await getStored(ctx, id)).trace;
+      assert.ok([...t.events, ...t.sorEvents, ...t.engineEvents].every((e) => e.type !== 'splitter'));
+      const say = JSON.stringify(compactFinding(await findFault(ctx, { traceId: id, expectedLengthM: LEN })));
+      assert.doesNotMatch(say.replace(/if (it|this) is a splitter, label it as one/gi, ''), /splitter/i);
     }
   });
 });

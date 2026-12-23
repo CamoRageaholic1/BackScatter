@@ -162,16 +162,19 @@ export function unresolvedShortfall(t: AnalyzedTrace, expectedEndM: number | nul
   return short > 0 && most > Math.max(a.recordsM, a.plusMinusM) && expectedEndM - latestEndM(t, end) <= a.toleranceM ? { shortM: short, pulseM: a.toleranceM } : null;
 }
 
-/**
- * A splitter-size step (dB): the analysis types a marker's measured drop this big as a splitter, and a listed
- * non-reflective loss this big counts as one (a .sor has no splitter type; a 1:4 splitter is about 7 dB).
- */
+/** A drop this large (dB) is more than a good splice or connector loses; a 1:4 splitter is about 7 dB. */
 export const SPLITTER_STEP_DB = 5;
 
-/** A splitter on the trace: typed or labeled one, or a listed non-reflective loss of a splitter's size. */
+/**
+ * A splitter on the trace: a person labeled it as one (the owner, 2026-12-23). Nothing is taken for a splitter by its size: a
+ * .sor has no splitter type, and a break, a bad splice or a connector drops as much.
+ */
 export function isSplitter(e: TraceEvent): boolean {
-  return e.type === 'splitter' || e.role === 'splitter' || (e.source === 'sor' && e.type === 'nonreflective' && (e.lossDb ?? 0) >= SPLITTER_STEP_DB);
+  return e.role === 'splitter';
 }
+
+/** A drop of a splitter's size with no reflection that nobody named: held to the splice limit, and the words say what it can be. */
+export const unnamedDrop = (e: TraceEvent): boolean => !e.role && e.type === 'nonreflective' && (e.lossDb ?? 0) >= SPLITTER_STEP_DB;
 
 /** The first splitter before the end of the light, or null. */
 export function splitterBeforeEnd(t: AnalyzedTrace): TraceEvent | null {
@@ -468,7 +471,7 @@ export function markerPastEnd(t: AnalyzedTrace): number | null {
 /**
  * With no expected length: the trace itself does not show where the fiber ends, by the same rules that judge an end against
  * an expected one. No end was found, the samples speak against it, or they do not prove light as far as it. Never said of a trace with a splitter
- * (isSplitter): what a splitter may change is the owner's decision.
+ * a person labeled (isSplitter).
  */
 export function endNotShown(t: AnalyzedTrace): boolean {
   if (t.events.some(isSplitter)) return false;

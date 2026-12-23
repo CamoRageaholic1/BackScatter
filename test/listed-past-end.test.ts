@@ -32,7 +32,8 @@ describe("an event of the OTDR's table past the end the trace shows", () => {
     assert.match(past(event(6000, 3.5)).reasons[0], /label it as one/);
     assert.equal(past(event(6000, 3.5, { role: 'splitter' })).pass, true);
   });
-  it("within its limits, found only by our own analysis, or a splitter: the grade and its notes do not change", () => {
-    for (const e of [event(6000, 0.1), event(6000, 1.5, { source: 'engine' }), event(6000, 1.5, { flags: ['beyond-end'] }), event(6000, 7)]) assert.deepEqual([past(e).summary, past(e).notes], [graded(base).summary, graded(base).notes]);
+  it('a 7 dB step nobody named is no splitter by its size: NOT GRADED', () => assert.equal(past(event(6000, 7)).notGraded, true));
+  it("within its limits, found only by our own analysis, or labeled a splitter: the grade and its notes do not change", () => {
+    for (const e of [event(6000, 0.1), event(6000, 1.5, { source: 'engine' }), event(6000, 1.5, { flags: ['beyond-end'] }), event(6000, 7, { role: 'splitter' })]) assert.deepEqual([past(e).summary, past(e).notes], [graded(base).summary, graded(base).notes]);
   });
 });

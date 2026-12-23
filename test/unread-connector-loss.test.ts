@@ -40,15 +40,14 @@ describe('a listed reflection inside the span with no loss reading', () => {
     assert.equal(at(conn({ lossDb: 0 })).pass, true);
     assert.match(at(conn({ lossDb: 1.2, flags: ['close-events'] })).summary, /^FAIL/);
   });
-  it('any event under the OTDR\'s end marker with the light going on: NOT GRADED, whatever its type; a splitter or a loss by hand settles it', () => {
+  it('any event under the OTDR\'s end marker with the light going on: NOT GRADED, whatever its type; a splitter label or a loss by hand settles it', () => {
     const FLAGS = ['otdr-end-marker', 'light-continues'], drop = (more: Partial<TraceEvent> = {}) => event(2600, null, { flags: FLAGS, ...more });
-    for (const e of [drop(), drop({ type: 'reflective', reflDb: -45 })]) {
+    for (const e of [drop(), drop({ type: 'reflective', reflDb: -45 }), drop({ type: 'splitter' })]) {
       const g = at(e);
       assert.equal(g.notGraded, true, g.summary);
       assert.match(g.summary, /^NOT GRADED: the loss at the OTDR's end marker, 2,600(\.0)? m \(sor-9\), was not read\.$/);
       assert.match(g.reasons[0], /set its end mark here and gave no loss.*good or bad.*Shoot from the other end\. If the place is well before the end of the fiber, .*add the event by hand/);
     }
-    assert.equal(at(drop({ type: 'splitter' })).pass, true);
     assert.equal(at(drop({ role: 'splitter' })).pass, true);
     assert.equal(at(drop({ lossDb: 0.1 })).pass, true);
     assert.equal(at(drop({ flags: ['otdr-end-marker'] })).pass, true);

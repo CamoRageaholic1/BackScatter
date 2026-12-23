@@ -42,7 +42,6 @@ describe('a reading the grade does not hold against the fiber', () => {
     assert.equal(say([{ pass: false }]), null);
     assert.equal(say([{ pass: null, tooNoisy: true }]), 'not graded: it is over the limit by less than the noise of the reading');
     assert.equal(say([{ pass: null, onTail: true, why: 'x' }]), 'not graded: it may be the instrument recovering from a reflection');
-    assert.match(say([{ pass: null }], {}, 'splitter')!, /takes it for a splitter/);
     assert.equal(say([{ pass: null }], { role: 'splitter' }, 'splitter'), 'not graded: it is labeled as a splitter');
     assert.equal(say([{ pass: true, limit: 17.5 }]), 'within the 17.50 dB limit the grade uses');
     assert.equal(say(null, { xM: 1000 }), 'not graded: the graded stretch ends at this event');
