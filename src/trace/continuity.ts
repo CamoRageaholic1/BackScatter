@@ -233,7 +233,7 @@ export function hiddenShortfall(t: AnalyzedTrace, expectedEndM: number | null): 
 export function proofShortfall(t: AnalyzedTrace, expectedEndM: number | null): { provenToM: number; endM: number; reflective: boolean } | null {
   if (expectedEndM === null) return null;
   const end = lightEndOf(t);
-  if (!end || endUnconfirmed(end) || hiddenShortfall(t, expectedEndM) || unresolvedShortfall(t, expectedEndM) || pastRecord(t, end, expectedEndM)) return null;
+  if (!end || endUnconfirmed(end) || hiddenShortfall(t, expectedEndM) || unresolvedShortfall(t, expectedEndM) || pastRecord(t, expectedEndM)) return null;
   if (continuityOfEnd(t, end, expectedEndM) !== 'cannot_tell') return null;
   const a = endAllowance(t, expectedEndM), seen = seenToM(t, end);
   if (expectedEndM - seen > Math.max(a.recordsM, a.plusMinusM)) return null;
@@ -244,7 +244,7 @@ export function proofShortfall(t: AnalyzedTrace, expectedEndM: number | null): {
 /** Continuity of one end event against an expected far end (display m). */
 export function continuityOfEnd(t: AnalyzedTrace, end: TraceEvent | null, expectedEndM: number): Continuity {
   const c = continuityOfEnd0(t, end, expectedEndM);
-  if (c === 'reaches' && pastRecord(t, end, expectedEndM)) return 'cannot_tell';
+  if (c === 'reaches' && pastRecord(t, expectedEndM)) return 'cannot_tell';
   // "Reaches" is a positive proof: fiber-like backscatter seen without a gap to within the allowance of the
   // expected end (AnalyzedTrace.lightProvenToM). Without it the answer is never reaches, only cannot tell.
   // (a real analysis leaves lightProvenToM out when it found no proof, and always gives lastSampleM: with it, the absence
@@ -276,16 +276,12 @@ export function lastSampleOf(t: AnalyzedTrace): number {
 }
 
 /**
- * The expected end is past the last real sample (by more than the shot's +/-) and the record does not show the light ending
- * before it: no end was found, the end is an OTDR marker past the last sample, or it sits where the record stops, with no
- * fall to the floor after it. A fiber that goes on and one broken just past the record give the same trace: never reaches,
- * and the allowance for records a little off does not apply. It does when the fall is on the record: that end is measured,
- * and only the expected length is off.
+ * The expected end is past the last real sample (two samples of slack for the rounding of a length): never reaches, whatever
+ * the trace shows before it. A fiber that goes on, one broken just past the record, and a splitter or a loss near the end of
+ * the record give the same trace, so the allowance for records a little off does not apply out there.
  */
-export function pastRecord(t: AnalyzedTrace, end: TraceEvent | null, expectedEndM: number): boolean {
-  const last = lastSampleOf(t), dx = t.meta.spacingM || 0, tol = Math.max(pulseWidthOf(t), dx, 1);
-  if (expectedEndM <= last + tol) return false;
-  return !end || end.xM > last + tol || !t.endFloor || t.endFloor.floorM >= last - 2 * dx;
+export function pastRecord(t: AnalyzedTrace, expectedEndM: number): boolean {
+  return expectedEndM > lastSampleOf(t) + Math.max(2 * (t.meta.spacingM || 0), 1);
 }
 
 /**
@@ -297,9 +293,11 @@ export function pastRecord(t: AnalyzedTrace, end: TraceEvent | null, expectedEnd
 export function noEndShortfall(t: AnalyzedTrace, expectedEndM: number | null): { lastM: number; past: boolean; markerM: number | null; edgeM: number | null } | null {
   // (a record still lit at its end says so in its own words: the end-of-record event, recordEndsLit)
   if (expectedEndM === null || recordEndsLit(t)) return null;
-  const end = lightEndOf(t), past = pastRecord(t, end, expectedEndM), last = lastSampleOf(t);
+  const end = lightEndOf(t), past = pastRecord(t, expectedEndM), last = lastSampleOf(t);
   if ((end && !past) || continuityOfEnd(t, end, expectedEndM) !== 'cannot_tell') return null;
   const out = end !== null && end.xM > last + Math.max(pulseWidthOf(t), t.meta.spacingM || 0, 1);
+  // (the light seen to end well short of the expected length: that is the answer, not where the record stops)
+  if (end && !out && continuityOfEnd0(t, end, expectedEndM) !== 'reaches') return null;
   return { lastM: last, past, markerM: end && out ? end.xM : null, edgeM: end && !out ? end.xM : null };
 }
 

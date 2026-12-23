@@ -291,7 +291,7 @@ export async function gradeStored(s: StoredTrace, a: GradeArgs = {}): Promise<Gr
       const seen = end ? fmtDist(seenToM(t, end) - launchM) : null;
       const basis = launchM > 0 ? ' past the end of the launch cable' : '';
       const why = c === 'cannot_tell'
-        ? noEnd ?? `The trace does not show the fiber reaching its expected length (${fmtDist(expectedM)}${basis}): no light is seen past ${seen}${basis}, and that is not proof of a break either. The far end is not confirmed, so the fiber is not graded.`
+        ? noEnd ?? `The trace does not show the fiber reaching its expected length (${fmtDist(expectedM)}${basis}): no light is seen past ${seen}${basis}, and that is not proof of a break either. The far end is not confirmed, so the fiber is not graded.${recordEndsLit(t) ? ' The record ends before the trace reaches the noise floor: shoot again with a longer range (1.5 to 2 times the fiber length).' : ''}`
         : `The fiber ends at ${seen}${basis}, short of its expected length (${fmtDist(expectedM)}${basis}): no continuity (break).`;
       g = c === 'cannot_tell'
         ? { ...g, pass: false, notGraded: true, summary: 'NOT GRADED: the far end is not confirmed on this trace.', reasons: [why] }

@@ -467,7 +467,7 @@ export function refinePick(deps: Pick<Deps, 'pickFaultEvent'>, t: AnalyzedTrace,
   if (noEnd) {
     const why = fault.why.replace(/^The fiber reaches its expected end \([^)]*\), so the fault is a loss, not a break\. /, '');
     if (fault.event.type !== 'end') return { fault: { ...fault, why }, notes, lowSignal: false };
-    if (noEnd.edgeM !== null) return { fault: { ...fault, why: `The light is seen to ${pastLaunchText(t, fault.event.xM)}, where the record stops (${pastLaunchText(t, noEnd.lastM)}): no fall to the noise floor is on the trace, so the far end is not confirmed.` }, notes, lowSignal: false };
+    if (noEnd.edgeM !== null) return { fault: { ...fault, why: `The light is last seen at ${pastLaunchText(t, fault.event.xM)}, near the end of the record (${pastLaunchText(t, noEnd.lastM)}), and the expected length is past it, so the far end is not confirmed.` }, notes, lowSignal: false };
     return { fault: { ...fault, why: `The OTDR's end marker is at ${pastLaunchText(t, fault.event.xM)}, past the last sample of the trace (${pastLaunchText(t, noEnd.lastM)}): no light is shown there, so the far end is not confirmed.` }, notes, lowSignal: false };
   }
   const band = unresolvedShortfall(t, expectedEndM);
