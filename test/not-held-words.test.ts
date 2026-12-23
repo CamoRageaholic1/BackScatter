@@ -48,6 +48,10 @@ describe('a reading the grade does not hold against the fiber', () => {
     assert.equal(say(null, { xM: 1000 }), 'not graded: the graded stretch ends at this event');
     assert.equal(say(null, { xM: 1200 }), 'not graded: this event lies past the end of the graded stretch');
     assert.equal(say(null, { type: 'launch', xM: 0 }), 'not graded: this event is the launch connector');
+    // (a splice in the middle of the launch cable is not its connector)
+    const past = { start: { xM: 1000 }, end: { xM: 3000 } };
+    assert.equal(say(null, { xM: 500 }, '', past), 'not graded: this event lies before the start of the graded stretch, in the launch cable');
+    assert.equal(say(null, { xM: 1000, type: 'reflective' }, '', past), 'not graded: this event is the launch connector');
     assert.equal(say(null, {}, '', null), 'not graded: no stretch of fiber to grade was found');
   });
 });

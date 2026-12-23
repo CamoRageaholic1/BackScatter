@@ -589,6 +589,7 @@ export function notHeldAgainst(g: GradeResult, span: Pick<Span, 'start' | 'end'>
   const passed = mine.find((c) => c.pass === true);
   if (passed) return `within the ${passed.limit!.toFixed(what === 'loss' ? 2 : 1)} dB limit the grade uses`;
   if (!span) return 'not graded: no stretch of fiber to grade was found';
+  if (e.type !== 'launch' && e.xM < span.start.xM - 1) return 'not graded: this event lies before the start of the graded stretch, in the launch cable';
   if (e.type === 'launch' || e.xM <= span.start.xM + 1) return 'not graded: this event is the launch connector';
   if (Math.abs(e.xM - span.end.xM) < 1) return 'not graded: the graded stretch ends at this event';
   if (e.xM > span.end.xM) return 'not graded: this event lies past the end of the graded stretch';
