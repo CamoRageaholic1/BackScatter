@@ -3,7 +3,7 @@
  * after which nothing follows; each check below is one way the samples say otherwise. They matter only where the answer would
  * be a break (continuity.ts): a doubted end is then cannot tell. They never make a fiber reach.
  */
-import { lastFallM, slopeOf, type FallSamples } from './last-fall.js';
+import { lastFallM, slopeOf, smoothing, type FallSamples } from './last-fall.js';
 import { shownFlat } from './last-run-floor.js';
 
 export type EndDoubt = 'record-stops-at-end' | 'no-fall-at-end' | 'falls-again-past-end' | 'fiber-goes-on-past-end';
@@ -49,10 +49,91 @@ function markerInNoise(s: FallSamples, endM: number, seenToM: number): boolean {
  * The trace falls again, for good, well past the end: the light ends there and not here. Not when the stretch between is
  * shown flat: that is a noise floor that changes level, and the end stands.
  */
-function fallsAgainPastEnd(s: FallSamples, endM: number): boolean {
-  const last = lastFallM(s);
+function fallsAgainPastEnd(s: FallSamples, endM: number, clearFromM: number): boolean {
+  // (the last fall as it stands: the stricter reading is for proving light, and here the doubt is the safe side)
+  const last = lastFallM(s, false);
   if (last === null || last <= endM + Math.max(4 * s.pulseWidthM, 50)) return false;
-  return !shownFlat(s.trace, indexOf(s, endM) + 2 * pulseSamples(s), indexOf(s, last), s.dx);
+  if (shownFlat(s.trace, indexOf(s, endM) + 2 * pulseSamples(s), indexOf(s, last), s.dx)) return false;
+  // (nor when it is the receiver recovering: with a reflection's tail at the end, the stretch must read as fiber)
+  const reads = fallReads(s, Math.max(endM + 2 * s.pulseWidthM, clearFromM), last);
+  return clearFromM > endM ? reads === 'fiber' : reads !== 'steeper';
+}
+
+/**
+ * The most a stretch falls (dB per km) and can still be fiber. The event search's gate is wider for multimode (9 at 850 nm and
+ * more), where a receiver's recovery at 6 or 7 would pass for fiber. Single-mode keeps its 1.5.
+ */
+const steepestFiberDbKm = (s: FallSamples): number => Math.min(s.maxDbKm, 1.5 * s.nominalDbKm + 1.2);
+
+/**
+ * How samples from one place to another fall against what fiber can (two standard errors either way). After an open end a real
+ * receiver recovers over hundreds of meters, from 40 dB per km and more down to 5 to 10: 'steeper', or 'unclear' where the
+ * noise hides the slope. Past a reflection only 'fiber' is light.
+ */
+export function fallReads(s: FallSamples, fromM: number, toM: number): 'fiber' | 'steeper' | 'unclear' {
+  const a = Math.max(0, indexOf(s, fromM)), b = Math.min(s.n, indexOf(s, toM)), mid = (a + b) >> 1, whole = slopeReads(s, a, b);
+  // (a tail and the floor after it fall as fiber does on average: neither half may be a tail)
+  return whole === 'fiber' && (slopeReads(s, a, mid) === 'steeper' || slopeReads(s, mid, b) === 'steeper') ? 'unclear' : whole;
+}
+
+function slopeReads(s: FallSamples, a: number, b: number): 'fiber' | 'steeper' | 'unclear' {
+  const v = b > a ? slopeOf(s, a, b, 8) : null;
+  if (!v) return 'unclear';
+  const off = 2 * v.se * smoothing(s, a, b, v.dbKm), most = steepestFiberDbKm(s);
+  // (a tail falls all along; a loss on the way is one step, and says nothing about the fiber on either side)
+  if (v.dbKm - off > most) return fallsAllAlong(s, a, b) ? 'steeper' : 'unclear';
+  // (a slope read no better than the most fiber falls says nothing)
+  return off <= most && v.dbKm + off <= most ? 'fiber' : 'unclear';
+}
+
+/** Every quarter of samples a to b lies lower than the one before by a fair part of the whole fall. */
+function fallsAllAlong(s: FallSamples, a: number, b: number): boolean {
+  const q = [0, 1, 2, 3].map((i) => Float64Array.from({ length: Math.max(1, (b - a) >> 2) }, (_, j) => s.trace[a + (((b - a) * i) >> 2) + j]).sort()[(b - a) >> 3]);
+  const all = q[0] - q[3];
+  return all > 0 && [1, 2, 3].every((i) => q[i - 1] - q[i] > 0.12 * all);
+}
+
+/** Some stretch from one place to another, whole or a half, quarter or eighth of it, reads as fiber (a splice in it, or the start of a tail, bends the whole). */
+function fiberIn(s: FallSamples, fromM: number, toM: number): boolean {
+  const most = steepestFiberDbKm(s);
+  for (let parts = 1; parts <= 8; parts *= 2) for (let i = 0, d = (toM - fromM) / parts; i < parts; i++) {
+    const a = Math.max(0, indexOf(s, fromM + i * d)), b = Math.min(s.n, indexOf(s, fromM + (i + 1) * d)), v = b > a ? slopeOf(s, a, b, 8) : null;
+    // (the slope first: the noise's correlation takes long to read and only widens the error)
+    if (v && 2 * v.se <= most && v.dbKm + 2 * v.se <= most && fallReads(s, fromM + i * d, fromM + (i + 1) * d) === 'fiber') return true;
+  }
+  return false;
+}
+
+/** The least rise (dB) read as a reflection in the samples. */
+const RISE_DB = 3;
+
+/** Where the samples before toM (display m) rise as a reflection does, listed as an event or not: a break's own can be in no list. */
+function risesBefore(s: FallSamples, toM: number): number[] {
+  const y = s.trace, W = pulseSamples(s), h = Math.max(4, 2 * W), end = Math.min(s.n, indexOf(s, toM)), out: number[] = [];
+  for (let a = 2 * W + 5; a + 2 * h <= end; a += h) {
+    const level = Float64Array.from({ length: h }, (_, i) => y[a + i]).sort()[h >> 1] + RISE_DB;
+    // (two samples in a row: one can be the noise)
+    for (let i = a + h; i < a + 2 * h; i++) if (y[i] > level && y[i + 1] > level) { out.push(s.x0M + i * s.dx); break; }
+  }
+  return out;
+}
+
+/**
+ * How far a proof of light that runs to toM (display m) holds, given the reflections on the trace. The proof reads two pulse
+ * widths at a time, where a receiver recovering at 10 dB per km looks like fiber. Past a reflection the light goes on only
+ * where some stretch after it, read whole, falls as fiber does; else the proof ends at that reflection. reflectionsM: the
+ * listed ones; those the samples show are added.
+ */
+export function beforeTailM(s: FallSamples, toM: number, reflectionsM: number[]): number {
+  let to = toM;
+  for (const x of [...reflectionsM, ...risesBefore(s, toM)].sort((a, b) => b - a)) {
+    const from = x + 2 * s.pulseWidthM;
+    // (the same reflection's rise, just before its top: the proof ends at the rise)
+    if (from >= to) { if (to < toM) to = Math.min(to, x); continue; }
+    if (fiberIn(s, from, to)) return to;
+    to = x;
+  }
+  return to;
 }
 
 /** The samples of the largest drop's two readings, and the least samples of one half of a stretch read as fiber. */
@@ -95,13 +176,15 @@ function fiberGoesOnPastEnd(s: FallSamples, endM: number, clearFromM: number): b
  * markedOverConstant: only constant samples follow, and the OTDR marks its end there. A noise floor the unit clips to one
  * value and padding are the same samples; the OTDR's own mark makes them its floor, so the end stands. clearFromM: where the
  * tail of the end's reflection is over. seenToM: where the light is seen to end, when the OTDR's marker sits a little past it
- * (the fall is there: at the marker the trace is noise on both sides).
+ * (the fall is there: at the marker the trace is noise on both sides). provenToM: how far fiber-like backscatter is shown.
  */
-export function endDoubtAt(s: FallSamples, endM: number, dark: boolean, markedOverConstant = false, clearFromM = endM, seenToM = endM): EndDoubt | null {
+export function endDoubtAt(s: FallSamples, endM: number, dark: boolean, markedOverConstant = false, clearFromM = endM, seenToM = endM, provenToM = -Infinity): EndDoubt | null {
+  // (light the samples prove well past the end: it did not end there, unless the proof ran down the end's own tail)
+  if (provenToM > endM + Math.max(4 * s.pulseWidthM, 50) && fallReads(s, endM + 2 * s.pulseWidthM, provenToM) === 'fiber') return 'fiber-goes-on-past-end';
   if (recordStopsAtEnd(s, endM)) return markedOverConstant ? null : 'record-stops-at-end';
   // (a reflection's tail stands over the trace past it, and its echoes fall later: these two read ends without one)
   if (dark && noFallAtEnd(s, endM) && !markerInNoise(s, endM, seenToM)) return 'no-fall-at-end';
-  if (dark && fallsAgainPastEnd(s, endM)) return 'falls-again-past-end';
+  if (dark && fallsAgainPastEnd(s, endM, clearFromM)) return 'falls-again-past-end';
   return fiberGoesOnPastEnd(s, endM, clearFromM) ? 'fiber-goes-on-past-end' : null;
 }
 

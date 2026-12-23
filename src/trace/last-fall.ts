@@ -55,9 +55,10 @@ function stats(y: ArrayLike<number>, a: number, b: number): { med: number; se: n
 /**
  * The last fall (display m), a pulse width before where the trace is half way down it (a weak reflection at a break holds it up that long), or before the rise of the reflection
  * it falls from; null when there is none. A reflection and the receiver's recovery after it can fill a good part of either
- * reading, so each place is also tried with the readings further apart.
+ * reading, so each place is also tried with the readings further apart. asProof false: the fall alone, whatever comes before
+ * it. That proves no light, but it is reason enough to doubt an earlier end (end-doubt.ts).
  */
-export function lastFallM(s: FallSamples): number | null {
+export function lastFallM(s: FallSamples, asProof = true): number | null {
   const { trace: y, n, dx, x0M } = s, W = Math.max(1, Math.round(s.pulseWidthM / dx));
   const w = Math.max(64, 4 * W), first = 5 + 2 * W, h = Math.max(4, W >> 2);
   // from the end of the record back: the first place the trace before stands over everything after it
@@ -88,6 +89,7 @@ export function lastFallM(s: FallSamples): number | null {
       let r = k;
       while (r > from + h && y[r] < over && k - r < 2 * w) r--;
       if (y[r] >= over) { while (r > from + h && at(r) >= over) r--; k = r; }
+      if (!asProof) return x0M + (k - W) * dx;
       const seen = leavesLine(s, first, Math.min(k, to + W), k);
       if (fallsAsFiber(s, first, k - W)) return x0M + Math.min(seen, k - W) * dx;
       // (a reflection at the end can fill the stretch right before the fall: judged before it, and light only up to there)
