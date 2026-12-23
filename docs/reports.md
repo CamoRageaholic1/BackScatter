@@ -57,7 +57,7 @@ The body is the `POST /v1/cable` body plus the job:
 - `profile`: an id, or a job's own profile object ([pass-fail.md](pass-fail.md)). A bad profile is `400 invalid_profile`.
 - A fiber that ends short of the others fails, whatever its events grade as (no continuity to the far end).
 - `job.tech` defaults to the signed-in user, and `job.date` to today.
-- The cable files list clusters as OTDR display distances.
+- The cable PDF lists clusters from the start of the fiber, launch cable not included. The cable CSV has no clusters; its `length_m` counts from the start of the fiber too, and `worst_event_m`, `fault_m`, `range_from_m` and `range_to_m` are OTDR readings, launch cable included.
 
 ```sh
 curl -s -OJ -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
@@ -107,7 +107,7 @@ The report is grey scale only. PASS and FAIL are words with a drawn check or cro
 - **One row per fiber**: fiber, file, wavelength, length, loss, number of events, where the fault is (for fibers that end short), the worst event, and the result with up to three reasons. A 24-fiber cable fits on one page; larger counts continue onto the next pages.
 - **Badge**: ALL PASS, n FAIL, or n PASS.
 - **Totals**: pass, fail and not graded; loss min / average / max; lengths; events; faults found.
-- **Likely cable damage**: the clusters, meaning distances where several fibers break or lose light together ([multi-trace.md](multi-trace.md)). Cluster distances are OTDR display distances in the unit asked for (`units=ft|m`, default feet), and the page says to confirm them with a shot from the other end before digging.
+- **Likely cable damage**: the clusters, meaning distances where several fibers break or lose light together ([multi-trace.md](multi-trace.md)). Cluster distances count from the start of the fiber, launch cable not included, as the "Length" column does; "Fault at" and "Worst event" are OTDR readings, launch cable included. All are in the unit asked for (`units=ft|m`, default feet).
 
 ## Event table (CSV)
 

@@ -474,7 +474,7 @@ Scope `read`, 4 rate-limit tokens. Many fibers of one cable: a row per fiber gra
 }
 ```
 
-A bad profile is `400 invalid_profile`. A fiber that ends short of the others is graded FAIL (no continuity to the far end), whatever its events grade as. A fiber the trace does not show reaching its end has the status `unknown` with the flag `far-end-not-confirmed` and `pass: null`: it is neither a good nor a bad fiber, and it does not set the length of the batch. `lightToM` in a row is there when its length is only the OTDR's end marker: how far that trace shows light. A fiber that cannot be graded carries `{ error }` in `grades`. Cluster distances are display distances; the text follows `units`.
+A bad profile is `400 invalid_profile`. A fiber that ends short of the others is graded FAIL (no continuity to the far end), whatever its events grade as. A fiber the trace does not show reaching its end has the status `unknown` with the flag `far-end-not-confirmed` and `pass: null`: it is neither a good nor a bad fiber, and it does not set the length of the batch. `lightToM` in a row is there when its length is only the OTDR's end marker: how far that trace shows light. A fiber that cannot be graded carries `{ error }` in `grades`. Cluster distances (`fiberM`) count from the start of the fiber, launch cable not included, like `lengthM` in a row; `startM`, `endM`, `rangeFromM`, `rangeToM` and the worst event's `xM` are OTDR readings. The text follows `units`.
 
 ```sh
 curl -s -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
