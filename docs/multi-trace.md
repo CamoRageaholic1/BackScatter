@@ -142,7 +142,7 @@ rejects blocks of outliers.
 | `largeLossDb` | 0.5 dB | named default |
 | `connectorMaxDb` | 0.75 dB | TIA-568 limit, as in `src/trace/analyze.ts` |
 | `clusterRelTol` | 0.2 % | named default |
-| `endRelTol` | 2 % | `pickFaultEvent` convention |
+| expected length | 2 %, at least 50 m | `recordsAllowanceM` in `src/trace/continuity.ts`, the one every verdict uses |
 | `outlierLossDb` / `outlierEvents` | 0.5 dB / 3 | named defaults |
 | `relTolSameLambda` / `relTolDiffLambda` | 0.01 % / 0.05 % | named default / Corning SMF-28 Ultra group index |
 | `maxShiftMinM` | 30 m | named default |
