@@ -9,11 +9,14 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import { runAgent } from '../src/agent/loop.js';
+import { startMockModelServer } from '../src/agent/mockServer.js';
 import { buildApp } from '../src/http/app.js';
 import { defaultDeps } from '../src/tools/deps.js';
 import { writeSor } from '../src/sor/write.js';
+import { analyzeBytes } from '../src/tools/service.js';
 import { loadPage } from './page-dom.js';
-import { KEY, testConfig } from './service-doubles.js';
+import { KEY, testConfig, testCtx } from './service-doubles.js';
 
 const auth = { authorization: `Bearer ${KEY}` };
 const config = testConfig({ RATE_LIMIT_BURST: '1000', RATE_LIMIT_PER_MIN: '10000' });
@@ -140,6 +143,20 @@ describe('no event past the OTDR port', () => {
     const a = (await post('/v1/ask', { trace_id: id, expected_length_m: 9000, deterministic_only: true })).json();
     assert.deepEqual([a.outcome, a.finding.continuity, a.grade?.pass], ['break', 'break', false], a.headline);
     assert.ok(Math.abs(a.finding.display_m - 4960) < 10, a.headline);
+  });
+  it('the AI has nothing to report: the answer is still the deterministic one, no pick of the model beside it', async () => {
+    const mock = await startMockModelServer({ apiKey: 'mock-key' });
+    try {
+      const ctx = testCtx({ AI_PROVIDER: 'bedrock_mantle', BEDROCK_API_KEY: 'mock-key', BEDROCK_MANTLE_BASE_URL: mock.url, AGENT_ALLOW_NON_AWS: 'true' }, defaultDeps(testConfig({})));
+      const id = (await analyzeBytes(ctx, shot(4960, 5000, 5), 'lit.sor')).stored.id;
+      for (const model of ['mock-good', 'mock-wrong-event', 'mock-liar']) {
+        const r = await runAgent(ctx, { traceId: id, note: 'x' }, { model, api: 'chat' });
+        assert.deepEqual([r.outcome, r.finding, r.fault, r.alternative ?? null], ['no_event', null, null, null], model);
+        assert.match(r.answer, /No event found/, model);
+        assert.match(r.nextSteps.join(' '), /label it as the far end/, model);
+        assert.equal(r.modelNote, undefined, model);
+      }
+    } finally { await mock.close(); }
   });
   it('an event added by hand is then the answer', async () => {
     const r = await post(`/v1/traces/${lit}/events`, { x_m: 2500 });
