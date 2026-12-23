@@ -68,6 +68,8 @@ export interface SpanSection {
   fromM: number; toM: number; lengthM: number;
   attDbPerKm: number | null;
   attSource: 'otdr' | 'fit' | 'median' | 'none';
+  /** one standard error of attDbPerKm, when it is this code's own fit (attSource 'fit') */
+  attSeDbPerKm?: number;
   lossDb: number | null;
   /** event at the end of the section (whose "attenuation before" it is), when there is one */
   endEventId: string | null;
@@ -158,7 +160,7 @@ export function meanLevel(s: { y: ArrayLike<number>; dx: number; x0: number }, a
   return { db: Math.log(acc / (i1 - i0)) / K5, n: i1 - i0 };
 }
 
-interface Fit { a: number; b: number; n: number; slopePerM: number; at: (x: number) => number; se: (x: number) => number }
+interface Fit { a: number; b: number; n: number; slopeSe: number; slopePerM: number; at: (x: number) => number; se: (x: number) => number }
 /** Least-squares line through the samples in display metres [a, b]; null with fewer than 8 samples. */
 export function fitLine(s: { y: ArrayLike<number>; dx: number; x0: number }, a: number, b: number): Fit | null {
   const i0 = Math.max(0, Math.ceil((a - s.x0) / s.dx)), i1 = Math.min(s.y.length - 1, Math.floor((b - s.x0) / s.dx));
@@ -177,7 +179,7 @@ export function fitLine(s: { y: ArrayLike<number>; dx: number; x0: number }, a: 
   for (let i = i0; i <= i1; i++) { const x = s.x0 + i * s.dx; const r = s.y[i] - (my + slope * (x - mx)); rss += r * r; }
   const s2 = n > 2 ? rss / (n - 2) : 0;
   return {
-    a: s.x0 + i0 * s.dx, b: s.x0 + i1 * s.dx, n, slopePerM: slope,
+    a: s.x0 + i0 * s.dx, b: s.x0 + i1 * s.dx, n, slopePerM: slope, slopeSe: Math.sqrt(s2 / vxx),
     at: (x: number) => my + slope * (x - mx),
     se: (x: number) => Math.sqrt(s2 * (1 / n + ((x - mx) ** 2) / vxx)),
   };
@@ -458,17 +460,17 @@ export function defineSpan(t: AnalyzedTrace, opts: SpanOptions = {}): Span {
     const a = edges[i - 1], b = edges[i];
     const len = b.x - a.x;
     let att: number | null = b.e?.attBeforeDbPerKm ?? null;
-    let src: SpanSection['attSource'] = att !== null && att > 0 ? 'otdr' : 'none';
+    let src: SpanSection['attSource'] = att !== null && att > 0 ? 'otdr' : 'none', attSe: number | null = null;
     if (src === 'none') {
       att = null;
       if (S) {
         const f = fitLine(S, a.x + afterM(a.e), b.x - beforeM);
-        if (f && f.b - f.a >= Math.max(10 * W, 100)) { att = -f.slopePerM * 1000; src = 'fit'; }
+        if (f && f.b - f.a >= Math.max(10 * W, 100)) { att = -f.slopePerM * 1000; attSe = f.slopeSe * 1000; src = 'fit'; }
       }
       if (att === null && medianAtt !== null) { att = medianAtt; src = 'median'; }
     }
     const loss = att !== null ? (att * len) / 1000 : null;
-    sections.push({ fromM: a.x, toM: b.x, lengthM: len, attDbPerKm: att, attSource: src, lossDb: loss, endEventId: b.e?.id ?? null });
+    sections.push({ fromM: a.x, toM: b.x, lengthM: len, attDbPerKm: att, attSource: src, ...(attSe !== null ? { attSeDbPerKm: attSe } : {}), lossDb: loss, endEventId: b.e?.id ?? null });
     if (loss !== null) step(`Section ${fm(a.x)} to ${fm(b.x)}`, loss, 'dB', `${f3(len / 1000)} km x ${f3(att!)} dB/km (${src === 'otdr' ? 'the OTDR\'s section attenuation' : src === 'fit' ? 'least-squares slope of the trace' : 'median of the other sections'})`);
   }
   const noAtt = sections.filter((s) => s.lossDb === null);
