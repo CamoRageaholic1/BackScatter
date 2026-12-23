@@ -3,7 +3,7 @@
  * after which nothing follows; each check below is one way the samples say otherwise. They matter only where the answer would
  * be a break (continuity.ts): a doubted end is then cannot tell. They never make a fiber reach.
  */
-import { lastFallM, slopeOf, smoothing, type FallSamples } from './last-fall.js';
+import { fallsAsFiber, lastFallM, reading, slopeOf, smoothing, STEP_SIDE_SAMPLES, type FallSamples } from './last-fall.js';
 import { shownFlat } from './last-run-floor.js';
 
 export type EndDoubt = 'record-stops-at-end' | 'no-fall-at-end' | 'falls-again-past-end' | 'fiber-goes-on-past-end' | 'record-ends-in-tail';
@@ -217,15 +217,47 @@ export function risesBefore(s: FallSamples, toM: number): number[] {
  * listed ones; those the samples show are added.
  */
 export function beforeTailM(s: FallSamples, toM: number, reflectionsM: number[]): number {
-  let to = toM;
-  for (const x of [...reflectionsM, ...risesBefore(s, toM)].sort((a, b) => b - a)) {
-    const from = x + 2 * s.pulseWidthM;
+  const seen = risesBefore(s, toM), near = 2 * s.pulseWidthM;
+  let to = toM, row = false;
+  for (const x of [...reflectionsM, ...seen].sort((a, b) => b - a)) {
+    const from = x + near;
     // (the same reflection's rise, just before its top: the proof ends at the rise)
     if (from >= to) { if (to < toM) to = Math.min(to, x); continue; }
-    if (fiberIn(s, from, to) || settledThenFalls(s, from, to)) return to;
+    if (fiberIn(s, from, to) || settledThenFalls(s, from, to)) return row ? fiberUpToM(s, from, to) : to;
     to = x;
+    row = !seen.some((r) => Math.abs(r - x) <= near);
   }
-  return to;
+  return row ? fiberUpToM(s, s.x0M, to) : to;
+}
+
+/**
+ * The first of samples start to end where the trace leaves the line it has from a to start by more than the noise and 0.3 dB (h samples
+ * at a time), 'on' when it stays on it, 'hidden' where the noise hides a step of 1 dB. What fiber falls is taken out first: over
+ * a long window at 850 nm it would count as noise.
+ */
+function offLine(s: FallSamples, a: number, start: number, end: number, h: number): number | 'on' | 'hidden' {
+  if (start - a < 16) return 'hidden';
+  const flat = Float64Array.from({ length: end - a }, (_, i) => s.trace[a + i] + (s.nominalDbKm / 1000) * s.dx * i);
+  const line = reading(flat, 0, start - a), off = 4 * line.se * Math.sqrt(1 + (start - a) / h);
+  if (off > 1) return 'hidden';
+  for (let u = start - a; u + h <= end - a; u++) if (Math.abs(medianOf(flat, u, u + h) - line.med) > Math.max(0.3, off)) return a + u;
+  return 'on';
+}
+
+/**
+ * A reflection listed where the samples show none is a place in a table, no light: the last place up to it where the trace
+ * itself falls as fiber does, looked for from it back in steps that double, or fromM. That check sees no step in the last
+ * samples of its stretch (a break just before the row), so those are held against the line before them.
+ */
+function fiberUpToM(s: FallSamples, fromM: number, toM: number): number {
+  const W = pulseSamples(s), first = 5 + 2 * W, own = { ...s, maxDbKm: steepestFiberDbKm(s) }, h = Math.max(4, W >> 2);
+  for (let back = 0; toM - back > fromM; back = back ? 2 * back : Math.max(s.pulseWidthM, s.dx)) {
+    const end = Math.min(s.n, indexOf(s, toM - back)), blind = end - STEP_SIDE_SAMPLES - W;
+    if (!fallsAsFiber(own, first, end)) continue;
+    const off = offLine(s, Math.max(first, blind - Math.max(64, 4 * W)), blind, end, h);
+    return off === 'on' ? toM - back : Math.max(fromM, s.x0M + (off === 'hidden' ? blind : off - W / 2) * s.dx);
+  }
+  return fromM;
 }
 
 /** The samples of the largest drop's two readings, and the least samples of one half of a stretch read as fiber. */
