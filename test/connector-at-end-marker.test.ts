@@ -5,12 +5,16 @@
  * Simulated records only.
  */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { fiberFile, gradeTrace } from '../src/tools/workbench.js';
 import { findFault } from '../src/tools/finding.js';
 import { analyzeBytes, getStored } from '../src/tools/service.js';
 import { defaultDeps } from '../src/tools/deps.js';
+import { parseSor } from '../src/sor/parse.js';
 import { writeSor } from '../src/sor/write.js';
+import { analyzeTrace } from '../src/trace/analyze.js';
+import { continuityOf, lightEndOf } from '../src/trace/continuity.js';
 import { testConfig, testCtx } from './service-doubles.js';
 
 const ctx = testCtx({}, defaultDeps(testConfig({})));
@@ -81,4 +85,22 @@ describe('a fiber that reaches only by the allowance for records says how far sh
     const { grade } = await gradeTrace(ctx, await shot(-14.7, 0, CX), { expected_length_m: CX + 5 });
     assert.doesNotMatch(grade.notes.join(' '), /short of the expected length/);
   });
+});
+
+/**
+ * The example files of real instruments. Their receivers recover over hundreds of meters after an open end, falling 3 dB/km and
+ * more, which the simulated shots here do not do: that is no light past the end.
+ */
+describe('real instrument files: the open end is the end', () => {
+  for (const f of ['example1-noyes-ofl280', 'example1-noyes-ofl280-fastreporter-save', 'example2-exfo-maxtester730c', 'example3-anritsu-accessmastermt9085',
+    'example4-exfo-ftb4ftbx730c-mfdgainer-1310nm', 'example4-exfo-ftb4ftbx730c-mfdgainer-1550nm', 'example5-exfo-rtu2ftbx735c-sm7r-ea-hrd', 'demo_ab']) {
+    it(f, () => {
+      const t = analyzeTrace(parseSor(readFileSync(new URL(`./fixtures/sor/${f}.sor`, import.meta.url)))), end = lightEndOf(t)!;
+      assert.ok(end, 'no end');
+      for (const e of t.events) if (Math.abs(e.xM - end.xM) < 20) assert.ok(!e.flags.includes('light-seen-past'), `${e.id} at ${e.xM} m: taken for a connector`);
+      const near = Math.max(50, 0.02 * end.xM, (4 * t.meta.pulseNs) / 10);
+      assert.ok(t.lastLightM === undefined || t.lastLightM < end.xM + 20, `the last fall claims light to ${t.lastLightM} m, the end is at ${end.xM} m`);
+      for (const m of [1.3, 1.6, 2, 3, 5, 8, 12]) assert.notEqual(continuityOf(t, end.xM + m * near), 'reaches', `reaches ${m * near} m past the end`);
+    });
+  }
 });

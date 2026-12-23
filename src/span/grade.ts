@@ -83,6 +83,8 @@ export interface GradeResult {
   pass: boolean;
   /** no check could be graded (for example no limits at this wavelength and no events in the span): not a PASS */
   notGraded?: true;
+  /** true: not graded because the last event can be the end of the fiber or a connector over its limits, and the trace does not show which */
+  endUnclear?: true;
   /** with an expected length (gradeTrace): reaches, break, or cannot_tell (src/trace/continuity.ts) */
   continuity?: 'reaches' | 'break' | 'cannot_tell';
   summary: string;
@@ -108,6 +110,8 @@ const KIND_WORD: Record<ConnectorKind, string> = { upc: 'UPC', apc: 'APC', multi
 export const MARKED_END_NOTE = "The event at the OTDR's end marker,";
 /** The samples show the event's reflection and light past it (src/trace/last-fall.ts onTheFiber): not the end of the fiber, whatever its type says. */
 const LIGHT_PAST = 'light-seen-past';
+/** The stretch past the event can be fiber, or the receiver's slow recovery after an open end: not decided, so no PASS and no FAIL rests on it. */
+const MAYBE_PAST = 'light-maybe-past';
 
 /**
  * The event at the OTDR's end marker on a trace that does not confirm the end (GradeOptions.endUnconfirmed): very likely the
@@ -228,6 +232,7 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
     eventGrades.push({ eventId: e.id, xM: e.xM, role: e.role ?? null, type: e.type, position, gradedAs: gAs, checks });
   };
 
+  let doubt: string | null = null;
   if (span.launchEvent && span.start.cable) gradeEvent(span.launchEvent, 'launch-end');
   else if (span.start.cable) note(`The launch cable end at ${fm(span.start.xM)} has no event, so the first connector is not graded.`);
   else note('No launch cable: the first connector is not graded.');
@@ -241,6 +246,10 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
       gradeEvent(last, 'inside');
       note(`The fiber is taken to end at ${fm(last.xM)} (${last.id}), but the trace shows light past it: that is a connector, and the fiber after it is not graded. Check the length of this fiber.`);
     } else note('No receive cable: the last connector is not graded.');
+    const lim = last ? rv[opts.connectorKindByEvent?.[last.id] ?? kindDefault].value : 0;
+    if (last && last.role !== 'end' && last.flags.includes(MAYBE_PAST) && (last.saturated || (last.reflDb !== null && last.reflDb > lim))) {
+      doubt = `The trace goes on past ${fm(last.xM)} (${last.id}) in a way that can be fiber or the instrument's own recovery after an open end. As a connector it would be over the ${f1(lim)} dB reflectance limit${last.reflDb !== null ? ` (${f1(last.reflDb)} dB)` : ''}, so the fiber is not graded. If the fiber ends there, label the event as the end; if not, shoot again with a longer range or from the far end.`;
+    }
   }
 
   // ── continuity (only a receive cable proves the light gets through the span)
@@ -372,6 +381,9 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
   const open = failed.length === 0 ? checks.filter((c) => c.tooNoisy) : [];
   const notGraded = graded.length === 0 || open.length > 0;
   const pass = !notGraded && failed.length === 0;
+  // (every graded check passes, and the event taken as the end may be a bad connector: neither a PASS nor a FAIL)
+  const undecided = pass && doubt !== null;
+  if (doubt !== null && !undecided) note(doubt);
   const reasons = open.length ? open.map((c) => c.why) : notGraded
     ? [`No check could be graded against ${profile.name} at ${lam} nm (${checks.length ? 'every check lacked a value or a limit' : 'no limits at this wavelength and no events in the span'}${notes.length ? `; ${notes.length} note(s)` : ''}): the fiber is not graded.`]
     : pass
@@ -384,6 +396,8 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
     : `FAIL: ${failed.length} of ${graded.length} checks fail against ${profile.name} at ${lam} nm: ${failed.slice(0, 3).map((c) => `${c.name}${c.xM !== undefined ? ' at ' + fm(c.xM) : ''} ${c.value !== null ? f2(c.value) : 'n/a'} ${c.unit}${c.limit !== null ? ' (limit ' + f2(c.limit) + ')' : ''}`).join('; ')}${failed.length > 3 ? '; ...' : ''}.`;
   return {
     profile: { id: profile.id, name: profile.name }, wavelengthNm: lam, fiberMode: mode, connectorKind: kindDefault,
-    pass, ...(notGraded ? { notGraded: true as const } : {}), summary, reasons, notes, checks, events: eventGrades, budget,
+    pass: pass && !undecided, ...(notGraded || undecided ? { notGraded: true as const } : {}), ...(undecided ? { endUnclear: true as const } : {}),
+    summary: undecided ? 'NOT GRADED: the trace does not show whether the last event is the end of the fiber or a connector on it.' : summary,
+    reasons: undecided ? [doubt!] : reasons, notes, checks, events: eventGrades, budget,
   };
 }

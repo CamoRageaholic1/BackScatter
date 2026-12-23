@@ -8,9 +8,10 @@
  * from the front panel on (engine x = 0 at the front panel); result.x0M is the display distance of
  * engine sample 0, so display = engine x + result.x0M.
  */
-import { beforeFlatM, lastLightM, onTheFiber } from './last-fall.js';
+import { beforeFlatM, lastLightM } from './last-fall.js';
 import { beforeTailM, endDoubtAt, fallReads, loneSpikePast } from './end-doubt.js';
 import { lossNoiseDb } from './loss-noise.js';
+import { pastEvent } from './on-fiber.js';
 import type { AnalyzedTrace, FaultPick, SorFile, SorKeyEvent, SorWriteInput, TraceEvent, TraceEventType } from '../contract.js';
 import { BSEngine } from '../engine.js';
 import { atLambdaInClass, BSC_PLAUSIBLE_DB, MM_CABLED_MAX_ATT_DBKM, MM_OTDR_BSC_DB, MULTIMODE_FIBER, wavelengthClass } from './fiber.js';
@@ -2243,7 +2244,10 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
   if (!outOfWork) {
     const s = { trace: res.trace, n: res.n - res.levels.padSamples, dx: res.dx, x0M: res.x0M, pulseWidthM: res.pulseWidthM, maxDbKm: fiberSlope.maxDbKm, nominalDbKm: fiberSlope.nominalDbKm };
     const proven = recordEndM !== null ? null : Math.max(out.lightProvenAtM ?? -Infinity, out.lastLightM ?? -Infinity);
-    for (const e of out.events) if ((e.type === 'end' || e.flags.includes('otdr-end-marker')) && !e.flags.includes('end-of-record') && onTheFiber(s, e.xM, proven)) addFlag(e, 'light-seen-past');
+    for (const e of out.events) if ((e.type === 'end' || e.flags.includes('otdr-end-marker')) && !e.flags.includes('end-of-record')) {
+      const past = pastEvent(s, e.xM, proven);
+      if (past) addFlag(e, past === 'light' ? 'light-seen-past' : 'light-maybe-past');
+    }
   }
   if (res.levels.floorFromLastRun) out.floorFromLastRun = true;
   // How well each loss can be read on this trace (loss-noise.ts): the grade never fails one over its limit by less.
