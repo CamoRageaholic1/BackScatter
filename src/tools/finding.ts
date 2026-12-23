@@ -575,7 +575,8 @@ export function nextStepsFor(f: Pick<FaultFinding, 'point' | 'fault' | 'quality'
   const pm = fmtDist(f.point.plusMinusM);
   // With no launch cable there is one plain number: no basis label.
   const from = f.point.launchM > 0 ? ' past the end of the launch cable' : '';
-  const reads = f.point.launchM > 0 ? ` (the OTDR reads ${fmtDist(f.point.displayM, true)})` : '';
+  const readsAt = (m: number) => (f.point.launchM > 0 ? ` (the OTDR reads ${fmtDist(m, true)})` : '');
+  const reads = readsAt(f.point.displayM);
   const steps: string[] = [];
   if (e.role === 'fault') steps.push('A person marked this event as the fault; the answer uses that label.');
   // (no end found and the light not shown to the expected end: the far end comes before the event picked)
@@ -585,7 +586,7 @@ export function nextStepsFor(f: Pick<FaultFinding, 'point' | 'fault' | 'quality'
     const nearM = f.point.rangeNearM, farM = f.point.rangeFarM, lm = f.point.launchM;
     if (nearM !== undefined || farM !== undefined) {
       const start = nearM ?? f.point.displayM;
-      steps.push(`Look for the break at ${fmtDist(start - lm, true)}${from}${nearM !== undefined ? '' : reads}; if the fiber is whole there, on to ${fmtDist((farM ?? f.point.displayM) - lm, true)}${from}.`);
+      steps.push(`Look for the break at ${fmtDist(start - lm, true)}${from}${readsAt(start)}; if the fiber is whole there, on to ${fmtDist((farM ?? f.point.displayM) - lm, true)}${from}.`);
     } else steps.push(`Look for a break about ${past}${from}${reads}, within +/- ${pm}.`);
     if (shortRecord) steps.push(SHORT_RECORD_STEP);
     steps.push('Shoot the fiber from the far end too: the two distances should add up to the fiber length, which confirms the spot before anyone digs.');
