@@ -78,9 +78,8 @@ export function noEndShot(s: NoEndShot): Uint8Array {
 }
 
 /**
- * Fibers broken inside the record that read reaches and grade PASS at the expected length: the analysis finds no end on
- * them (faint light, the floor 1.5 to 3 dB under it) and has no proof of light either. exp is the expected length. An open
- * gap, in 2.4.0 too: asking for a proof there takes the PASS from healthy fibers (REACHES) that look the same.
+ * Fibers broken inside the record that read reaches and graded PASS at the expected length up to 2.4.0: the analysis finds
+ * no end on them (faint light, the floor 1.5 to 3 dB under it) and no proof of light either. exp is the expected length.
  */
 export const BROKEN_PASSED: ReadonlyArray<{ exp: number; s: NoEndShot }> = [
   { exp: 20250, s: { pulseNs: 3000, dx: 2, recM: 24107, len: 8722, endRefl: 6, snr0: 3.34, seed: 16, mode: 'rect', avg: 1, pad: 40, listed: true, ev: [{ x: 4572, loss: 0.1, refl: 4 }] } },
@@ -150,15 +149,22 @@ export const BROKEN_PASSED: ReadonlyArray<{ exp: number; s: NoEndShot }> = [
   { exp: 1585, s: { pulseNs: 10, dx: 0.25, recM: 2261, len: 686, endRefl: 15, snr0: 3.24, seed: 8984, mode: 'uniform', avg: 1, pad: 40, listed: true, ev: [{ x: 451, loss: 0.1 }] } },
 ];
 
-/** Healthy fibers with record past their far end on which the analysis finds no end: they reach and pass. */
+/** Healthy fibers on which the analysis finds no end, with a fall the samples show at the far end: they reach and pass. */
 export const REACHES: ReadonlyArray<{ exp: number; s: NoEndShot }> = [
-  { exp: 3117, s: { pulseNs: 1000, dx: 2, recM: 3236, len: 3117, endRefl: 6, snr0: 6.92, seed: 16, mode: 'smooth', avg: 4, pad: 150, listed: true, ev: [{ x: 2601, loss: 0.3 }] } },
   { exp: 2061, s: { pulseNs: 30, dx: 1, recM: 2143, len: 2061, endRefl: 20, snr0: 16.51, seed: 282, mode: 'rect', avg: 4, pad: 0, listed: true, ev: [{ x: 953, loss: 0.1 }] } },
-  { exp: 4121, s: { pulseNs: 1000, dx: 0.25, recM: 4224, len: 4121, endRefl: 20, snr0: 7.12, seed: 713, mode: 'rect', avg: 1, pad: 40, listed: true, ev: [{ x: 1749, loss: 0.3 }] } },
   { exp: 2360, s: { pulseNs: 10, dx: 0.5, recM: 3066, len: 2360, endRefl: 20, snr0: 2.07, seed: 1171, mode: 'smooth', avg: 4, pad: 40, listed: true, ev: [{ x: 1054, loss: 0.1 }] } },
-  { exp: 1467, s: { pulseNs: 100, dx: 1, recM: 1514, len: 1467, endRefl: 6, snr0: 2.09, seed: 1338, mode: 'rect', avg: 4, pad: 150, listed: true, ev: [{ x: 890, loss: 0.3 }] } },
-  { exp: 2934, s: { pulseNs: 100, dx: 2, recM: 3000, len: 2934, endRefl: 15, snr0: 2.69, seed: 1494, mode: 'uniform', avg: 1, pad: 0, listed: true, ev: [{ x: 957, loss: 0.6 }] } },
   { exp: 3344, s: { pulseNs: 10, dx: 0.5, recM: 3537, len: 3344, endRefl: 15, snr0: 3.77, seed: 1961, mode: 'uniform', avg: 1, pad: 0, listed: true, ev: [{ x: 2310, loss: 0.1 }] } },
   { exp: 2091, s: { pulseNs: 10, dx: 0.25, recM: 2207, len: 2091, endRefl: 15, snr0: 4.52, seed: 2256, mode: 'clip', avg: 4, pad: 40, listed: true, ev: [{ x: 656, loss: 0.1 }] } },
   { exp: 2599, s: { pulseNs: 100, dx: 0.25, recM: 2711, len: 2599, endRefl: 20, snr0: 3.82, seed: 2663, mode: 'rect', avg: 1, pad: 40, listed: true, ev: [{ x: 1749, loss: 0.3 }] } },
+];
+
+/**
+ * Healthy fibers that passed in 2.4.0 with nothing on the trace to show it: the light fades into the noise, or too little
+ * record is left past the far end to show a fall. A broken fiber gives the same picture: cannot tell, not graded.
+ */
+export const HEALTHY_NOT_SHOWN: ReadonlyArray<{ exp: number; s: NoEndShot }> = [
+  { exp: 3117, s: { pulseNs: 1000, dx: 2, recM: 3236, len: 3117, endRefl: 6, snr0: 6.92, seed: 16, mode: 'smooth', avg: 4, pad: 150, listed: true, ev: [{ x: 2601, loss: 0.3 }] } },
+  { exp: 4121, s: { pulseNs: 1000, dx: 0.25, recM: 4224, len: 4121, endRefl: 20, snr0: 7.12, seed: 713, mode: 'rect', avg: 1, pad: 40, listed: true, ev: [{ x: 1749, loss: 0.3 }] } },
+  { exp: 1467, s: { pulseNs: 100, dx: 1, recM: 1514, len: 1467, endRefl: 6, snr0: 2.09, seed: 1338, mode: 'rect', avg: 4, pad: 150, listed: true, ev: [{ x: 890, loss: 0.3 }] } },
+  { exp: 2934, s: { pulseNs: 100, dx: 2, recM: 3000, len: 2934, endRefl: 15, snr0: 2.69, seed: 1494, mode: 'uniform', avg: 1, pad: 0, listed: true, ev: [{ x: 957, loss: 0.6 }] } },
 ];

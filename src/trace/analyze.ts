@@ -8,7 +8,7 @@
  * from the front panel on (engine x = 0 at the front panel); result.x0M is the display distance of
  * engine sample 0, so display = engine x + result.x0M.
  */
-import { lastLightM } from './last-fall.js';
+import { beforeFlatM, lastLightM } from './last-fall.js';
 import type { AnalyzedTrace, FaultPick, SorFile, SorKeyEvent, SorWriteInput, TraceEvent, TraceEventType } from '../contract.js';
 import { BSEngine } from '../engine.js';
 import { atLambdaInClass, BSC_PLAUSIBLE_DB, MM_CABLED_MAX_ATT_DBKM, MM_OTDR_BSC_DB, MULTIMODE_FIBER, wavelengthClass } from './fiber.js';
@@ -2218,8 +2218,14 @@ function analyzeWithin(sor: SorFile, opts: AnalyzeOptions): AnalyzedTrace & { ag
   // The proof of light the slope test misses (faint light, a constant floor): the last fall in the samples. Adds no event
   // and moves none; continuity.ts proofOfLightM reads it.
   if (recordEndM === null && !outOfWork) {
-    const x = lastLightM({ trace: res.trace, n: res.n - res.levels.padSamples, dx: res.dx, x0M: res.x0M, pulseWidthM: res.pulseWidthM, maxDbKm: fiberSlope.maxDbKm, nominalDbKm: fiberSlope.nominalDbKm }, res.n);
+    const s = { trace: res.trace, n: res.n - res.levels.padSamples, dx: res.dx, x0M: res.x0M, pulseWidthM: res.pulseWidthM, maxDbKm: fiberSlope.maxDbKm, nominalDbKm: fiberSlope.nominalDbKm };
+    const x = lastLightM(s, res.n);
     if (x !== null) out.lastLightM = x;
+    // (and none by the backscatter from where the trace is shown to be flat: a floor over a lower floor)
+    if (out.lightProvenToM !== undefined) {
+      const to = beforeFlatM(s, out.lightProvenToM);
+      if (to < out.lightProvenToM) { out.lightProvenAtM = Math.min(out.lightProvenAtM ?? Infinity, to); out.lightProvenToM = to; }
+    }
   }
   if (opts.keepResult) out.result = Object.assign(res, { analysis: an });
   return out;
