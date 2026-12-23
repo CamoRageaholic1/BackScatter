@@ -44,7 +44,9 @@ describe('a reflection the receiver may be recovering from', () => {
   });
   it('fiber proven well past the reflection, as behind a launch cable: it is not the open end, and what is bad stays a FAIL', () => {
     const on = (provenM: number) => graded({ ...base, lightProvenToM: provenM, events: [...base.events, bad({ xM: 4500, lossDb: 3, reflDb: -20 })].sort((a, b) => a.xM - b.xM), maybeTail: { fromM: 1000 } });
-    assert.match(on(4400).summary, /^FAIL/);
+    assert.match(on(4700).summary, /^FAIL/);
+    // (the open end behind it has a tail of its own: what lies past the last proven light is not failed, review of d2cee23)
+    assert.equal(on(4400).notGraded, true, on(4400).summary);
     assert.equal(on(1010).notGraded, true, on(1010).summary);
   });
   it('the eval case with 1 km of launch cable and a 9.64 dB splice 3 km further on stays a FAIL', async () => {

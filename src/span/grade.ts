@@ -193,8 +193,10 @@ export function grade(t: AnalyzedTrace, span: Span, profile: Profile, wavelength
   const eventGrades: EventGrade[] = [];
   let doubt: string | null = null;
   const W = BSEngine.pulseWidthM(t.meta.pulseNs, t.meta.ior || 1.4682);
-  // (fiber proven well past the reflection a tail is thought to start from, as behind a launch cable: that is not the open end)
-  const openTail = t.maybeTail && !((t.lightProvenToM ?? -Infinity) > t.maybeTail.fromM + Math.max(4 * W, 50)) ? t.maybeTail : undefined;
+  // (fiber proven well past the reflection a tail is thought to start from, as behind a launch cable: that is not the open
+  // end. The open end behind it has a tail of its own, from where light is last proven on)
+  const provenM = t.lightProvenToM ?? -Infinity;
+  const openTail = t.maybeTail && provenM > t.maybeTail.fromM + Math.max(4 * W, 50) ? { fromM: provenM + 2 * W, litPast: undefined } : t.maybeTail;
   const gradeEvent = (e0: TraceEvent, position: EventGrade['position']) => {
     const gAs = gradedAsOf(e0, position, refCords, opts.endUnconfirmed === true);
     // (an event with light past it that the OTDR marked as the end: no loss was measured there, and a zero in the table is none)
