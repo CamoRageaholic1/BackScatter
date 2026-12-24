@@ -17,7 +17,7 @@ Optional `.sor` inputs (`opts.sor`) let the functions measure on the samples: th
 The fiber under test on each shot runs from its **fiber start** to its **far end**:
 
 - fiber start: a labeled launch (`role: 'launch'`), else the detected launch (`t.launch`), else the front panel (0 m);
-- far end: a labeled end, else a receive cable (given in `opts.receiveM`, or found: see below), else the end of the trace.
+- far end: a labeled end, else a receive cable (given in `opts.receiveM`, or found: see below), else the end of the trace. A label at the far end of a receive cable, set for grading, makes the cable count as fiber here, also when its length is given: take it off before you compare.
 
 **Tolerance.** Two readings are the same event when they are within `max(2 W, 5 m, 2 dx)` (the rule the single-trace analysis uses to pair the OTDR's events with its own), with the wider pulse `W` and the coarser spacing `dx` of the two shots, plus a distance-scale term: 0.01 % of distance at one wavelength, 0.05 % between wavelengths (the group index differs by about 4e-4 between 1310 and 1550 nm, Corning SMF-28 Ultra, which shows when a unit uses one IOR for both). `opts.tolM` overrides the base. Matching is one-to-one, closest pair first.
 
