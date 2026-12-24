@@ -399,7 +399,7 @@ curl -s -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
   -d '{"receive_start":"man-1"}' http://127.0.0.1:8080/v1/traces/$ID/grade | jq '{summary: .grade.summary, end: .span.end}'
 ```
 
-Take the id for `receive_start` from the reply of the second call: it is `man-2` when you had to add the event at the far end first. A PASS says something about the last connector only when all the checks in [pass-fail.md](pass-fail.md#known-limits) hold ("A bad last connector in front of a receive cable"), first of all `span.end.eventId` with your event and `span.end.cable: true`.
+Take the id for `receive_start` from the reply of the second call: it is `man-2` when you had to add the event at the far end first. A PASS says something about the last connector only when all the checks in [pass-fail.md](pass-fail.md#known-limits) hold ("A bad last connector in front of a receive cable"), first of all `span.end.eventId` with your event and `span.end.cable: true`. `POST /v1/ask` does not know the receive cable: with one, take the verdict and the place from this route.
 
 `launch_end` and `receive_start` are an event id or a display distance. `profile` is an id from `GET /v1/profiles` or a job profile object ([pass-fail.md](pass-fail.md#a-jobs-own-profile)). `group_index` is the cable's true group index at this wavelength, from its spec sheet; it sets the fiber length and the IOR check in the shot-quality findings.
 

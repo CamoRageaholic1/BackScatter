@@ -30,8 +30,8 @@ All parameters are optional. The PDF and the CSV grade the fiber first (as `POST
 |---|---|
 | `profile` | limit profile id (`GET /v1/profiles`), default `tia-568.3-e-osp`. An unknown id is `400 invalid_profile`. |
 | `expected_length_m` | the fiber's expected length past the launch cable (m). A fiber that ends short of it fails the `length past launch` check ([Event table](#event-table-csv)). |
-| `launch_end`, `receive_start` | span ends: an event id or a display distance in meters |
-| `receive_cable_m` | receive cable length (m) |
+| `launch_end`, `receive_start` | span ends: an event id or a display distance in meters. With a receive cable give an event of your own, not a distance: see [the grade](api.md#post-v1tracesidgrade) |
+| `receive_cable_m` | receive cable length (m). It can miss a bad last connector in 2.4.2: see [the grade](api.md#post-v1tracesidgrade) |
 | `connector_kind` | `upc`, `apc` or `multimode`, for the reflectance limits |
 | `title`, `company`, `tech` | the report header. Behind a sign-in gate, `tech` defaults to the signed-in user's name or email. The job date is today (UTC). |
 | `bom=1` | CSV only: start with a UTF-8 byte order mark (for Excel) |
