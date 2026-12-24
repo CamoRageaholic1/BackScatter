@@ -1,8 +1,8 @@
 name: Dependabot auto-merge
 
-# Merges every Dependabot update, major versions included, once all other
-# checks on the pull request have passed. In a repository with no other
-# checks there is nothing to wait for, so the update merges as it is.
+# Merges small Dependabot updates (minor, patch, or a new build of the same
+# Docker tag) once all other checks on the pull request have passed. A major
+# update, or one whose size cannot be told, stays open for the owner.
 #
 # Merges made by this workflow use the built-in token, so they do not start
 # other workflows: nothing deploys until the next push made by a person.
@@ -27,7 +27,48 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
+      - name: Tell a small update from a major one
+        id: size
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          # Dependabot's own first commit, not the title, which anyone with write access can edit.
+          first="$(gh api "repos/$REPO/pulls/$PR/commits?per_page=1" --jq '.[0]')"
+          author="$(jq -r '.author.login // ""' <<<"$first")"
+          message="$(jq -r '.commit.message' <<<"$first")"
+          list="$(sed -n '/^updated-dependencies:/,/^\.\.\.$/p' <<<"$message")"
+          names="$(grep -c 'dependency-name:' <<<"$list" || true)"
+          types="$(grep -c 'update-type:' <<<"$list" || true)"
+          small="$(grep -cE 'update-type: version-update:semver-(minor|patch)$' <<<"$list" || true)"
+          size=unknown
+          if [ "$author" != "dependabot[bot]" ] || [ "$names" -eq 0 ]; then
+            size=unknown
+          elif [ "$types" -gt 0 ]; then
+            if [ "$small" -eq "$names" ]; then size=small
+            elif grep -q 'semver-major' <<<"$list"; then size=major; fi
+          elif [ "$names" -eq 1 ]; then
+            # Docker images and indirect packages carry no update-type: compare "from X to Y".
+            line="$(head -n 1 <<<"$message")"
+            if [[ "$line" =~ \ from\ \`[0-9a-f]{7,}\`\ to\ \`[0-9a-f]{7,}\`$ ]]; then
+              size=small # the same tag, built again
+            elif [[ "$line" =~ \ from\ v?([0-9]+)[^\ ]*\ to\ v?([0-9]+)[^\ ]*$ ]]; then
+              if [ "${BASH_REMATCH[1]}" = "${BASH_REMATCH[2]}" ]; then size=small; else size=major; fi
+            fi
+          fi
+          echo "size=$size" >> "$GITHUB_OUTPUT"
+          echo "Update size: $size"
+          if [ "$size" != small ]; then
+            echo "Not merged by itself: this one waits for the owner." | tee -a "$GITHUB_STEP_SUMMARY"
+            gh api -X POST "repos/$REPO/issues/$PR/assignees" -f "assignees[]=$OWNER" --silent \
+              || echo "Could not assign the owner."
+          fi
+
       - name: Wait for the other checks, then merge
+        if: steps.size.outputs.size == 'small'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
