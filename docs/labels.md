@@ -29,7 +29,7 @@ Rules, checked on every change (`validateLabels`; a failure is `400 invalid_labe
 - The event must be on the trace (an id from its event table, including `man-N` hand-added events). The OTDR front panel cannot be labeled.
 - One launch, one far end, one fault. Setting one of these moves it: the previous event with that role loses it.
 - The launch comes before the far end; the fault is past the launch and not past the far end (0.5 m tolerance).
-- If the engine detected a launch and a person labels that event as something else (without labeling another launch), no launch cable is assumed, and the trace's launch note says so.
+- If the engine detected a launch and a person labels that event as something else (without labeling another launch), no launch cable is assumed, and the trace's launch note says so. Do that only if no launch cable was used: with one, a broken fiber can then read PASS ([pass-fail.md](pass-fail.md)).
 
 ## Where labels show
 
