@@ -2,7 +2,8 @@ name: Dependabot auto-merge
 
 # Merges small Dependabot updates (minor, patch, or a new build of the same
 # Docker tag) once all other checks on the pull request have passed. A major
-# update, or one whose size cannot be told, stays open for the owner.
+# update, one whose size cannot be told, or a branch with a second commit
+# stays open for the owner. So does any update without a finished test run.
 #
 # Merges made by this workflow use the built-in token, so they do not start
 # other workflows: nothing deploys until the next push made by a person.
@@ -34,10 +35,14 @@ jobs:
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           OWNER: ${{ github.repository_owner }}
+          SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          # Dependabot's own first commit, not the title, which anyone with write access can edit.
-          first="$(gh api "repos/$REPO/pulls/$PR/commits?per_page=1" --jq '.[0]')"
+          # Dependabot's own commit, not the title, which anyone with write access can edit.
+          # It must be the only commit: whatever a person adds to the branch is for a person to merge.
+          commits="$(gh api "repos/$REPO/pulls/$PR/commits?per_page=2")"
+          alone="$(jq -r --arg sha "$SHA" 'length == 1 and .[0].sha == $sha' <<<"$commits")"
+          first="$(jq '.[0]' <<<"$commits")"
           author="$(jq -r '.author.login // ""' <<<"$first")"
           message="$(jq -r '.commit.message' <<<"$first")"
           list="$(sed -n '/^updated-dependencies:/,/^\.\.\.$/p' <<<"$message")"
@@ -45,7 +50,7 @@ jobs:
           types="$(grep -c 'update-type:' <<<"$list" || true)"
           small="$(grep -cE 'update-type: version-update:semver-(minor|patch)$' <<<"$list" || true)"
           size=unknown
-          if [ "$author" != "dependabot[bot]" ] || [ "$names" -eq 0 ]; then
+          if [ "$alone" != true ] || [ "$author" != "dependabot[bot]" ] || [ "$names" -eq 0 ]; then
             size=unknown
           elif [ "$types" -gt 0 ]; then
             if [ "$small" -eq "$names" ]; then size=small
@@ -104,6 +109,13 @@ jobs:
             echo "Checks did not finish in time. Leaving this pull request for review."
             exit 0
           fi
+          # No tests is not the same as passed tests.
+          for name in "Node 22" "Node 26" "Docker image"; do
+            if ! jq -e --arg n "$name" 'any(.[]; .name == $n and .conclusion == "success")' <<<"$runs" > /dev/null; then
+              echo "The check \"$name\" did not pass or did not run. Leaving this pull request for review."
+              exit 0
+            fi
+          done
           echo "Other checks: $total, all passed. Merging."
-          gh pr merge "$PR" --repo "$REPO" --squash --delete-branch \
+          gh pr merge "$PR" --repo "$REPO" --squash --delete-branch --match-head-commit "$SHA" \
             || echo "Could not merge (conflict or already merged). Dependabot will rebase it."
