@@ -19,10 +19,10 @@ Code: `src/trace/labels.ts` (roles, `validateLabels`, `applyLabels`, `labelsNote
 | `patch` | a connector or patch | Fault pick and grading use the connector limit (0.75 dB), whatever it measured as. Reflectance is graded against the connector kind (`connector_kind`, `connector_kind_by_event`). Exception: an event the analysis flagged `possible-ghost` stays out of the grade whatever label it gets; inspect the connector itself. |
 | `splice` | a splice | Splice limit (0.3 dB); a reflective one is graded as a mechanical splice. |
 | `splitter` | known plant | Never a fault candidate. Graded against the profile's splitter loss when it has one, else not graded. The cable batch does not count its loss as damage. |
-| `bend` | a real loss that is not a splice or connector | Held to the splice limit (0.3 dB). Stays a fault candidate. Grading: over the limit the fiber fails "as a bend"; under it, it passes with a note that a bend is not planned plant. |
+| `bend` | a real loss that is not a splice or connector | Held to the splice limit (0.3 dB). Stays a fault candidate. Grading: over the limit the fiber fails "as a bend"; under it, it passes with a note that a bend is not planned plant. An event with no loss reading is held to nothing: a bad connector labeled so can read PASS. |
 | `fault` | the fault | `find_fault` answers with this event (outcome `marked_fault`); the automatic pick becomes the first alternative, and the refinements (far-end equipment, launch connector) do not move it. Grading fails it. |
 | `end` | the far end of the fiber. With a receive cable: the event at the far end of that cable, never the last connector ([pass-fail.md](pass-fail.md#known-limits)) | `endM` moves to it; events past it are flagged `beyond-end` and are not fault candidates. The span ends here unless a receive cable start or length is given. The `.sor` export writes it as the end of fibre. |
-| `ghost` | not a real event | Flagged `possible-ghost` and `ignored`: left out of the fault pick, the span, grading and the `.sor` export. The `ghosts` shot-quality finding drops to `info` once every ghost is labeled. This label is the only thing that takes the end of the light out of the fault pick: the analysis' own `possible-ghost` flag never does (a break at a ghost position is still the break). |
+| `ghost` | not a real event | Flagged `possible-ghost` and `ignored`: left out of the fault pick, the span, grading and the `.sor` export. The `ghosts` shot-quality finding drops to `info` once every ghost is labeled. This label is the only thing that takes the end of the light out of the fault pick: the analysis' own `possible-ghost` flag never does (a break at a ghost position is still the break). Use it only where the trace shows a reflection and the line of the fiber runs on behind it at the same height, long enough to see that there is no step down: a bad connector labeled so can read PASS ([pass-fail.md](pass-fail.md)). |
 
 Rules, checked on every change (`validateLabels`; a failure is `400 invalid_label` with the reason):
 
@@ -46,7 +46,7 @@ Rules, checked on every change (`validateLabels`; a failure is `400 invalid_labe
 - It is part of the trace from then on: the fault pick, grading, comparisons, the cable batch and the exports all see it. It can be labeled like any other event.
 - A warning says when there is already an event at about that distance: label that one instead of adding a second.
 - At most 100 per trace (`400 too_many_events`). A cursor off the trace is `400 invalid_request`.
-- `DELETE /v1/traces/:id/events/man-1` removes it, and its label with it. Only hand-added events can be removed; an event from the file or the engine that is not real is labeled `ghost`.
+- `DELETE /v1/traces/:id/events/man-1` removes it, and its label with it. Only hand-added events can be removed; an event from the file or the engine that is not real is labeled `ghost`, only where the trace shows no step down there and the line behind it is long enough to see that.
 
 ## Who can change them
 
