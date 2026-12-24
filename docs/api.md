@@ -330,7 +330,7 @@ Scope `locate`, audited as `event_add`. Add an event at a cursor. It is measured
 }
 ```
 
-Ids are `man-1`, `man-2`, ... The type is `reflective` or `nonreflective`; label the event for anything else. A warning says when an event is already at about that distance (label that one instead).
+Ids are `man-1`, `man-2`, ... The type is `reflective` or `nonreflective`; label the event for anything else. A warning says when an event is already at about that distance (label that one instead; the last connector in front of a receive cable is the exception, see [the grade](#post-v1tracesidgrade)).
 
 Errors: `invalid_request` (400) for a cursor off the trace; `too_many_events` (400) past 100 hand-added events on one trace; `trace_changed` (409) when the trace changed three times while the event was being measured (the measurement runs in a measure worker first, then the event is written only if the trace is still the one measured; nothing was written: add it again); and the measure pool's refusals (`measure_busy` 503, `too_many_measurements` 429, `rate_limited` 429) and `measure_timeout` (422), as for `/measure`.
 
@@ -381,12 +381,25 @@ Scope `read`. Define the span (launch and receive cables) and grade the fiber ag
 ```json
 {
   "profile": "tia-568.3-e-osp",
-  "launch_end": "sor-2", "receive_start": 9300, "receive_cable_m": 300,
+  "launch_end": "sor-2", "receive_start": "man-1",
   "wavelength_nm": 1550, "connector_kind": "upc", "connector_kind_by_event": { "sor-3": "apc" },
   "reference_grade_cords": false, "budget_counts": { "connectors": 4, "splices": 12, "splitters": 0 },
   "group_index": 1.4682
 }
 ```
+
+**With a receive cable, do not send a typed place.** `receive_start` as a number, or the length of the cable (`receive_cable_m`), can miss a bad last connector in 2.4.2, and the fiber then reads PASS. Only with a receive cable of at least 8 pulse widths, better 10, and only together, two steps let the program grade that connector: the far end of the cable labeled `end`, and an event of your own at the connector as `receive_start`. Here the connector is at 5,000 m, and `eng-4` is the event at the far end of the cable:
+
+```sh
+curl -s -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -d '{"event_id":"eng-4","role":"end"}' http://127.0.0.1:8080/v1/traces/$ID/labels | jq .labels
+curl -s -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -d '{"x_m":5000}' http://127.0.0.1:8080/v1/traces/$ID/events | jq .event.id
+curl -s -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -d '{"receive_start":"man-1"}' http://127.0.0.1:8080/v1/traces/$ID/grade | jq '{summary: .grade.summary, end: .span.end}'
+```
+
+Take the id for `receive_start` from the reply of the second call: it is `man-2` when you had to add the event at the far end first. A PASS says something about the last connector only when all the checks in [pass-fail.md](pass-fail.md#known-limits) hold ("A bad last connector in front of a receive cable"), first of all `span.end.eventId` with your event and `span.end.cable: true`.
 
 `launch_end` and `receive_start` are an event id or a display distance. `profile` is an id from `GET /v1/profiles` or a job profile object ([pass-fail.md](pass-fail.md#a-jobs-own-profile)). `group_index` is the cable's true group index at this wavelength, from its spec sheet; it sets the fiber length and the IOR check in the shot-quality findings.
 
