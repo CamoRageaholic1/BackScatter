@@ -70,7 +70,7 @@ API and MCP clients are not asked to accept anything: their organization's agree
 
 Upload and analyze one `.sor` file.
 
-- `multipart/form-data` with the file in field `file` (optional field `launch_m`), or
+- `multipart/form-data` with the file in field `file` (optional field `launch_m`: the distance in meters that the OTDR itself shows at the end of the launch cable; **if it shows 0 there, leave `launch_m` out**, or a bad connector can read PASS and a good fiber FAIL, see [pass-fail.md](pass-fail.md)), or
 - `application/octet-stream` with the raw bytes (optional `?name=shot.sor`, `?launch_m=1000`, or header `X-File-Name`).
 
 `201`:
