@@ -12,7 +12,7 @@
 #   curl -fsSI -H "Authorization: Bearer $(curl -fsS 'https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/node:pull' | jq -r .token)" \
 #     -H 'Accept: application/vnd.oci.image.index.v1+json' https://registry-1.docker.io/v2/library/node/manifests/26-alpine | grep -i docker-content-digest
 # (or `docker buildx imagetools inspect node:26-alpine`).
-FROM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS build
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN --mount=type=secret,id=build_ca \
@@ -40,7 +40,7 @@ RUN npx tsc -p tsconfig.json \
  && node dist/scripts/third-party-notices.js --out /app/THIRD-PARTY-NOTICES.txt \
  && node scripts/check-licenses.mjs --root /app --notices /app/THIRD-PARTY-NOTICES.txt
 
-FROM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS runtime
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS runtime
 LABEL org.opencontainers.image.title="backscatter-api" \
       org.opencontainers.image.description="OTDR .sor in, the fault along the fiber out. Deterministic trace analysis with an optional AI agent (Bedrock Mantle or the Anthropic API)."
 ENV NODE_ENV=production \
