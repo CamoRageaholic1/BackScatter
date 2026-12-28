@@ -135,7 +135,7 @@ Current baseline:
 |---|---:|---:|---:|---:|
 | deterministic | 44 | 88.6% (39/44) | 304 | 1 |
 
-A hit means both the display distance and the distance past the launch cable are within the case's tolerance. The 5 misses are the one-way "gainer" shots: a splice hidden behind a dissimilar-fiber junction, seen from one end. The code does not guess fiber types, so it cannot correct them from one trace; instead each is flagged "Possible gainer" at low confidence, with the advice to shoot from the other end and use the two-way average. The eval fails (exit code 1) if a miss is not flagged or a non-gainer case is flagged.
+A hit means both the display distance and the distance past the launch cable are within the case's tolerance. The 5 misses are the one-way "gainer" shots: a splice hidden behind a dissimilar-fiber junction, seen from one end. The code does not guess fiber types, so it cannot correct them from one trace; instead each is flagged "Possible gainer" at low confidence, with the advice to shoot from the other end and use the two-way average ([when not to go by it](multi-trace.md#bidirectional-average-bidirts)). The eval fails (exit code 1) if a miss is not flagged or a non-gainer case is flagged.
 
 The mock run shows what the numbers look like: `mock-good` (copies the `find_fault` result) matches the baseline case for case at 2 steps and about 3.2k input tokens per case. The adversarial mocks (an injected report, an injected `describe_event`, a wrong event, mixed arguments, a dropped expected length, a model that never reports) must fall back or have their note withheld: that is what `test/agent*.test.ts` checks. Disagreements are the number to watch on a real model: they are what it would have got wrong without the cross-check.
 

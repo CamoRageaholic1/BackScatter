@@ -37,6 +37,8 @@ Warnings: IOR differs (converted), both files name the same A and B locations (f
 
 ## Bidirectional average (`bidir.ts`)
 
+**When not to go by the average.** For a connector at either end of the fiber: only when both shots show a loss of their own for it (a number, not 0.00) and launch and receive cable are at least 10 pulse widths long. For a splice: only when both shots list it with a loss of their own (a number, not 0.00). Otherwise the value can be wrong although it is marked `true-loss`, and a bad connector can read as good: a listed 0 is averaged as if it were a reading. Measure the total loss with a light source and a power meter instead ([the counts](pass-fail.md#known-limits)).
+
 `bidirectional(ab, ba, opts?)`. The standard method: loss = (loss A->B + loss B->A) / 2, one-way values added with their signs (ANSI/TIA/EIA-455-8, cited by CommScope; Corning AN3060, which also cites IEC 60793-1-40 and TIA-FOTP-61 for measuring both directions).
 
 Why: an OTDR reads a loss from the backscatter before and after the event. Backscatter capture scales as 1 / MFD^2 (Corning AN3060), so where the fiber after the event has a smaller mode field (another fiber type or reel) the trace steps up by half the backscatter difference on top of the real loss, and down by the same from the other end:
@@ -58,6 +60,8 @@ Also: the fiber length from each end and their agreement (`length`), sums of the
 `valid` / `averaging`: `true-loss` (same wavelength, singlemode); `invalid-wavelengths` (different wavelengths: nothing is averaged, `lossDb` is null, warned); `multimode-reference-only` (850 or 1300 nm multimode: the average is shown but it is not the true loss, because a multimode splice loss depends on the direction and the launch, EXFO Application Note 043).
 
 ## Two-wavelength bend check (`bend.ts`)
+
+**When not to go by the bend check.** `No bend` counts only for places where both shots list a loss of their own (a number, not 0.00). The program takes a listed 0.00 for a reading. In simulated pairs of shots at 1310 and 1550 nm, with bends of 0.5 and 1.2 dB, all 64 bends that the 1550 nm shot listed with 0.00 dB read `No bend`, and so did all 64 listed with 0.00 dB in both shots. The other way round, all 32 good splices that only the 1310 nm shot listed with 0.00 dB read as a likely bend. A bend that the 1550 nm shot did not list at all read `No bend` when it lay 3 pulse widths before the end of the fiber (16 of 16), and was found at the other places tried (48 of 48). With a loss of their own in both lists all 64 bends were found, and all 32 good splices read `No bend`. So look at both event lists first: where one of them shows 0.00 or nothing at a place, the check proves nothing there.
 
 `bendCheck(short, long, opts?)`; traces passed longer wavelength first are swapped (warned).
 
