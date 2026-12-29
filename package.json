@@ -31,11 +31,11 @@
   },
   "license": "UNLICENSED",
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.24.0",
+    "@anthropic-ai/sdk": "^1.25.0",
     "@fastify/multipart": "^10.1.10",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "fastify": "^5.12.10",
-    "openai": "^7.80.0",
+    "openai": "^7.82.1",
     "pdfkit": "0.21.0",
     "pg": "8.23.1",
     "zod": "^4.6.5"
